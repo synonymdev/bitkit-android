@@ -6549,6 +6549,53 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request send that finishes during a restore stays paid`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt).copy(status = "accepted")
+        val accepted = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        stubWalletBackup(paykitPaymentState = state.copy(activeOnchainAttempt = wire))
+        // A running node can finish the send before the restore has kept its proof, or before the restore runs again.
+        for (isSecondRun in listOf(false, true)) {
+            val sendKeychain = keychainWith(mutableMapOf())
+            val legacyStore = PaykitLegacyBackupStore(sendKeychain, json)
+            val store = OnchainSendAttemptStore(testDispatcher, sendKeychain, mock(), clock, legacyStore)
+            whenever { onchainSendAttemptStore.restoreActive(any()) }.doSuspendableAnswer {
+                store.restoreActive(it.getArgument(0))
+                if (!isSecondRun) store.markLocalFollowupComplete(accepted.attemptId, 0)
+            }
+            whenever { onchainSendAttemptStore.current() }.doSuspendableAnswer { store.current() }
+            val restoring = createSut(legacyBackupStore = legacyStore)
+            if (isSecondRun) {
+                whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
+                    .thenReturn(Result.failure(BackupRepoTestError("The node isn't ready")), Result.success(Unit))
+                assertTrue(restoring.performFullRestoreFromLatestBackup().isFailure)
+                store.markLocalFollowupComplete(accepted.attemptId, 0)
+            }
+
+            restoring.performFullRestoreFromLatestBackup().getOrThrow()
+
+            assertNull(store.backupSnapshot(0))
+            val kept = legacyStore.load()?.paymentState?.pendingProofs?.single()?.jsonObject
+            assertEquals(JsonPrimitive(true), kept?.get("onchainAcceptanceVerified"), "second run: $isSecondRun")
+            assertEquals(JsonPrimitive(accepted.txid), kept?.get("proofData"))
+        }
+    }
+
+    private fun keychainWith(saved: MutableMap<String, String>): Keychain {
+        val stored = mock<Keychain>()
+        whenever(stored.loadString(any())).thenAnswer { saved[it.getArgument(0)] }
+        whenever(stored.loadString(any(), any())).thenAnswer { saved[it.getArgument(0)] }
+        whenever { stored.upsertString(any(), any()) }.doSuspendableAnswer {
+            saved[it.getArgument(0)] = it.getArgument(1)
+        }
+        whenever { stored.upsertString(any(), any(), any()) }.doSuspendableAnswer {
+            saved[it.getArgument(0)] = it.getArgument(1)
+        }
+        return stored
+    }
+
+    @Test
     fun `wallet backup defers the entire never prepared request payment snapshot`() = test {
         val state = goldenPaymentState()
         val wire = requireNotNull(state.activeOnchainAttempt)

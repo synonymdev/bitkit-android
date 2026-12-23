@@ -2370,7 +2370,14 @@ class BackupRepo @Inject constructor(
             parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
         ).getOrThrow()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed).withUsdtPayments(legacyUsdtPayments))
+        paykitLegacyBackupStore.exclusively {
+            paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed).withUsdtPayments(legacyUsdtPayments))
+        }
+        // A running node can have finished the restored send already: before its proof was here, or before this run put
+        // the started one back.
+        restoredAttempt?.let { onchainSendAttemptStore.current() }
+            ?.takeIf { it.requestId != null && it.localFollowupComplete }
+            ?.let { paykitLegacyBackupStore.settleProof(it) }
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
