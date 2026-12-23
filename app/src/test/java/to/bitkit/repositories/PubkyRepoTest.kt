@@ -2188,7 +2188,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
         assertTrue(sut.contacts.value.isEmpty())
-        assertNull(sut.snapshotContactProfileOverrides().getOrThrow())
+        assertNull(sut.contactProfileOverrides(sut.snapshotContactEdits().getOrThrow()))
         assertEquals(edits, stored.contactEdits)
     }
 
@@ -6093,6 +6093,51 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a merge while a contact is removed doesn't bring it back`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        sut.loadContacts()
+        val theirs = metadataBackup(ringContacts = stored().ringContacts)
+        var data = stored()
+        var isMerging = false
+        whenever(pubkyStore.data).thenAnswer { flowOf(data) }
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            data = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(data)
+            // After each write of the removal, another device's copy is merged.
+            if (!isMerging) {
+                isMerging = true
+                sut.mergeStoredContacts(theirs).getOrThrow()
+                isMerging = false
+            }
+        }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+
+        val kept = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
+        assertEquals(kept, sut.snapshotRingContacts().getOrThrow())
+        assertEquals(mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_B)), sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
+    fun `an edit made while a backup is built doesn't leave the one before without its identity`() = test {
+        stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        editContact(VALID_CONTACT_KEY_A, "First")
+
+        val edits = sut.snapshotContactEdits().getOrThrow()
+        editContact(VALID_CONTACT_KEY_A, "Second")
+        val overrides = sut.contactProfileOverrides(edits)
+
+        assertEquals(listOf("First"), overrides?.values?.map { it.name })
+        stubRingStore()
+        sut.restoreContactEdits(metadataBackup(overrides = overrides, edits = edits)).getOrThrow()
+        assertEquals(edits, sut.snapshotContactEdits().getOrThrow())
+    }
+
+    @Test
     fun `of two devices' edits of a contact the later one stays`() = test {
         stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -6187,7 +6232,7 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.restoreContactEdits(metadataBackup(overrides = overrides)).getOrThrow()
 
         assertTrue(sut.adoptRingIdentity(stubRingCredential(VALID_CONTACT_KEY_B, secret = "other_secret")).isSuccess)
-        assertEquals(overrides, sut.snapshotContactProfileOverrides().getOrThrow())
+        assertEquals(overrides, sut.contactProfileOverrides(sut.snapshotContactEdits().getOrThrow()))
         assertTrue(sut.signOut().isSuccess)
         assertTrue(sut.adoptRingIdentity(stubRingCredential()).isSuccess)
 
@@ -6195,7 +6240,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val edits = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_A, "Alice")
         assertEquals(edits, sut.snapshotContactEdits().getOrThrow())
         assertTrue(sut.signOut().isSuccess)
-        assertNull(sut.snapshotContactProfileOverrides().getOrThrow())
+        assertNull(sut.contactProfileOverrides(sut.snapshotContactEdits().getOrThrow()))
         // Another device that never saw it claimed still carries it without its identity.
         sut.mergeStoredContacts(metadataBackup(overrides = overrides)).getOrThrow()
         assertEquals(edits, sut.snapshotContactEdits().getOrThrow())

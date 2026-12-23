@@ -3,6 +3,8 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
@@ -70,9 +72,8 @@ class PaykitBackedUpRecordsTest {
     private fun openStore() {
         fun file(name: String) = File(folder.root, name)
         usdtContacts = PaykitUsdtContacts(
-            PaykitJsonFile(file("contacts.json"), MapSerializer(String.serializer(), String.serializer())) {
-                emptyMap()
-            },
+            PaykitJsonFile(file("contacts.json"), PaykitUsdtContacts.serializer) { emptyMap() },
+            identity = { KeychainPaykitEnrollmentStateStore(keychain, Json).load()?.identity },
             saved::onRecordsChanged,
         )
         receipts = PaykitReceipts(
@@ -123,7 +124,7 @@ class PaykitBackedUpRecordsTest {
     private fun json(backup: PaykitWalletBackup) = Json.encodeToJsonElement(backup).jsonObject
 
     private fun JsonObject.sent(identity: ByteArray = IDENTITY) =
-        getValue("sentRequests").jsonObject.getValue(identity.joinToString("") { "%02x".format(it) }).jsonObject
+        getValue("sentRequests").jsonObject.getValue(identity.toHex()).jsonObject
 
     private fun sampleOrders() = sample.sent().getValue(IOS_REQUEST).jsonObject.let { ios ->
         val dollar = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
@@ -160,7 +161,11 @@ class PaykitBackedUpRecordsTest {
         )
     }
 
-    private fun JsonObject.transfer() = getValue("usdtContacts").jsonObject.keys.first()
+    private fun JsonObject.contacts() = getValue("usdtContacts").jsonObject.mapValues { (_, contacts) ->
+        contacts.jsonObject.mapValues { (it.value as JsonPrimitive).content }
+    }
+
+    private fun JsonObject.transfer() = contacts().getValue(IDENTITY.toHex()).keys.first()
 
     @Test
     fun `both apps' records come back and the next backup carries every part on`() = runTest {
@@ -169,8 +174,7 @@ class PaykitBackedUpRecordsTest {
 
         sut.restore(wallet)
 
-        val contacts = sample.getValue("usdtContacts").jsonObject.mapValues { (it.value as JsonPrimitive).content }
-        assertEquals(contacts, usdtContacts.backup())
+        assertEquals(sample.contacts(), usdtContacts.backup())
         assertEquals(setOf("11".repeat(32), sample.transfer()), receipts.backup().toSet())
         assertEquals(sampleOrders(), orders.load())
         // A payment without a proof is this app's paid status; all else stays as written, also what it can't show.
@@ -192,7 +196,7 @@ class PaykitBackedUpRecordsTest {
 
         val snapshot = json(sut.snapshot())
 
-        assertEquals(Json.parseToJsonElement("""{"transfer":"contact"}"""), snapshot["usdtContacts"])
+        assertEquals(mapOf(IDENTITY.toHex() to mapOf("transfer" to "contact")), snapshot.contacts())
         assertEquals(Json.parseToJsonElement("""["hash"]"""), snapshot["receipts"])
         assertEquals(mapOf(DOLLAR_REQUEST to sample.sent()[DOLLAR_REQUEST]), snapshot.sent().toMap())
     }
@@ -208,7 +212,7 @@ class PaykitBackedUpRecordsTest {
         sut.restore(wallet)
         sut.restore(wallet)
 
-        assertEquals("here", usdtContacts.contact(sample.transfer()))
+        assertEquals("here", usdtContacts.backup().getValue(IDENTITY.toHex())[sample.transfer()])
         assertEquals(listOf(here, sampleOrders().last()), orders.load())
         assertEquals(JsonPrimitive("Here"), json(sut.snapshot()).sent().getValue(IOS_REQUEST).jsonObject["note"])
     }
@@ -271,6 +275,7 @@ class PaykitBackedUpRecordsTest {
         listOf(
             backup(),
             backup("usdtContacts" to JsonPrimitive(1), "receipts" to JsonPrimitive(2)),
+            backup("usdtContacts" to Json.parseToJsonElement("""{"transfer":"contact","${IDENTITY.toHex()}":{}}""")),
             backup("sentRequests" to JsonObject(emptyMap())),
         ).forEach {
             saved.update { _ -> it }
@@ -294,6 +299,31 @@ class PaykitBackedUpRecordsTest {
         assertEquals(listOf("Another identity"), orders.load().map { it.note })
         assertEquals(sample.sent(), json(sut.snapshot()).sent())
     }
+
+    @Test
+    fun `whom an identity paid in USDT is never another one's and is there again once it is back`() = runTest {
+        enroll(IDENTITY)
+        usdtContacts.set("1", "mine")
+        sut.keep()
+        folder.root.listFiles().orEmpty().forEach { it.delete() }
+        openStore()
+        enroll(OTHER_IDENTITY)
+        sut.restore(wallet)
+        usdtContacts.set("2", "theirs")
+
+        assertEquals(mapOf("2" to "theirs"), shown(OTHER_IDENTITY))
+        assertEquals(mapOf("1" to "mine"), shown(IDENTITY))
+        assertEquals(emptyMap(), usdtContacts.contacts(flowOf(null)).first(), "Nobody is signed in")
+        val expected = mapOf(
+            IDENTITY.toHex() to mapOf("1" to "mine"),
+            OTHER_IDENTITY.toHex() to mapOf("2" to "theirs"),
+        )
+        assertEquals(expected, usdtContacts.backup())
+        assertEquals(expected, json(sut.snapshot()).contacts())
+    }
+
+    private suspend fun shown(identity: ByteArray) =
+        usdtContacts.contacts(flowOf(PubkyPublicKeyFormat.fromBytes(identity))).first()
 
     @Test
     fun `the records of a store that is deleted stay in the wallet backup`() = runTest {
@@ -424,7 +454,7 @@ class PaykitBackedUpRecordsTest {
 
         sut.restore(wallet)
 
-        assertEquals(sample.getValue("usdtContacts").jsonObject.keys, usdtContacts.backup().keys)
+        assertEquals(sample.contacts(), usdtContacts.backup())
         assertEquals(sampleOrders(), orders.load())
     }
 

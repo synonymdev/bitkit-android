@@ -309,8 +309,9 @@ class ActivityRepo @Inject constructor(
             // Only a deletion can drop tags, via the cascade. A plain upsert leaves the tag set untouched,
             // so it must not trigger a rewrite of the backups that carry tags.
             notifyActivitiesChanged(tagsChanged = snapshot.removedActivities)
-            linkKeptContacts(snapshot.activities)
-            snapshot.activities
+            if (!linkKeptContacts(snapshot.activities)) return@runSuspendCatching snapshot.activities
+            // Read again, as the caller goes on showing these rows until the wallet's next change.
+            getActivities(walletId, ActivityFilter.ONCHAIN).getOrDefault(snapshot.activities)
         }.onFailure {
             Logger.error("Failed to persist hardware activities for '$walletId'", it, context = TAG)
         }
@@ -760,18 +761,21 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Sets the contacts kept for payments a hardware wallet shows only now: those a backup or another device brought,
-     * and those Paykit reported paid.
+     * and those Paykit reported paid. Returns whether it set any.
      */
-    private suspend fun linkKeptContacts(activities: List<Activity>) {
+    private suspend fun linkKeptContacts(activities: List<Activity>): Boolean {
         val cache = cacheStore.data.first()
-        if (cache.hwActivityContacts.isEmpty() && cache.paykitPaymentContacts.isEmpty()) return
+        if (cache.hwActivityContacts.isEmpty() && cache.paykitPaymentContacts.isEmpty()) return false
+        var linked = false
         for (payment in activities.filterIsInstance<Activity.Onchain>().filter { it.v1.contact == null }) {
             val publicKey = cache.hwActivityContacts[payment.scopedId()]
                 ?: cache.paykitPaymentContacts[payment.v1.txId.lowercase()]
                     .takeIf { payment.v1.txType == PaymentType.SENT }
             if (publicKey == null || isContactDetached(payment)) continue
             setContact(publicKey, payment.v1.txId, syncLdkPayments = false, walletId = payment.v1.walletId)
+            linked = true
         }
+        return linked
     }
 
     private suspend fun isContactDetached(activity: Activity): Boolean =

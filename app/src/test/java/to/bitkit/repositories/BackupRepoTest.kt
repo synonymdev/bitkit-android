@@ -284,6 +284,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.addDeletedContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.mergeStoredContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.contactProfileOverrides(anyOrNull()) }.thenReturn(null)
         whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
         whenever { activityRepo.keepHardwareContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
@@ -1131,10 +1132,10 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `metadata backup preserves complete data when contact overrides cannot be read`() = test {
+    fun `metadata backup preserves complete data when contact edits cannot be read`() = test {
         stubMetadataBackupReads()
         val error = AppError("store unavailable")
-        whenever(pubkyRepo.snapshotContactProfileOverrides()).thenReturn(Result.failure(error))
+        whenever(pubkyRepo.snapshotContactEdits()).thenReturn(Result.failure(error))
         val failure = assertIs<BackupIdentityUnavailable>(sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
         assertEquals(error.message, failure.cause?.message)
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
@@ -3999,7 +4000,6 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }
             .thenReturn(Result.success(listOf(hardwareTagMetadata)))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
         val dataCaptor = argumentCaptor<ByteArray>()
@@ -4112,6 +4112,8 @@ class BackupRepoTest : BaseUnitTest() {
         stubStoredMetadataMerge()
         val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
         val edits = mapOf(RING_IDENTITY to mapOf(RING_CONTACT to PubkyContactEdit(PubkyProfileData("Al", ""), 5)))
+        val overrides = mapOf(RING_CONTACT to PubkyProfileData("Al", ""))
+        whenever { pubkyRepo.contactProfileOverrides(edits) }.thenReturn(overrides)
         whenever(pubkyRepo.mergeStoredContacts(any())).thenAnswer {
             val stored = it.getArgument<MetadataBackupV1>(0)
             whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(stored.pubkyRingContacts))
@@ -4133,6 +4135,7 @@ class BackupRepoTest : BaseUnitTest() {
         val payload = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString())
         assertEquals(ringContacts, payload.pubkyRingContacts)
         assertEquals(edits, payload.pubkyContactEdits)
+        assertEquals(overrides, payload.pubkyContactProfileOverrides)
     }
 
     @Test
@@ -5626,7 +5629,7 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(listOf(preActivityMetadata())))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
@@ -5661,7 +5664,6 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(restorableMetadata))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
@@ -6278,18 +6280,19 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `wallet merge keeps this phone's own Paykit records and adds the other phone's one by one`() = test {
-        whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("shared" to "mine", "here" to "mine"))
+        whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("me" to mapOf("shared" to "mine", "here" to "mine")))
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
             .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
-        val stored = """{"usdtContacts": {"shared": "theirs", "there": "theirs"}, "receipts": ["theirs"]}"""
+        val stored = """{"usdtContacts": {"me": {"shared": "theirs", "there": "theirs"}, "other": {"a": "b"}}, """ +
+            """"receipts": ["theirs"]}"""
         storeWalletCopy("""{"createdAt": 1, "transfers": [], "paykitWallet": $stored}""".toByteArray())
 
         sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
 
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
-        val expected = """{"usdtContacts": {"shared": "mine", "here": "mine", "there": "theirs"}, """ +
-            """"receipts": ["theirs"]}"""
+        val expected = """{"usdtContacts": {"me": {"shared": "mine", "here": "mine", "there": "theirs"}, """ +
+            """"other": {"a": "b"}}, "receipts": ["theirs"]}"""
         val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
         assertEquals(json.parseToJsonElement(expected), upload["paykitWallet"])
     }
