@@ -166,6 +166,9 @@ class PaykitWalletRequests internal constructor(
         /** The most reads that look for the end of the feed in one go. */
         private const val MAX_FEED_READS = 20
 
+        /** How long before a payment further reads may still begin, while more of the feed waits. */
+        private val CATCH_UP = 20.seconds
+
         private val ENDED = setOf(
             OneTimeRequestStatus.CANCELLED,
             OneTimeRequestStatus.REJECTED,
@@ -843,8 +846,18 @@ class PaykitWalletRequests internal constructor(
     private suspend fun readFeedUnlessFresh(wallet: NativeWallet) {
         val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
         if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) return
-        runSuspendCatching { readFeed(wallet) }.onFailure {
+        runSuspendCatching { catchUp(wallet) }.onFailure {
             Logger.warn("Failed to read Paykit before a payment: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
+    }
+
+    // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
+    // further read begins after a while.
+    private suspend fun catchUp(wallet: NativeWallet) {
+        val startedAtMs = clock.nowMs()
+        repeat(MAX_FEED_READS) {
+            val hasMore = readFeed(wallet) == PaykitFeedReadEnd.MORE
+            if (!hasMore || clock.nowMs() - startedAtMs >= CATCH_UP.inWholeMilliseconds) return
         }
     }
 
@@ -1547,12 +1560,12 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
-     * right after it a read of its own.
+     * right after it a read of its own, unless a later one found more.
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
             behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-            if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
+            lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
 
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record listed. */

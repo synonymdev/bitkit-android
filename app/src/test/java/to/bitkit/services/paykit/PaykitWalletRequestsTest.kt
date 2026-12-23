@@ -65,8 +65,10 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.check
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -346,6 +348,36 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, receiveReport(more = true))
         sut.onRead(mock(), receiveReport())
         assertEquals(1, reads(), "a read that stopped early, or of another wallet, says nothing")
+    }
+
+    @Test
+    fun `a payment reads on while more of the feed waits, but not for long`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val more = receiveReport(more = true)
+        val end = receiveReport()
+        var nowMs = 1_000L
+        val clock = mock<Clock> { on { now() } doAnswer { Instant.fromEpochMilliseconds(nowMs) } }
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val sut = createSut(clock = clock)
+        suspend fun reads(vararg reports: WalletReceiveReport, takeMs: Long): Int {
+            clearInvocations(wallet)
+            val left = ArrayDeque(reports.toList())
+            whenever(wallet.receive()).thenAnswer {
+                nowMs += takeMs
+                left.removeFirstOrNull() ?: more
+            }
+            assertFailsWith<WalletException.NotSent> { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+            val calls = mockingDetails(wallet).invocations.map { it.method.name }
+            return calls.take(calls.indexOf("payRequest")).count { it == "receive" }
+        }
+
+        sut.onRead(wallet, end)
+        sut.onRead(wallet, more)
+        assertEquals(3, reads(more, more, end, takeMs = 100L), "A cancellation may be further on")
+        nowMs += 60_000L
+        assertEquals(1, reads(receiveReport(stopped = true, more = true), takeMs = 100L))
+        assertEquals(20, reads(takeMs = 100L))
+        assertEquals(2, reads(takeMs = 15_000L), "The user waits")
     }
 
     @Test
