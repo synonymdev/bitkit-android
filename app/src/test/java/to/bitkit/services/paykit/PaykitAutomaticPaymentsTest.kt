@@ -19,6 +19,7 @@ import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -846,6 +848,29 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request is shown to pay by hand when the feed stays stopped, and paid once it is read on`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val request = receive(1)
+
+        read(stopped = true)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+        var changes = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { changes++ } }
+        nowMs += 1.minutes.inWholeMilliseconds
+        advanceTimeBy(61.seconds)
+        assertEquals(1, changes)
+        assertAwaited(request)
+        read(stopped = true)
+        assertAwaited(request)
+        assertEquals(emptyList(), paid)
+
+        read()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `only the allowance's contact, bitcoin and requests Paykit lets pay automatically are covered`() = runTest {
         startPaying()
         receive(1, payee = OTHER_PAYEE_BYTES)
@@ -890,6 +915,15 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         assertEquals(emptyList(), paid)
+    }
+
+    private suspend fun read(stopped: Boolean = false) {
+        val report = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { this.stopped } doReturn stopped
+        }
+        requests.onRead(nativeWallet, report)
+        sut.onReceived(isAtEnd = !stopped)
     }
 
     /** A read of the feed, which must not wait for a payment. */

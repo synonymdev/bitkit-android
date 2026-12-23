@@ -83,7 +83,7 @@ class PaykitAutomaticPayments internal constructor(
         /** How many events wait to be told, the latest ones. */
         private const val EVENTS_KEPT = 16
 
-        /** How long a request that waits for its contact's payment details stays hidden. */
+        /** How long a request that waits for its contact's payment details or the end of the feed stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
 
         /** The requests that are over: none of them is paid any more. */
@@ -183,25 +183,30 @@ class PaykitAutomaticPayments internal constructor(
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
     private val refusedUnder = ConcurrentHashMap<String, Set<String>>()
 
-    // When each request whose contact's payment details are still on their way was first tried, by key.
+    // Since when each request waits for its contact's payment details or the end of the feed, by key.
     private val waitingSince = ConcurrentHashMap<String, Instant>()
 
     /**
      * After each `receive`: Paykit first settles what a restore left open, which can take several, then [follow] pays.
      * Which Allowances pay is noted here, so a request that comes while an earlier payment runs is covered as well.
-     * Nothing is paid before the feed was read to its end, as the payee can cancel a request further on in it.
+     * Nothing is paid before the feed was read to its end, as the payee can cancel a request further on in it. A feed
+     * that stopped may not get there, so what an Allowance would pay is shown once it waited long enough.
      */
     suspend fun onReceived(isAtEnd: Boolean) {
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
                     finishReconciliation()
-                    if (wallet() != null) review()
+                    val active = if (wallet() == null) emptyList() else review()
+                    if (!isAtEnd) awaitEnd(active)
                 }
             }
         }
         if (isAtEnd) reads.trySend(Unit)
     }
+
+    private suspend fun awaitEnd(active: List<PaykitAllowance>) =
+        unanswered(requests().receivedRequests(), active).filter { active.anyCovers(it) }.forEach(::startWait)
 
     private suspend fun finishReconciliation() {
         val wallet = wallet()?.takeIf { it !== reconciled } ?: return
@@ -355,9 +360,7 @@ class PaykitAutomaticPayments internal constructor(
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         when (result) {
-            PaykitAutomaticPayResult.WAITING ->
-                if (waitingSince.putIfAbsent(request.key, clock.now()) == null) reloadAfterHiddenWait()
-
+            PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED -> onLimitReached(request, sats)
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.REFUSED -> {
@@ -370,7 +373,8 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Nothing else tells the lists when a request has waited long enough to be shown, as while no read goes through.
-    private fun reloadAfterHiddenWait() {
+    private fun startWait(request: PaykitIncomingRequest) {
+        if (waitingSince.putIfAbsent(request.key, clock.now()) != null) return
         scope.launch {
             delay(HIDDEN_WAIT)
             requests().notifyChanged()

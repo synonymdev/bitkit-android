@@ -21,6 +21,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -77,6 +78,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             PaykitJsonFile(file("allowances"), PaykitAllowanceState.serializer()) { PaykitAllowanceState() },
         )
     }
+    private val isAppOnScreen = MutableStateFlow(true)
     private val workManager = mock<WorkManager>()
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn flowOf(SettingsData(notificationsGranted = true))
@@ -146,6 +148,28 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             verify(wallet).payUnderAllowance(paid.capture(), any(), anyOrNull())
             assertEquals(PaykitIncomingRequest.key(request(4).id), PaykitIncomingRequest.key(paid.firstValue))
         }
+
+    @Test
+    fun `nothing is paid automatically while the feed is stopped, also what an earlier read brought`() = test {
+        stubWallet()
+        val requests = requests()
+        val allowances = allowances()
+        val automaticPayments = automaticPayments(requests, allowances)
+        val service = service(requests, allowances, automaticPayments)
+        backgroundScope.launch { automaticPayments.follow() }
+        service.readFeedOnce(wallet)
+        isAppOnScreen.value = false
+        whenever(wallet.requests()).thenReturn(listOf(request(3)))
+        service.readFeedOnce(wallet)
+
+        whenever(report.stopped).thenReturn(true)
+        service.readFeedOnce(wallet)
+        isAppOnScreen.value = true
+        whenever(wallet.requests()).thenReturn(listOf(request(3), request(4)))
+        service.readFeedOnce(wallet)
+
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+    }
 
     private suspend fun stubWallet() {
         whenever(wallet.receive()).thenReturn(report)
@@ -289,7 +313,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
-            isAppOnScreen = flowOf(true),
+            isAppOnScreen = isAppOnScreen,
         )
 
     private fun allowances() = PaykitWalletAllowances(
