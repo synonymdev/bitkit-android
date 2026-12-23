@@ -361,7 +361,10 @@ class PaykitWalletRequests internal constructor(
     suspend fun destinations(id: RequestId, held: PaymentRefusal?): List<PaykitDestination> =
         withContext(ioDispatcher) {
             val wallet = openWallet()
-            preview(PaykitPreview(), isPublic = false, confirmed = listOfNotNull(held)) {
+            val key = PaykitIncomingRequest.key(id)
+            val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+            val hasRates = request?.conversion != null
+            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
             }
         }

@@ -748,10 +748,34 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `only the preview of a request with rates says that it has them`() = runTest {
+        val rated = request(2, OneTimeRequestStatus.OPEN)
+        whenever(rated.conversion).thenReturn(RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))))
+        val requests = listOf(request(1, OneTimeRequestStatus.OPEN), rated)
+        whenever(wallet.requests()).thenReturn(requests)
+        val previews = mutableListOf<PaykitPreview?>()
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown(reviewed))
+        }
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown(reviewed))
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+
+        requests.forEach { sut.destinations(it.id, held = null) }
+        sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
+
+        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), PaykitPreview(hasRates = true), PaykitPreview()), previews)
+    }
+
+    @Test
     fun `a preview Paykit refuses ends with that refusal, and none is confirmed for the user`() = runTest {
         for (code in listOf("held_after_restore", "may_be_paid", "counterparty_blocked", "unsupported_endpoint")) {
             val error = WalletException.NeedsUser(failure(code, mock()))
             val wallet = mock<NativeWallet>()
+            whenever(wallet.requests()).thenReturn(emptyList())
             whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer { throw error }
             sut = createSut { wallet }
 
