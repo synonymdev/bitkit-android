@@ -28,12 +28,17 @@ import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -73,10 +78,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /** The subscriptions a wallet pays and sells: their proposals, acceptance and Billing Periods. */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Suppress("LargeClass")
 class PaykitWalletSubscriptionsTest {
     companion object {
@@ -127,6 +134,7 @@ class PaykitWalletSubscriptionsTest {
     }
 
     private fun createSut(
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
     ) = PaykitWalletRequests(
         wallet = { wallet },
@@ -157,7 +165,7 @@ class PaykitWalletSubscriptionsTest {
             },
         ),
         rails = { mock() },
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = ioDispatcher,
         clock = clock,
         scheduleReminders = scheduleReminders,
     )
@@ -701,6 +709,46 @@ class PaykitWalletSubscriptionsTest {
 
         assertEquals(Unit, withTimeout(1.seconds) { changes.await() })
         assertEquals(1, reschedules)
+    }
+
+    @Test
+    fun `the lists are told when the next period of a running subscription starts`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            assertTrue(sut.duePayments().isEmpty())
+
+            advanceTimeBy((DAY / 2).milliseconds)
+            assertEquals(0, changes)
+            nowMs = DAY
+            runCurrent()
+
+            assertEquals(1, changes)
+            assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period })
+        }
+    }
+
+    @Test
+    fun `no start wakes the lists for a subscription that ended or was never accepted`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            for (status in listOf(RecurringRequestStatus.CANCELLED, RecurringRequestStatus.OPEN)) {
+                val stopped = subscription(acceptedAtMs = null).copy(status = status)
+                whenever(wallet.recurringRequests()).thenReturn(listOf(stopped))
+                sut.duePayments()
+                advanceTimeBy((2 * DAY).milliseconds)
+            }
+
+            assertEquals(0, changes)
+        }
     }
 
     @Test

@@ -257,9 +257,9 @@ class PaykitWalletRequests internal constructor(
     )
 
     private val scope = appScope(ioDispatcher, TAG)
-    private val incomingExpiry = ExpiryReload()
-    private val dueExpiry = ExpiryReload()
-    private val sentExpiry = ExpiryReload()
+    private val incomingExpiry = TimedReload()
+    private val dueChange = TimedReload()
+    private val sentExpiry = TimedReload()
     private val ordersLock = Any()
     private val subscriptionsLock = Any()
 
@@ -353,8 +353,15 @@ class PaykitWalletRequests internal constructor(
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
             )
         }
-        dueExpiry.schedule(requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }, nowMs)
+        val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
+        dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
         withDismissals(requests)
+    }
+
+    // When the next unpaid period of a running subscription starts, and with it is due.
+    private fun nextStartMs(request: PaykitIncomingRequest, nowMs: Long): Long? {
+        val recurrence = request.recurrence?.takeIf { request.isRunning } ?: return null
+        return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
     /** Writes only a change to what is kept of the subscriptions. */
@@ -430,13 +437,14 @@ class PaykitWalletRequests internal constructor(
         }.toMap()
     }
 
-    // Nothing arrives when a request expires, so the lists that show it are told at that moment.
-    private inner class ExpiryReload {
+    // Nothing arrives when a request expires or a Billing Period starts, so the lists that show it are told at that
+    // moment.
+    private inner class TimedReload {
         private var job: Job? = null
 
-        fun schedule(expiriesMs: List<Long>, nowMs: Long) = synchronized(this) {
+        fun schedule(changesMs: List<Long>, nowMs: Long) = synchronized(this) {
             job?.cancel()
-            job = expiriesMs.filter { it > nowMs }.minOrNull()?.let {
+            job = changesMs.filter { it > nowMs }.minOrNull()?.let {
                 scope.launch {
                     delay((it - nowMs).milliseconds)
                     notifyChanged()
