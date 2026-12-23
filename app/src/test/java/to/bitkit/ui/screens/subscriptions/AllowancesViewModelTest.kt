@@ -25,6 +25,7 @@ import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.ConvertedAmount
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitPaymentRequestTarget
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
@@ -36,7 +37,6 @@ import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
-import to.bitkit.services.paykit.PaykitAllowanceLimits
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.test.BaseUnitTest
@@ -139,12 +139,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     @Test
     fun `limits picked on this wallet show the chosen dollar stops`() = test {
-        val limits = PaykitAllowanceLimits(
-            perPaymentUsd = 5,
-            monthlyUsd = 50,
-            perPaymentSats = 4_900uL,
-            monthlySats = 49_000uL,
-        )
+        val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
         entries.value = listOf(entry(perPaymentSats = 4_900uL, monthlySats = 49_000uL, limits = limits))
 
         val allowance = loadedState().allowances.single()
@@ -233,18 +228,14 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     @Test
     fun `saving converts the chosen dollar stops to sats once`() = test {
-        val limits = PaykitAllowanceLimits(
-            perPaymentUsd = 5,
-            monthlyUsd = 100,
-            perPaymentSats = 5_000uL,
-            monthlySats = 100_000uL,
-        )
-        whenever(walletAllowances.propose(LEO_KEY, limits)).thenReturn(Result.success(Unit))
+        val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
+        val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)
+        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success(Unit))
         var saved = false
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
 
-        verify(walletAllowances).propose(LEO_KEY, limits)
+        verify(walletAllowances).propose(LEO_KEY, terms, limits)
         assertTrue(saved)
     }
 
@@ -255,12 +246,12 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
 
-        verify(walletAllowances, never()).propose(any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any())
     }
 
     @Test
     fun `a failed save keeps the sheet open and frees the button`() = test {
-        whenever(walletAllowances.propose(any(), any()))
+        whenever(walletAllowances.propose(any(), any(), any()))
             .thenReturn(Result.failure(PaykitAllowanceError.ContactNotLinked))
         var saved = false
 
@@ -292,17 +283,17 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `saving asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.propose(any(), any())).thenReturn(Result.success(Unit))
+        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(Unit))
         var saved = false
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
-        verify(walletAllowances, never()).propose(any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any())
 
         sut.onAuthorized()
 
-        verify(walletAllowances).propose(eq(LEO_KEY), any())
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
         assertTrue(saved)
         assertNull(loadedState().authorization)
     }

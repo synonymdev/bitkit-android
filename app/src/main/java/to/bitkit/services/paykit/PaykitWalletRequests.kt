@@ -97,8 +97,7 @@ class PaykitWalletRequests internal constructor(
     private val ledger: PaykitJsonFile<Map<String, PaykitOutcomeRank>>,
     /** The keys of the requests dismissed before Paykit told them from the ones their payee canceled. Only read. */
     private val dismissed: PaykitJsonFile<Set<String>>,
-    /** What is kept of each subscription the user pays, by its key. */
-    private val subscriptions: PaykitJsonFile<Map<String, PaykitSubscriptionState>>,
+    private val walletBackup: PaykitWalletBackupStore,
     private val plans: PaykitPaymentPlans,
     private val effects: () -> PaykitOutcomeEffects?,
     private val usdtAddress: suspend () -> String,
@@ -133,7 +132,6 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
         const val DISMISSED_REQUESTS_FILE = "dismissed-requests.json"
-        const val SUBSCRIPTIONS_FILE = "subscriptions.json"
         private const val SUBSCRIBED = "subscribed"
         private const val LIMIT_REACHED = "allowance_limit"
 
@@ -265,12 +263,7 @@ class PaykitWalletRequests internal constructor(
             store = store,
             canWrite = { walletService.get().nativeWallet != null },
         ) { emptySet() },
-        subscriptions = PaykitJsonFile(
-            store.file(SUBSCRIPTIONS_FILE),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-            store = store,
-            canWrite = { walletService.get().nativeWallet != null },
-        ) { emptyMap() },
+        walletBackup = walletBackup,
         plans = stage.plans,
         effects = { effects.get() },
         usdtAddress = { usdtRail.get().ownAddress() },
@@ -294,7 +287,6 @@ class PaykitWalletRequests internal constructor(
     private val dueChange = TimedReload()
     private val sentExpiry = TimedReload()
     private val ordersLock = Any()
-    private val subscriptionsLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
     private val sendsInFlight = mutableSetOf<String>()
@@ -403,7 +395,7 @@ class PaykitWalletRequests internal constructor(
         val listed = wallet.recurringRequests()
         if (listed.isEmpty()) return@withContext emptyList()
         val nowMs = clock.nowMs()
-        val states = synchronized(subscriptionsLock) { subscriptions.load() }
+        val dismissedPeriods = dismissedPeriods(wallet)
         val payments = wallet.payments().filter { it.period != null }
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val requests = listed.mapNotNull { request ->
@@ -418,7 +410,7 @@ class PaykitWalletRequests internal constructor(
                 request = request,
                 payee = payee,
                 nowMs = nowMs,
-                state = states[key],
+                dismissedPeriods = dismissedPeriods[key].orEmpty(),
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
@@ -435,14 +427,15 @@ class PaykitWalletRequests internal constructor(
         return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
-    /** Writes only a change to what is kept of the subscriptions. */
-    private fun updateSubscriptions(
-        change: (Map<String, PaykitSubscriptionState>) -> Map<String, PaykitSubscriptionState>,
-    ) = synchronized(subscriptionsLock) {
-        val current = subscriptions.load()
-        val changed = change(current)
-        if (changed != current) subscriptions.save(changed)
-    }
+    // The due periods the user dismissed, by request. While they can't be read those are offered again.
+    private suspend fun dismissedPeriods(wallet: NativeWallet): Map<String, Set<ULong>> =
+        runSuspendCatching { walletBackup.load().dismissedPeriods(wallet.identity()) }.getOrElse {
+            Logger.warn(
+                "Failed to read the dismissed periods: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+            emptyMap()
+        }
 
     /**
      * The keys of the requests a payment was ever begun for, by the user or under an Allowance. One of the user's that
@@ -980,13 +973,10 @@ class PaykitWalletRequests internal constructor(
         val period = request.period
         if (!request.isSubscribed || period == null) return decline(request.id)
         withContext(ioDispatcher + NonCancellable) {
-            openWallet()
+            val identity = openWallet().identity()
             closeRequests { it == request.key }
             val key = PaykitIncomingRequest.key(request.id)
-            updateSubscriptions { kept ->
-                val dismissedPeriods = kept[key]?.dismissedPeriods.orEmpty() + period.startsAt
-                kept + (key to PaykitSubscriptionState(dismissedPeriods))
-            }
+            walletBackup.update { it.withDismissedPeriod(identity, key, period.startsAt) }
             notifyChanged()
             rescheduleReminders()
         }

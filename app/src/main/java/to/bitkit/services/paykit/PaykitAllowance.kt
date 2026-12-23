@@ -12,6 +12,7 @@ import dagger.Lazy
 import kotlinx.serialization.Serializable
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -170,29 +171,9 @@ data class PaykitAllowance(
     }
 }
 
-/** Limits picked in USD on the Set Allowance sheet, converted once to whole-sat BTC terms. */
-@Serializable
-@Immutable
-data class PaykitAllowanceLimits(
-    val perPaymentUsd: Int,
-    val monthlyUsd: Int,
-    val perPaymentSats: ULong,
-    val monthlySats: ULong,
-) {
-    companion object {
-        /** Slider stops on the Set Allowance sheet, in whole US dollars. */
-        val PER_PAYMENT_STOPS_USD = listOf(1, 5, 10, 20, 50)
-
-        /** Slider stops on the Set Allowance sheet, in whole US dollars. */
-        val MONTHLY_STOPS_USD = listOf(10, 50, 100, 200, 500)
-    }
-}
-
 /** What Bitkit keeps of the Allowances beside Paykit's own records. It never leaves this phone. */
 @Serializable
 data class PaykitAllowanceState(
-    /** The dollar limits picked for each Allowance this wallet set, by its ID. */
-    val limits: Map<String, PaykitAllowanceLimits> = emptyMap(),
     /** The offers this wallet accepts by itself that the user wasn't told about yet. */
     val unannouncedOffers: Set<String> = emptySet(),
     /** The Allowances this wallet pays under. */

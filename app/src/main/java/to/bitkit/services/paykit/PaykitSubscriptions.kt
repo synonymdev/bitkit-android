@@ -89,13 +89,6 @@ object PaykitBillingPeriods {
         runCatching { billingPeriodAt(recurrence, atMs) }.getOrNull()
 }
 
-/** What this device keeps of a subscription the user pays. */
-@Serializable
-data class PaykitSubscriptionState(
-    /** The starts of the due periods the user dismissed. */
-    val dismissedPeriods: Set<ULong> = emptySet(),
-)
-
 /**
  * Nothing pays a subscription by itself, so each of the next Billing Periods gets a local notification when it starts,
  * also while Bitkit isn't opened for months, and a tap opens that period's payment. The schedule follows the requests

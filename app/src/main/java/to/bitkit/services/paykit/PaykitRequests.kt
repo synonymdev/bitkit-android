@@ -195,7 +195,7 @@ data class PaykitIncomingRequest(
             request: RecurringRequest,
             payee: String,
             nowMs: Long,
-            state: PaykitSubscriptionState? = null,
+            dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
             paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
         ): PaykitIncomingRequest {
@@ -204,7 +204,7 @@ data class PaykitIncomingRequest(
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
             val due = if (isSubscribed) {
                 PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
-                    .filter { it !in paidPeriods && it.startsAt !in state?.dismissedPeriods.orEmpty() }
+                    .filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
             } else {
                 emptyList()
             }

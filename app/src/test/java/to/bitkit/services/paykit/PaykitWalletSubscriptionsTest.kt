@@ -46,6 +46,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -64,12 +65,15 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -91,6 +95,8 @@ class PaykitWalletSubscriptionsTest {
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
         private val HASH = ByteArray(32) { 9 }
         private val RECORD = ByteArray(8) { 7 }
+        private val IDENTITY = ByteArray(32) { 5 }
+        private val REQUEST_KEY = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
 
         /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
         private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
@@ -103,6 +109,7 @@ class PaykitWalletSubscriptionsTest {
     private val wallet = mock<NativeWallet>()
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
     private val reviewed = PaykitDestination(
         appId = "aa",
@@ -125,6 +132,7 @@ class PaykitWalletSubscriptionsTest {
         }
         val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
         whenever { wallet.receive() }.thenReturn(report)
+        whenever { wallet.identity() }.thenReturn(IDENTITY)
         whenever { wallet.payments() }.thenReturn(emptyList())
         whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
         whenever { wallet.requests() }.thenReturn(emptyList())
@@ -151,10 +159,7 @@ class PaykitWalletSubscriptionsTest {
         dismissed = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
             emptySet()
         },
-        subscriptions = PaykitJsonFile(
-            File(folder.root, "subscriptions.json"),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-        ) { emptyMap() },
+        walletBackup = walletBackup,
         plans = stage,
         effects = { null },
         usdtAddress = { "0xabc" },
@@ -465,6 +470,33 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
             assertEquals(listOf(day(3)), scheduled.last())
             verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `a period dismissed before a restore isn't offered again, and nothing is paid or accepted`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscribed))
+            val dismissed = """{"$REQUEST_KEY":{"dismissed":{"${day(2).startsAt}":true}}}"""
+            val restored = """{"subscriptions":{"${IDENTITY.toHex()}":$dismissed}}"""
+            walletBackup.update { it + Json.decodeFromString<PaykitWalletBackup>(restored) }
+
+            sut.afterReceive(wallet)
+
+            val due = sut.duePayments()
+            assertEquals(listOf(day(3)), due.map { it.period })
+            sut.dismiss(due.single())
+            assertTrue(sut.duePayments().isEmpty())
+            val both = """{"$REQUEST_KEY":{"dismissed":{"${day(2).startsAt}":true,"${day(3).startsAt}":true}}}"""
+            val expected = """{"subscriptions":{"${IDENTITY.toHex()}":$both}}"""
+            assertEquals(Json.decodeFromString<PaykitWalletBackup>(expected), walletBackup.load())
+            verify(wallet, never()).payPeriod(any(), any(), any())
+            verify(wallet, never()).acceptSubscription(any(), anyOrNull())
+
+            whenever(wallet.identity()).thenReturn(PAYER_BYTES)
+            assertEquals(listOf(day(2), day(3)), sut.duePayments().map { it.period }, "It is that identity's choice")
         }
     }
 

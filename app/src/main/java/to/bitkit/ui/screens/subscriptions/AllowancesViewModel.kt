@@ -6,6 +6,7 @@ import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
@@ -42,7 +44,6 @@ import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
-import to.bitkit.services.paykit.PaykitAllowanceLimits
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -139,12 +140,15 @@ class AllowancesViewModel @Inject constructor(
     }
 
     fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
-        val limits = limitsInSats(perPaymentUsd, monthlyUsd)
-        if (limits == null) {
+        val terms = terms(perPaymentUsd, monthlyUsd)
+        if (terms == null) {
             viewModelScope.launch { toastError(context.getString(R.string.subscriptions__allowance_error_unavailable)) }
             return
         }
-        authorizeThen(isGated = true) { runAction(onSuccess) { walletAllowances.propose(contact.publicKey, limits) } }
+        val limits = PaykitAllowanceLimits(perPaymentUsd, monthlyUsd)
+        authorizeThen(isGated = true) {
+            runAction(onSuccess) { walletAllowances.propose(contact.publicKey, terms, limits) }
+        }
     }
 
     fun accept(entryId: String, onSuccess: () -> Unit) = authorizeThen(isGated = isAllower(entryId)) {
@@ -219,15 +223,10 @@ class AllowancesViewModel @Inject constructor(
         description = description,
     )
 
-    private fun limitsInSats(perPaymentUsd: Int, monthlyUsd: Int): PaykitAllowanceLimits? {
+    private fun terms(perPaymentUsd: Int, monthlyUsd: Int): AllowanceTerms? {
         val perPaymentSats = currencyRepo.convertFiatToSats(BigDecimal(perPaymentUsd), USD).getOrNull() ?: return null
         val monthlySats = currencyRepo.convertFiatToSats(BigDecimal(monthlyUsd), USD).getOrNull() ?: return null
-        return PaykitAllowanceLimits(
-            perPaymentUsd = perPaymentUsd,
-            monthlyUsd = monthlyUsd,
-            perPaymentSats = perPaymentSats,
-            monthlySats = monthlySats,
-        )
+        return PaykitWalletAllowances.terms(perPaymentSats, monthlySats)
     }
 
     private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {

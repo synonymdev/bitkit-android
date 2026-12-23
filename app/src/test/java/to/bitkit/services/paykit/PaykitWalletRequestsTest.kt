@@ -77,12 +77,14 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -114,6 +116,7 @@ class PaykitWalletRequestsTest {
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
     private val rails = mock<PaykitPaymentRails>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var dismissals: PaykitJsonFile<Set<String>>
@@ -195,10 +198,7 @@ class PaykitWalletRequestsTest {
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
         dismissed = dismissals,
-        subscriptions = PaykitJsonFile(
-            File(folder.root, "subscriptions.json"),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-        ) { emptyMap() },
+        walletBackup = walletBackup,
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },

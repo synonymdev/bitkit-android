@@ -23,13 +23,17 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.WalletBackupSnapshotChanged
@@ -40,6 +44,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** `resources/paykit-wallet-backup.json` is the same file in bitkit-ios, with entries of both apps and a later one. */
@@ -97,6 +102,7 @@ class PaykitBackedUpRecordsTest {
                 MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
             ) { emptyMap() },
             dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
+            walletBackup = saved,
             plans = PaykitPaymentPlans(),
             effects = { null },
             usdtAddress = { "0xabc" },
@@ -142,7 +148,6 @@ class PaykitBackedUpRecordsTest {
                 address = "bcrt1qrequest",
                 requestHash = "22".repeat(32),
                 status = PaykitSentRequest.Status.PAID,
-                paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
                 paidAtMs = 1766365200000,
             ),
             PaykitSentRequest(
@@ -224,6 +229,36 @@ class PaykitBackedUpRecordsTest {
         assertEquals(Json.parseToJsonElement("""{"transfer":"contact"}"""), snapshot["usdtContacts"])
         assertEquals(Json.parseToJsonElement("""["hash"]"""), snapshot["receipts"])
         assertEquals(mapOf(DOLLAR_REQUEST to sample.sent()[DOLLAR_REQUEST]), snapshot.sent().toMap())
+    }
+
+    @Test
+    fun `what the user chose is written as in the sample, and read from it`() {
+        val payee = "06".repeat(32)
+        val (first, second) = listOf("2a", "2b").map { "$payee:${it.repeat(32)}" }
+        val (set, asked) = listOf("77", "88").map { it.repeat(32) }
+        val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+
+        val written = json(
+            PaykitWalletBackup()
+                .withAllowanceLimits(IDENTITY, set, limits)
+                .withAllowancePresented(IDENTITY, asked)
+                .withSubscriptionPresented(IDENTITY, first)
+                .withDismissedPeriod(IDENTITY, first, startsAt = 1_767_225_600_000uL)
+                .withDismissedPeriod(IDENTITY, first, startsAt = 1_769_904_000_250uL)
+        )
+
+        fun JsonObject.part(name: String) =
+            (get(name) as? JsonObject)?.get(IDENTITY.toHex())?.jsonObject.orEmpty()
+        assertEquals(sample.part("allowances").filterKeys { it in listOf(set, asked) }, written.part("allowances"))
+        assertEquals(sample.part("subscriptions").filterKeys { it == first }, written.part("subscriptions"))
+        val read = PaykitWalletBackup(sample)
+        assertEquals(mapOf(set to limits), read.allowanceLimits(IDENTITY), "Limits of a later version aren't known")
+        assertEquals(setOf(asked), read.presentedAllowances(IDENTITY))
+        assertEquals(setOf(first, second), read.presentedSubscriptions(IDENTITY))
+        val dismissed = mapOf(first to setOf(1_767_225_600_000uL, 1_769_904_000_250uL))
+        assertEquals(dismissed, read.dismissedPeriods(IDENTITY))
+        assertEquals(listOf(PaykitAllowanceLimits(20, 200)), read.allowanceLimits(OTHER_IDENTITY).values.toList())
+        assertEquals(emptySet(), read.presentedSubscriptions(OTHER_IDENTITY))
     }
 
     @Test
@@ -319,6 +354,10 @@ class PaykitBackedUpRecordsTest {
     fun `the records of a store that is deleted stay in the wallet backup`() = runTest {
         enroll(IDENTITY)
         orders.save(sampleOrders())
+        receipts.restore(
+            emptyList(),
+            listOf(PaykitReceipt(listOf(sample.transfer()), RECEIPT, PaykitReceiptStatus.SENT)),
+        )
         usdtContacts.set("transfer", "contact")
         val before = sut.snapshot()
 
@@ -375,8 +414,12 @@ class PaykitBackedUpRecordsTest {
         receipts.refresh(wallet)
         assertEquals(2, version())
 
-        val order = sampleOrders().last()
-            .copy(status = PaykitSentRequest.Status.PROOF_RECEIVED, attemptId = "attempt", usdtReceived = null)
+        val order = sampleOrders().last().copy(
+            status = PaykitSentRequest.Status.PROOF_RECEIVED,
+            attemptId = "attempt",
+            usdtReceived = null,
+            receiptMsgId = null,
+        )
         requests.restore(listOf(order), wallet)
         requests.restore(listOf(order), wallet)
         assertEquals(3, version())

@@ -27,10 +27,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -57,7 +59,7 @@ enum class PaykitAllowancePause {
 class PaykitWalletAllowances internal constructor(
     private val wallet: () -> NativeWallet?,
     private val journal: PaykitAllowanceJournal,
-    /** What this wallet paid by itself under an Allowance. */
+    private val walletBackup: PaykitWalletBackupStore,
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
@@ -105,11 +107,13 @@ class PaykitWalletAllowances internal constructor(
         walletService: Lazy<PaykitWalletService>,
         journal: PaykitAllowanceJournal,
         requests: Lazy<PaykitWalletRequests>,
+        walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
         journal = journal,
+        walletBackup = walletBackup,
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
@@ -185,7 +189,19 @@ class PaykitWalletAllowances internal constructor(
     ): List<PaykitAllowance> = readMutex.withLock {
         val views = wallet.allowances().also(onViews)
         val appId = if (views.any { it.executorAppId != null }) wallet.appId() else null
-        publish(wallet, views, pause(views, wallet), appId)
+        publish(wallet, views, pause(views, wallet), appId, pickedLimits(views, wallet))
+    }
+
+    /** The dollar limits the user picked, by Allowance. Without them the screens show the sats at today's rate. */
+    private suspend fun pickedLimits(
+        views: List<AllowanceView>,
+        wallet: NativeWallet,
+    ): Map<String, PaykitAllowanceLimits> {
+        if (views.isEmpty()) return emptyMap()
+        return runSuspendCatching { walletBackup.load().allowanceLimits(wallet.identity()) }.getOrElse {
+            Logger.warn("Failed to read the picked limits: '${PaykitWalletService.describe(it)}'", context = TAG)
+            emptyMap()
+        }
     }
 
     private fun publish(
@@ -193,12 +209,13 @@ class PaykitWalletAllowances internal constructor(
         views: List<AllowanceView>,
         pause: PaykitAllowancePause?,
         appId: ByteArray?,
+        limits: Map<String, PaykitAllowanceLimits>,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
         val allowances = views.mapNotNull {
             val id = it.record.toHex()
             val isExecutor = it.executorAppId == null || it.executorAppId.contentEquals(appId)
-            PaykitAllowance.from(it, kept.limits[id], isPaused(it), canPayHere = isExecutor && id !in notResumed)
+            PaykitAllowance.from(it, limits[id], isPaused(it), canPayHere = isExecutor && id !in notResumed)
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return allowances
@@ -242,14 +259,22 @@ class PaykitWalletAllowances internal constructor(
     suspend fun activeCounterparties(): Set<String> = allowances().filter { it.canEnd }.map { it.counterparty }.toSet()
 
     /** The user confirmed the counterparty, the limits and that this wallet pays under them. */
-    suspend fun propose(publicKey: String, limits: PaykitAllowanceLimits): Result<Unit> = act { wallet ->
+    suspend fun propose(
+        publicKey: String,
+        terms: AllowanceTerms,
+        limits: PaykitAllowanceLimits,
+    ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        val terms = terms(limits.perPaymentSats, limits.monthlySats)
         try {
             val sent = retrying(wallet) { wallet.proposeExecutableAllowance(peer, terms, true) }
-            // The proposal went out: without its dollar limits the screens show the sats at today's rate.
-            runCatching { journal.update { it.copy(limits = it.limits + (sent.record.toHex() to limits)) } }
-                .onFailure { Logger.warn("Failed to keep the limits of an allowance", it, context = TAG) }
+            // The proposal went out, so a failure to keep its limits never fails it.
+            runSuspendCatching {
+                val identity = wallet.identity()
+                walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
+            }.onFailure {
+                val description = PaykitWalletService.describe(it)
+                Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
+            }
         } catch (error: WalletException.OutcomeUnknown) {
             // It may have gone out, or goes out with this read. Asking for it again could make a second one, so this
             // ends as a sent one does, and the list shows whether it is there.
