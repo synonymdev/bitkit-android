@@ -71,6 +71,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -385,7 +386,7 @@ class PaykitLivePaymentRailsTest {
                 Result.success(Unit)
             }
             val sut = rails(repo, activity = activity, metadata = metadata)
-            suspend fun pay(check: () -> Unit) {
+            suspend fun pay(check: (LightningRail) -> Unit) {
                 sut.keepComment(invoice, "Food")
                 sut.labelled(hash, listOf("food")) {
                     sut.submit(hash, "bolt11", null, "refused", onAdmitted = it, beforeSubmit = check)
@@ -674,6 +675,42 @@ class PaykitLivePaymentRailsTest {
 
         assertEquals("closed", refusal.reason)
         assertEquals(listOf(true, false), answers)
+    }
+
+    @Test
+    fun `the check before a lightning send is told the wallet it leaves from`() = runTest {
+        for (rail in LightningRail.entries) {
+            val repo = mock<LightningRepo>()
+            stubPayInvoice(repo, rail = rail)
+            val rails = mutableSetOf<LightningRail>()
+
+            rails(repo).submit(HASH, "bolt11", null, "refused") { rails += it }
+
+            assertEquals(setOf(rail), rails.toSet())
+        }
+    }
+
+    @Test
+    fun `a spark payment the app died in ends unpaid only once both wallets can list and lack it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        whenever(spark.mayLackPayments(madeAt = 5L)).thenReturn(false)
+        val journal = lightningJournal(createdAtMs = 5_000L)
+        val scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest")
+        val method = PaykitWalletPaymentMethod(rails(repo, spark), usdt = null, journal = journal, scope = scope)
+        suspend fun outcome(node: List<PaymentDetails>?, spark: SparkLightningSend): MethodOutcome? {
+            whenever(repo.listPaymentsOrNull()).thenReturn(node)
+            whenever(repo.sparkLightningSend(HASH)).thenReturn(spark)
+            return method.payment(ATTEMPT)
+        }
+
+        assertEquals(MethodOutcome.Pending, outcome(node = null, SparkLightningSend.NotFound))
+        assertEquals(MethodOutcome.Pending, outcome(emptyList(), SparkLightningSend.Unavailable))
+        assertEquals(
+            MethodOutcome.Pending,
+            outcome(emptyList(), SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)),
+        )
+        assertEquals(MethodOutcome.Failed, outcome(emptyList(), SparkLightningSend.NotFound))
     }
 
     @Test
@@ -1376,25 +1413,38 @@ class PaykitLivePaymentRailsTest {
         manualOnly = false,
     )
 
-    private fun journalOf(request: PaykitIncomingRequest): PaykitMethodJournal {
+    private fun journalOf(request: PaykitIncomingRequest) = journalOf(
+        PaykitMethodAttempt(
+            attemptId = ATTEMPT,
+            endpoint = PaykitBitcoin.onchainIdentifiers(Env.network).first(),
+            payload = ADDRESS,
+            amountValue = request.amount.value,
+            rail = PaykitMethodAttempt.Rail.ONCHAIN,
+            createdAtMs = 0L,
+            paysFor = request.key,
+        ),
+    )
+
+    private fun lightningJournal(createdAtMs: Long) = journalOf(
+        PaykitMethodAttempt(
+            attemptId = ATTEMPT,
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "bolt11",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = createdAtMs,
+            paymentHash = HASH,
+            lightningRail = LightningRail.Spark,
+        ),
+    )
+
+    private fun journalOf(attempt: PaykitMethodAttempt): PaykitMethodJournal {
         val file = File.createTempFile("method-journal", ".json").apply {
             delete()
             deleteOnExit()
         }
         val attempts = PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() }
-        return PaykitMethodJournal(attempts).also {
-            it.begin(
-                PaykitMethodAttempt(
-                    attemptId = ATTEMPT,
-                    endpoint = PaykitBitcoin.onchainIdentifiers(Env.network).first(),
-                    payload = ADDRESS,
-                    amountValue = request.amount.value,
-                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
-                    createdAtMs = 0L,
-                    paysFor = request.key,
-                ),
-            )
-        }
+        return PaykitMethodJournal(attempts).also { it.begin(attempt) }
     }
 
     private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {
@@ -1465,11 +1515,14 @@ class PaykitLivePaymentRailsTest {
         repo: LightningRepo,
         result: Result<String> = Result.success(HASH),
         checks: Int = 2,
+        rail: LightningRail = LightningRail.Ldk,
     ): List<Boolean> {
         val answers = mutableListOf<Boolean>()
         whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .doSuspendableAnswer {
-                repeat(checks) { _ -> answers += it.getArgument<suspend () -> Boolean>(ON_BEFORE_SEND)() }
+                repeat(checks) { _ ->
+                    answers += it.getArgument<suspend (LightningRail) -> Boolean>(ON_BEFORE_SEND)(rail)
+                }
                 result
             }
         return answers

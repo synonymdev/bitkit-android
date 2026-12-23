@@ -2609,9 +2609,13 @@ class SparkRepo @Inject constructor(
 
     /**
      * Whether Spark's list can lack payments this wallet made before it was restored, for good: Spark also reports a
-     * sync whose payment history failed, and tells the app nothing that sets the two apart.
+     * sync whose payment history failed, and tells the app nothing that sets the two apart. With [madeAt], in epoch
+     * seconds, whether it can lack one made then.
      */
-    suspend fun mayLackPayments(): Boolean = sparkService.isSupported && holdsRestoredInvoices()
+    suspend fun mayLackPayments(madeAt: Long? = null): Boolean {
+        val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return false
+        return sparkService.isSupported && (madeAt == null || madeAt <= restoredAt)
+    }
 
     /**
      * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when

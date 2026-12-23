@@ -47,6 +47,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -299,7 +300,7 @@ class PaykitLivePaymentRails @Inject constructor(
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String>,
-        beforeSubmit: () -> Unit,
+        beforeSubmit: (LightningRail) -> Unit,
     ) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
@@ -407,7 +408,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 isFreshInvoice = true,
                 maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
                 onAdmitted = setLabels,
-                beforeSubmit = beforeSubmit,
+                beforeSubmit = { beforeSubmit() },
             )
         }
     }
@@ -421,20 +422,20 @@ class PaykitLivePaymentRails @Inject constructor(
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
         onAdmitted: suspend () -> Unit = {},
-        beforeSubmit: () -> Unit = {},
+        beforeSubmit: (LightningRail) -> Unit = {},
     ) {
         val repo = lightningRepo.get()
         failureWatch.start()
         // Asked once the invoice's earlier sends were checked, and again as the last step before this one leaves.
         var checks = 0
         var refusal: Throwable? = null
-        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
+        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
             checks++
-            if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
+            if (checks >= LAST_CHECK) refusal = runCatching { beforeSubmit(rail) }.exceptionOrNull()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
                 // That took a moment, so it is asked again.
-                refusal = runCatching(beforeSubmit).exceptionOrNull()
+                refusal = runCatching { beforeSubmit(rail) }.exceptionOrNull()
             }
             refusal == null
         }
@@ -508,6 +509,9 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         return combined(node, spark)
     }
+
+    override suspend fun listsSparkPayments(sinceMs: Long): Boolean =
+        !sparkRepo.get().mayLackPayments(madeAt = sinceMs / MS_PER_SECOND)
 
     override suspend fun sendOnchain(
         address: String,

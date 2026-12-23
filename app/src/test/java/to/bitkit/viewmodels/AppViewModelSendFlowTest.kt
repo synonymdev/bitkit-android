@@ -158,6 +158,7 @@ import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeEventUpdate
@@ -767,10 +768,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { usdtRepo.refresh(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
             .doSuspendableAnswer {
-                val check = it.getArgument<suspend () -> Boolean>(4)
+                val check = it.getArgument<suspend (LightningRail) -> Boolean>(4)
                 when {
-                    !check() -> Result.failure(PaymentAbortedBeforeSend())
-                    !check() -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
+                    !check(LightningRail.Ldk) -> Result.failure(PaymentAbortedBeforeSend())
+                    !check(LightningRail.Ldk) -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
                     else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
                 }
             }
