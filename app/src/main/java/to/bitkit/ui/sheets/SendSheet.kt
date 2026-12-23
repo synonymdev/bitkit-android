@@ -194,6 +194,13 @@ internal fun waitsForNode(
 }
 
 /**
+ * A request shows its review while it is prepared, with the swipe loading, unless the node failed to start: the review
+ * then waits for a node that may not come, which only the overlay says.
+ */
+internal fun showsReviewWhilePreparing(isPreparing: Boolean, node: NodeLifecycleState): Boolean =
+    isPreparing && node !is NodeLifecycleState.ErrorStarting
+
+/**
  * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
  * Confirm stays open when the payer can pick another funding source there, as for a contact payment or with a funded
  * hardware wallet; its swipe waits instead.
@@ -373,8 +380,9 @@ fun SendSheet(
     }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
-    val isOverlayExempt = preparingRequest != null || sendUiState.paykitUsesUsdt ||
-        sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)
+    val isOverlayExempt = showsReviewWhilePreparing(preparingRequest != null, lightningState.nodeLifecycleState) ||
+        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null ||
+        isPastSubmission(isPastReview, isSendSwipeRunning)
     val isWaitingForSavingsSync = !isOverlayExempt && waitsForSavingsSync(
         isConfirmStep = isConfirmStep,
         awaitsSavingsSync = awaitsSavingsSync,

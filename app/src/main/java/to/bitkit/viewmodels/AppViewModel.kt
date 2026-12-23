@@ -2838,6 +2838,8 @@ class AppViewModel @Inject constructor(
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
+        awaitRunningNode(payment, route, walletGeneration)
+        if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         applyPaykitRoute(payment, route)
         val step = contactPaymentStep(payment, sheet, walletGeneration) ?: return
         showContactPaymentStep(sheet, step, walletGeneration)
@@ -2945,6 +2947,23 @@ class AppViewModel @Inject constructor(
         waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
     }
 
+    /**
+     * With no node start coming, or one that takes longer than [awaitRouteBalances] waits, a request waits for the node
+     * to run: a balance no running node confirmed never tells how it is paid. Spark and USDT need no node.
+     */
+    private suspend fun awaitRunningNode(
+        payment: ContactPaymentContext,
+        route: PaykitRouteUi,
+        walletGeneration: Long?,
+    ) {
+        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
+        if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
+        val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
+        if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
+        lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
+        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+    }
+
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
         val address = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.payload
         val recipient = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.USDT }
@@ -2992,13 +3011,21 @@ class AppViewModel @Inject constructor(
 
     /** USDT pays first what is asked in dollars or USDT, else only when no bitcoin balance can pay. */
     private suspend fun prefersUsdt(route: PaykitRouteUi, asked: PaykitAsset?): Boolean {
-        val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        if (route.usdtUnits == null || !isUsdtEnabled.value) return false
         if (route.lightningSats == null && route.onchainSats == null) return true
-        val coversUsdt = (usdtRepo.state.value.balance ?: 0uL) >= units
-        if (asked != PaykitAsset.BTC) return coversUsdt
+        if (asked != PaykitAsset.BTC) return paysUsdtFirst(route, asked)
         val canUseSavings = route.onchainSats != null &&
             walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        return coversUsdt && !canUseSavings && !canPayLightning(route)
+        return coversUsdt(route) && !canUseSavings && !canPayLightning(route)
+    }
+
+    /** Whether USDT pays whatever the bitcoin balances are. */
+    private fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
+        asked != PaykitAsset.BTC && coversUsdt(route)
+
+    private fun coversUsdt(route: PaykitRouteUi): Boolean {
+        val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        return (usdtRepo.state.value.balance ?: 0uL) >= units
     }
 
     /**

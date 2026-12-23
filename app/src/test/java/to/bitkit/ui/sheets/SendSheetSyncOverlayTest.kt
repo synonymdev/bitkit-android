@@ -8,6 +8,7 @@ import org.mockito.kotlin.mock
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
+import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
@@ -54,6 +55,16 @@ class SendSheetSyncOverlayTest {
         assertFalse(running.hasSavingsHistory)
         assertTrue(running.copy(nodeStatus = neverSynced, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
         assertFalse(LightningState(nodeStatus = synced).hasSavingsHistory)
+    }
+
+    @Test
+    fun `a request being prepared shows its review unless the node failed to start`() {
+        val failed = NodeLifecycleState.ErrorStarting(AppError("unreachable"))
+
+        assertTrue(showsReviewWhilePreparing(isPreparing = true, node = NodeLifecycleState.Starting))
+        assertTrue(showsReviewWhilePreparing(isPreparing = true, node = NodeLifecycleState.Running))
+        assertFalse(showsReviewWhilePreparing(isPreparing = true, node = failed))
+        assertFalse(showsReviewWhilePreparing(isPreparing = false, node = NodeLifecycleState.Running))
     }
 
     @Test
