@@ -181,6 +181,20 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the app of a deleted profile, restored from a backup that stayed, is dropped once its leave shows`() = test {
+        sut.restore(IDENTITY, isSignerMissing = true)
+        // Until the identity's signer ran again, Paykit only knows that the app isn't current.
+        steps.readError = WalletException.Recovery(failure("dispatch_not_current"))
+        assertTrue(sut.isStillInstalled("wallet"))
+        assertEquals(true, stateStore.state?.isRestoredUnread)
+
+        steps.readError = null
+        steps.isRemoved = true
+        assertFalse(sut.isStillInstalled("wallet"))
+        assertNull(stateStore.state)
+    }
+
+    @Test
     fun `a first read with more to come leaves the restored wallet open and is made again at the next open`() = test {
         sut.restore(IDENTITY, isSignerMissing = false)
         steps.isRemoved = null

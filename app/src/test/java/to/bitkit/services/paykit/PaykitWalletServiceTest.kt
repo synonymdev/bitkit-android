@@ -11,6 +11,7 @@ import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.LeaveOutcome
 import com.synonym.paykit.ListsLeftOut
 import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
@@ -758,8 +759,52 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity signed in after a sign-out or a wipe can restore its signer`() = test {
-        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+    fun `a profile deletion leaves the dispatch once, then deletes the store, its enrollment and its backup`() = test {
+        val answers = listOf<() -> LeaveOutcome>(
+            { LeaveOutcome.LEFT },
+            { LeaveOutcome.PENDING },
+            { throw WalletException.Storage(StorageException.Unavailable()) },
+        )
+        for (answer in answers) {
+            clearInvocations(store, storeBackups, keychain, allowances)
+            stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+            val wallet = runningWallet { whenever(it.leaveDispatch(any())).thenAnswer { answer() } }
+
+            sut.leave()
+
+            inOrder(backedUpRecords, keychain, contactLists, wallet, store, storeBackups) {
+                verifyBlocking(backedUpRecords) { keep() }
+                verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+                verifyBlocking(contactLists) { withdrawAll(wallet) }
+                verifyBlocking(wallet) { leaveDispatch(5_000uL) }
+                verify(store).delete()
+                verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+            }
+            // A leave closes the wallet itself.
+            verifyBlocking(wallet, never()) { shutdown() }
+            verify(allowances).reset()
+            assertNull(sut.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a profile deletion ends also when the store's backup can't be removed`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        for (answer in listOf<suspend () -> Unit>({ throw AppError("offline") }, { awaitCancellation() })) {
+            whenever(storeBackups.remove(any(), any())).doSuspendableAnswer { answer() }
+            val startedAt = testScheduler.currentTime
+
+            service.leave()
+
+            assertTrue(testScheduler.currentTime - startedAt <= 5.seconds.inWholeMilliseconds)
+        }
+        verify(store, times(2)).delete()
+    }
+
+    @Test
+    fun `an identity signed in after a sign-out, a profile deletion or a wipe can restore its signer`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave() }, { sut.wipe() })) {
             sut.allowSignerRestore()
             assertTrue(sut.mayRestoreSigner { true })
 

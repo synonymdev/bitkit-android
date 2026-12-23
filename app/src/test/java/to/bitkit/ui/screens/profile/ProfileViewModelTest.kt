@@ -335,7 +335,7 @@ class ProfileViewModelTest : BaseUnitTest() {
         val signIn = MutableStateFlow<PubkySignIn?>(shown)
         val sut = createSut(createProfile(), publicKey = SHOWN_KEY, signIn = signIn)
         advanceUntilIdle()
-        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
 
         sut.effects.test {
             sut.showSignOutConfirmation()
@@ -348,7 +348,8 @@ class ProfileViewModelTest : BaseUnitTest() {
             signIn.value = other
             advanceUntilIdle()
             assertFalse(sut.uiState.value.showSignOutDialog)
-            whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+            whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
+                .thenReturn(Result.failure(PubkyContactError.SignInChanged))
             sut.signOut()
             advanceUntilIdle()
             expectNoEvents()
@@ -356,7 +357,7 @@ class ProfileViewModelTest : BaseUnitTest() {
 
         verifyBlocking(pubkyRepo, times(2)) { signOut(shown, false) }
         verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
-        verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any()) }
+        verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any(), any()) }
     }
 
     @Test

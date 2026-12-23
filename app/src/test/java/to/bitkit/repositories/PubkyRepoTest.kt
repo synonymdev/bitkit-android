@@ -1485,6 +1485,41 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a profile deletion has the Paykit app leave, before the session goes`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertTrue(sut.deleteProfileWithSessionRetry().isSuccess)
+
+        inOrder(paykitWalletService, pubkyService) {
+            verifyBlocking(paykitWalletService) { leave() }
+            verifyBlocking(pubkyService) { signOut() }
+        }
+        verifyBlocking(paykitWalletService, never()) { signOut() }
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertTrue(sut.signOut().isSuccess)
+        verifyBlocking(paykitWalletService, times(1)) { leave() }
+        verifyBlocking(paykitWalletService) { signOut() }
+    }
+
+    @Test
+    fun `a profile deletion ends whatever becomes of the Paykit app`() = test {
+        val answers = listOf<suspend () -> Unit>({ throw TestAppError("storage") }, { awaitCancellation() })
+        var index = 0
+        whenever(paykitWalletService.leave()).doSuspendableAnswer { answers[index]() }
+        repeat(answers.size) {
+            index = it
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+            assertTrue(sut.deleteProfileWithSessionRetry().isSuccess, "$index")
+
+            assertNull(sut.signIn.value, "$index")
+        }
+        // One that failed may have left the wallet open.
+        verifyBlocking(paykitWalletService, times(1)) { signOut() }
+    }
+
+    @Test
     fun `a profile deletion a sign-out overtakes ends as the sign-in's change, not an error`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)

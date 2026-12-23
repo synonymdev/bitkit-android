@@ -139,6 +139,12 @@ class PaykitWalletService @Inject constructor(
         /** How long the end of a sign-in and a wipe wait for the contacts' payment lists to be withdrawn. */
         private val WITHDRAW_LISTS_TIMEOUT = 3.seconds
 
+        /** How long the app may take to leave the Dispatch, the most Paykit waits. */
+        private val LEAVE_LIMIT = 5.seconds
+
+        /** How long removing the backup of a store that went may hold a profile deletion up. */
+        private val REMOVE_BACKUP_TIMEOUT = 5.seconds
+
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
             var through: ByteArray? = null
@@ -929,6 +935,33 @@ class PaykitWalletService @Inject constructor(
         allowSignerRestore()
     }
 
+    /**
+     * The identity's profile is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good, and
+     * its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app.
+     */
+    suspend fun leave() = stop {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = stateStore.load()
+        // While the marker still says whose the records are.
+        keepRecords()
+        // Before the rest, so a leave cut short leaves only a store that no identity opens.
+        stateStore.delete()
+        closeLocked(leaves = true)
+        allowances.get().reset()
+        allowSignerRestore()
+        removeStore { store.delete() }
+        removeStoreBackup(state)
+    }
+
+    // One that stays, as while its server can't be reached, does no harm: a restore from it finds that the app left.
+    private suspend fun removeStoreBackup(state: PaykitEnrollmentState?) {
+        val identity = state?.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
+        val appId = state.appId?.fromHex() ?: return
+        runSuspendCatching { withTimeoutOrNull(REMOVE_BACKUP_TIMEOUT) { storeBackups.remove(identity, appId) } }
+            .onSuccess { if (it == null) Logger.warn("Gave up removing the Paykit store's backup", context = TAG) }
+            .onFailure { Logger.warn("Failed to remove the Paykit store's backup: '${describe(it)}'", context = TAG) }
+    }
+
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = endSignIn {
         closeLocked()
@@ -937,7 +970,7 @@ class PaykitWalletService @Inject constructor(
         removeStore { store.wipe() }
     }
 
-    private suspend fun closeLocked() {
+    private suspend fun closeLocked(leaves: Boolean = false) {
         // Ends a pass under way first, which could send another list or publish, and lets no approval start any more.
         feedJob?.cancel()
         val signingWallet = openSigningWallet
@@ -948,9 +981,14 @@ class PaykitWalletService @Inject constructor(
             launch { signingWallet?.awaitCalls() }
             withdrawLocked()
         }
-        shutdownLocked(signingWallet)
+        shutdownLocked(signingWallet, leaves)
         // A tap on one would lead nowhere; the first feed pass of the next open brings them back.
         reminders.get().removeAll()
+    }
+
+    private suspend fun leaveDispatch(wallet: NativeWallet) {
+        val outcome = wallet.leaveDispatch(LEAVE_LIMIT.inWholeMilliseconds.toULong())
+        Logger.info("Left the Dispatch with '$outcome'", context = TAG)
     }
 
     // Everything the identity leaves with others is taken back here, while the wallet can still reach them.
@@ -1025,7 +1063,10 @@ class PaykitWalletService @Inject constructor(
         return scope.async { mutex.withLock { block() } }.await()
     }
 
-    private suspend fun shutdownLocked(signingWallet: PaykitSigningWallet? = openSigningWallet) {
+    private suspend fun shutdownLocked(
+        signingWallet: PaykitSigningWallet? = openSigningWallet,
+        leaves: Boolean = false,
+    ) {
         val feed = feedJob
         feedJob = null
         feed?.cancel()
@@ -1039,7 +1080,8 @@ class PaykitWalletService @Inject constructor(
         requests.get().onReset()
         allowances.get().reload()
         if (wallet != null) {
-            runSuspendCatching { wallet.shutdown() }
+            // A leave closes the wallet too, whatever it answers.
+            runSuspendCatching { if (leaves) leaveDispatch(wallet) else wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
         // An approval that runs still uses the store and the identity's key. One that takes too long loses the store.

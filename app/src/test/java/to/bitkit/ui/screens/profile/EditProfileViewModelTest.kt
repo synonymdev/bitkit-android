@@ -76,7 +76,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
-        verify(pubkyRepo, never()).signOut(anyOrNull(), any())
+        verify(pubkyRepo, never()).signOut(anyOrNull(), any(), any())
         assertFalse(sut.uiState.value.showDeleteDialog)
 
         result.complete(Result.failure(TestAppError("Offline")))
@@ -420,7 +420,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     fun `a sign-out from the failure dialog signs out only the identity the screen loaded`() = test {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
         val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
-        whenever(pubkyRepo.signOut(anyOrNull(), any()))
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
             .thenReturn(Result.success(Unit), Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut(signIn = signIn)
         advanceUntilIdle()
@@ -446,7 +446,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a sign-out from a screen loaded signed out stays on the identity signed in since and reloads it`() = test {
-        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut(signIn = null)
         advanceUntilIdle()
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
@@ -465,7 +466,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     @Test
     fun `a disconnect or save paykit fails shows a retry hint`() = test {
         val failure = Result.failure<Unit>(WalletException.Storage(StorageException.InUse()))
-        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(failure)
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any())).thenReturn(failure)
         whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).thenReturn(failure)
         val sut = createSut()
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
@@ -489,7 +490,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
         val resolver: ContentResolver = mock()
         whenever(context.contentResolver).thenReturn(resolver)
         whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
-        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut()
         advanceUntilIdle()
         sut.onNameChange("Alice Renamed")
@@ -513,7 +515,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a sign-out another sign-out overtook leaves the screen once no one is signed in`() = test {
-        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut()
         advanceUntilIdle()
         whenever(pubkyRepo.currentSignIn()).thenReturn(null)
@@ -540,7 +543,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
 
         verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
-        verifyBlocking(pubkyRepo, never()) { signOut(anyOrNull(), any()) }
+        verifyBlocking(pubkyRepo, never()) { signOut(anyOrNull(), any(), any()) }
     }
 
     @Test
