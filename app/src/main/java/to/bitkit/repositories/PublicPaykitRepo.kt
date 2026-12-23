@@ -378,11 +378,10 @@ class PublicPaykitRepo @Inject constructor(
         inputs: OfferInputs,
         shares: Boolean,
     ): OfferInputs? {
-        val held = wallet.ownPublicEndpoints()
         var used = inputs
         val desired = if (shares && isPaykitUiEnabled()) {
             used = readInputs(settings)
-            offer(wallet, settings, held, used) ?: return null
+            offer(wallet, settings, used) ?: return null
         } else {
             emptyList()
         }
@@ -415,36 +414,26 @@ class PublicPaykitRepo @Inject constructor(
     private suspend fun edit(wallet: NativeWallet, change: suspend () -> PublicationState): PublicationState =
         PaykitRecordReadOwed.retrying(receive = { walletRequests.get().readFeed(wallet) }, call = change)
 
+    // Each payment option fails on its own, so a paid invoice or an option switched off goes down whatever the others
+    // do; the next pass tries a failed one again.
     private suspend fun offer(
         wallet: NativeWallet,
         settings: SettingsData,
-        held: List<PublicEndpoint>,
         inputs: OfferInputs,
     ): List<PublicEndpoint>? {
-        // The address needs the node, and the invoice the node or Spark; with neither, the next pass tries again.
-        val isNodeRunning = inputs.isNodeRunning
-        if (!isNodeRunning && !inputs.canReceive) return null
         val endpoints = mutableListOf<PublicEndpoint>()
         if (isLightningPaymentOptionEnabled(settings)) {
-            publicBolt11(inputs.canReceive)?.let { endpoints += PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it) }
+            publicBolt11(inputs)?.let { endpoints += PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it) }
         } else {
             clearPublicBolt11()
         }
         // A withdrawal, wipe or restore while the invoice was made reserves no address for an offer it drops.
         if (isHalted()) return null
-        if (isOnchainPaymentOptionEnabled(settings) && !isNodeRunning) {
-            // Spark alone receives: the published address stays until the node can check it.
-            endpoints += held.filter { PaykitBitcoin.isOnchain(it.identifier) }
-        } else if (isOnchainPaymentOptionEnabled(settings)) {
-            val identity = PubkyPublicKeyFormat.fromBytes(wallet.identity()) ?: return null
-            val address = addressReservationRepo.currentOrRotatedPublicAddress(identity).getOrThrow()
-            PaykitBitcoin.onchainIdentifier(address)?.let { endpoints += PublicEndpoint(it, address) }
-        }
+        if (isOnchainPaymentOptionEnabled(settings)) endpoints += publicAddress(wallet, inputs.isNodeRunning)
         if (inputs.sharesUsdt) {
             runSuspendCatching { usdtRail.get().ownAddress() }
                 .onSuccess { endpoints += PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, it) }
-                // Left out until the address reads again, without holding back the others, as in 3.2.0; the next
-                // pass tries it again.
+                // Left out until the address reads again, as in 3.2.0.
                 .onFailure {
                     Logger.warn("Deferred USDT endpoint preparation", it, context = TAG)
                     requestSync()
@@ -453,25 +442,41 @@ class PublicPaykitRepo @Inject constructor(
         return endpoints
     }
 
-    private suspend fun publicBolt11(canReceive: Boolean): String? {
-        if (!canReceive) {
+    // The published address stays until the node can check it.
+    private suspend fun publicAddress(wallet: NativeWallet, isNodeRunning: Boolean): List<PublicEndpoint> {
+        val published = wallet.ownPublicEndpoints().filter { PaykitBitcoin.isOnchain(it.identifier) }
+        if (!isNodeRunning) return published
+        return runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.fromBytes(wallet.identity())) { "Invalid identity" }
+            val address = addressReservationRepo.currentOrRotatedPublicAddress(identity).getOrThrow()
+            listOfNotNull(PaykitBitcoin.onchainIdentifier(address)?.let { PublicEndpoint(it, address) })
+        }.getOrElse {
+            Logger.warn("Kept the public address, which could not be checked", it, context = TAG)
+            requestSync()
+            published
+        }
+    }
+
+    // The published invoice stays while no new one can be made, until it is paid or expires.
+    private suspend fun publicBolt11(inputs: OfferInputs): String? {
+        val settings = settingsStore.data.first()
+        val stored = settings.publicPaykitBolt11.takeIf {
+            it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
+                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis && hasLightningRouteHints(it)
+        }
+        if (!inputs.canReceive) {
+            if (!inputs.isNodeRunning) return stored
             clearPublicBolt11()
             return null
         }
-        val settings = settingsStore.data.first()
-        val cached = settings.publicPaykitBolt11.takeIf {
-            it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
-                !isPublicBolt11Due(settings, clock.nowMs()) && hasLightningRouteHints(it)
-        }
-        if (cached != null && !lightningRepo.needsSparkInvoice(cached, settings.publicPaykitBolt11PaymentHash)) {
-            return cached
-        }
-        // A failed Spark replacement keeps the cached invoice, so the other endpoints still publish.
-        return runSuspendCatching { createPublicBolt11() }.getOrElse {
-            if (cached == null) throw it
-            Logger.warn("Kept the cached public invoice after its Spark replacement failed", it, context = TAG)
+        return runSuspendCatching {
+            val isCurrent = stored != null && !isPublicBolt11Due(settings, clock.nowMs()) &&
+                !lightningRepo.needsSparkInvoice(stored, settings.publicPaykitBolt11PaymentHash)
+            if (isCurrent) stored else createPublicBolt11()
+        }.getOrElse {
+            Logger.warn("Failed to make a new public invoice", it, context = TAG)
             requestSync()
-            cached
+            stored
         }
     }
 

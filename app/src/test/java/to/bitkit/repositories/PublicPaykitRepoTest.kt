@@ -633,6 +633,72 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address that cannot be checked stays and holds back neither a paid invoice nor usdt switched off`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        held = listOf(
+            PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbcrt1paid"),
+            address,
+            PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+        )
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }
+            .thenReturn(Result.failure(AppError("node stopped")), Result.success(NEW_ADDRESS))
+
+        sut.syncIfOwed(wallet)
+        val invoice = PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        assertEquals(listOf(invoice, address), held)
+
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(invoice, PublicEndpoint(ONCHAIN, NEW_ADDRESS)), held)
+    }
+
+    @Test
+    fun `a paid invoice goes down although no new one can be made, which the next pass tries again`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        held = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbcrt1paid"), address)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")), Result.success(INVOICE))
+
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(address), held)
+
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), address), held)
+    }
+
+    @Test
+    fun `an invoice about to expire stays up while no new one can be made, until it expired`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")))
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(NEW_ADDRESS))
+
+        now += 23.hours + 31.minutes
+        sut.syncIfOwed(wallet)
+        val address = PublicEndpoint(ONCHAIN, NEW_ADDRESS)
+        assertEquals(listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), address), held)
+
+        now += 30.minutes
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(address), held)
+    }
+
+    @Test
+    fun `usdt switched off goes down while the node is stopped, and the rest stays`() = test {
+        sut.syncIfOwed(wallet)
+        val rest = held
+        held = rest + PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        whenever(lightningRepo.canReceive()).thenReturn(false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)),
+        )
+
+        sut.syncIfOwed(wallet)
+
+        assertEquals(rest, held)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+    }
+
+    @Test
     fun `a usdt address that cannot be read is left out without holding back the others`() = test {
         assumeTrue(Env.isUsdtEnabled)
         settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
