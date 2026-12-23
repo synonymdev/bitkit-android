@@ -130,6 +130,9 @@ class PaykitRingSignIn<W>(
 
     private class Wait(val nonce: String, val expiresAtMs: Long, val result: PaykitRingSignInResult? = null)
 
+    // What Bitkit Core listens with for the grant of the sign-in with [nonce].
+    private class GrantRequest(val nonce: String, val id: String)
+
     // Held for every change of the saved sign-in and of its enrollment in Paykit's store, so nothing is written for one
     // that ended, and a [cancel] returns only once nothing is being written.
     private val mutex = Mutex()
@@ -139,7 +142,7 @@ class PaykitRingSignIn<W>(
     private var cancels = 0
 
     @Volatile
-    private var grantRequestId: String? = null
+    private var grantRequest: GrantRequest? = null
 
     /**
      * The link to open Ring with, or null when Ring has approved [identity] already or the sign-in was cancelled
@@ -200,7 +203,11 @@ class PaykitRingSignIn<W>(
             return PaykitRingSignInResult.Refused
         }
         val result = merge(ending(state.nonce), flow { emit(receive(state)) }).first()
-        if (result !is PaykitRingSignInResult.Approved) end(state.nonce, result)
+        if (result !is PaykitRingSignInResult.Approved) {
+            end(state.nonce, result)
+            // Also when the sign-in ended while the request was still starting.
+            endGrantRequest(state.nonce)
+        }
         return result
     }
 
@@ -322,12 +329,29 @@ class PaykitRingSignIn<W>(
             }
         }
         val session = awaitGrant(state)
-        val isExpected = PubkyPublicKeyFormat.matches(session.publicKey, state.identity)
-        if (isExpected && change(state) { it.copy(sessionSecret = session.sessionSecret) } != null) {
-            return PaykitRingSignInResult.Approved(session.sessionSecret)
+        // Ring gives the grant once, so it is saved also when the user just left.
+        return withContext(NonCancellable) { saveGrant(state, session) }
+    }
+
+    // One that isn't saved is revoked and its sign-in ends, so the next one asks Ring anew.
+    private suspend fun saveGrant(state: PaykitRingSignInState, session: PubkyGrantSession): PaykitRingSignInResult {
+        val result = runSuspendCatching {
+            when {
+                !PubkyPublicKeyFormat.matches(session.publicKey, state.identity) -> PaykitRingSignInResult.Refused
+                change(state) { it.copy(sessionSecret = session.sessionSecret) } == null ->
+                    PaykitRingSignInResult.Cancelled
+
+                else -> PaykitRingSignInResult.Approved(session.sessionSecret)
+            }
+        }.getOrElse {
+            Logger.warn("Failed to save Ring's grant", it, context = TAG)
+            PaykitRingSignInResult.Refused
         }
-        revoke(session.sessionSecret)
-        return if (isExpected) PaykitRingSignInResult.Cancelled else PaykitRingSignInResult.Refused
+        if (result !is PaykitRingSignInResult.Approved) {
+            revoke(session.sessionSecret)
+            end(state.nonce, result)
+        }
+        return result
     }
 
     private suspend fun saveApproval(state: PaykitRingSignInState): PaykitRingSignInState? {
@@ -352,16 +376,36 @@ class PaykitRingSignIn<W>(
     }
 
     // A request that is still open or already answered in this process is returned as it is, so nothing is lost when a
-    // wait was cancelled between the grant and its save.
+    // wait was cancelled between the grant and its save. Any other failure ends the request.
     private suspend fun awaitGrant(state: PaykitRingSignInState): PubkyGrantSession {
         while (true) {
-            runSuspendCatching {
-                val authSecret = state.enrollment.authSecret.fromHex()
-                val request = relay.startGrant(state.capabilities, clientId, state.clientSecretKey, authSecret)
-                grantRequestId = request.requestId
-                relay.awaitGrant(request.requestId)
-            }.onSuccess { return it }.onFailure { if (it !is PubkyException.Transport) throw it }
+            runSuspendCatching { relay.awaitGrant(startGrantRequest(state)) }
+                .onSuccess { return it }
+                .onFailure {
+                    if (it !is PubkyException.Transport) {
+                        endGrantRequest(state.nonce)
+                        throw it
+                    }
+                }
             delay(RETRY_DELAY)
+        }
+    }
+
+    // Whole once started, so a wait that is cancelled never leaves a request open that nothing here knows.
+    private suspend fun startGrantRequest(state: PaykitRingSignInState): String = withContext(NonCancellable) {
+        val authSecret = state.enrollment.authSecret.fromHex()
+        val request = relay.startGrant(state.capabilities, clientId, state.clientSecretKey, authSecret)
+        grantRequest = GrantRequest(state.nonce, request.requestId)
+        request.requestId
+    }
+
+    // Asks a server, so nobody waits for it.
+    private fun endGrantRequest(nonce: String) {
+        val request = grantRequest?.takeIf { it.nonce == nonce } ?: return
+        grantRequest = null
+        scope.launch {
+            runSuspendCatching { relay.cancelGrant(request.id) }
+                .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
         }
     }
 
@@ -388,19 +432,13 @@ class PaykitRingSignIn<W>(
     }
 
     private fun release(state: PaykitRingSignInState) {
-        val requestId = grantRequestId
-        grantRequestId = null
+        endGrantRequest(state.nonce)
         // An app that is installed goes on writing with its session.
         val unusedSession = state.sessionSecret
             ?.takeIf { enrollmentStore.load()?.ringSessionOf(state.identity) != it }
-        // Both ask a server, so nobody waits for them.
-        scope.launch {
-            requestId?.let { id ->
-                runSuspendCatching { relay.cancelGrant(id) }
-                    .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
-            }
-            unusedSession?.let { revoke(it) }
-        }
+            ?: return
+        // Asks a server, so nobody waits for it.
+        scope.launch { revoke(unusedSession) }
     }
 
     private suspend fun revoke(sessionSecret: String) {

@@ -518,6 +518,79 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a grant that comes as the user leaves is saved`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val waiting = async { sut.await() }
+        relay.approve()
+        signInStore.beforeSave = {
+            if (it.sessionSecret != null) {
+                waiting.cancel()
+                delay(1.seconds)
+            }
+        }
+
+        waiting.join()
+
+        assertTrue(waiting.isCancelled)
+        assertEquals("session-1", assertIs<PaykitRingSignInResult.Approved>(sut.await()).sessionSecret)
+        assertTrue(relay.revoked.isEmpty())
+    }
+
+    @Test
+    fun `a grant that can't be saved is revoked, and the next sign-in asks ring anew`() = test {
+        for (isLeaving in listOf(false, true)) {
+            val link = parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))
+            val waiting = async { sut.await() }
+            relay.approve()
+            signInStore.beforeSave = {
+                if (it.sessionSecret != null) {
+                    if (isLeaving) waiting.cancel()
+                    error("keychain")
+                }
+            }
+
+            waiting.join()
+            runCurrent()
+
+            if (!isLeaving) assertEquals(PaykitRingSignInResult.Refused, waiting.await())
+            assertNull(signInStore.state)
+            assertTrue(relay.listening.isEmpty())
+            signInStore.beforeSave = {}
+            assertNotEquals(link["secret"], parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))["secret"])
+            sut.cancel()
+        }
+        assertEquals(listOf("session-1", "session-2"), relay.revoked)
+    }
+
+    @Test
+    fun `a wait for the grant that fails ends the request, and the sign-in can go on`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        relay.grantErrors += PubkyException.ResolutionFailed("client")
+
+        assertFailsWith<PubkyException.ResolutionFailed> { sut.await() }
+        runCurrent()
+
+        assertTrue(relay.listening.isEmpty())
+        assertIs<PaykitRingSignInResult.Approved>(sut.await())
+    }
+
+    @Test
+    fun `leaving while the request for the grant starts leaves none open`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.sendApproval()
+        relay.afterGrant = {
+            scope.launch { sut.cancel() }
+            delay(1.seconds)
+        }
+
+        assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+        delay(1.seconds)
+
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -644,6 +717,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
     private class MemorySignInStore : PaykitRingSignInStateStore {
         var state: PaykitRingSignInState? = null
         var afterLoad: (() -> Unit)? = null
+        var beforeSave: suspend (PaykitRingSignInState) -> Unit = {}
         var beforeDelete: suspend () -> Unit = {}
 
         // What [afterLoad] changes is seen from the next read on.
@@ -654,6 +728,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun save(state: PaykitRingSignInState) {
+            beforeSave(state)
             this.state = state
         }
 
@@ -691,6 +766,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val incomplete = ArrayDeque<DispatchApprovalReceipt>()
         var isAcknowledgeFailing = false
         var beforeGrant: suspend () -> Unit = {}
+        var afterGrant: suspend () -> Unit = {}
         var acknowledged = 0
         var approval: DispatchApproval? = null
         var grant: PubkyGrantSession? = null
@@ -726,6 +802,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
             requests++
             val secret = authSecret ?: ByteArray(32) { requests.toByte() }
             listening += "request-$requests"
+            afterGrant()
             return PubkyGrantAuthRequest(
                 requestId = "request-$requests",
                 authUrl = "pubkyauth://signin_grant?caps=$capabilities&secret=${secret.toHex()}",
