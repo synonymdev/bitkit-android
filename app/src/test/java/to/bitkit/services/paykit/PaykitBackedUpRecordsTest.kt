@@ -27,6 +27,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -262,6 +263,19 @@ class PaykitBackedUpRecordsTest {
         sut.add(backup("receipts" to Json.parseToJsonElement("""["there"]""")))
         assertEquals(version + 1, saved.backupStateVersion.value)
         assertEquals(listOf("there"), sut.snapshot().receipts.filter { it == "there" })
+    }
+
+    @Test
+    fun `a merge counts for the wallet's next open only when it brought a later signer ID`() = runTest {
+        saved.update { it.withSignerId(IDENTITY, byteArrayOf(1), nowMs = 5) }
+
+        sut.add(backup("receipts" to Json.parseToJsonElement("""["there"]""")))
+        sut.add(PaykitWalletBackup().withSignerId(IDENTITY, byteArrayOf(2), nowMs = 4))
+        assertEquals(0, sut.signerIdMerges.value)
+
+        sut.add(PaykitWalletBackup().withSignerId(IDENTITY, byteArrayOf(2), nowMs = 6))
+        assertEquals(1, sut.signerIdMerges.value)
+        assertContentEquals(byteArrayOf(2), sut.snapshot().signerId(IDENTITY))
     }
 
     @Test

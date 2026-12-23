@@ -2,6 +2,10 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
 import dagger.Lazy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -134,6 +138,10 @@ class PaykitBackedUpRecords @Inject constructor(
     }
 
     private val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json)
+    private val _signerIdMerges = MutableStateFlow(0)
+
+    /** Moves on when another device's backup brought a signer ID, for want of which the wallet may not have opened. */
+    val signerIdMerges: StateFlow<Int> = _signerIdMerges.asStateFlow()
 
     /**
      * What the next wallet backup carries: the records as they are now, with what an earlier or another device's
@@ -144,7 +152,9 @@ class PaykitBackedUpRecords @Inject constructor(
     /** Keeps what another device's backup has and this device lacks. */
     suspend fun add(stored: PaykitWalletBackup) {
         val current = snapshot()
-        if (current + stored != current) saved.update { it + stored }
+        if (current + stored == current) return
+        saved.update { it + stored }
+        if (!(current + stored).hasSignerIdsOf(current)) _signerIdMerges.update { it + 1 }
     }
 
     /** Keeps the records for the wallet backup before the store they are next to is deleted. */
