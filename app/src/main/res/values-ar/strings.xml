@@ -1958,6 +1958,9 @@
     <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.</string>
     <string name="subscriptions__payment_due_description">افتح Bitkit لمراجعة الدفعة</string>
     <string name="subscriptions__payment_due_title">دفعة اشتراك مستحقة</string>
+    <string name="subscriptions__phone_paused_description">تمت استعادة هذه المحفظة على هاتف آخر، لذلك تم إيقاف الطلبات والاشتراكات والدفعات التلقائية مؤقتًا هنا. إذا استخدمت هذا الهاتف، فستتوقف مؤقتًا على الهاتف الآخر.</string>
+    <string name="subscriptions__phone_paused_title">تم إيقاف الدفعات مؤقتًا على هذا الهاتف</string>
+    <string name="subscriptions__phone_paused_use">استخدام هذا الهاتف</string>
     <string name="subscriptions__review_and_subscribe">المراجعة والاشتراك</string>
     <string name="subscriptions__subscription">الاشتراك</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">اسحب للاشتراك والدفع</string>

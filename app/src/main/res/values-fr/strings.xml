@@ -1962,6 +1962,9 @@
     <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
+    <string name="subscriptions__phone_paused_description">Ce portefeuille a été restauré sur un autre téléphone, les demandes, les abonnements et les paiements automatiques sont donc en pause ici. Si vous utilisez ce téléphone, ils seront mis en pause sur l\'autre.</string>
+    <string name="subscriptions__phone_paused_title">Paiements en pause sur ce téléphone</string>
+    <string name="subscriptions__phone_paused_use">Utiliser ce téléphone</string>
     <string name="subscriptions__review_and_subscribe">Vérifier et s\'abonner</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Glissez pour vous abonner et payer</string>

@@ -73,6 +73,7 @@ import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -198,6 +199,7 @@ fun PaymentRequestsScreen(
         onDetails = onDetails,
         showsNavigationBar = showsNavigationBar,
         topPadding = topPadding,
+        walletPausedCard = walletPausedCard(),
     )
 }
 
@@ -213,6 +215,7 @@ internal fun PaymentRequestsContent(
     modifier: Modifier = Modifier,
     showsNavigationBar: Boolean = true,
     topPadding: Dp = 0.dp,
+    walletPausedCard: (@Composable () -> Unit)? = null,
 ) {
     val items = uiState.listed
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
@@ -241,6 +244,7 @@ internal fun PaymentRequestsContent(
                 )
 
                 items.isEmpty() -> EmptyState(
+                    walletPausedCard = walletPausedCard,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
@@ -256,6 +260,7 @@ internal fun PaymentRequestsContent(
                         .weight(1f)
                         .padding(horizontal = 16.dp)
                 ) {
+                    walletPausedCard?.let { card -> item(key = "paused") { card() } }
                     if (sections.active.isNotEmpty()) {
                         item { SectionTitle(R.string.wallet__payment_requests_section) }
                         items(sections.active, key = { it.key }) { request ->
@@ -330,8 +335,15 @@ private fun SectionTitle(@StringRes titleRes: Int) {
 }
 
 @Composable
-private fun EmptyState(modifier: Modifier = Modifier) {
+private fun EmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        walletPausedCard?.let {
+            VerticalSpacer(24.dp)
+            it()
+        }
         FillHeight()
         Image(
             painter = painterResource(R.drawable.restore),

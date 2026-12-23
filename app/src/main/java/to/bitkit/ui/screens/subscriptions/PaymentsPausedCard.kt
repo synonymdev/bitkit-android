@@ -1,0 +1,88 @@
+package to.bitkit.ui.screens.subscriptions
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import to.bitkit.R
+import to.bitkit.ui.components.BodyMSB
+import to.bitkit.ui.components.BodyS
+import to.bitkit.ui.components.ButtonSize
+import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.ui.theme.Colors
+
+/** Says that payments are paused, with the [action] that lets them go on when there is one. */
+@Composable
+internal fun PaymentsPausedCard(
+    title: String,
+    descriptions: ImmutableList<String>,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Colors.Gray6)
+            .padding(16.dp)
+    ) {
+        BodyMSB(text = title)
+        descriptions.forEach {
+            VerticalSpacer(4.dp)
+            BodyS(text = it, color = Colors.White64)
+        }
+        action?.let {
+            VerticalSpacer(16.dp)
+            it()
+        }
+    }
+}
+
+/** The card above a list of payments while another phone goes on with them, or null. */
+@Composable
+internal fun walletPausedCard(viewModel: WalletPausedViewModel = hiltViewModel()): (@Composable () -> Unit)? {
+    val isPaused by viewModel.isPaused.collectAsStateWithLifecycle()
+    val isWorking by viewModel.isWorking.collectAsStateWithLifecycle()
+    if (!isPaused) return null
+    return { WalletPausedCard(isWorking = isWorking, onClickUseThisPhone = viewModel::onClickUseThisPhone) }
+}
+
+@Composable
+internal fun WalletPausedCard(isWorking: Boolean, onClickUseThisPhone: () -> Unit) {
+    PaymentsPausedCard(
+        title = stringResource(R.string.subscriptions__phone_paused_title),
+        descriptions = persistentListOf(stringResource(R.string.subscriptions__phone_paused_description)),
+        modifier = Modifier.testTag("WalletPaused")
+    ) {
+        SecondaryButton(
+            text = stringResource(R.string.subscriptions__phone_paused_use),
+            onClick = onClickUseThisPhone,
+            isLoading = isWorking,
+            size = ButtonSize.Small,
+            testTag = "WalletPausedUseThisPhone",
+        )
+    }
+}
+
+@Preview
+@Composable
+private fun Preview() {
+    AppThemeSurface {
+        WalletPausedCard(isWorking = false, onClickUseThisPhone = {})
+    }
+}

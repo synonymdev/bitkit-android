@@ -1960,6 +1960,9 @@
     <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d\'abans ja no es poden pagar.</string>
     <string name="subscriptions__payment_due_description">Obre Bitkit per revisar el pagament</string>
     <string name="subscriptions__payment_due_title">Pagament de subscripció pendent</string>
+    <string name="subscriptions__phone_paused_description">Aquest moneder s\'ha restaurat en un altre telèfon, per això les sol·licituds, les subscripcions i els pagaments automàtics estan en pausa aquí. Si fas servir aquest telèfon, es posaran en pausa a l\'altre.</string>
+    <string name="subscriptions__phone_paused_title">Pagaments en pausa en aquest telèfon</string>
+    <string name="subscriptions__phone_paused_use">Fes servir aquest telèfon</string>
     <string name="subscriptions__review_and_subscribe">Revisar i subscriure\'s</string>
     <string name="subscriptions__subscription">Subscripció</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Desplaça per subscriure\'t i pagar</string>

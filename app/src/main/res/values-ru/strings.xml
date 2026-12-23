@@ -1977,6 +1977,9 @@
     <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
+    <string name="subscriptions__phone_paused_description">Этот кошелёк был восстановлен на другом телефоне, поэтому запросы, подписки и автоматические платежи здесь приостановлены. Если вы будете использовать этот телефон, они приостановятся на другом.</string>
+    <string name="subscriptions__phone_paused_title">Платежи на этом телефоне приостановлены</string>
+    <string name="subscriptions__phone_paused_use">Использовать этот телефон</string>
     <string name="subscriptions__review_and_subscribe">Проверить и Подписаться</string>
     <string name="subscriptions__subscription">Подписка</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Проведите для Подписки и Оплаты</string>

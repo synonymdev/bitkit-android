@@ -143,6 +143,7 @@ fun SubscriptionsScreen(
     val now = rememberSubscriptionNow(uiState.subscriptions)
     val contactList = contacts.toImmutableList()
     val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
+    val pausedCard = walletPausedCard()
 
     AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
         SubscriptionsContent(
@@ -153,6 +154,7 @@ fun SubscriptionsScreen(
             initialTab = if (showPayments) SubscriptionTab.Payments else SubscriptionTab.Overview,
             showAllowances = showAllowances,
             pendingPaymentRequestCount = pendingPaymentRequestCount,
+            walletPausedCard = pausedCard,
             onSubscription = { subscription ->
                 if (subscription.isPayer && subscription.isProposalVisible(now)) {
                     onReview(subscription.id)
@@ -170,6 +172,7 @@ fun SubscriptionsScreen(
                         val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
                         onAllowance(route)
                     },
+                    walletPausedCard = pausedCard,
                     viewModel = allowancesViewModel,
                 )
             },
@@ -188,6 +191,7 @@ internal fun SubscriptionsContent(
     initialTab: SubscriptionTab = SubscriptionTab.Overview,
     showAllowances: Boolean = true,
     pendingPaymentRequestCount: Int = 0,
+    walletPausedCard: (@Composable () -> Unit)? = null,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
@@ -225,7 +229,8 @@ internal fun SubscriptionsContent(
                 Unit
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
-                    Modifier
+                    walletPausedCard = walletPausedCard,
+                    modifier = Modifier
                         .fillMaxSize()
                         .padding(top = headerHeight, bottom = footerHeight)
                 )
@@ -240,6 +245,7 @@ internal fun SubscriptionsContent(
                     verticalArrangement = Arrangement.spacedBy(32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    walletPausedCard?.let { card -> item { card() } }
                     item {
                         SubscriptionMetrics(
                             monthlyCosts = subscriptionMonthlyCosts(subscriptions, now).toImmutableList(),
@@ -398,12 +404,16 @@ internal enum class SubscriptionTab : TabItem {
 }
 
 @Composable
-private fun SubscriptionEmptyState(modifier: Modifier = Modifier) {
+private fun SubscriptionEmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 32.dp)
     ) {
+        walletPausedCard?.invoke()
         FillHeight()
         Image(
             painter = painterResource(R.drawable.subscription_intro_clock),

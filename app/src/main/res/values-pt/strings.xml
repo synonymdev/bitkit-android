@@ -1953,6 +1953,9 @@
     <string name="subscriptions__ended_by_update">Esta atualização terminou as suas subscrições e pré-aprovações anteriores. Configure-as novamente. Os pedidos de pagamento abertos de antes já não podem ser pagos.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para rever o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de subscrição pendente</string>
+    <string name="subscriptions__phone_paused_description">Esta carteira foi restaurada noutro telefone, por isso os pedidos, as subscrições e os pagamentos automáticos estão em pausa aqui. Se usar este telefone, ficam em pausa no outro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamentos em pausa neste telefone</string>
+    <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Rever e subscrever</string>
     <string name="subscriptions__subscription">Subscrição</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para subscrever e pagar</string>

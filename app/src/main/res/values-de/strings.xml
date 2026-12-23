@@ -1960,6 +1960,9 @@
     <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.</string>
     <string name="subscriptions__payment_due_description">Öffne Bitkit, um die Zahlung zu prüfen</string>
     <string name="subscriptions__payment_due_title">Abonnementzahlung fällig</string>
+    <string name="subscriptions__phone_paused_description">Diese Wallet wurde auf einem anderen Telefon wiederhergestellt, daher sind Anfragen, Abonnements und automatische Zahlungen hier pausiert. Wenn du dieses Telefon verwendest, werden sie auf dem anderen pausiert.</string>
+    <string name="subscriptions__phone_paused_title">Zahlungen auf diesem Telefon pausiert</string>
+    <string name="subscriptions__phone_paused_use">Dieses Telefon verwenden</string>
     <string name="subscriptions__review_and_subscribe">Prüfen &amp; abonnieren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Wischen zum Abonnieren &amp; Bezahlen</string>

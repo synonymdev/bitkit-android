@@ -1958,6 +1958,9 @@
     <string name="subscriptions__ended_by_update">Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.</string>
     <string name="subscriptions__payment_due_description">Abra Bitkit para revisar el pago</string>
     <string name="subscriptions__payment_due_title">Pago de suscripción pendiente</string>
+    <string name="subscriptions__phone_paused_description">Este monedero se ha restaurado en otro teléfono, por eso las solicitudes, las suscripciones y los pagos automáticos están en pausa aquí. Si usas este teléfono, se pausarán en el otro.</string>
+    <string name="subscriptions__phone_paused_title">Pagos en pausa en este teléfono</string>
+    <string name="subscriptions__phone_paused_use">Usar este teléfono</string>
     <string name="subscriptions__review_and_subscribe">Revisar y suscribirse</string>
     <string name="subscriptions__subscription">Suscripción</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslizar para suscribirse y pagar</string>

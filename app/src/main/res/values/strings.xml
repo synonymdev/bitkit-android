@@ -1472,6 +1472,9 @@
     <string name="subscriptions__per_month">Per Month</string>
     <string name="subscriptions__per_week">Per Week</string>
     <string name="subscriptions__per_year">Per Year</string>
+    <string name="subscriptions__phone_paused_description">This wallet was restored on another phone, so requests, subscriptions and automatic payments are paused here. If you use this phone, they pause on the other one.</string>
+    <string name="subscriptions__phone_paused_title">Payments paused on this phone</string>
+    <string name="subscriptions__phone_paused_use">Use This Phone</string>
     <string name="subscriptions__proposal_queued_description">Your subscription proposal is queued and will send automatically.</string>
     <string name="subscriptions__proposal_queued_headline"><![CDATA[Queued\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>

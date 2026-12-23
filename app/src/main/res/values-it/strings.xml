@@ -1963,6 +1963,9 @@
     <string name="subscriptions__ended_by_update">Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo. Le richieste di pagamento aperte in precedenza non possono più essere pagate.</string>
     <string name="subscriptions__payment_due_description">Apri Bitkit per controllare il pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento Abbonamento Dovuto</string>
+    <string name="subscriptions__phone_paused_description">Questo wallet è stato ripristinato su un altro telefono, quindi richieste, abbonamenti e pagamenti automatici sono in pausa qui. Se usi questo telefono, andranno in pausa sull\'altro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamenti in pausa su questo telefono</string>
+    <string name="subscriptions__phone_paused_use">Usa questo telefono</string>
     <string name="subscriptions__review_and_subscribe">Controlla e Abbonati</string>
     <string name="subscriptions__subscription">Abbonamento</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Scorri Per Abbonarti e Pagare</string>

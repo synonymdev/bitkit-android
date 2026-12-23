@@ -1965,6 +1965,9 @@
     <string name="subscriptions__ended_by_update">Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu. Dřívější otevřené žádosti o platbu už nelze zaplatit.</string>
     <string name="subscriptions__payment_due_description">Otevřete Bitkit a zkontrolujte platbu</string>
     <string name="subscriptions__payment_due_title">Splatná platba předplatného</string>
+    <string name="subscriptions__phone_paused_description">Tato peněženka byla obnovena na jiném telefonu, proto jsou zde požadavky, předplatná a automatické platby pozastaveny. Pokud použijete tento telefon, pozastaví se na tom druhém.</string>
+    <string name="subscriptions__phone_paused_title">Platby na tomto telefonu pozastaveny</string>
+    <string name="subscriptions__phone_paused_use">Použít tento telefon</string>
     <string name="subscriptions__review_and_subscribe">Zkontrolovat a předplatit</string>
     <string name="subscriptions__subscription">Předplatné</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Přejeďte pro předplacení a platbu</string>

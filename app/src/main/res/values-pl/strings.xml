@@ -1964,6 +1964,9 @@
     <string name="subscriptions__ended_by_update">Ta aktualizacja zakończyła Twoje wcześniejsze subskrypcje i przydziały. Skonfiguruj je ponownie. Wcześniejszych otwartych żądań płatności nie można już opłacić.</string>
     <string name="subscriptions__payment_due_description">Otwórz Bitkit, aby przejrzeć płatność</string>
     <string name="subscriptions__payment_due_title">Termin płatności za subskrypcję</string>
+    <string name="subscriptions__phone_paused_description">Ten portfel został przywrócony na innym telefonie, dlatego prośby, subskrypcje i płatności automatyczne są tutaj wstrzymane. Jeśli użyjesz tego telefonu, zostaną wstrzymane na drugim.</string>
+    <string name="subscriptions__phone_paused_title">Płatności wstrzymane na tym telefonie</string>
+    <string name="subscriptions__phone_paused_use">Użyj tego telefonu</string>
     <string name="subscriptions__review_and_subscribe">Przejrzyj i subskrybuj</string>
     <string name="subscriptions__subscription">Subskrypcja</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Przesuń, aby subskrybować i zapłacić</string>

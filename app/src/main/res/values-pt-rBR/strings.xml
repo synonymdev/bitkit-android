@@ -1963,6 +1963,9 @@
     <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para revisar o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de Assinatura Pendente</string>
+    <string name="subscriptions__phone_paused_description">Esta carteira foi restaurada em outro telefone, por isso as solicitações, as assinaturas e os pagamentos automáticos estão pausados aqui. Se você usar este telefone, eles serão pausados no outro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamentos pausados neste telefone</string>
+    <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Revisar e Assinar</string>
     <string name="subscriptions__subscription">Assinatura</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para Assinar e Pagar</string>

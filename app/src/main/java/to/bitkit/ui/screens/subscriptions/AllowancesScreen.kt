@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.USD_SYMBOL
@@ -44,7 +45,6 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
-import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.Display
@@ -70,6 +70,7 @@ fun AllowancesScreen(
     onClickAdd: () -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
     viewModel: AllowancesViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -82,6 +83,7 @@ fun AllowancesScreen(
         onClickAdd = onClickAdd,
         onClickAllowance = onClickAllowance,
         onClickResume = viewModel::resumeAutomaticPayments,
+        walletPausedCard = walletPausedCard,
         modifier = modifier
     )
 }
@@ -113,6 +115,7 @@ private fun AllowancesContent(
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
     onClickResume: () -> Unit = {},
+    walletPausedCard: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
@@ -121,6 +124,7 @@ private fun AllowancesContent(
         when {
             !uiState.isLoaded -> Unit
             uiState.allowances.isEmpty() -> AllowancesEmptyState(
+                walletPausedCard = walletPausedCard,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topPadding, bottom = footerHeight)
@@ -135,15 +139,17 @@ private fun AllowancesContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                uiState.automaticPaymentPause?.let { pause ->
-                    item(key = "paused") {
-                        AutomaticPaymentsPaused(
-                            pause = pause,
-                            isWorking = uiState.isWorking,
-                            onClickResume = onClickResume,
-                        )
+                // While another phone goes on with the wallet nothing can be resumed here.
+                walletPausedCard?.let { card -> item(key = "paused") { card() } }
+                    ?: uiState.automaticPaymentPause?.let { pause ->
+                        item(key = "paused") {
+                            AutomaticPaymentsPaused(
+                                pause = pause,
+                                isWorking = uiState.isWorking,
+                                onClickResume = onClickResume,
+                            )
+                        }
                     }
-                }
                 items(uiState.allowances, key = { it.id }) { allowance ->
                     AllowanceRow(
                         allowance = allowance,
@@ -174,13 +180,17 @@ private fun AllowancesContent(
 }
 
 @Composable
-private fun AllowancesEmptyState(modifier: Modifier = Modifier) {
+private fun AllowancesEmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 32.dp)
             .testTag("AllowancesEmpty")
     ) {
+        walletPausedCard?.invoke()
         FillHeight()
         Image(
             painter = painterResource(R.drawable.group),
@@ -205,47 +215,33 @@ private fun AutomaticPaymentsPaused(
     isWorking: Boolean,
     onClickResume: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Colors.Gray6)
-            .padding(16.dp)
-            .testTag("AllowancesPaused")
-    ) {
-        BodyMSB(text = stringResource(R.string.subscriptions__allowances_paused_title))
-        VerticalSpacer(4.dp)
-        BodyS(
-            text = stringResource(
-                when (pause) {
-                    PaykitAllowancePause.LEDGER_BEHIND -> R.string.subscriptions__allowances_paused_description
-                    PaykitAllowancePause.RESTORED,
-                    PaykitAllowancePause.RESTORED_MAYBE_ENDED,
-                    -> R.string.subscriptions__allowances_paused_restore_description
+    val description = stringResource(
+        when (pause) {
+            PaykitAllowancePause.LEDGER_BEHIND -> R.string.subscriptions__allowances_paused_description
+            PaykitAllowancePause.RESTORED,
+            PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+            -> R.string.subscriptions__allowances_paused_restore_description
 
-                    PaykitAllowancePause.UNAVAILABLE -> R.string.subscriptions__allowance_error_unavailable
-                }
-            ),
-            color = Colors.White64,
+            PaykitAllowancePause.UNAVAILABLE -> R.string.subscriptions__allowance_error_unavailable
+        }
+    )
+    val ended = stringResource(R.string.subscriptions__allowances_paused_ended_description)
+        .takeIf { pause == PaykitAllowancePause.RESTORED_MAYBE_ENDED }
+    val resume = @Composable {
+        SecondaryButton(
+            text = stringResource(R.string.subscriptions__allowances_paused_resume),
+            onClick = onClickResume,
+            isLoading = isWorking,
+            size = ButtonSize.Small,
+            testTag = "AllowancesResume",
         )
-        if (pause == PaykitAllowancePause.RESTORED_MAYBE_ENDED) {
-            VerticalSpacer(4.dp)
-            BodyS(
-                text = stringResource(R.string.subscriptions__allowances_paused_ended_description),
-                color = Colors.White64,
-            )
-        }
-        if (pause != PaykitAllowancePause.UNAVAILABLE) {
-            VerticalSpacer(16.dp)
-            SecondaryButton(
-                text = stringResource(R.string.subscriptions__allowances_paused_resume),
-                onClick = onClickResume,
-                isLoading = isWorking,
-                size = ButtonSize.Small,
-                testTag = "AllowancesResume",
-            )
-        }
     }
+    PaymentsPausedCard(
+        title = stringResource(R.string.subscriptions__allowances_paused_title),
+        descriptions = listOfNotNull(description, ended).toImmutableList(),
+        action = resume.takeIf { pause != PaykitAllowancePause.UNAVAILABLE },
+        modifier = Modifier.testTag("AllowancesPaused")
+    )
 }
 
 @Composable
