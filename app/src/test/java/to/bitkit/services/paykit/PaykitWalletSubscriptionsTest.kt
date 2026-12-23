@@ -269,6 +269,30 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a proposal Paykit finds too long says so and is kept nowhere`() = runTest {
+        val draft = PaykitSubscriptionDraft(
+            amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+            name = "Gym",
+            description = "",
+            frequency = SubscriptionFrequency.WEEKLY,
+            expiresIn = 1.days,
+            acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+        )
+        val refusals = listOf(
+            WalletException.InvalidInput("payment_reference"),
+            WalletException.NotSent(failure("message_too_large")),
+        )
+
+        for (refusal in refusals) {
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw refusal }
+
+            assertFailsWith<PaykitRequestsError.SubscriptionTooLong> { sut.sendSubscription(PAYER, draft) }
+        }
+
+        assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
     fun `a proposal that names no way to be paid never goes out as taking any`() = runTest {
         var accepted: List<String>? = null
         // Paykit refuses an empty list, and takes none at all as any way to pay.

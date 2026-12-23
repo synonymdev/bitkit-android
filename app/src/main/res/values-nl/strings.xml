@@ -1023,6 +1023,7 @@
     <string name="subscriptions__cancel">Annuleren</string>
     <string name="subscriptions__cancel_subscription">Abonnement opzeggen</string>
     <string name="subscriptions__choose_recipient">Ontvanger kiezen</string>
+    <string name="subscriptions__content_too_long">Maak de naam of beschrijving van het abonnement korter en probeer het opnieuw.</string>
     <string name="subscriptions__create">Aanmaken</string>
     <string name="subscriptions__create_subscription">Abonnement aanmaken</string>
     <string name="subscriptions__created">Aangemaakt</string>

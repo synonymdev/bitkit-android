@@ -1039,6 +1039,7 @@
     <string name="subscriptions__cancel">Отмена</string>
     <string name="subscriptions__cancel_subscription">Отменить Подписку</string>
     <string name="subscriptions__choose_recipient">Выберите Получателя</string>
+    <string name="subscriptions__content_too_long">Сократите название или описание подписки и попробуйте снова.</string>
     <string name="subscriptions__create">Создать</string>
     <string name="subscriptions__create_subscription">Создать Подписку</string>
     <string name="subscriptions__created">Созданные</string>

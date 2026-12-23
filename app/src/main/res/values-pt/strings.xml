@@ -1010,6 +1010,7 @@
     <string name="subscriptions__cancel">Cancelar</string>
     <string name="subscriptions__cancel_subscription">Cancelar subscrição</string>
     <string name="subscriptions__choose_recipient">Escolher destinatário</string>
+    <string name="subscriptions__content_too_long">Encurte o nome ou a descrição da subscrição e tente novamente.</string>
     <string name="subscriptions__create">Criar</string>
     <string name="subscriptions__create_subscription">Criar subscrição</string>
     <string name="subscriptions__created">Criadas</string>

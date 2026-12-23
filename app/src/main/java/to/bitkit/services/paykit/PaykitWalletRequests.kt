@@ -986,7 +986,15 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        send(order, rates, endpoints = null)
+        runSuspendCatching { send(order, rates, endpoints = null) }
+            .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
+    }
+
+    // Its name goes out as the payment reference, which has a limit of its own.
+    private fun isTooLong(error: Throwable): Boolean = when (error) {
+        is WalletException.InvalidInput -> error.field == "payment_reference"
+        is WalletException -> failure(error)?.code() == "message_too_large"
+        else -> false
     }
 
     private suspend fun send(
@@ -1585,6 +1593,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
+    class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 

@@ -62,6 +62,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
+import to.bitkit.ext.sanitizeNote
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
@@ -168,7 +169,7 @@ fun CreateSubscriptionSheet(
                     }
                 }
             },
-            onNameChange = { name = it.take(PaykitSubscriptionMetadata.MAX_NAME_LENGTH) },
+            onNameChange = { name = it.sanitizeNote(PaykitSubscriptionMetadata.MAX_NAME_LENGTH) },
             onDescriptionChange = { description = it.take(PaykitSubscriptionMetadata.MAX_DESCRIPTION_LENGTH) },
             onFrequencyChange = { frequency = it },
             onIconSelected = viewModel::loadIcon,
