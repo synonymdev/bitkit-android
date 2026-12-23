@@ -823,7 +823,7 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            paykitAppsRepo.resumedOutcomes.collect { it.showToast(context) }
+            paykitAppsRepo.untoldOutcomes.collect { it.showToast(context) }
         }
         viewModelScope.launch { pubkyRepo.resumeRingShop()?.let { showRingShopAnswer(it) } }
         viewModelScope.launch {

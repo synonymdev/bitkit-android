@@ -118,7 +118,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER) }
+        whenever { paykitAppsRepo.open(LINK, SHOP, SELLER) }
             .thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { ringSignInRepo.openPaykitWallet() }.thenReturn(Result.success(true))
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(SIGNATURE, CERTIFICATE))
@@ -152,7 +152,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
             verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId, SELLER) }
         }
-        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
+        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any(), any()) }
         assertTrue(saved.isEmpty())
     }
 
@@ -161,7 +161,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         connect().getOrThrow()
 
         inOrder(paykitAppsRepo, ringSignInRepo, sharedPubkyClient) {
-            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID, SELLER) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, SELLER) }
             verifyBlocking(ringSignInRepo) { openPaykitWallet() }
             verify(sharedPubkyClient).openRing(any())
         }
@@ -293,7 +293,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a link after which ring wouldn't return to bitkit is refused before ring opens at all`() = test {
         for (link in listOf("$LINK&x-success=https%3A%2F%2Fshop.test", "$LINK#shop")) {
-            whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID, SELLER))
+            whenever(paykitAppsRepo.open(link, SHOP, SELLER))
                 .thenReturn(Result.failure(WalletException.NotSigner()))
 
             val request = request(PubkyAuthClaim.WatchOnlyAccount, link)
@@ -372,8 +372,9 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Test
     fun `a pubky bitkit signs for never opens ring`() = test {
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.success(wallet))
-        whenever(paykitAppsRepo.approve(LINK, SHOP, wallet)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).thenReturn(Result.success(wallet))
+        whenever(paykitAppsRepo.approve(LINK, SHOP, CLIENT_ID, wallet))
+            .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
 
         assertEquals(AppApprovalOutcome.COMPLETED, connect().getOrThrow())
 
@@ -396,7 +397,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky is refused before ring opens`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, connect().exceptionOrNull())
 

@@ -291,7 +291,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
-    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { resumedOutcomes } doReturn emptyFlow() }
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { untoldOutcomes } doReturn emptyFlow() }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()

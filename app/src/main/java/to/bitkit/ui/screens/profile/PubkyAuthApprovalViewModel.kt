@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -390,7 +391,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return
         }
         if (request.shop != null) {
-            approveShop(request, request.shop, approvalState)
+            paykitAppsRepo.following(request.shop.appId) { approveShop(request, request.shop, approvalState) }
             return
         }
         val approval = if (approvalState.createsIdentity) {
@@ -449,14 +450,15 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         if (outcome == AppApprovalOutcome.PENDING) {
             showFinishing(authUrl)
             pendingSheet = inFlightAuthorization.get()?.uiState
-            pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
+            followPendingApproval(shop, authUrl)
         } else {
-            tellEnd(outcome, authUrl)
+            tellEnd(shop, outcome, authUrl)
         }
     }
 
     /** Tells once how an approval ended: a success on its sheet while that is open, anything else by a toast. */
-    private suspend fun tellEnd(outcome: AppApprovalOutcome, authUrl: String) {
+    private suspend fun tellEnd(shop: PubkyAuthShop, outcome: AppApprovalOutcome, authUrl: String) {
+        paykitAppsRepo.markTold(shop.appId)
         if (outcome == AppApprovalOutcome.COMPLETED) {
             showSuccess(authUrl)
             if (openUrl != authUrl) outcome.showToast(context)
@@ -477,18 +479,23 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes[it.appId] == AppApprovalOutcome.PENDING }
             ?: return false
         _uiState.update { sheet }
-        pendingApproval?.cancel()
-        pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
+        followPendingApproval(shop, authUrl)
         return true
     }
 
-    /** Waits for the end of an approval Bitkit still finishes, and tells it. */
-    private suspend fun followPendingApproval(shop: PubkyAuthShop, authUrl: String) {
-        // One that ended unseen may have gone through or not, so a sheet that still waits for it says to check.
-        val outcome = paykitAppsRepo.awaitOutcome(shop.appId)
-            ?: AppApprovalOutcome.UNCONFIRMED.takeIf { openUrl == authUrl }
-            ?: return
-        tellEnd(outcome, authUrl)
+    /** Waits for the end of an approval Bitkit still finishes, and tells it. It starts here, so no end is missed. */
+    private fun followPendingApproval(shop: PubkyAuthShop, authUrl: String) {
+        val earlier = pendingApproval
+        pendingApproval = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            paykitAppsRepo.following(shop.appId) {
+                // One that ended unseen may have gone through or not, so a sheet that still waits for it says to check.
+                val outcome = paykitAppsRepo.awaitOutcome(shop.appId)
+                    ?: AppApprovalOutcome.UNCONFIRMED.takeIf { openUrl == authUrl }
+                    ?: return@following
+                tellEnd(shop, outcome, authUrl)
+            }
+        }
+        earlier?.cancel()
     }
 
     private fun showFinishing(authUrl: String) {

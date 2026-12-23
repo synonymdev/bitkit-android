@@ -103,6 +103,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private val paykitAppsRepo: PaykitAppsRepo = mock {
         on { outcomes } doAnswer { shopOutcomes.value }
         on { signInEnds } doReturn signInEnds
+        onBlocking { following<Any?>(any(), any()) } doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(1).invoke()
+        }
         onBlocking { awaitOutcome(any()) } doSuspendableAnswer { call ->
             shopOutcomes.map { it[call.getArgument<String>(0)] }.first { it != AppApprovalOutcome.PENDING }
         }

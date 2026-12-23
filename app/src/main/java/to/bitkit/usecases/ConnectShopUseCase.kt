@@ -141,7 +141,7 @@ class ConnectShopUseCase @Inject constructor(
         val shop = checkNotNull(request.shop) { "Not a shop's link" }
         walletService.ringShop.approved(request.rawUrl)
             ?.let { return@runSuspendCatching finishAfterRing(request, shop, it, awaitUnlock) }
-        val wallet = paykitAppsRepo.open(request.rawUrl, shop, request.clientId, choice.seller).getOrElse {
+        val wallet = paykitAppsRepo.open(request.rawUrl, shop, choice.seller).getOrElse {
             // Only for the pubky the seller saw, though another one may have signed in since.
             val ringPubky = walletService.ringPubky()?.takeIf { pubky ->
                 it is WalletException.NotSigner && PubkyPublicKeyFormat.matches(pubky, choice.seller)
@@ -150,7 +150,7 @@ class ConnectShopUseCase @Inject constructor(
             return@runSuspendCatching null
         }
         request.bitkitClaim?.let { share(request, it, shop, wallet, choice) }
-        paykitAppsRepo.approve(request.rawUrl, shop, wallet).getOrThrow()
+        paykitAppsRepo.approve(request.rawUrl, shop, request.clientId, wallet).getOrThrow()
     }
 
     // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo.
