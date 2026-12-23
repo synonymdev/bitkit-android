@@ -138,9 +138,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }?.joinToString(context.getString(R.string.profile__auth_approval_services_separator)) ?: unknownService
             val usdtEnabled = usdtPreferences.enabled.first()
             val identityPublicKey = pubkyRepo.publicKey.value ?: pubkyRepo.localIdentityPublicKey()
+            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
+            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val expectedSigner = request.expectedSigner
-            if (expectedSigner != null && identityPublicKey != null &&
-                !PubkyAuthRequest.isExpectedSigner(expectedSigner, identityPublicKey)
+            if (expectedSigner != null && shownPublicKey != null &&
+                !PubkyAuthRequest.isExpectedSigner(expectedSigner, shownPublicKey)
             ) {
                 Logger.warn("Refused auth request for another pubky", context = TAG)
                 ToastEventBus.send(
@@ -152,8 +154,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
-            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val profile = approvalProfile(shownPublicKey)
             val existingAccounts = runSuspendCatching {
                 if (request.bitkitClaim?.sharesBitcoin == true &&

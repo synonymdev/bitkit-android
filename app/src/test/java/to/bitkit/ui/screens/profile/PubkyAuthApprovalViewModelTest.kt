@@ -1715,6 +1715,26 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shop's link for another pubky than a stored one is refused before it is shown`() = test {
+        val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo")).thenReturn("Not yours")
+        // One of Ring's, whose session isn't restored yet.
+        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(SELLER)
+        whenever(pubkyRepo.parseAuthUrl(SHOP_LINK))
+            .thenReturn(Result.success(shopRequest(SHOP_LINK).copy(expectedSigner = other)))
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                sut.load(SHOP_LINK)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            assertEquals("Not yours", awaitItem().description)
+        }
+        assertEquals(ApprovalState.Loading, sut.uiState.value.state)
+    }
+
+    @Test
     fun `a shop that changed since it was shown is not approved`() = test {
         val shown = shopRequest(SHOP_LINK)
         whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(
