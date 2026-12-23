@@ -12,11 +12,13 @@ import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -56,6 +58,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
     private val steps = FakeSteps()
     private val signInStore = MemorySignInStore()
     private val enrollmentStore = MemoryEnrollmentStore()
+    private var hasStore = true
     private var sut = signIn()
 
     @Test
@@ -360,6 +363,24 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an end whose caller stops meanwhile still revokes the session`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        val leaving = launch(start = CoroutineStart.LAZY) { sut.cancel() }
+        signInStore.beforeDelete = {
+            leaving.cancel()
+            delay(1.seconds)
+        }
+
+        leaving.join()
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertNull(signInStore.state)
+    }
+
+    @Test
     fun `leaving a sign-in whose app is installed keeps its session`() = test {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
@@ -407,8 +428,268 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         assertNull(sut.begin(IDENTITY, ORIGIN))
 
+        // Written after a wipe, it would bring the store back.
+        assertEquals(0, steps.prepared)
         assertNull(signInStore.state)
         assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+    }
+
+    @Test
+    fun `an older sign-in still being made never replaces a newer one`() = test {
+        relay.afterGrant = {
+            relay.afterGrant = {}
+            delay(1.minutes)
+        }
+        val older = async { sut.begin(IDENTITY, ORIGIN) }
+
+        assertNotNull(sut.begin(OTHER_IDENTITY, ORIGIN))
+        relay.approve(OTHER_IDENTITY)
+        assertIs<PaykitRingSignInResult.Approved>(sut.await())
+
+        assertNull(older.await())
+        assertTrue(sut.isApprovedFor(OTHER_IDENTITY))
+        assertEquals(1, steps.prepared)
+        assertTrue(relay.revoked.isEmpty())
+    }
+
+    @Test
+    fun `a sign-out while the sign-in before ends stops the new one`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        signInStore.beforeDelete = {
+            scope.launch { sut.cancel() }
+            delay(1.seconds)
+        }
+
+        assertNull(sut.begin(OTHER_IDENTITY, ORIGIN))
+
+        assertEquals(1, steps.begun)
+        assertNull(signInStore.state)
+    }
+
+    @Test
+    fun `a wipe waits for a sign-in that is writing into the store`() = test {
+        val writtenAtWipe = mutableListOf<Boolean>()
+        steps.duringWrite = { isWritten ->
+            steps.duringWrite = {}
+            scope.launch {
+                sut.cancel()
+                writtenAtWipe += isWritten()
+            }
+            delay(1.seconds)
+        }
+        assertNull(sut.begin(IDENTITY, ORIGIN))
+        runCurrent()
+        assertEquals(0, steps.prepared)
+
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        steps.duringWrite = { isWritten ->
+            scope.launch {
+                sut.cancel()
+                writtenAtWipe += isWritten()
+            }
+            delay(1.seconds)
+        }
+        assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+        runCurrent()
+
+        assertEquals(listOf(true, true), writtenAtWipe)
+        assertNull(signInStore.state)
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
+    fun `an invalid pubky leaves the open sign-in alone`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val open = signInStore.state
+
+        assertFailsWith<IllegalArgumentException> { sut.begin("invalid", ORIGIN) }
+
+        assertEquals(open, signInStore.state)
+        assertEquals(1, steps.begun)
+    }
+
+    @Test
+    fun `an approved sign-in whose store is gone fails, and the next one asks ring anew`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        restart()
+        hasStore = false
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertNull(signInStore.state)
+        assertNotNull(sut.begin(IDENTITY, ORIGIN))
+    }
+
+    @Test
+    fun `an app that is no longer in the store ends its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { throw WalletException.EnrollmentUnavailable() }
+
+        assertFailsWith<WalletException.EnrollmentUnavailable> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertFalse(sut.isOpenFor(IDENTITY))
+        assertNull(enrollmentStore.state)
+    }
+
+    @Test
+    fun `an app that can't be installed now keeps its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { error("disk") }
+
+        assertFailsWith<IllegalStateException> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertTrue(relay.revoked.isEmpty())
+        assertTrue(sut.isApprovedFor(IDENTITY))
+    }
+
+    @Test
+    fun `a grant that comes as the user leaves is saved`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val waiting = async { sut.await() }
+        relay.approve()
+        signInStore.beforeSave = {
+            if (it.sessionSecret != null) {
+                waiting.cancel()
+                delay(1.seconds)
+            }
+        }
+
+        waiting.join()
+
+        assertTrue(waiting.isCancelled)
+        assertEquals("session-1", assertIs<PaykitRingSignInResult.Approved>(sut.await()).sessionSecret)
+        assertTrue(relay.revoked.isEmpty())
+    }
+
+    @Test
+    fun `a grant that can't be saved is revoked, and the next sign-in asks ring anew`() = test {
+        for (isLeaving in listOf(false, true)) {
+            val link = parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))
+            val waiting = async { sut.await() }
+            relay.approve()
+            signInStore.beforeSave = {
+                if (it.sessionSecret != null) {
+                    if (isLeaving) waiting.cancel()
+                    error("keychain")
+                }
+            }
+
+            waiting.join()
+            runCurrent()
+
+            if (!isLeaving) assertEquals(PaykitRingSignInResult.Refused, waiting.await())
+            assertNull(signInStore.state)
+            assertTrue(relay.listening.isEmpty())
+            signInStore.beforeSave = {}
+            assertNotEquals(link["secret"], parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))["secret"])
+            sut.cancel()
+        }
+        assertEquals(listOf("session-1", "session-2"), relay.revoked)
+    }
+
+    @Test
+    fun `a wait for the grant that fails ends the request, and the sign-in can go on`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        relay.grantErrors += PubkyException.ResolutionFailed("client")
+
+        assertFailsWith<PubkyException.ResolutionFailed> { sut.await() }
+        runCurrent()
+
+        assertTrue(relay.listening.isEmpty())
+        assertIs<PaykitRingSignInResult.Approved>(sut.await())
+    }
+
+    @Test
+    fun `leaving while the request for the grant starts leaves none open`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.sendApproval()
+        relay.afterGrant = {
+            scope.launch { sut.cancel() }
+            delay(1.seconds)
+        }
+
+        assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+        delay(1.seconds)
+
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
+    fun `a sign-in that ends as its wait is left keeps no request for the grant open`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val waiting = async { sut.await() }
+        relay.afterGrant = {
+            scope.launch { sut.cancel() }
+            waiting.cancel()
+            delay(1.seconds)
+        }
+        relay.sendApproval()
+        advanceTimeBy(5.seconds)
+
+        assertTrue(waiting.isCancelled)
+        assertEquals(2, relay.requests)
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
+    fun `a request for the grant that starts late leaves the one of a newer sign-in to its own end`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val older = async { sut.await() }
+        relay.afterGrant = {
+            relay.afterGrant = {}
+            delay(1.minutes)
+        }
+        relay.sendApproval()
+        advanceTimeBy(5.seconds)
+        older.cancel()
+        sut.begin(OTHER_IDENTITY, ORIGIN)
+        val newer = async { sut.await() }
+        advanceTimeBy(2.minutes)
+        assertEquals(1, relay.listening.size)
+
+        sut.cancel()
+        runCurrent()
+
+        assertEquals(PaykitRingSignInResult.Cancelled, newer.await())
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
+    fun `a grant that can't be used is revoked without waiting for the homeserver`() = test {
+        relay.beforeRevoke = { delay(1.minutes) }
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve(OTHER_IDENTITY)
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        assertTrue(relay.revoked.isEmpty())
+
+        delay(2.minutes)
+        assertEquals(listOf("session-1"), relay.revoked)
+    }
+
+    @Test
+    fun `a grant that is being saved as the time runs out signs in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        signInStore.beforeSave = { if (it.sessionSecret != null) delay(2.hours) }
+
+        assertEquals("session-1", assertIs<PaykitRingSignInResult.Approved>(sut.await()).sessionSecret)
+
+        assertTrue(sut.isApprovedFor(IDENTITY))
+        assertTrue(relay.revoked.isEmpty())
     }
 
     @Test
@@ -515,6 +796,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         signInStore = signInStore,
         enrollmentStore = enrollmentStore,
         clientId = CLIENT_ID,
+        hasStore = { hasStore },
         clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
         },
@@ -537,6 +819,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
     private class MemorySignInStore : PaykitRingSignInStateStore {
         var state: PaykitRingSignInState? = null
         var afterLoad: (() -> Unit)? = null
+        var beforeSave: suspend (PaykitRingSignInState) -> Unit = {}
+        var beforeDelete: suspend () -> Unit = {}
 
         // What [afterLoad] changes is seen from the next read on.
         override fun load() = state.also {
@@ -546,10 +830,14 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun save(state: PaykitRingSignInState) {
+            beforeSave(state)
             this.state = state
         }
 
         override suspend fun delete() {
+            val hook = beforeDelete
+            beforeDelete = {}
+            hook()
             state = null
         }
     }
@@ -580,10 +868,13 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val incomplete = ArrayDeque<DispatchApprovalReceipt>()
         var isAcknowledgeFailing = false
         var beforeGrant: suspend () -> Unit = {}
+        var afterGrant: suspend () -> Unit = {}
         var acknowledged = 0
         var approval: DispatchApproval? = null
         var grant: PubkyGrantSession? = null
-        private var requests = 0
+        var requests = 0
+            private set
+        var beforeRevoke: suspend () -> Unit = {}
         private var sessions = 0
 
         fun approve(identity: String = IDENTITY) {
@@ -612,11 +903,12 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray?,
         ): PubkyGrantAuthRequest {
             beforeGrant()
-            requests++
-            val secret = authSecret ?: ByteArray(32) { requests.toByte() }
-            listening += "request-$requests"
+            val request = ++requests
+            val secret = authSecret ?: ByteArray(32) { request.toByte() }
+            listening += "request-$request"
+            afterGrant()
             return PubkyGrantAuthRequest(
-                requestId = "request-$requests",
+                requestId = "request-$request",
                 authUrl = "pubkyauth://signin_grant?caps=$capabilities&secret=${secret.toHex()}",
                 clientId = clientId,
                 clientKey = ByteArray(32) { 3 },
@@ -643,6 +935,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun revoke(sessionSecret: String, clientId: String) {
+            beforeRevoke()
             revoked += sessionSecret
         }
 
@@ -674,12 +967,15 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val completed = mutableListOf<String>()
         val closed = mutableListOf<String>()
         var begun = 0
+        var prepared = 0
+        var duringWrite: suspend (isWritten: () -> Boolean) -> Unit = {}
         var approved: PaykitEnrollmentState? = null
         var completedWith: String? = null
         var acceptError: WalletException? = null
         var onComplete: suspend () -> Unit = {}
 
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
+            write()
             begun++
             return EnrollmentInfo(appId, "/pub/app/record")
         }
@@ -692,6 +988,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray,
         ): EnrollmentRequest {
             assertEquals("/pub/app/record:rw", capabilities)
+            write()
+            prepared++
             return EnrollmentRequest(appId, ByteArray(32), byteArrayOf(1))
         }
 
@@ -710,6 +1008,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {
             acceptError?.let { throw it }
+            write()
             accepted += claim.toHex()
         }
 
@@ -723,6 +1022,13 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun close(wallet: String) {
             closed += wallet
+        }
+
+        // Paykit writes into its store in each of these.
+        private suspend fun write() {
+            var isWritten = false
+            duringWrite { isWritten }
+            isWritten = true
         }
     }
 }

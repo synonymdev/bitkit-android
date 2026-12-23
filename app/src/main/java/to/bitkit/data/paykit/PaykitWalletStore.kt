@@ -85,6 +85,9 @@ class PaykitWalletStore internal constructor(
     /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
     val exists: Boolean get() = File(directory, DATABASE).exists()
 
+    /** Whether anything of a store is there, as also after a [delete] that failed on a file next to the database. */
+    val hasFiles: Boolean get() = directory.exists()
+
     // Reads hold the store's lock too, so a wipe never closes the database under one or a read reopens it after.
     @Synchronized
     override fun get(namespace: String, key: ByteArray): ByteArray? = storageCall {
@@ -165,15 +168,19 @@ class PaykitWalletStore internal constructor(
         return true
     }
 
-    /** Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. */
+    /**
+     * Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. Fails when some of
+     * it is left, which nothing can read without the key.
+     */
     @Synchronized
     fun delete() = synchronized(filesLock) {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
         openDatabase?.close()
         openDatabase = null
-        directory.deleteRecursively()
+        val isDeleted = directory.deleteRecursively()
         cipher.forget()
+        check(isDeleted) { "Failed to delete the Paykit store" }
     }
 
     /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */

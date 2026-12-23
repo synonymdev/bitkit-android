@@ -230,7 +230,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // Copied from another identity's enrollment: it is dropped, and the store with it.
         val copied = PaykitEnrollmentState(reference = "00", clientKey = "00", authSecret = "00", identity = "other")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(copied))
-        whenever(store.exists).thenReturn(true)
+        // Also when a deletion cut short took the database only.
+        whenever(store.hasFiles).thenReturn(true)
 
         sut.start(DISPATCH_ORIGIN)
 
@@ -761,6 +762,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(storeBackups).onStoreDeleted()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a wipe that leaves the store fails and still drops what the wallet showed`() = test {
+        whenever(store.delete()).thenThrow(IllegalStateException("disk"))
+
+        assertFailsWith<IllegalStateException> { sut.wipe() }
+
+        verify(requests).forgetPayments()
+        verify(paymentChecks).reload()
+        verify(usdtContacts).reload()
+        verify(receipts).reload()
     }
 
     @Test
@@ -1657,7 +1670,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for (scopes in listOf(null, "pay")) {
             val stateStore =
                 MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes, identity = ALICE))
-            whenever(store.exists).thenReturn(true)
+            whenever(store.hasFiles).thenReturn(true)
 
             assertNull(sut.resumableEnrollment(stateStore, ALICE))
             assertNull(stateStore.load())
@@ -1669,6 +1682,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a replaced store's records are kept for the wallet backup while its marker says whose they are`() = test {
         whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
         val replaced = listOf(PaykitEnrollmentState.SCOPES to BOB, "pay" to ALICE)
         for ((index, marker) in replaced.withIndex()) {
             val (scopes, identity) = marker
@@ -1691,6 +1705,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a store that nothing says whose it is leaves no records, and one that can't be read is replaced`() = test {
         whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
 
         assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
 

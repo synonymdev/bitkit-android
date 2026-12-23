@@ -1005,7 +1005,7 @@ class PaykitWalletService @Inject constructor(
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
-            store.delete()
+            val deletion = runCatching { store.delete() }
             storeBackups.onStoreDeleted()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
@@ -1014,6 +1014,7 @@ class PaykitWalletService @Inject constructor(
             usdtContacts.get().reload()
             receipts.get().reload()
             contactLists.get().reload()
+            deletion.getOrThrow()
         }
     }
 
@@ -1130,7 +1131,7 @@ class PaykitWalletService @Inject constructor(
         if (loaded != null && state == null) stateStore.delete()
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew.
-        if (state == null && store.exists) deleteStore()
+        if (state == null && store.hasFiles) deleteStore()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()
@@ -1162,6 +1163,7 @@ class PaykitWalletService @Inject constructor(
             signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
             clientId = PubkyService.clientId,
+            hasStore = { store.exists },
         )
     }
 
