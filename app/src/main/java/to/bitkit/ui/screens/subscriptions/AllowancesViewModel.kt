@@ -157,8 +157,12 @@ class AllowancesViewModel @Inject constructor(
         runAction(onSuccess) { walletAllowances.end(entryId) }
     }
 
-    fun resumeAutomaticPayments() = authorizeThen(isGated = true) {
-        runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments() }
+    fun resumeAutomaticPayments() {
+        // What the user sees now is what they confirm, whatever is read while they do.
+        val paused = walletAllowances.paused
+        authorizeThen(isGated = true) {
+            runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(paused) }
+        }
     }
 
     fun onAuthorized() {
@@ -178,15 +182,18 @@ class AllowancesViewModel @Inject constructor(
 
     /**
      * Runs [action] after the same PIN or biometric check as Send when the user requires a PIN for payments. Gated
-     * actions are the payer's: they create or change the spending power that later pays without asking.
+     * actions are the payer's: they create or change the spending power that later pays without asking. The yes is for
+     * the identity it was asked of, so nothing runs once that one signed out.
      */
     private fun authorizeThen(isGated: Boolean, action: () -> Unit) {
         if (!isGated) return action()
         if (isWorking.value || authorization.value != null) return
+        val signIn = pubkyRepo.currentSignIn()
+        val boundAction = { if (pubkyRepo.currentSignIn() == signIn) action() }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
-            if (!settings.requiresPaymentAuth) return@launch action()
-            authorizedAction = action
+            if (!settings.requiresPaymentAuth) return@launch boundAction()
+            authorizedAction = boundAction
             authorization.update { AllowanceAuthorization(useBiometrics = settings.isBiometricEnabled) }
         }
     }

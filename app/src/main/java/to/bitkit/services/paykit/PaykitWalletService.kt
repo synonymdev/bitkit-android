@@ -556,7 +556,10 @@ class PaykitWalletService @Inject constructor(
                 runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
                     .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
             }
-            launch { automaticPayments.get().follow() }
+            launch {
+                runSuspendCatching { automaticPayments.get().follow() }
+                    .onFailure { Logger.warn("Failed to follow the automatic payments", it, context = TAG) }
+            }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
             runFeed(wallet)
