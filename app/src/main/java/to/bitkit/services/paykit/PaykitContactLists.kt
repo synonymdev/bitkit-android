@@ -230,14 +230,16 @@ class PaykitContactLists internal constructor(
     }
 
     /**
-     * Withdraws every contact's list, as the end of a sign-in and a wipe do, and forgets them all, also when the time
-     * for it runs out: a list that stays with its contact can be paid until it expires, and the money still arrives.
+     * Withdraws every contact's list, as the end of a sign-in and a wipe do, so each gets a new one at the next
+     * sign-in. One that couldn't be withdrawn, also when the time for it ran out, is tried again then: it can be paid
+     * until it expires, and the money still arrives.
      */
     suspend fun withdrawAll(wallet: NativeWallet) {
         try {
             record().run { lists.keys + withdrawing }.forEach { mutex.withLock { withdraw(wallet, it) } }
         } finally {
-            change { it.copy(lists = emptyMap(), withdrawing = emptySet()) }
+            change { it.copy(lists = emptyMap(), withdrawing = it.withdrawing + it.lists.keys) }
+            sendPauses.clear()
         }
     }
 

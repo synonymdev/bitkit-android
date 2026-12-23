@@ -1112,7 +1112,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `withdrawing all lists forgets them, also when the time for it runs out`() = test {
+    fun `once all lists were withdrawn a contact gets a new one, also when the time for it ran out`() = test {
         val wallet = wallet()
         close(open(wallet = wallet))
         seen()
@@ -1120,11 +1120,31 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertTrue(sut.hasListsToWithdraw)
         assertNull(withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
-        assertFalse(sut.hasListsToWithdraw)
+        assertTrue(sut.hasListsToWithdraw)
         open()
 
         assertEquals(listOf(ALICE to list(2)), seen())
         assertEquals(setOf("hash1", "hash2"), sut.contactsByPaymentHash().keys)
+    }
+
+    @Test
+    fun `a list not withdrawn as the identity left is withdrawn once it signs in again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        seen()
+        steps.clear()
+        withdrawalRefusals += listOf("transport", "transport")
+
+        sut.withdrawAll(wallet)
+        assertEquals(List(2) { "withdraw" }, steps)
+        assertTrue(sut.hasListsToWithdraw)
+
+        // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
+        peers.removeAt(1)
+        open()
+        assertEquals(listOf(ALICE to list(3)), seen())
+        assertEquals(3, steps.count { it == "withdraw" })
     }
 
     @Test
