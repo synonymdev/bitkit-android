@@ -302,6 +302,10 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
+    // The wallet whose last read left more of the feed, or stopped at an event with more behind it.
+    @Volatile
+    private var behind: NativeWallet? = null
+
     @Volatile
     private var blockedAtRead: BlockList? = null
 
@@ -683,6 +687,8 @@ class PaykitWalletRequests internal constructor(
         try {
             // The payee may have cancelled it, or either side ended the Allowance, since the last read.
             readFeedUnlessFresh(wallet)
+            // Or further on in the feed: it is paid once that is read.
+            if (behind === wallet) return@withContext PaykitAutomaticPayResult.WAITING
             val plan = PaykitPaymentPlan(
                 rail = PaykitMethodAttempt.Rail.LIGHTNING,
                 amountSats = sats,
@@ -1421,6 +1427,7 @@ class PaykitWalletRequests internal constructor(
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
+            behind = wallet.takeIf { report.more || report.stopped }
             if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
         }
 
@@ -1766,6 +1773,7 @@ class PaykitWalletRequests internal constructor(
     fun onReset() {
         isSynced = false
         lastRead = null
+        behind = null
         verifiedPayments.clear()
         usdtTransfers.clear()
         incomingExpiry.schedule(emptyList(), nowMs = 0)
