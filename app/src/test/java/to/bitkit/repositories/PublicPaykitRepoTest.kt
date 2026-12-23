@@ -336,6 +336,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         var calls = 0
         whenever { wallet.removePublicEndpoint(any()) }.thenAnswer {
             if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
+            PublicationState.Published
         }
 
         assertTrue(sut.handleNotice(wallet, notice(withdrawn = listOf(ONCHAIN))))
@@ -699,6 +700,51 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
         assertTrue(held.isEmpty())
         verify(wallet, times(2)).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `a withdrawal the homeserver missed goes out again at the sign-out and after a receive`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Owed("connect")
+        }
+        whenever { wallet.updateOwnRecord() }.thenReturn(PublicationState.Owed("connect"), PublicationState.Published)
+
+        sut.withdraw(wallet)
+        verify(wallet, never()).updateOwnRecord()
+        sut.withdraw(wallet)
+        verify(wallet, times(1)).updateOwnRecord()
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(2)).updateOwnRecord()
+
+        sut.syncIfOwed(wallet)
+        sut.withdraw(wallet)
+        verify(wallet, times(2)).updateOwnRecord()
+        verify(wallet, times(1)).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `sharing turned off stays owed until the homeserver holds the withdrawal`() = test {
+        sut.syncIfOwed(wallet)
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Owed("connect")
+        }
+        var calls = 0
+        whenever { wallet.updateOwnRecord() }.thenAnswer {
+            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
+            PublicationState.Published
+        }
+
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+
+        verify(walletRequests).readFeed(wallet)
+        verify(wallet, times(2)).updateOwnRecord()
+        verify(wallet, times(1)).setPublicEndpoints(eq(emptyList()), isNull())
     }
 
     @Test
