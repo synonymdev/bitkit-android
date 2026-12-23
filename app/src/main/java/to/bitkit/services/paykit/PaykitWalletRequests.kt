@@ -357,7 +357,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The one-time requests this identity received, as [receivedRequests] tells them. One an Allowance pays now is
-     * being paid from the start, as the user has nothing to decide; one it can't pay yet stays payable meanwhile.
+     * being paid from the start until its payment ended, as the user has nothing to decide; one it can't pay yet stays
+     * payable meanwhile.
      */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val received = receivedRequests()
@@ -369,10 +370,15 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun withAutomaticPayments(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
         val covered = covered(requests, triedRequests())
+        val begun = journal.attempts()
+            .filter { it.allowance != null && it.state != PaykitMethodAttempt.State.FAILED }
+            .mapNotNull { it.paysFor }.toSet()
         return requests.map {
-            when (it.key) {
-                in covered.waiting -> it.copy(awaitsAutomaticPayment = true)
-                in covered.beingPaid ->
+            val isBegun = it.status == PaykitIncomingRequest.Status.BEING_PAID &&
+                (it.key in begun || isPayingAutomatically(it.key))
+            when {
+                isBegun || it.key in covered.waiting -> it.copy(awaitsAutomaticPayment = true)
+                it.key in covered.beingPaid ->
                     it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = true)
 
                 else -> it

@@ -106,6 +106,14 @@ class PaymentRequestPresentationTest {
     }
 
     @Test
+    fun `a request an allowance pays shows only once the user has to look after its payment`() {
+        val request = incoming(PaykitIncomingRequest.Status.BEING_PAID).copy(awaitsAutomaticPayment = true)
+
+        assertTrue(PaymentRequestItem.from(request).isUnlisted)
+        assertFalse(PaymentRequestItem.from(request, needsCheck = true).isUnlisted)
+    }
+
+    @Test
     fun `a sent request shows pending with its amount until it is paid, declined, canceled or expired`() {
         val pending = R.string.wallet__payment_request_pending
         val expected = mapOf(

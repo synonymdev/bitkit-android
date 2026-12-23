@@ -549,6 +549,33 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request says that an allowance pays it until it is paid, and not when the user pays it`() = runTest {
+        startPaying()
+        val request = receive(1)
+        val ends = CompletableDeferred<Unit>()
+        pay = {
+            attempt(it, PaykitMethodAttempt.State.SUBMITTING)
+            ends.await()
+            throw WalletException.OutcomeUnknown(failure("timeout"))
+        }
+        val automatic = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
+
+        assertTrue(requests.isPayingAutomatically(request))
+        assertPaidByAllowance(request)
+        ends.complete(Unit)
+        automatic.join()
+        assertFalse(requests.isPayingAutomatically(request))
+        assertPaidByAllowance(request)
+
+        val byHand = receive(2)
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        payByHand()
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(byHand))
+        assertFalse(shown(byHand).awaitsAutomaticPayment)
+        assertFalse(requests.isPayingAutomatically(byHand))
+    }
+
+    @Test
     fun `what changed since an automatic payment was decided stops it, and it goes out once that is over`() = runTest {
         startPaying()
         val changes = listOf<Pair<() -> Unit, () -> Unit>>(
@@ -1207,6 +1234,12 @@ class PaykitAutomaticPaymentsTest {
     private suspend fun assertAwaited(key: String) {
         val request = shown(key)
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, request.status)
+        assertTrue(request.awaitsAutomaticPayment)
+    }
+
+    private suspend fun assertPaidByAllowance(key: String) {
+        val request = shown(key)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, request.status)
         assertTrue(request.awaitsAutomaticPayment)
     }
 
