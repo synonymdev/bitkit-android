@@ -1002,6 +1002,7 @@
     <string name="settings__widgets__section_display">Εμφάνιση</string>
     <string name="settings__widgets__section_reset">Επαναφορά προεπιλογών</string>
     <string name="slashtags__error_pay_empty_msg">Η επαφή στην οποία προσπαθείς να στείλεις δεν έχει ενεργοποιήσει πληρωμές.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Δεν υπάρχει διαθέσιμο συμβατό endpoint πληρωμής.</string>
     <string name="slashtags__error_pay_title">Αδυναμία πληρωμής επαφής</string>
     <string name="slashtags__error_pay_waiting_msg">Αναμονή για ενημέρωση των στοιχείων πληρωμής της επαφής. Δοκίμασε ξανά σε λίγο.</string>
     <string name="usdt__address">Διεύθυνση παραλήπτη</string>

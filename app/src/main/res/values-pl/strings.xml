@@ -1019,6 +1019,7 @@
     <string name="settings__rgs__update_success_description">Zmiana może wymagać ponownego uruchomienia aplikacji raz lub dwa razy.</string>
     <string name="slashtags__error_pay_empty_msg">Kontakt, do którego chcesz wysłać, nie aktywował płatności.</string>
     <string name="slashtags__error_pay_waiting_msg">Oczekiwanie, aż kontakt zaktualizuje swoje dane płatności. Spróbuj ponownie za chwilę.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Brak dostępnego zgodnego punktu płatności.</string>
     <string name="slashtags__error_pay_title">Brak możliwości zapłaty Kontaktowi</string>
     <string name="usdt__address">Adres odbiorcy</string>
     <string name="usdt__amount">Kwota</string>

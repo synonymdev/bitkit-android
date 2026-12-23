@@ -424,6 +424,7 @@ class SendConfirmScreenTest {
         payee = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy",
         amount = amount,
         note = note,
+        createdAtMs = 0L,
         expiresAtMs = null,
         status = PaykitIncomingRequest.Status.PAYABLE,
         manualOnly = false,

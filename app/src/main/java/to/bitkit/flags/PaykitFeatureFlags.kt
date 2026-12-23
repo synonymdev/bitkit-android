@@ -14,10 +14,16 @@ object PaykitFeatureFlags {
     const val arePaymentsAvailable = false
 
     /**
-     * Paying a contact without a request (Send's contact picker, a contact's Pay action) waits for a Paykit release
-     * whose bindings carry it; rc1 has none.
+     * Paying a contact without a request (Send's contact picker, a contact's Pay action), which stays off until its
+     * review was tried on devices.
      */
     const val canPayWithoutRequest = false
+
+    /**
+     * Paying a contact that keeps no details for this wallet at its public ones, which stays off until the review says
+     * that the address is public.
+     */
+    const val canPayPublicEndpoints = false
 
     /** Whether Send's contact picker and a contact's Pay action are shown, with the user's Paykit UI setting. */
     fun canPayContacts(localFlagEnabled: Boolean): Boolean =

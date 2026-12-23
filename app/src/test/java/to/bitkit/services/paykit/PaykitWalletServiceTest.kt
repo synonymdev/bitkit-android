@@ -55,6 +55,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -63,6 +64,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -602,7 +604,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a feed read marks the request lists synced after it handled what the read brought`() = test {
+    fun `a feed read counts from when it returned and marks the lists synced after it was handled`() = test {
         val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
         whenever(wallet.receive()).thenReturn(report)
@@ -613,6 +615,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.readFeedOnce(wallet)
 
         val order = inOrder(requests)
+        order.verify(requests).onRead(wallet, report)
         order.verify(requests).afterReceive(wallet, hasEvents = false)
         order.verify(requests).onSynced()
     }
@@ -1196,6 +1199,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = ioDispatcher,
     )
 }

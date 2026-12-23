@@ -1,13 +1,16 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,6 +28,9 @@ data class PaykitIncomingRequest(
     val amount: Amount,
     /** The payee's note, carried as the request's payment reference. */
     val note: String,
+    /** When the payee made it, by its own clock. */
+    val createdAtMs: Long,
+    /** By when it must be paid; null when it doesn't say. */
     val expiresAtMs: Long?,
     val status: Status,
     /** Paid only by hand, never automatically. */
@@ -36,8 +42,6 @@ data class PaykitIncomingRequest(
     val held: PaymentRefusal? = null,
     /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
     val isMerchantRequest: Boolean = false,
-    /** When the payee sent it, once Paykit says it. */
-    val createdAtMs: Long? = null,
     /** The balance this wallet paid it from, which can be spending also for an address; null while it didn't. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
@@ -88,7 +92,8 @@ data class PaykitIncomingRequest(
             payee = payee,
             amount = request.amount,
             note = PaykitPaymentReference.note(request.paymentReference),
-            expiresAtMs = request.proposalExpiresAtMs?.toLong(),
+            createdAtMs = request.createdAtMs.toLong(),
+            expiresAtMs = request.payableUntilMs,
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
             held = request.held,
@@ -141,6 +146,21 @@ data class PaykitIncomingRequest(
     val key: String get() = key(id)
 }
 
+/** By when it can be paid: the end of its proposal or its payment deadline, whichever comes first. */
+val OneTimeRequest.payableUntilMs: Long?
+    get() = listOfNotNull(proposalExpiresAtMs, paymentDeadlineMs).minOrNull()?.toLong()
+
+/** What the payment method answers while Paykit only shows where a payment would go. */
+data class PaykitPreview(
+    /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
+    val judgesAmount: Boolean = true,
+    /** The only endpoint the method answers, so Paykit shows that one; null for every one the wallet pays. */
+    val only: Endpoint? = null,
+) {
+    /** An endpoint as Paykit offers it to the method. */
+    data class Endpoint(val identifier: String, val payload: String)
+}
+
 /** What paying a request came to. */
 sealed interface PaykitPayResult {
     /** Paykit decided the payment: show the outcome. */
@@ -161,19 +181,44 @@ data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodA
 
 /** Why the other side ended a request, in its own words. */
 object PaykitStopReason {
-    /** The most characters of it that are kept. */
-    private const val MAX_LENGTH = 1024
+    /** The most code points of it that are kept, as many as a note has. */
+    private const val MAX_LENGTH = 256
 
-    fun of(text: String?): String? = text?.trim()?.take(MAX_LENGTH)?.takeIf { it.isNotEmpty() }
+    /** [text] on one line without control characters; null when it says nothing. */
+    fun of(text: String?): String? {
+        text ?: return null
+        val end = text.offsetByCodePoints(0, minOf(text.codePointCount(0, text.length), MAX_LENGTH))
+        return text.take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
+    }
 }
 
-/** Paykit tells why the payee canceled a request in a later release; until then nothing. */
-@Suppress("UnusedReceiverParameter")
-internal val OneTimeRequest.stopReason: String? get() = null
+/** Where one read of the feed ended. */
+enum class PaykitFeedReadEnd {
+    /** At the end of the feed, with every record listed and everything this wallet kept sent. */
+    COMPLETE,
 
-/** Paykit tells why the payer rejected or canceled a request in the same release. */
-@Suppress("UnusedReceiverParameter")
-internal val PayeeRequest.stopReason: String? get() = null
+    /** The next read goes on. */
+    MORE,
+
+    /** Something still waits, so what the wallet's records lack may yet come. */
+    INCOMPLETE,
+    ;
+
+    companion object {
+        fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
+            val keepsBatches = report.events.any {
+                (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.KeptBatchesWaiting
+            }
+            return when {
+                // Entries a refused certificate holds back aren't in the records either.
+                report.stopped || report.certificateRefused != null -> INCOMPLETE
+                report.more -> MORE
+                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                else -> COMPLETE
+            }
+        }
+    }
+}
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
@@ -223,6 +268,19 @@ data class PaykitSentRequest(
     /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
     val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
 
+    /** Whether its send ended, or the app was closed, before anything said that the request went out. */
+    val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
+
+    /** The request as it went out, which [record] shows. */
+    fun linkedTo(record: PayeeRequest) = copy(
+        requestHash = record.requestHash?.toHex(),
+        record = record.record.toHex(),
+        status = if (status == Status.SENDING) Status.REQUESTED else status,
+    )
+
+    /** The request that never went out; one paid all the same, at an address it alone names, stays paid. */
+    fun neverSent() = copy(status = if (status == Status.SENDING) Status.FAILED else status)
+
     /** The amount as it was asked for. */
     val amount: PaykitAmount
         get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
@@ -270,19 +328,30 @@ class PaykitPaymentPlans {
         this.attemptId = attemptId
     }
 
-    /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
+    /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
     @Volatile
-    var isPreviewing: Boolean = false
+    var preview: PaykitPreview? = null
         private set
 
-    /** Runs [body], which previews a payment, while no other payment or preview runs. */
-    suspend fun <T> previewing(body: suspend () -> T): T = mutex.withLock {
+    /** The endpoints the wallet pays of those Paykit offers the method during a preview, its first choice first. */
+    @Volatile
+    var offered: List<PaykitPreview.Endpoint> = emptyList()
+        private set
+
+    @Synchronized
+    fun offers(endpoints: List<PaykitPreview.Endpoint>) {
+        offered = (offered + endpoints).distinct()
+    }
+
+    /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
+    suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
-            isPreviewing = true
+            offered = emptyList()
+            this@PaykitPaymentPlans.preview = preview
             try {
                 body()
             } finally {
-                isPreviewing = false
+                this@PaykitPaymentPlans.preview = null
             }
         }
     }

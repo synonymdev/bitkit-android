@@ -1014,6 +1014,7 @@
     <string name="settings__rgs__update_success_description">Bitkit se ha conectado correctamente al servidor Rapid-Gossip-Sync especificado.</string>
     <string name="settings__rgs__update_success_title">Servidor Rapid-Gossip-Sync Actualizado</string>
     <string name="slashtags__error_pay_empty_msg">El contacto al que intenta enviar no ha habilitado los pagos.</string>
+    <string name="slashtags__error_pay_not_opened_msg">No hay ningún punto de pago compatible disponible.</string>
     <string name="slashtags__error_pay_title">No se puede pagar al contacto</string>
     <string name="slashtags__error_pay_waiting_msg">Esperando a que el contacto actualice sus datos de pago. Inténtelo de nuevo en breve.</string>
     <string name="usdt__address">Dirección de destino</string>

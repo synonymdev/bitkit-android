@@ -72,6 +72,7 @@ import to.bitkit.data.backedUpDroppedJadeWalletIds
 import to.bitkit.data.backup.BackupClientSetupTimeout
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.PaykitLegacyBackupStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -102,6 +103,7 @@ import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitLegacyRecords
 import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.SettingsBackupV1
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.SparkExitEarlierAddressBackupV1
@@ -174,6 +176,7 @@ class BackupRepo @Inject constructor(
     private val onchainSendAttemptStore: OnchainSendAttemptStore,
     private val privatePaykitAddressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val paykitLegacyBackupStore: PaykitLegacyBackupStore,
+    private val paykitWalletBackupStore: PaykitWalletBackupStore,
     private val lightningRepo: Provider<LightningRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
@@ -623,6 +626,7 @@ class BackupRepo @Inject constructor(
 
         observeBackupChanges(owner, pubkyRepo.backupStateVersion, BackupCategory.METADATA)
         observeBackupChanges(owner, onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET)
+        observeBackupChanges(owner, paykitWalletBackupStore.backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(
             owner,
             usdtRepo.get().state.map { it.transfers }.distinctUntilChanged(),
@@ -1255,15 +1259,16 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * This device's copy merged with another device's stored one, keeping this device's own active on-chain send and
-     * proofs, which [mergeStoredPaykitRecords] added the other's to. Neither device applies the other's send, so one
-     * carried while this device has none would come back on every write after the device that held it ended it, and a
-     * restore would install it.
+     * This device's copy merged with another device's stored one, keeping this device's own Paykit wallet, which holds
+     * the stored one's parts already, and its own active on-chain send and proofs, which [mergeStoredPaykitRecords]
+     * added the other's to. Neither device applies the other's send, so one carried while this device has none would
+     * come back on every write after the device that held it ended it, and a restore would install it.
      */
     private fun withStoredWallet(local: ByteArray, stored: ByteArray): ByteArray {
         val merged = vssBackupClient.mergeJson(BackupCategory.WALLET.name, local, stored)
         val own = json.parseToJsonElement(String(local)).jsonObject
         val result = json.parseToJsonElement(String(merged)).jsonObject
+            .withField(PAYKIT_WALLET, own[PAYKIT_WALLET])
         val payments = result[PAYKIT_PAYMENT_STATE] as? JsonObject ?: return result.toString().toByteArray()
         val ownPayments = own[PAYKIT_PAYMENT_STATE] as? JsonObject
         // The rules bring the proof of an attempt they hand over.
@@ -1275,9 +1280,9 @@ class BackupRepo @Inject constructor(
 
     /**
      * Applies the fields the client's WALLET rules merge from another device's stored copy: transfers, reserved address
-     * indexes and public address exclusions, and watch-only account indexes. The Paykit v0.1 records only that copy
-     * holds join this device's too. The rest, such as the USDT export and the active on-chain send with its proof,
-     * stays this device's.
+     * indexes and public address exclusions, and watch-only account indexes. Its Paykit wallet adds the parts missing
+     * here, and the Paykit v0.1 records only that copy holds join this device's too. The rest, such as the USDT export
+     * and the active on-chain send with its proof, stays this device's.
      * A field or entry this build can't read is skipped, so it never gets the stored copy written over unmerged.
      */
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
@@ -1315,6 +1320,9 @@ class BackupRepo @Inject constructor(
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
+        // Read from the stored copy itself: the client's rules don't know how its parts are merged.
+        json.parseToJsonElement(String(dataBytes)).jsonObject.read<PaykitWalletBackup>(PAYKIT_WALLET)
+            ?.let { stored -> localForMerge { paykitWalletBackupStore.update { it + stored } } }
         mergeStoredPaykitRecords(dataBytes)
     }
 
@@ -2008,6 +2016,7 @@ class BackupRepo @Inject constructor(
                 pendingProofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(proofs, active, json),
                 activeOnchainAttempt = active,
             ),
+            paykitWallet = paykitWalletBackupStore.load().takeUnless { it.isEmpty },
         )
         if (reservationRepo.backupStateVersion.value != reservationVersion) throw WalletBackupSnapshotChanged()
         return json.encodeToString(payload).toByteArray()
@@ -2362,6 +2371,7 @@ class BackupRepo @Inject constructor(
             backup.copy(paymentState = payments.mergedWith(PaykitPaymentStateBackup(usdt = usdt)))
         }
         paykitLegacyBackupStore.save(legacy)
+        parsed.paykitWallet?.let { stored -> paykitWalletBackupStore.update { it + stored } }
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
@@ -2673,6 +2683,9 @@ private const val PAYKIT_CACHE_FILE = "private_paykit_cache.json"
 
 /** The WALLET key of the payment state, which carries the on-chain send guard and the Paykit v0.1 fields. */
 private const val PAYKIT_PAYMENT_STATE = "paykitPaymentState"
+
+/** The WALLET key of what a restored wallet carries on with Paykit by. */
+private const val PAYKIT_WALLET = "paykitWallet"
 
 /** The payment state key of this device's on-chain send in flight. */
 private const val ACTIVE_ONCHAIN_ATTEMPT = "activeOnchainAttempt"

@@ -1014,6 +1014,7 @@
     <string name="settings__widgets__section_reset">Restablir valors predeterminats</string>
     <string name="slashtags__error_pay_empty_msg">El contacte a qui intentes enviar no ha activat els pagaments.</string>
     <string name="slashtags__error_pay_waiting_msg">Esperant que el contacte actualitzi les seves dades de pagament. Torna-ho a provar d\'aquí a poc.</string>
+    <string name="slashtags__error_pay_not_opened_msg">No hi ha cap punt de pagament compatible disponible.</string>
     <string name="slashtags__error_pay_title">No s\'ha pogut pagar el contacte.</string>
     <string name="usdt__address">Adreça del destinatari</string>
     <string name="usdt__amount">Import</string>

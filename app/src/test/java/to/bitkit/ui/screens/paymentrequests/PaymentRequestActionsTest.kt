@@ -38,6 +38,7 @@ class PaymentRequestActionsTest {
                 payee = PUBLIC_KEY,
                 amount = Amount("btc", "0.000025"),
                 note = "Dinner",
+                createdAtMs = 0,
                 expiresAtMs = null,
                 status = PaykitIncomingRequest.Status.PAYABLE,
                 manualOnly = false,

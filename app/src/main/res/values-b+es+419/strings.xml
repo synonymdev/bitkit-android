@@ -1019,6 +1019,7 @@
     <string name="settings__widgets__section_reset">Restablecer valores predeterminados</string>
     <string name="slashtags__error_pay_empty_msg">El contacto al que intenta enviar no ha habilitado los pagos.</string>
     <string name="slashtags__error_pay_waiting_msg">Esperando a que el contacto actualice sus datos de pago. Vuelva a intentarlo en breve.</string>
+    <string name="slashtags__error_pay_not_opened_msg">No hay ningún endpoint de pago compatible disponible.</string>
     <string name="slashtags__error_pay_title">Incapaz de pagar a Contacto</string>
     <string name="usdt__address">Dirección de destino</string>
     <string name="usdt__amount">Monto</string>

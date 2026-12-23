@@ -23,7 +23,6 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
-import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -66,7 +65,6 @@ class PaykitAppOutcomeEffects internal constructor(
         @ApplicationContext context: Context,
         activityRepo: ActivityRepo,
         checks: PaykitPaymentChecks,
-        formatMoneyValue: FormatMoneyValue,
         usdtContacts: PaykitUsdtContacts,
         rails: Lazy<PaykitLivePaymentRails>,
         requests: Lazy<PaykitWalletRequests>,
@@ -89,7 +87,7 @@ class PaykitAppOutcomeEffects internal constructor(
 
                 Notice.FAILED -> Triple(
                     Toast.ToastType.ERROR,
-                    PaykitPaymentFailure.message(attempt, context, formatMoneyValue::invoke),
+                    PaykitPaymentFailure.message(attempt?.failure, context),
                     "PaymentRequestFailedToast",
                 )
 

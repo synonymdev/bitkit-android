@@ -205,6 +205,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         payee = "pubky",
         amount = Amount("btc", "0.00001"),
         note = "",
+        createdAtMs = 0L,
         expiresAtMs = expiresAtMs,
         status = status,
         manualOnly = false,

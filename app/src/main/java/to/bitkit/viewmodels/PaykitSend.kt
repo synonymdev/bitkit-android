@@ -3,6 +3,7 @@ package to.bitkit.viewmodels
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
 import com.synonym.bitkitcore.LightningInvoice
+import com.synonym.paykit.Amount
 import to.bitkit.R
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.minSendableSat
@@ -26,6 +27,9 @@ data class ContactPaymentContext(
     /** What Paykit pays: the key of the request, or the contact without one. */
     val id: String get() = request?.key ?: publicKey
 
+    /** Whether it goes to the contact's public details, which anyone can see and pay. */
+    val isPublic: Boolean get() = destinations.any { it.isPublic }
+
     fun reviewedWay(state: SendUiState): PaykitReviewedWay {
         val way = destinations.firstOrNull { it.rail == state.paykitRail }
         val spending = state.spendingOnchain
@@ -33,26 +37,42 @@ data class ContactPaymentContext(
     }
 
     /**
-     * The way the reviewed payment in [state] goes. A request costs what Paykit says it costs, a contact gets what the
-     * user entered. Null while the picked balance has no way, or shows another amount than the request costs.
+     * The way the reviewed payment in [state] goes, which costs what the review shows. Null while the picked balance
+     * has no such way.
      */
-    fun destination(state: SendUiState): PaykitDestination? {
-        val offered = destinations.firstOrNull { it.rail == state.paykitRail } ?: return null
-        val entered = if (state.paykitUsesUsdt) {
-            val amount = runCatching { PaykitAmount.parseInput(PaykitAsset.USDT, state.paykitAmount) }.getOrNull()
-            PaykitUsdtProfile.amount(amount?.atomic ?: return null)
-        } else {
-            PaykitBitcoin.amount(state.amount)
-        }
-        val way = if (request == null) offered.paying(entered) else offered
-        val isReviewed = if (state.paykitUsesUsdt) {
-            way.usdtUnits == PaykitUsdtProfile.units(entered)
-        } else {
-            way.sats == state.amount
-        }
-        return way.takeIf { isReviewed }
+    fun destination(state: SendUiState): PaykitDestination? =
+        destinations.firstOrNull { it.rail == state.paykitRail }?.takeIf { it.costsShown(state) }
+
+    /** Whether Paykit was asked for the amount [state] shows, and not only for the ways there are to pay. */
+    fun isPreviewed(state: SendUiState): Boolean =
+        destinations.filter { it.isUsdt == state.paykitUsesUsdt }.all { it.costsShown(state) }
+
+    /** The same payment with the ways Paykit has for the asset [state] pays now. */
+    fun previewed(ways: List<PaykitDestination>, state: SendUiState): ContactPaymentContext =
+        copy(destinations = ways + destinations.filter { it.isUsdt != state.paykitUsesUsdt })
+
+    /** Whether [other] can be paid at the same endpoints, whatever they cost. */
+    fun hasSameEndpoints(other: ContactPaymentContext): Boolean {
+        fun ContactPaymentContext.endpoints() = destinations.map { it.endpoint to it.payload }.toSet()
+        return endpoints() == other.endpoints()
     }
+
+    private fun PaykitDestination.costsShown(state: SendUiState): Boolean =
+        if (state.paykitUsesUsdt) usdtUnits != null && usdtUnits == state.usdtUnits else sats == state.amount
 }
+
+private val PaykitDestination.isUsdt: Boolean get() = rail == Rail.USDT
+
+private val SendUiState.usdtUnits: ULong?
+    get() = runCatching { PaykitAmount.parseInput(PaykitAsset.USDT, paykitAmount).atomic }.getOrNull()
+
+/** What the user pays a contact, as Paykit is asked for it. Null while no amount is entered. */
+internal val SendUiState.enteredAmount: Amount?
+    get() = if (paykitUsesUsdt) {
+        usdtUnits?.let(PaykitUsdtProfile::amount)
+    } else {
+        amount.takeIf { it > 0uL }?.let(PaykitBitcoin::amount)
+    }
 
 /** The endpoint a contact is paid at, and what Spending takes to reach an on-chain one, as the review shows them. */
 data class PaykitReviewedWay(
@@ -157,6 +177,9 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
 /** Nothing was paid, for the reason [description] tells the user. */
 internal class PaykitPaymentRefusedError(@StringRes val description: Int) : AppError("Paykit refused the payment")
 
+/** Nothing was paid, as the payment goes elsewhere or costs something else than its review showed. */
+internal class PaykitPaymentChangedError : AppError("Paykit payment changed since its review")
+
 /** What a payment Paykit refused means for the user. */
 internal enum class PaykitRefusal(
     @StringRes private val requestDescription: Int,
@@ -170,7 +193,7 @@ internal enum class PaykitRefusal(
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
 
-    /** The payee changed where or what it is paid since the review, which shows it now. */
+    /** The payee changed where or what it is paid since the review, which shows it now for a new approval. */
     CHANGED(
         R.string.wallet__payment_request_mismatch,
         "PaymentFailedToast",
@@ -190,7 +213,7 @@ internal enum class PaykitRefusal(
         if (isRequest || namesNoRequest) requestDescription else R.string.wallet__contact_pay_refused
 
     companion object {
-        fun of(code: String?): PaykitRefusal = when (code) {
+        fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
             "waiting_for_list", "records_unlisted", "records_not_listed", "record_read_owed", "read_again",
             "call_again", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
@@ -198,11 +221,13 @@ internal enum class PaykitRefusal(
             "deadline_passed", "payment_time_outside" -> EXPIRED
             "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable" -> CONTACT_UNCHECKED
             "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet" -> UNDER_WAY
+            // A contact is asked again where it is paid now, which says why it can't be when it is nowhere.
+            "no_destination" if !isRequest -> CHANGED
             "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found",
             "already_paid", "blocked", "counterparty_blocked",
             -> UNAVAILABLE
 
-            "destination_changed" -> CHANGED
+            "destination_changed", "public_endpoint_changed" -> CHANGED
             else -> REFUSED
         }
     }

@@ -14,6 +14,7 @@ import to.bitkit.R
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 class PaykitContactPaymentTest : BaseUnitTest() {
     companion object {
@@ -33,19 +34,51 @@ class PaykitContactPaymentTest : BaseUnitTest() {
         val kept = destination(isPublic = false)
         stub(private = { listOf(kept) })
 
-        assertEquals(PaykitContactPayment.Open(listOf(kept)), PaykitContactPayment.resolve(requests, CONTACT))
+        assertEquals(PaykitContactPayment.Open(listOf(kept)), resolve())
 
         verifyPublicNeverRead()
     }
 
     @Test
-    fun `only a contact that keeps no details for this wallet is paid at its public ones`() = test {
+    fun `only a contact that keeps no details for this wallet is paid at its public ones, while that is on`() = test {
         val public = destination(isPublic = true)
         for (code in listOf("waiting_for_list", "no_destination")) {
             stub(private = { throw Refusal(code) }, public = { listOf(public) })
 
-            assertEquals(PaykitContactPayment.Open(listOf(public)), PaykitContactPayment.resolve(requests, CONTACT))
+            assertEquals(PaykitContactPayment.Open(listOf(public)), resolve())
         }
+    }
+
+    @Test
+    fun `a contact without details for this wallet has no payments enabled while its public ones are off`() = test {
+        for (code in listOf("waiting_for_list", "no_destination")) {
+            stub(private = { throw Refusal(code) }, public = { listOf(destination(isPublic = true)) })
+
+            assertEquals(
+                PaykitContactPayment.Failure(R.string.slashtags__error_pay_empty_msg),
+                PaykitContactPayment.resolve(requests, CONTACT),
+            )
+            assertFalse(PaykitContactPayment.hasPublicDestinations(requests, CONTACT))
+        }
+        verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `a contact whose details this wallet can't pay has no compatible endpoint`() = test {
+        stub(private = { throw Refusal("unsupported_endpoint") }, public = { listOf(destination(true)) })
+
+        assertEquals(PaykitContactPayment.Failure(R.string.slashtags__error_pay_not_opened_msg), resolve())
+
+        verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `the amount asked with before the user entered one says nothing about a way`() = test {
+        stub(private = { listOf(destination(isPublic = false)) })
+
+        resolve()
+
+        verifyBlocking(requests) { contactDestinations(any(), any(), any(), eq(false)) }
     }
 
     @Test
@@ -54,7 +87,7 @@ class PaykitContactPaymentTest : BaseUnitTest() {
 
         assertEquals(
             PaykitContactPayment.Failure(R.string.wallet__contact_pay_clock_behind),
-            PaykitContactPayment.resolve(requests, CONTACT),
+            resolve(),
         )
 
         verifyPublicNeverRead()
@@ -68,7 +101,7 @@ class PaykitContactPaymentTest : BaseUnitTest() {
 
             assertEquals(
                 PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed),
-                PaykitContactPayment.resolve(requests, CONTACT),
+                resolve(),
                 "$code",
             )
         }
@@ -78,14 +111,14 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     @Test
     fun `one currency that can't be read says nothing about the contact, whatever the other says`() = test {
         usesUsdt = true
-        whenever { requests.contactDestinations(any(), any(), eq(false)) }.thenAnswer {
+        whenever { requests.contactDestinations(any(), any(), eq(false), any()) }.thenAnswer {
             val isBitcoin = PaykitBitcoin.satsRoundedUp(it.getArgument<Amount>(1)) != null
             throw Refusal(if (isBitcoin) "waiting_for_list" else null)
         }
 
         assertEquals(
             PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed),
-            PaykitContactPayment.resolve(requests, CONTACT),
+            resolve(),
         )
 
         verifyPublicNeverRead()
@@ -97,19 +130,22 @@ class PaykitContactPaymentTest : BaseUnitTest() {
 
         assertEquals(
             PaykitContactPayment.Failure(R.string.slashtags__error_pay_empty_msg),
-            PaykitContactPayment.resolve(requests, CONTACT),
+            resolve(),
         )
     }
+
+    private suspend fun resolve() =
+        PaykitContactPayment.resolve(requests, CONTACT, canPayPublicEndpoints = true)
 
     private fun stub(
         private: () -> List<PaykitDestination>,
         public: () -> List<PaykitDestination> = { error("not read") },
-    ) = whenever { requests.contactDestinations(any(), any(), any()) }.thenAnswer {
+    ) = whenever { requests.contactDestinations(any(), any(), any(), any()) }.thenAnswer {
         if (it.getArgument<Boolean>(2)) public() else private()
     }
 
     private fun verifyPublicNeverRead() =
-        verifyBlocking(requests, never()) { contactDestinations(any(), any(), eq(true)) }
+        verifyBlocking(requests, never()) { contactDestinations(any(), any(), eq(true), any()) }
 
     private fun destination(isPublic: Boolean) = PaykitDestination(
         appId = "aa",

@@ -66,10 +66,11 @@ fun PaykitUsdtReview(
             viewModel.isSendPresented = false
         }
     }
-    LaunchedEffect(Unit) {
-        if (viewModel.state.value.quote == null) {
-            viewModel.quote(requireNotNull(uiState.usdtRecipient), uiState.paykitAmount, UsdtDestination.ARBITRUM)
-        }
+    // None once the payment left USDT, while this review is still on its way out.
+    val recipient = uiState.usdtRecipient.takeIf { uiState.paykitUsesUsdt }
+    val needsQuote = recipient != null && !state.hasQuote && state.error == null && state.canQuote
+    LaunchedEffect(needsQuote) {
+        if (needsQuote) viewModel.quote(recipient, uiState.paykitAmount, UsdtDestination.ARBITRUM)
     }
     LaunchedEffect(state.quote, state.error) {
         if (state.quote == null && state.error == R.string.usdt__error_expired && uiState.isPaymentRequest) {
