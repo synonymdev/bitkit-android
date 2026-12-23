@@ -148,6 +148,9 @@ class PaykitWalletRequests internal constructor(
         /** How long after the feed was read to its end a payment needs no read of its own. */
         private val FRESH_READ = 5.seconds
 
+        /** How long until the lists are told again of a change that came while they couldn't be read. */
+        private val READ_RETRY_DELAY = 30.seconds
+
         /** The most reads that look for the end of the feed in one go. */
         private const val MAX_FEED_READS = 20
 
@@ -391,7 +394,7 @@ class PaykitWalletRequests internal constructor(
      * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2.
      * One being paid, or that a payment may have gone out for, reads as being paid.
      */
-    suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+    suspend fun receivedRequests(): List<PaykitIncomingRequest> = incomingExpiry.reading {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         val listed = wallet.requests()
@@ -414,10 +417,10 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
      * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
      */
-    suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> = dueChange.reading {
         val wallet = openWallet()
         val listed = wallet.recurringRequests()
-        if (listed.isEmpty()) return@withContext emptyList()
+        if (listed.isEmpty()) return@reading emptyList()
         val blocked = blockedPeers(wallet)
         val nowMs = clock.nowMs()
         val states = synchronized(subscriptionsLock) { subscriptions.load() }
@@ -556,6 +559,25 @@ class PaykitWalletRequests internal constructor(
                 isDue
             }
             if (isDue) notifyChanged()
+        }
+
+        /** Reads a list that shows the change. */
+        suspend fun <T> reading(read: suspend () -> T): T = withContext(ioDispatcher) {
+            runSuspendCatching { read() }.onFailure { onReadFailed() }.getOrThrow()
+        }
+
+        // Once that moment came, a list that couldn't be read still lacks the change, so the lists are told again:
+        // after a while, or as soon as a read works.
+        private fun onReadFailed() {
+            synchronized(this) {
+                val changeMs = nextMs ?: return
+                if (job?.isActive == true && changeMs > clock.nowMs()) return
+                job?.cancel()
+                job = scope.launch {
+                    delay(READ_RETRY_DELAY)
+                    notifyChanged()
+                }
+            }
         }
     }
 
@@ -1375,7 +1397,7 @@ class PaykitWalletRequests internal constructor(
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
-    suspend fun sentRequests(): List<PaykitSentRequest> = withContext(ioDispatcher) {
+    suspend fun sentRequests(): List<PaykitSentRequest> = sentExpiry.reading {
         val blocked = wallet()?.let { blockedPeers(it) }.orEmpty()
         synchronized(ordersLock) { orders.load() }
             .filterNot { PubkyPublicKeyFormat.toBytes(it.payer)?.toHex() in blocked }

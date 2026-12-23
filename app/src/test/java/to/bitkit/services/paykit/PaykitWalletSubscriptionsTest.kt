@@ -885,6 +885,62 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `lists that can't be read as a period starts are told again until one can`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            sut.duePayments()
+            nowMs = DAY
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+            assertEquals(1, changes)
+
+            var isReadable = false
+            whenever(wallet.payments()).thenAnswer {
+                if (isReadable) emptyList<PaymentEntry>() else throw WalletException.Closed()
+            }
+            for (told in 1..3) {
+                repeat(2) { assertFailsWith<WalletException.Closed> { sut.duePayments() } }
+                assertEquals(told, changes)
+                advanceTimeBy(31.seconds)
+                assertEquals(told + 1, changes)
+            }
+            assertFailsWith<WalletException.Closed> { sut.duePayments() }
+
+            // The first read that works tells the others at once.
+            isReadable = true
+            repeat(2) { assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period }) }
+            advanceTimeBy(31.seconds)
+            assertEquals(5, changes)
+        }
+    }
+
+    @Test
+    fun `lists that couldn't be read aren't told again once the wallet closed`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            sut.duePayments()
+            nowMs = DAY
+            whenever(wallet.payments()).thenAnswer { throw WalletException.Closed() }
+            assertFailsWith<WalletException.Closed> { sut.duePayments() }
+
+            sut.onReset()
+            assertFailsWith<WalletException.Closed> { sut.duePayments() }
+            advanceTimeBy(DAY.milliseconds)
+
+            assertEquals(1, changes)
+        }
+    }
+
+    @Test
     fun `no start wakes the lists for a subscription that asks for no payment then`() = runTest {
         withDays {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
