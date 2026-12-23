@@ -16,6 +16,7 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.SEND_CONFIRM_RESET_RESULT_KEY
 import to.bitkit.viewmodels.SendMethod
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -84,6 +85,38 @@ class SendSheetNavigationTest {
             assertTrue(requireNotNull(navController.currentDestination).isPaymentReview())
             assertTrue(navController.popBackStack())
             assertFalse(requireNotNull(navController.currentDestination).isPaymentReview())
+        }
+    }
+
+    @Test
+    fun `a payment's result is a sent, pending or failed page, and no page it can be made from`() {
+        val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
+            navigatorProvider.addNavigator(ComposeNavigator())
+            graph = createGraph(startDestination = SendRoute.Confirm) {
+                composable<SendRoute.Confirm> {}
+                composable<SendRoute.PinCheck> {}
+                composable<SendRoute.HardwareSign> {}
+                composable<SendRoute.QuickPay> {}
+                composable<SendRoute.UsdtReview> {}
+                composable<SendRoute.Pending> {}
+                composable<SendRoute.Success> {}
+                composable<SendRoute.Error> {}
+            }
+        }
+        val routes = mapOf(
+            SendRoute.PinCheck to false,
+            SendRoute.HardwareSign to false,
+            SendRoute.QuickPay to false,
+            SendRoute.UsdtReview to false,
+            SendRoute.Pending(paymentHash = "payment", amount = 1000, walletId = "wallet0") to true,
+            SendRoute.Success to true,
+            SendRoute.Error() to true,
+        )
+        for ((route, isResult) in routes) {
+            assertFalse(requireNotNull(navController.currentDestination).isPaymentResult())
+            navController.navigateTo(route)
+            assertEquals(isResult, requireNotNull(navController.currentDestination).isPaymentResult(), "$route")
+            assertTrue(navController.popBackStack())
         }
     }
 
