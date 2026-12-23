@@ -133,7 +133,7 @@ internal open class App : Application(), Configuration.Provider {
         }
     }
 
-    /** Compose Foundation 1.13 gives a swipe that starts while a pager is settling to the pager, so the page's list ignores it. */
+    /** In Compose Foundation 1.13 a pager that is still settling takes the next swipe, so the page does not scroll. */
     @OptIn(ExperimentalFoundationApi::class)
     private fun restoreSwipesDuringPageChange() {
         ComposeFoundationFlags.isDraggableInitialPassConsumptionFixEnabled = false
