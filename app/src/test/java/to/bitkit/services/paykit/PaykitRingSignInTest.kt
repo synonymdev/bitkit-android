@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -407,8 +408,56 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         assertNull(sut.begin(IDENTITY, ORIGIN))
 
+        // Written after a wipe, it would bring the store back.
+        assertEquals(0, steps.prepared)
         assertNull(signInStore.state)
         assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+    }
+
+    @Test
+    fun `a sign-out while the sign-in before ends stops the new one`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        signInStore.beforeDelete = {
+            scope.launch { sut.cancel() }
+            delay(1.seconds)
+        }
+
+        assertNull(sut.begin(OTHER_IDENTITY, ORIGIN))
+
+        assertEquals(1, steps.begun)
+        assertNull(signInStore.state)
+    }
+
+    @Test
+    fun `a wipe waits for a sign-in that is writing into the store`() = test {
+        val writtenAtWipe = mutableListOf<Boolean>()
+        steps.duringWrite = { isWritten ->
+            steps.duringWrite = {}
+            scope.launch {
+                sut.cancel()
+                writtenAtWipe += isWritten()
+            }
+            delay(1.seconds)
+        }
+        assertNull(sut.begin(IDENTITY, ORIGIN))
+        runCurrent()
+        assertEquals(0, steps.prepared)
+
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        steps.duringWrite = { isWritten ->
+            scope.launch {
+                sut.cancel()
+                writtenAtWipe += isWritten()
+            }
+            delay(1.seconds)
+        }
+        assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+        runCurrent()
+
+        assertEquals(listOf(true, true), writtenAtWipe)
+        assertNull(signInStore.state)
+        assertTrue(relay.listening.isEmpty())
     }
 
     @Test
@@ -537,6 +586,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
     private class MemorySignInStore : PaykitRingSignInStateStore {
         var state: PaykitRingSignInState? = null
         var afterLoad: (() -> Unit)? = null
+        var beforeDelete: suspend () -> Unit = {}
 
         // What [afterLoad] changes is seen from the next read on.
         override fun load() = state.also {
@@ -550,6 +600,9 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun delete() {
+            val hook = beforeDelete
+            beforeDelete = {}
+            hook()
             state = null
         }
     }
@@ -674,12 +727,15 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val completed = mutableListOf<String>()
         val closed = mutableListOf<String>()
         var begun = 0
+        var prepared = 0
+        var duringWrite: suspend (isWritten: () -> Boolean) -> Unit = {}
         var approved: PaykitEnrollmentState? = null
         var completedWith: String? = null
         var acceptError: WalletException? = null
         var onComplete: suspend () -> Unit = {}
 
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
+            write()
             begun++
             return EnrollmentInfo(appId, "/pub/app/record")
         }
@@ -692,6 +748,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray,
         ): EnrollmentRequest {
             assertEquals("/pub/app/record:rw", capabilities)
+            write()
+            prepared++
             return EnrollmentRequest(appId, ByteArray(32), byteArrayOf(1))
         }
 
@@ -710,6 +768,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {
             acceptError?.let { throw it }
+            write()
             accepted += claim.toHex()
         }
 
@@ -723,6 +782,13 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun close(wallet: String) {
             closed += wallet
+        }
+
+        // Paykit writes into its store in each of these.
+        private suspend fun write() {
+            var isWritten = false
+            duringWrite { isWritten }
+            isWritten = true
         }
     }
 }
