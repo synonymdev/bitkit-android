@@ -26,6 +26,9 @@ object PaykitShopMessage {
         val signedAccount = sign(ACCOUNT_LABEL, listOf(requestHash, seller, account))
         val message = byteArrayOf(VERSION) + account + signedAccount.signature + signedAccount.certificate
         if (usdtAddress == null) return message
-        return message + usdtAddress + sign(USDT_LABEL, listOf(requestHash, seller, usdtAddress)).signature
+        val signedAddress = sign(USDT_LABEL, listOf(requestHash, seller, usdtAddress))
+        // The message holds one certificate for both. Paykit reads it anew for each.
+        check(signedAddress.certificate.contentEquals(signedAccount.certificate)) { "The app's certificate changed" }
+        return message + usdtAddress + signedAddress.signature
     }
 }

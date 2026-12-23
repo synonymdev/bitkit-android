@@ -124,9 +124,10 @@ class PaykitAppsRepo @Inject constructor(
 
     /**
      * Checks that the app behind [authUrl] can be approved here, does everything slow that has to be ready first, and
-     * returns the pubky that approves it. That is [shownPublicKey], for which the user accepted the link, and no other.
+     * returns the wallet that approves it. Its pubky is [shownPublicKey], for which the user accepted the link, and no
+     * other.
      */
-    suspend fun open(authUrl: String, shownPublicKey: String?): Result<String> = runSuspendCatching {
+    suspend fun open(authUrl: String, shownPublicKey: String?): Result<PaykitSigningWallet> = runSuspendCatching {
         withContext(ioDispatcher) {
             val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
             requireShown(publicKey, shownPublicKey)
@@ -136,22 +137,20 @@ class PaykitAppsRepo @Inject constructor(
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.reviewApp(authUrl) }.close()
             pubkyService.republishIdentityIfNeeded()
-            publicKey
+            wallet
         }
     }.onFailure { Logger.warn("Failed to open wallet: '${PaykitWalletService.describe(it)}'", context = TAG) }
 
     /**
-     * Lets [shop] join the identity [publicKey], after [open] returned it. The link [authUrl] was reviewed and accepted
-     * by the user.
+     * Lets [shop] join the identity of [wallet], after [open] returned that. The link [authUrl] was reviewed and
+     * accepted by the user.
      */
     suspend fun approve(
         authUrl: String,
         shop: PubkyAuthShop,
-        publicKey: String,
+        wallet: PaykitSigningWallet,
     ): Result<AppApprovalOutcome> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val wallet = walletService.signingWallet()
-            requireShown(wallet.publicKey, publicKey)
             updateOutcomes(wallet.signInId) { it - shop.appId }
             val outcome = try {
                 approveOnce(wallet, authUrl, shop.appId)

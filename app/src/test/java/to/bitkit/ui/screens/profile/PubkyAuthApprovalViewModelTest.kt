@@ -54,11 +54,11 @@ import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.paykit.PaykitShopAnswer
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.ConnectShopUseCase
-import to.bitkit.usecases.ShopAnswer
 import to.bitkit.usecases.ShopChoice
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -911,8 +911,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         sut.approveWatchOnlyConsent(SHOP_LINK)
         sut.confirmAccountChoice(SHOP_LINK)
-        whenever(connectShop.answerTo(SHOP, SELLER))
-            .thenReturn(ShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
         mockStatic(Log::class.java).use {
             sut.confirmAuthorize(SHOP_LINK)
             advanceUntilIdle()
