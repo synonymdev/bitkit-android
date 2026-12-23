@@ -349,7 +349,7 @@ class PaykitWalletRequestsTest {
         val sut = createSut(clock = clock)
         suspend fun reads(): Int {
             clearInvocations(wallet)
-            sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL)
+            sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
             val calls = mockingDetails(wallet).invocations.map { it.method.name }
             return calls.take(calls.indexOf("payUnderAllowance")).count { it == "receive" }
         }
@@ -367,8 +367,12 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
             .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
         val end = receiveReport()
-        val parts = listOf(receiveReport(more = true), receiveReport(stopped = true))
-        suspend fun pay() = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL)
+        val parts = listOf(
+            receiveReport(more = true),
+            receiveReport(stopped = true),
+            receiveReport(recordsUnlisted = "listing"),
+        )
+        suspend fun pay() = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
 
         parts.forEach { part ->
             sut.onRead(wallet, end)
@@ -381,6 +385,18 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, end)
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a payment under an allowance asks right before it goes out, and pays nothing without a yes`() = runTest {
+        sut.onRead(wallet, receiveReport())
+        val id = RequestId(PAYER_BYTES, HASH)
+
+        assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { false })
+        assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { error("unread") })
+
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(emptySet(), sut.paying.value)
     }
 
     @Test

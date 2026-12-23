@@ -221,13 +221,14 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
 
     private val lock = Any()
 
-    /** What is kept, or nothing when the file can't be read. */
-    fun load(): PaykitAllowanceState = synchronized(lock) {
-        runCatching { file.load() }.getOrElse {
-            Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
-            PaykitAllowanceState()
-        }
+    /** What is kept, or nothing when the file can't be read: for what is shown, never for what is paid. */
+    fun load(): PaykitAllowanceState = runCatching { read() }.getOrElse {
+        Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
+        PaykitAllowanceState()
     }
+
+    /** What is kept. Throws when the file can't be read. */
+    fun read(): PaykitAllowanceState = synchronized(lock) { file.load() }
 
     /** Writes only a change, and returns what is kept after it. */
     fun update(change: (PaykitAllowanceState) -> PaykitAllowanceState): PaykitAllowanceState = synchronized(lock) {

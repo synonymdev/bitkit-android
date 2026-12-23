@@ -51,6 +51,14 @@ enum class PaykitAllowancePause {
     UNAVAILABLE,
 }
 
+/** A paused Allowance as the screens show it, which is what the user says yes to by resuming it. */
+class PaykitPausedAllowance internal constructor(
+    internal val wallet: NativeWallet,
+    internal val view: AllowanceView,
+    /** What Paykit offered to go on with it; null when that couldn't be read. */
+    internal val resume: AllowanceResume?,
+)
+
 /** Allowances on the open Paykit wallet, and what this wallet keeps of them. */
 @Suppress("TooManyFunctions")
 @Singleton
@@ -138,6 +146,11 @@ class PaykitWalletAllowances internal constructor(
     // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
     private var readFrom: NativeWallet? = null
 
+    /** The Allowances [automaticPaymentPause] is about, as they were read for it. */
+    @Volatile
+    var paused: List<PaykitPausedAllowance> = emptyList()
+        private set
+
     private val _automaticPaymentPause = MutableStateFlow<PaykitAllowancePause?>(null)
 
     /** Why automatic payments wait for the user, null when they don't. */
@@ -185,13 +198,13 @@ class PaykitWalletAllowances internal constructor(
     ): List<PaykitAllowance> = readMutex.withLock {
         val views = wallet.allowances().also(onViews)
         val appId = if (views.any { it.executorAppId != null }) wallet.appId() else null
-        publish(wallet, views, pause(views, wallet), appId)
+        publish(wallet, views, paused(views, wallet), appId)
     }
 
     private fun publish(
         from: NativeWallet,
         views: List<AllowanceView>,
-        pause: PaykitAllowancePause?,
+        paused: List<PaykitPausedAllowance>,
         appId: ByteArray?,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
@@ -208,7 +221,9 @@ class PaykitWalletAllowances internal constructor(
         _offersToAnnounce.update {
             allowances.filter { it.id in unannounced && it.lifecycle == AllowanceStatus.ACCEPTED }
         }
-        _automaticPaymentPause.update { pause }
+        this.paused = paused
+        // The user resumes all of them at once, so one that can be resumed decides what shows.
+        _automaticPaymentPause.update { paused.minOfOrNull(::reason) }
         allowances
     }
 
@@ -216,20 +231,20 @@ class PaykitWalletAllowances internal constructor(
     private fun isPaused(view: AllowanceView): Boolean =
         isPayable(view) && (view.confirmationNeeded || view.resumeNeeded)
 
-    /** The user resumes all of them at once, so one that can be resumed decides what shows. */
-    private suspend fun pause(views: List<AllowanceView>, wallet: NativeWallet): PaykitAllowancePause? =
+    private suspend fun paused(views: List<AllowanceView>, wallet: NativeWallet): List<PaykitPausedAllowance> =
         views.filter(::isPaused).map { view ->
             // One that can't be checked now may still be resumed.
-            val resume = runSuspendCatching { wallet.allowanceResume(view.record) }.getOrNull()
-            when {
-                resume is AllowanceResume.NotOffered && !resume.isHeldByAllowance(view) ->
-                    PaykitAllowancePause.UNAVAILABLE
+            PaykitPausedAllowance(wallet, view, runSuspendCatching { wallet.allowanceResume(view.record) }.getOrNull())
+        }
 
-                resume?.confirmsAllowance() == true -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
-                view.resumeNeeded -> PaykitAllowancePause.RESTORED
-                else -> PaykitAllowancePause.LEDGER_BEHIND
-            }
-        }.minOrNull()
+    private fun reason(paused: PaykitPausedAllowance): PaykitAllowancePause = when {
+        paused.resume is AllowanceResume.NotOffered && !paused.resume.isHeldByAllowance(paused.view) ->
+            PaykitAllowancePause.UNAVAILABLE
+
+        paused.resume?.confirmsAllowance() == true -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
+        paused.view.resumeNeeded -> PaykitAllowancePause.RESTORED
+        else -> PaykitAllowancePause.LEDGER_BEHIND
+    }
 
     /** Whether resuming could bring back an Allowance that was ended after the backup. */
     private fun AllowanceResume.confirmsAllowance(): Boolean =
@@ -284,38 +299,48 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * The user's yes to pay automatically again under every Allowance that waits for it. One that can't go on never
-     * keeps the others from it.
+     * The user's yes to pay automatically again under every one of the [paused] Allowances they saw, as it was then.
+     * One that can't go on never keeps the others from it.
      */
-    suspend fun resumeAutomaticPayments(): Result<Unit> = act { wallet ->
-        val failures = wallet.allowances().filter(::isPaused).mapNotNull { view ->
+    suspend fun resumeAutomaticPayments(paused: List<PaykitPausedAllowance>): Result<Unit> = act { wallet ->
+        if (paused.any { it.wallet !== wallet }) throw PaykitWalletClosedError()
+        // Each of them starts to pay anew, so the requests that came until now stay the user's.
+        val ids = paused.map { it.view.record.toHex() }.toSet()
+        runCatching { journal.update { it.copy(paying = it.paying - ids) } }.onFailure {
+            Logger.warn("Failed to keep that allowances start to pay anew", it, context = TAG)
+            throw PaykitAllowanceError.Unavailable
+        }
+        val failures = paused.mapNotNull { allowance ->
             runSuspendCatching {
-                resume(view, wallet)
                 // A confirmed executor may resume again.
-                synchronized(lock) { notResumed.remove(view.record.toHex()) }
+                if (resume(allowance)) synchronized(lock) { notResumed.remove(allowance.view.record.toHex()) }
             }.exceptionOrNull()
         }
         failures.firstOrNull()?.let { throw it }
     }
 
-    private suspend fun resume(view: AllowanceView, wallet: NativeWallet) {
-        val resume = wallet.allowanceResume(view.record)
-        val isEndShown = _automaticPaymentPause.value == PaykitAllowancePause.RESTORED_MAYBE_ENDED
-        when {
-            // The user wasn't told yet that it may have ended, which shows with the read after this.
-            resume.confirmsAllowance() && !isEndShown ->
-                Logger.info("Didn't resume an allowance that may have ended", context = TAG)
+    /** Whether it resumed. One that changed or can't resume stays paused, and shows as it is now after this. */
+    private suspend fun resume(paused: PaykitPausedAllowance): Boolean {
+        val wallet = paused.wallet
+        val resume = paused.resume
+        // The user saw nothing of it to say yes to. It is checked again, which throws what keeps it from that.
+        if (resume == null) wallet.allowanceResume(paused.view.record)
+        val isResumed = when {
+            resume is AllowanceResume.Offered ->
+                wallet.confirmAllowanceResume(resume.offer.token, true) is ResumeOutcome.Resumed
 
-            // One that changed stays paused, so the user can resume it as it is now.
-            resume is AllowanceResume.Offered -> when (wallet.confirmAllowanceResume(resume.offer.token, true)) {
-                is ResumeOutcome.Resumed -> Logger.info("Resumed an allowance", context = TAG)
-                is ResumeOutcome.Changed -> Logger.info("Didn't resume an allowance that changed", context = TAG)
+            resume?.isHeldByAllowance(paused.view) == true -> {
+                wallet.confirmAllowanceExecutor(paused.view.hold, true)
+                true
             }
 
-            resume.isHeldByAllowance(view) -> wallet.confirmAllowanceExecutor(view.hold, true)
-            resume is AllowanceResume.NotOffered ->
-                Logger.info("Can't resume an allowance: '${resume.reason}'", context = TAG)
+            else -> false
         }
+        Logger.info(
+            if (isResumed) "Resumed an allowance" else "Didn't resume an allowance that changed or can't resume",
+            context = TAG,
+        )
+        return isResumed
     }
 
     private fun entry(id: String, isAllowed: (PaykitAllowance) -> Boolean): PaykitAllowance =
@@ -353,7 +378,12 @@ class PaykitWalletAllowances internal constructor(
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
-        val offers = if (isEnabled.first()) allowances.filter { it.isOfferFromAllower } else emptyList()
+        // A setting that can't be read now leaves the offers to the next `receive`, and the rest of this one goes on.
+        val acceptsOffers = runSuspendCatching { isEnabled.first() }.getOrElse {
+            Logger.warn("Failed to read whether allowances are on", it, context = TAG)
+            false
+        }
+        val offers = if (acceptsOffers) allowances.filter { it.isOfferFromAllower } else emptyList()
         offers.forEach { acceptOffer(it, wallet) }
         if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
@@ -423,6 +453,7 @@ class PaykitWalletAllowances internal constructor(
                 _entries.update { emptyList() }
                 readFrom = null
                 _offersToAnnounce.update { emptyList() }
+                paused = emptyList()
                 _automaticPaymentPause.update { null }
                 _hasLedgerAlarm.update { false }
             }
