@@ -3920,6 +3920,31 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark send goes out whatever the activity list says of its invoice`() = test {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        stubSyncedAt(now)
+        val unreadable = Result.failure<Activity?>(IllegalStateException("unreadable"))
+        val paid = Result.success<Activity?>(Activity.Lightning(storedSend(PaymentState.SUCCEEDED)))
+
+        for (stored in listOf(unreadable, paid)) {
+            val sut = createSut()
+            sut.start(0).getOrThrow()
+            whenever { activityRepo.getActivity(eq("hash"), any()) }.thenReturn(stored)
+            assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        }
+
+        // Under one key, which Spark pays once.
+        val keys = argumentCaptor<String>()
+        verify(sparkService, times(2)).send(any(), keys.capture())
+        assertEquals(1, keys.allValues.toSet().size)
+    }
+
+    @Test
     fun `a spark withdrawal pays the quote its fee estimate priced while it holds`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
@@ -5606,6 +5631,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an expired spark send the activity list has as paid stays pending until spark lists it`() = test {
+        val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
         for (listed in listOf(emptyList(), listOf(earlier))) {
             val (sut, events) = startUncertainSend()
@@ -5619,17 +5645,18 @@ class SparkRepoTest : BaseUnitTest() {
             sparkEvents.emit(SdkEvent.Synced)
             advanceUntilIdle()
             assertTrue(events.isEmpty(), "a paid send was reported failed")
-            assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+            assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
 
             // Spark's event ends the hold before its list shows the payment.
             val paid = sentPayment(fees = 0).copy(id = sentKey())
             sparkEvents.emit(SdkEvent.PaymentSucceeded(paid))
             advanceUntilIdle()
             assertIs<Event.PaymentSuccessful>(events.single())
-            assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+            assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
 
             whenever { sparkService.listPayments() }.thenReturn(listed + paid)
-            assertEquals(PaymentStatus.COMPLETED, assertIs<SparkLightningSend.Found>(sut.lightningSend("hash")).status)
+            val settled = assertIs<SparkLightningSend.Found>(sut.lightningSend("hash", checksActivity = true))
+            assertEquals(PaymentStatus.COMPLETED, settled.status)
         }
     }
 

@@ -2463,10 +2463,13 @@ class SparkRepo @Inject constructor(
      * [SparkLightningSend.Unavailable] while Spark is supported but cannot list its payments, so a send it may hold
      * is never read as one it never made. A send Spark may still resume reads as pending: one whose outcome Spark
      * didn't report, unless a row settles it, and a started one with no row whose invoice is unexpired, also while
-     * Spark can't list its payments, so a retry never sends it again. So does one the activity list has as paid, until
-     * Spark lists it so.
+     * Spark can't list its payments, so a retry never sends it again. With [checksActivity], so does one the activity
+     * list has as paid, until Spark lists it so. A send needs no such check, as it can't pay twice under its key.
      */
-    suspend fun lightningSend(paymentHash: String): SparkLightningSend = withContext(bgDispatcher) {
+    suspend fun lightningSend(
+        paymentHash: String,
+        checksActivity: Boolean = false,
+    ): SparkLightningSend = withContext(bgDispatcher) {
         val hash = paymentHash.lowercase()
         val isUnlistedHeld = hash in unexpiredStartedSends()
         // Read before the list, so a hold its success event ends while the list is read still keeps it pending.
@@ -2474,10 +2477,12 @@ class SparkRepo @Inject constructor(
         val send = listedLightningSend(paymentHash)
         val isUncertain = wasUncertain || sendHold(hash) != null
         val isHeld = when (send) {
-            SparkLightningSend.NotFound -> isUncertain || isUnlistedHeld || isRecordedPaid(paymentHash)
+            SparkLightningSend.NotFound ->
+                isUncertain || isUnlistedHeld || checksActivity && isRecordedPaid(paymentHash)
             SparkLightningSend.Unavailable -> isUncertain || isUnlistedHeld
             is SparkLightningSend.Found ->
-                send.status == PaymentStatus.FAILED && (isUncertain || isRecordedPaid(paymentHash))
+                send.status == PaymentStatus.FAILED &&
+                    (isUncertain || checksActivity && isRecordedPaid(paymentHash))
         }
         if (isHeld) SparkLightningSend.Found(PaymentStatus.PENDING, null) else send
     }
