@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.contacts
 
 import android.content.Context
+import com.synonym.paykit.HomeserverException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -281,6 +282,21 @@ class ContactsViewModelTest : BaseUnitTest() {
 
         assertEquals("Authorization Failed", toasts.single().title)
         assertNull(toasts.single().description)
+    }
+
+    @Test
+    fun `an import paykit fails to prepare shows a retry hint`() = test {
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(HomeserverException.Unavailable()))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertEquals("Please try again.", toasts.single().description)
     }
 
     @Test

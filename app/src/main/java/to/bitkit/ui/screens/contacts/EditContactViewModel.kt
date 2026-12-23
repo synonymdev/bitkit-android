@@ -32,6 +32,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -271,7 +272,7 @@ class EditContactViewModel @Inject constructor(
                         description = if (it == PubkyContactError.NotSaved) {
                             context.getString(R.string.contacts__not_saved)
                         } else {
-                            it.message
+                            it.toastDescription(context)
                         },
                     )
                 } else {

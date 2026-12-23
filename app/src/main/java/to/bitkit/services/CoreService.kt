@@ -1140,6 +1140,10 @@ class ActivityService(
         val payer = contactOfReceivedInvoice(payment)
         receipt.requireCurrent()
         val cache = cacheStore.data.first()
+        // A payment made through Paykit names nobody itself: its payee is kept once Paykit reports it.
+        val payee = payment.id.takeIf { payment.direction == PaymentDirection.OUTBOUND }?.let(cache::paidContact)
+            .takeUnless { cache.isContactDetached(payment.id, defaultWalletId) }
+        val contact = payer ?: payee
         val swapHold = cache.paykitSwapHolds[payment.id.lowercase()]
         val applied = receipt.commitReceiptState {
             if (cache.isActivityDeleted(payment.id, defaultWalletId)) return@commitReceiptState false
@@ -1154,13 +1158,13 @@ class ActivityService(
                 return@commitReceiptState false
             }
             if (existing != null && (existing.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
-                existing.v1.status == state && !(existing.v1.contact == null && payer != null)
+                existing.v1.status == state && !(existing.v1.contact == null && contact != null)
             ) {
                 return@commitReceiptState false
             }
             val ln = if (existing != null) {
                 existing.v1.withoutSwapHold(swapHold, payment.amountSats)
-                    .withPaymentUpdate(payment, kind, state, existing.v1.contact ?: payer)
+                    .withPaymentUpdate(payment, kind, state, existing.v1.contact ?: contact)
             } else {
                 LightningActivity.create(
                     id = payment.id,
@@ -1172,7 +1176,7 @@ class ActivityService(
                     fee = msatFloorOf(payment.feePaidMsat ?: 0u),
                     message = kind.description.orEmpty(),
                     preimage = kind.preimage,
-                    contact = payer,
+                    contact = contact,
                     seenAt = null,
                 )
             }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)

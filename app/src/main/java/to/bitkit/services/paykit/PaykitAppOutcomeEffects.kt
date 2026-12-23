@@ -37,7 +37,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
     private val notify: suspend (Notice, PaykitMethodAttempt?) -> Unit,
-    private val swapHoldHash: (attemptId: String) -> String? = { null },
+    private val onchainSend: (attemptId: String) -> PaykitRailOnchainSend? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
     private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
@@ -105,7 +105,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 testTag = testTag,
             )
         },
-        swapHoldHash = { rails.get().swapHoldHash(it) },
+        onchainSend = { rails.get().onchainRecord(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
         isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
@@ -144,12 +144,13 @@ class PaykitAppOutcomeEffects internal constructor(
     override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) =
         checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, activityOf(attempt)))
 
-    private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
+    private fun activityOf(attempt: PaykitMethodAttempt): Activity? {
+        val send = attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.let { onchainSend(it.attemptId) }
         // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
-        attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }
-            ?.let { runCatching { swapHoldHash(it.attemptId) }.getOrNull() }
-            ?.let { Activity.Wallet(it) }
-            ?: activity(attempt)
+        send?.holdHash?.let { return Activity.Wallet(it) }
+        // While nobody answered for a send from savings, only its record names the transaction that may have gone out.
+        return activity(attempt) ?: send?.candidateTxid?.let { Activity.Wallet(it) }
+    }
 
     // A missing activity must not hold back the outcome: it is acknowledged either way, and only the link is lost.
     private suspend fun link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {

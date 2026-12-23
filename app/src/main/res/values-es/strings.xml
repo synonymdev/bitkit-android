@@ -549,6 +549,7 @@
     <string name="other__scanner_status_qr_bluetooth">Escaneando QR y Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Escaneando QR y NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Escaneando QR, NFC y Bluetooth</string>
+    <string name="other__try_again">Por favor, intente de nuevo.</string>
     <string name="other__update_critical_nav_title">Actualización Crítica</string>
     <string name="other__update_critical_title">Actualice\n&lt;accent&gt;Bitkit ahora&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Hay una actualización crítica de Bitkit. Debes actualizar para continuar usando Bitkit.</string>

@@ -13,6 +13,7 @@ import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListsLeftOut
 import com.synonym.paykit.MethodException
+import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
@@ -53,9 +54,13 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -83,6 +88,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
+import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -102,6 +108,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private const val DISPATCH_ORIGIN = "https://dispatch.example"
         private const val SECRET_KEY = "aa"
         private const val RING_KEY = "bb"
+
+        /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
+        private const val BEFORE_SUBMIT = 4
         private val ALICE_BYTES = ByteArray(32) { 1 }
         private val BOB_BYTES = ByteArray(32) { 2 }
         private val CAROL_BYTES = ByteArray(32) { 3 }
@@ -111,6 +120,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val RING_PUBKY = ALICE.removePrefix("pubky")
     }
 
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
@@ -119,6 +131,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { openPayments() } doReturn openAttempts
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
     }
+    private val rails = mock<PaykitLivePaymentRails>()
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
@@ -466,6 +479,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests, times(2)).onReset()
         verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a payment one wallet prepares is not sent once that wallet closes, and the next wallet pays again`() = test {
+        val journal = PaykitMethodJournal(
+            PaykitJsonFile(File(folder.root, "attempts.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                emptyList()
+            },
+        )
+        whenever(requests.journal).thenReturn(journal)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+        whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
+        var prepare: suspend () -> Unit = {}
+        var sends = 0
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            prepare()
+            it.getArgument<() -> Unit>(BEFORE_SUBMIT)()
+            sends++
+            throw PaykitRailNotSent("no route")
+        }
+        fun payment(attemptId: String) = MethodPayment(
+            PaykitBitcoin.LIGHTNING_BOLT11,
+            "bolt11",
+            PaykitBitcoin.amount(1_000uL),
+            attemptId,
+            "",
+            userStarted = true,
+        )
+        val admitted = sut.paymentMethod()
+        runningWallet()
+
+        prepare = { sut.shutdown() }
+        assertEquals(MethodOutcome.Failed, admitted.pay(payment("first")))
+        assertEquals(0, sends)
+
+        prepare = {}
+        assertEquals(MethodOutcome.Failed, admitted.pay(payment("second")))
+        assertEquals(0, sends)
+        assertEquals(MethodOutcome.Failed, sut.paymentMethod().pay(payment("third")))
+        assertEquals(1, sends)
     }
 
     @Test
@@ -1721,7 +1775,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         pubkyRepo = Lazy { pubkyRepo },
         lightningRepo = Lazy { lightningRepo },
         requests = Lazy { requests },
-        rails = Lazy { mock<PaykitLivePaymentRails>() },
+        rails = Lazy { rails },
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
