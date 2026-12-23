@@ -58,7 +58,7 @@ existing labels and notes remain unchanged. Snapshots are scoped to the active P
 
 ### Approving a Shop
 
-A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the shop's server asks to join the identity as an app. `PubkyRepo.parseAuthUrl()` hands every link with an `x-pubky-dispatch-` parameter to Paykit's `readAppRequest`, so a request Paykit can't read is an invalid link and never an ordinary sign-in. `PubkyAuthShop` accepts exactly the rights a shop needs: `paykit_request:<label>`, `paykit_settlements` and `paykit_contacts`, one of each.
+A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the shop's server asks to join the identity as an app. `PubkyRepo.parseAuthUrl()` hands every link with an `x-pubky-dispatch-` parameter to Paykit's `readAppRequest`, so a request Paykit can't read is an invalid link and never an ordinary sign-in. While `PaykitFeatureFlags.arePaymentsAvailable` is off every such link is an invalid one, as the Paykit wallet never opens. `PubkyAuthShop` accepts exactly the rights a shop needs: `paykit_request:<label>`, `paykit_settlements` and `paykit_contacts`, one of each.
 
 A shop joins a pubky linked from Pubky Ring the same way. Everything signed as the identity uses the key the wallet opened with, Bitkit's own or the one Ring shares, which is read at each use and never stored. Without it nothing is approved or sent. When Ring manages the pubky, Bitkit approves nothing and the sheet says to approve the request there.
 

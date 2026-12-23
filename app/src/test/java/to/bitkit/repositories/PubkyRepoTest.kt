@@ -6993,7 +6993,9 @@ class PubkyRepoTest : BaseUnitTest() {
             stubSignInDetails(authUrl)
             whenever { pubkyService.readAppRequest(authUrl) }.thenAnswer { throw TestAppError("not a request") }
 
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), request)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), request)
+            verifyBlocking(pubkyService) { readAppRequest(authUrl) }
         }
     }
 
@@ -7004,9 +7006,23 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(SHOP_LINK)
         whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
 
-        assertEquals("shop-1", sut.parseAuthUrl(shopLink).getOrThrow().shop?.label)
-        assertNull(sut.parseAuthUrl(SHOP_LINK).getOrThrow().shop)
+        assertEquals("shop-1", sut.parseAuthUrl(shopLink, arePaymentsAvailable = true).getOrThrow().shop?.label)
+        assertNull(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = true).getOrThrow().shop)
         verifyBlocking(pubkyService, never()) { readAppRequest(SHOP_LINK) }
+    }
+
+    @Test
+    fun `with payments off a shop's link is refused before anything reads it, and an ordinary sign-in is not`() = test {
+        val shopLink = "$SHOP_LINK&x-pubky-dispatch-request=a"
+        stubSignInDetails(shopLink)
+        stubSignInDetails(SHOP_LINK)
+        whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
+
+        val refused = sut.parseAuthUrl(shopLink, arePaymentsAvailable = false)
+
+        assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
+        assertTrue(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = false).isSuccess)
     }
 
     @Test
@@ -7016,7 +7032,8 @@ class PubkyRepoTest : BaseUnitTest() {
             "pubkyauth://signup?hs=homeserver&x-pubky-dispatch-request=a",
         )
         for (authUrl in signups) {
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), authUrl)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), authUrl)
         }
         verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
         verifyBlocking(pubkyService, never()) { parseAuthUrl(any()) }
@@ -7028,7 +7045,8 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(authUrl)
         whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
 
-        assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(sut.parseAuthUrl(authUrl).exceptionOrNull())
+        val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+        assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(refused.exceptionOrNull())
     }
 
     @Test
