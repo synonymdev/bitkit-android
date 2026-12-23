@@ -77,7 +77,7 @@ class PaykitWalletStarter @Inject constructor(
         // either order: an offline cold start, or an identity created or restored while the app is open. Each new
         // sign-in, of the same key too, starts it again; a start it overtakes is cancelled. Off screen or in recovery
         // the wallet shuts down once the node stops, and starts again with it or the app.
-        var wasReady = false
+        var mayBeOpen = false
         val paykitWalletService = walletService.get()
         val lightning = lightningRepo.get()
         val isNodeRunning = lightning.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
@@ -89,15 +89,16 @@ class PaykitWalletStarter @Inject constructor(
         ) { isRunning, isShown, isRecovery, wipe ->
             !wipe.isGateUp && (isRunning || isShown && !isRecovery)
         }.onEach { paykitWalletService.isInUse = it }
-        combine(isInUse, pubkyRepo.get().signIn) { isUsed, signIn -> signIn.takeIf { isUsed } }
+        combine(isInUse, pubkyRepo.get().signIn) { isUsed, signIn -> isUsed to signIn.takeIf { isUsed } }
             .distinctUntilChanged()
-            .collectLatest { signIn ->
+            .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
-                    if (wasReady) paykitWalletService.shutdown()
-                    wasReady = false
+                    if (mayBeOpen) paykitWalletService.shutdown()
+                    // A sign-in starts the wallet itself, and the app may be left before that sign-in is seen here.
+                    mayBeOpen = isUsed
                     return@collectLatest
                 }
-                wasReady = true
+                mayBeOpen = true
                 val wasNodeRunning = isNodeRunning.first()
                 open(paykitWalletService)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the

@@ -358,16 +358,16 @@ class PaykitWalletService @Inject constructor(
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || isTearingDown || isWipeOrRestorePending()) return
+        if (isRunning || !isInUse || isTearingDown || isWipeOrRestorePending()) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
-        val isCurrent = { !isTearingDown && generation.get() == startedAt }
+        val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
         pubkyRepo.get().ensureDispatchSession(secretKeyHex, isCurrent).onFailure {
             Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
             return
         }
         mutex.withLock {
-            // A stop, sign-out or switch since this start began wins: the wallet stays closed.
+            // A stop, sign-out or switch since this start began wins, as does leaving the app: the wallet stays closed.
             if (!isCurrent() || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) return@withLock
             val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin, isCurrent) }
                 .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }

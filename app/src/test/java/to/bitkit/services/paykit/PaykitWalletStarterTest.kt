@@ -218,6 +218,23 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving the app before a sign-in is seen here still shuts the paykit wallet down`() = test {
+        started()
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+        // The sign-in's own start may have read the app as on screen.
+        sut.onBackground()
+        advanceUntilIdle()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, never()) { start() }
+        verifyBlocking(paykitWalletService) { shutdown() }
+    }
+
+    @Test
     fun `a paykit wallet open that failed while the node started is retried`() = test {
         started()
         whenever(paykitWalletService.start()).doSuspendableAnswer {
