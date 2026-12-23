@@ -262,7 +262,7 @@ class PaykitWalletAllowances internal constructor(
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         val terms = terms(limits.perPaymentSats, limits.monthlySats)
         try {
-            val sent = retrying(wallet) { wallet.proposeExecutableAllowance(peer, terms, true) }
+            val sent = wallet.proposeExecutableAllowance(peer, terms, true)
             // The proposal went out: without its dollar limits the screens show the sats at today's rate.
             runCatching { journal.update { it.copy(limits = it.limits + (sent.record.toHex() to limits)) } }
                 .onFailure { Logger.warn("Failed to keep the limits of an allowance", it, context = TAG) }
@@ -280,23 +280,21 @@ class PaykitWalletAllowances internal constructor(
     /** Accepting as the payer lets this wallet pay under it, on the user's yes. */
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.isAnswerable }
-        retrying(wallet) {
-            if (allowance.isAllower) {
-                wallet.acceptExecutableAllowance(id.fromHex(), true)
-            } else {
-                wallet.acceptAllowance(id.fromHex())
-            }
+        if (allowance.isAllower) {
+            wallet.acceptExecutableAllowance(id.fromHex(), true)
+        } else {
+            wallet.acceptAllowance(id.fromHex())
         }
     }
 
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.isAnswerable }
-        retrying(wallet) { wallet.rejectAllowance(id.fromHex()) }
+        wallet.rejectAllowance(id.fromHex())
     }
 
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.canEnd }
-        retrying(wallet) { wallet.endAllowance(id.fromHex()) }
+        wallet.endAllowance(id.fromHex())
     }
 
     /**
@@ -381,7 +379,7 @@ class PaykitWalletAllowances internal constructor(
         // Marked before the accept, or one that goes through as the app stops would never be announced.
         runSuspendCatching {
             journal.update { it.copy(unannouncedOffers = it.unannouncedOffers + offer.id) }
-            retrying(wallet) { wallet.acceptAllowance(offer.id.fromHex()) }
+            wallet.acceptAllowance(offer.id.fromHex())
             onStoreChanged()
         }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -430,9 +428,6 @@ class PaykitWalletAllowances internal constructor(
                 notifyChanged()
             }
     }
-
-    private suspend fun <T> retrying(wallet: NativeWallet, call: suspend () -> T): T =
-        PaykitRecordReadOwed.retrying(receive = { receive(wallet) }, call = call)
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
 

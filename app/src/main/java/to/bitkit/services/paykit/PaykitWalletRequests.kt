@@ -930,11 +930,7 @@ class PaykitWalletRequests internal constructor(
         val destinations = proposedDestinations(request)
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
-        runSuspendCatching {
-            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) {
-                wallet.acceptSubscription(request.id, held)
-            }
-        }.onFailure {
+        runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             // One accepted earlier, as on another device, is subscribed to all the same.
             if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
         }
@@ -999,7 +995,7 @@ class PaykitWalletRequests internal constructor(
             // can be one of a subscription's Billing Period.
             val key = PaykitIncomingRequest.key(id)
             closeRequests { PaykitIncomingRequest.isOf(it, key) }
-            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { answer(wallet) }
+            answer(wallet)
             onStoreChanged()
             notifyChanged()
             rescheduleReminders()
@@ -1353,9 +1349,7 @@ class PaykitWalletRequests internal constructor(
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         if (order(id)?.record == null) followOrders(wallet)
         val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()
-        PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) {
-            wallet.cancelSentRequest(record.fromHex(), null)
-        }
+        wallet.cancelSentRequest(record.fromHex(), null)
         onStoreChanged()
         mutateOrders(wallet) { orders ->
             orders.map { if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it }
@@ -1488,13 +1482,7 @@ class PaykitWalletRequests internal constructor(
         // request").
         records.filter { it.recurring }.flatMap { request -> request.periods.filter { it.paid && !it.credited } }
             .forEach { period ->
-                runSuspendCatching {
-                    val receive: suspend () -> Unit = {
-                        isStale = true
-                        readFeed(wallet)
-                    }
-                    PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(period.record, null) }
-                }.onSuccess {
+                runSuspendCatching { wallet.confirmPayment(period.record, null) }.onSuccess {
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
@@ -1504,7 +1492,7 @@ class PaykitWalletRequests internal constructor(
                     )
                 }
             }
-        // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
+        // A confirmation leaves the records read above stale.
         val current = if (isStale) ownActivity(wallet) else records
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
