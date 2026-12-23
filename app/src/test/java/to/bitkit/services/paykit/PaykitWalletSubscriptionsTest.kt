@@ -17,6 +17,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
+import com.synonym.paykit.Receipt
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
@@ -132,6 +133,14 @@ class PaykitWalletSubscriptionsTest {
     private var storeChanges = 0
     private lateinit var sut: PaykitWalletRequests
 
+    private val receipts by lazy {
+        PaykitReceipts(
+            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
+                emptyList()
+            },
+        )
+    }
+
     @Before
     fun setUp() {
         orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
@@ -173,11 +182,7 @@ class PaykitWalletSubscriptionsTest {
         effects = { null },
         usdtAddress = { "0xabc" },
         orderPayments = orderPayments,
-        receipts = PaykitReceipts(
-            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
-                emptyList()
-            },
-        ),
+        receipts = receipts,
         rails = { mock() },
         ioDispatcher = ioDispatcher,
         clock = clock,
@@ -382,6 +387,35 @@ class PaykitWalletSubscriptionsTest {
         verify(wallet).confirmPayment(periodRecord, null)
         verify(wallet, never()).confirmPayment(RECORD, null)
         assertTrue(storeChanges > 0, "The credited period asks for a backup of the store")
+    }
+
+    @Test
+    fun `the payment of a credited period shows its receipt`() = runTest {
+        val period = periodView(BillingPeriod(0uL, 10uL))
+        val receipt = Receipt(
+            record = RECORD,
+            payee = IDENTITY,
+            requestHash = HASH,
+            period = period.billingPeriod,
+            attemptId = ATTEMPT_ID,
+            messageId = "receipt",
+            acceptedAtMs = null,
+            paymentReference = null,
+            metadataJson = null,
+        )
+        val credited = period.copy(credited = true, receipt = receipt)
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(period))),
+            listOf(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(credited))),
+        )
+        whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer {
+            sut.onPaymentVerified(ATTEMPT_ID, listOf("HASH"))
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENDING), receipts.statuses.first())
     }
 
     @Test

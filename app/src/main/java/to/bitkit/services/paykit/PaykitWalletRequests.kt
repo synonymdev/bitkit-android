@@ -1752,6 +1752,7 @@ class PaykitWalletRequests internal constructor(
             }
         // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
         val current = if (isStale) ownActivity(wallet) else records
+        keepPeriodReceipts(current)
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
         if (isChanged) notifyChanged()
@@ -1863,6 +1864,20 @@ class PaykitWalletRequests internal constructor(
             }
         }
     }
+
+    // A Billing Period's record names the attempt that paid it only in its receipt. A receipt that couldn't be kept
+    // stays for the next pass.
+    private fun keepPeriodReceipts(records: List<PayeeRequest>) =
+        records.flatMap { it.periods }.mapNotNull { it.receipt }.forEach { receipt ->
+            runCatching {
+                verifiedPayments[receipt.attemptId]?.let { receipts.add(receipt.messageId, it.payments) }
+            }.onSuccess {
+                verifiedPayments.remove(receipt.attemptId)
+                usdtTransfers.remove(receipt.attemptId)
+            }.onFailure {
+                Logger.warn("Failed to keep the receipt of a subscription's period", it, context = TAG)
+            }
+        }
 
     // The payment is credited and its receipt sent already when it is kept, so one that couldn't be is asked for again:
     // Paykit then checks the payment once more and names the receipt it sent.
