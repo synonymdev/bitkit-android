@@ -4,6 +4,7 @@ import com.synonym.paykit.AcceptOptions
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
+import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeRequest
@@ -258,6 +259,22 @@ class PaykitWalletSubscriptionsTest {
         whenever(wallet.recurringRequests()).thenReturn(listOf(received))
         val proposal = sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)
         assertEquals(true, proposal?.isAmountSupported)
+    }
+
+    @Test
+    fun `only endpoints that serve every period have to be ones that can be paid again`() = runTest {
+        val invoice = RequestDestination.Endpoints(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbc1")))
+        val proposal = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+        suspend fun isSupported(destination: RequestDestination, perPeriodEndpoints: Boolean): Boolean? {
+            whenever(wallet.recurringRequests()).thenReturn(
+                listOf(proposal.copy(destination = destination, perPeriodEndpoints = perPeriodEndpoints)),
+            )
+            return sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)?.isAmountSupported
+        }
+
+        assertEquals(false, isSupported(invoice, perPeriodEndpoints = false))
+        assertEquals(true, isSupported(invoice, perPeriodEndpoints = true))
+        assertEquals(true, isSupported(RequestDestination.Any, perPeriodEndpoints = false))
     }
 
     @Test

@@ -216,15 +216,22 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
     )
 }
 
-/** Whether one of the ways to pay the payee takes is Bitkit's and reaches the amount. */
+/** Whether one of the ways to pay the payee takes is Bitkit's and reaches the amount, in every period. */
 private fun PaykitIncomingRequest.isAmountSupported(isUsdtEnabled: Boolean): Boolean =
     PaykitWalletPaymentMethod.endpoints(isUsdtEnabled).map { it.identifier }
         .filter { acceptedEndpointIdentifiers.isEmpty() || it in acceptedEndpointIdentifiers }
+        .filter { endpoint -> sharedEndpoints?.let { endpoint in it && isPaidAgain(endpoint) } != false }
         .any(::isPricedFor)
 
-// In the asset asked for, or in another at a rate the payee gives: Paykit never takes a market rate.
+// An invoice is paid once, and Bitkit pays an address for one period only.
+private fun isPaidAgain(endpoint: String): Boolean =
+    endpoint != PaykitBitcoin.LIGHTNING_BOLT11 && !PaykitBitcoin.isOnchain(endpoint)
+
+// In the asset asked for, or in another at a rate the payee gives: Paykit never takes a market rate. Bitkit pays a
+// price in USDT only in USDT.
 private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
     val (asset, rail) = endpoint.split('-')
+    if (isUsdt && asset != amount.asset) return false
     val isRated = when (val terms = conversion) {
         is RequestConversion.Fixed -> terms.rates.any { it.asset == asset || it.asset == "$asset-$rail" }
         // Each period then comes with its own rates.

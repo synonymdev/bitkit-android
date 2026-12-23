@@ -164,6 +164,33 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a price in USDT is supported only in USDT, also with a rate for bitcoin`() {
+        val usdt = request.copy(
+            amount = PaykitUsdtProfile.amount(1_000_000uL),
+            conversion = RequestConversion.Fixed(listOf(ConversionRate("btc", "0.00001"))),
+        )
+        fun isSupported(endpoint: MethodId) = usdt.copy(acceptedEndpointIdentifiers = listOf(endpoint.rawValue))
+            .toSubscription(isUsdtEnabled = true)?.isAmountSupported
+
+        assertEquals(false, isSupported(MethodId.Bolt11))
+        assertEquals(false, isSupported(MethodId.P2wpkh))
+        assertEquals(true, isSupported(MethodId.UsdtArbitrum))
+    }
+
+    @Test
+    fun `endpoints for all periods are supported only if one of them can be paid again`() {
+        fun isSupported(vararg endpoints: MethodId, isUsdtEnabled: Boolean = true) = request.copy(
+            sharedEndpoints = endpoints.map { it.rawValue },
+            conversion = RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))),
+        ).toSubscription(isUsdtEnabled)?.isAmountSupported
+
+        assertEquals(false, isSupported(MethodId.Bolt11, MethodId.P2wpkh))
+        assertEquals(true, isSupported(MethodId.Bolt11, MethodId.Lnurl))
+        assertEquals(true, isSupported(MethodId.P2wpkh, MethodId.UsdtArbitrum))
+        assertEquals(false, isSupported(MethodId.P2wpkh, MethodId.UsdtArbitrum, isUsdtEnabled = false))
+    }
+
+    @Test
     fun `an amount none of the accepted ways takes is not supported`() {
         val usdtOnly = request.copy(acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue))
         val unknown = request.copy(acceptedEndpointIdentifiers = listOf("btc-ark-address"))

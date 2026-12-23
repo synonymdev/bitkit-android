@@ -92,6 +92,8 @@ data class PaykitIncomingRequest(
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
+    /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
+    val sharedEndpoints: List<String>? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -251,6 +253,8 @@ data class PaykitIncomingRequest(
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,
+                sharedEndpoints = (request.destination as? RequestDestination.Endpoints)
+                    ?.takeUnless { request.perPeriodEndpoints }?.endpoints?.map { it.identifier },
             )
         }
 
