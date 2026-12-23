@@ -297,6 +297,7 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = TimedReload()
     private val dueChange = TimedReload()
     private val sentExpiry = TimedReload()
+    private val readRetry = ReadRetry()
     private val ordersLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
@@ -443,9 +444,12 @@ class PaykitWalletRequests internal constructor(
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = dueChange.reading {
         val wallet = openWallet()
         val listed = wallet.recurringRequests()
-        if (listed.isEmpty()) return@reading emptyList()
-        val blocked = blockedPeers(wallet)
         val nowMs = clock.nowMs()
+        if (listed.isEmpty()) {
+            dueChange.schedule(emptyList(), nowMs)
+            return@reading emptyList()
+        }
+        val blocked = blockedPeers(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
         val payments = wallet.payments().filter { it.period != null }
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
@@ -580,17 +584,22 @@ class PaykitWalletRequests internal constructor(
     private inner class TimedReload {
         private var job: Job? = null
         private var nextMs: Long? = null
+        private var hasFailed = false
 
         fun schedule(changesMs: List<Long>, nowMs: Long) {
             val isDue = synchronized(this) {
-                // A list read before that moment lacks the change, and this read ends its reload: it is told now.
-                val isDue = job?.isActive == true && nextMs?.let { it <= nowMs } == true
+                // A list read before that moment lacks the change, and this read ends its reload: it is told now. So is
+                // the first one that works after a failed read, which would wait for the next try otherwise.
+                val isDue = hasFailed || job?.isActive == true && nextMs?.let { it <= nowMs } == true
+                if (hasFailed) readRetry.cancel()
+                hasFailed = false
                 job?.cancel()
                 nextMs = changesMs.filter { it > nowMs }.minOrNull()
                 job = nextMs?.let {
                     scope.launch {
                         // From now, as reading the list can take a while.
                         delay((it - clock.nowMs()).milliseconds)
+                        readRetry.onChangeDue()
                         notifyChanged()
                     }
                 }
@@ -601,21 +610,48 @@ class PaykitWalletRequests internal constructor(
 
         /** Reads a list that shows the change. */
         suspend fun <T> reading(read: suspend () -> T): T = withContext(ioDispatcher) {
-            runSuspendCatching { read() }.onFailure { onReadFailed() }.getOrThrow()
+            runSuspendCatching { read() }
+                // The lists are read again once a wallet opens.
+                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed() }
+                .getOrThrow()
         }
 
-        // Once that moment came, a list that couldn't be read still lacks the change, so the lists are told again:
-        // after a while, or as soon as a read works.
-        private fun onReadFailed() {
-            synchronized(this) {
-                val changeMs = nextMs ?: return
-                if (job?.isActive == true && changeMs > clock.nowMs()) return
-                job?.cancel()
+        private fun onReadFailed() = synchronized(this) {
+            if (nextMs?.let { it <= clock.nowMs() } == true) readRetry.onChangeDue()
+            hasFailed = readRetry.start() || hasFailed
+        }
+
+        fun reset() = synchronized(this) {
+            job?.cancel()
+            nextMs = null
+            hasFailed = false
+        }
+    }
+
+    // Once a moment came, a list that can't be read may lack its change. The screens read the lists together, so when
+    // one can't be read none is shown, and all are told again after a while.
+    private inner class ReadRetry {
+        private var job: Job? = null
+        private var hasChangeCome = false
+
+        fun onChangeDue() = synchronized(this) { hasChangeCome = true }
+
+        /** Has the lists told again after a while, and returns whether they will be. */
+        fun start(): Boolean = synchronized(this) {
+            if (hasChangeCome && job?.isActive != true) {
                 job = scope.launch {
                     delay(READ_RETRY_DELAY)
                     notifyChanged()
                 }
             }
+            hasChangeCome
+        }
+
+        fun cancel() = synchronized(this) { job?.cancel() }
+
+        fun reset() = synchronized(this) {
+            job?.cancel()
+            hasChangeCome = false
         }
     }
 
@@ -1963,9 +1999,8 @@ class PaykitWalletRequests internal constructor(
         behind = null
         verifiedPayments.clear()
         usdtTransfers.clear()
-        incomingExpiry.schedule(emptyList(), nowMs = 0)
-        dueChange.schedule(emptyList(), nowMs = 0)
-        sentExpiry.schedule(emptyList(), nowMs = 0)
+        listOf(incomingExpiry, dueChange, sentExpiry).forEach { it.reset() }
+        readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
     }
