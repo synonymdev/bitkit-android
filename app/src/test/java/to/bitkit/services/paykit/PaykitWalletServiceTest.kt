@@ -46,6 +46,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -155,7 +156,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.start(DISPATCH_ORIGIN)
 
-        verify(store).delete()
+        verify(store).wipe()
         verify(store, never()).exists
         verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
@@ -358,7 +359,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.wipe()
 
         verifyBlocking(wallet) { shutdown() }
-        verify(store).delete()
+        verify(store).wipe()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
     }
@@ -486,6 +487,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(stateStore, never()) { delete() }
         verify(store, never()).delete()
+    }
+
+    @Test
+    fun `the store a removed app left goes aside, never deleted, once its place is needed`() = test {
+        val approvedAgain = ringEnrollment().removed().installed(byteArrayOf(9))
+        val outdated = PaykitEnrollmentState("ref", "key", "auth", "09", "pay", ALICE, removedAppId = "0102")
+        val cases = listOf(ringEnrollment().removed() to BOB, approvedAgain to BOB, outdated to ALICE)
+        for ((saved, identity) in cases) {
+            clearInvocations(store, requests)
+            var exists = true
+            whenever(store.exists).thenAnswer { exists }
+            whenever(store.setAside(any())).thenAnswer { exists = false }
+            val stateStore = MemoryStateStore(saved)
+
+            assertNull(sut.resumableEnrollment(stateStore, identity))
+
+            verify(store).setAside("0102")
+            verify(store, never()).delete()
+            verify(requests).forgetPayments()
+            assertNull(stateStore.load())
+        }
     }
 
     @Test

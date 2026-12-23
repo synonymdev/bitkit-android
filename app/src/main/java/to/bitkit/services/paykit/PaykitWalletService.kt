@@ -635,14 +635,14 @@ class PaykitWalletService @Inject constructor(
     suspend fun wipe() = stop {
         shutdownLocked()
         allowSignerRestore()
-        deleteStore()
+        removeStore { store.wipe() }
     }
 
-    private suspend fun deleteStore() {
+    private suspend fun removeStore(remove: () -> Unit) {
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
-            store.delete()
+            remove()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
             requests.get().onReset()
@@ -715,15 +715,22 @@ class PaykitWalletService @Inject constructor(
         stateStore: PaykitEnrollmentStateStore,
         identity: String,
     ): PaykitEnrollmentState? {
-        val loaded = stateStore.loadFor(identity)
+        val saved = stateStore.load()
+        val own = saved?.takeIf { it.isFor(identity) }
         // What a removed app left stays, beside the one Ring approves next.
-        if (loaded?.isRemoved == true) return loaded
-        // An enrollment for other scopes, even half done, is dropped and Bitkit enrolls anew with its own.
-        val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
-        if (loaded != null && state == null) stateStore.delete()
+        if (own?.isRemoved == true) return own
+        // An enrollment for other scopes, even half done, or of the identity signed in before is dropped, and Bitkit
+        // enrolls anew.
+        val state = own?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
+        if (saved != null && state == null) {
+            // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
+            // before the marker that names the app.
+            saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
+            stateStore.delete()
+        }
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew.
-        if (state == null && store.exists) deleteStore()
+        if (state == null && store.exists) removeStore { store.delete() }
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()
