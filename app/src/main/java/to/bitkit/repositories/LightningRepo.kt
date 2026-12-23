@@ -1725,6 +1725,9 @@ class LightningRepo @Inject constructor(
             updateMonitoredTypes { types -> types + addressType.toSettingsString() }
             throw it
         }
+        // The node lets go of it only after a sync, and until then the merge finds it watched.
+        val isBack = addressType.toSettingsString() in settingsStore.data.first().addressTypesToMonitor
+        if (isBack) startMonitoring(addressType)
     }
 
     private suspend fun updateMonitoredTypes(change: (List<String>) -> List<String>) = settingsStore.update {
