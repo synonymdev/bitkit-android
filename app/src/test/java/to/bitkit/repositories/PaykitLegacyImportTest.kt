@@ -202,9 +202,15 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         clock = clock,
     )
 
-    private fun keep(export: Boolean, usdt: String? = null, allowances: String? = null) {
+    private fun keep(
+        export: Boolean,
+        usdt: String? = null,
+        allowances: String? = null,
+        subscriptions: Map<String, JsonElement> = emptyMap(),
+    ) {
         val sdkState = """{"sdkState":"00ff","consumedPrivatePaymentListVersions":{}}""".takeIf { export }
         val payments = PaykitPaymentStateBackup(
+            subscriptions = subscriptions,
             usdt = usdt?.let(Json::parseToJsonElement),
             allowances = allowances?.let(Json::parseToJsonElement),
         )
@@ -650,6 +656,33 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             assertTrue(sut.areBlocksIn(), "The Shop import waits for no notice: $name")
         }
     }
+
+    @Test
+    fun `who accepted a subscription is told also when its periods were paid by hand, and for open requests nobody`() =
+        test {
+            val request = """{"paymentRequestId":"r","counterparty":"$SAVED"}"""
+            val accepted = """{"acceptances":[{"id":$request,"acceptedAt":"2026-01-19T12:00:00Z"}]}"""
+            val proposed = """{"acceptances":[],"presentedProposalIds":[$request]}"""
+            val cases = listOf(
+                Triple(ACCOUNT, accepted, true),
+                Triple(SAVED, accepted, false),
+                Triple(ACCOUNT, proposed, false),
+                Triple(ACCOUNT, """{"acceptances":1}""", false),
+            )
+            cases.forEachIndexed { index, (identity, subscription, isDue) ->
+                walletBackup.update { PaykitWalletBackup() }
+                keep(export = false, subscriptions = mapOf(identity to Json.parseToJsonElement(subscription)))
+                // One paid request, one still open, and no payment of a period.
+                reader.server = { CURRENT }
+                sut = createSut()
+                openToken.value = index + 1L
+
+                assertTrue(sut.run(list))
+
+                assertEquals(isDue, sut.endedPlans.value != null, "$identity $subscription")
+                assertEquals(!isDue, isDone(), "$identity $subscription")
+            }
+        }
 
     @Test
     fun `a notice due is shown once, and the import is done with it`() = test {

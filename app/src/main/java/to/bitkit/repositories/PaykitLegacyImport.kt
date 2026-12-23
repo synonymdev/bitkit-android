@@ -12,7 +12,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -196,6 +198,7 @@ class PaykitLegacyImport @Inject constructor(
             kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
             val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
             val hadPlans = source.hadSubscription(Instant.ofEpochMilli(clock.nowMs())) ||
+                hasAcceptedSubscription(kept.getOrNull(), contacts.publicKey) ||
                 hadAllowance(kept.getOrNull(), contacts.publicKey)
             if (hadPlans && saved?.isLegacyNoticeShown(identity) == false) {
                 _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
@@ -292,6 +295,16 @@ class PaykitLegacyImport @Inject constructor(
         }
         usdtContacts.restore(contacts)
     }
+
+    /**
+     * Whether [publicKey] had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it
+     * kept the acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+     */
+    private fun hasAcceptedSubscription(kept: PaykitLegacyBackup?, publicKey: String): Boolean =
+        kept?.paymentState?.subscriptions.orEmpty().any { (identity, subscriptions) ->
+            val acceptances = (subscriptions as? JsonObject)?.get("acceptances") as? JsonArray
+            PubkyPublicKeyFormat.matches(identity, publicKey) && !acceptances.isNullOrEmpty()
+        }
 
     /** Whether [publicKey] had granted an allowance that hadn't ended. */
     private fun hadAllowance(kept: PaykitLegacyBackup?, publicKey: String): Boolean {
