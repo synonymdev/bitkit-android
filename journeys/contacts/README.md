@@ -3,13 +3,15 @@
 On Paykit v0.2 a contact is a peer the open Paykit wallet keeps: adding one keeps it, and deleting one
 removes the kept peer and its reply permission but blocks no one. The Shop import skips a seller
 deleted on this device until they are added again. Contacts change only in the open wallet: while it is
-closed the list shows the contacts last read, and adding or deleting fails. A Pubky Ring identity can't
-enroll in Paykit on v0.2 yet, so Bitkit keeps its contacts itself: the list, detail, edit, removal and add
-work, and the contacts move to the wallet's allow list once it opens for that identity.
+closed the list shows the contacts last read, and adding or deleting fails. Until the wallet of a Pubky
+Ring identity opened here for the first time, Bitkit keeps its contacts itself: the list, detail, edit,
+removal and add work, and the contacts move to the wallet's allow list once it opens. From then on they
+work as for an identity created in Bitkit, also Pay and Request. While its wallet is closed the empty list
+shows Try Again (`ContactsRetry`), which starts the wallet again, or opens Ring to approve Bitkit when Ring
+manages the pubky.
 
 Every journey here needs a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true; with it
-off, Contacts and its screens show Coming Soon. Use identities created in Bitkit, not Ring, except for
-the import journeys, which need a Ring identity.
+off, Contacts and its screens show Coming Soon. The import journeys need a Ring identity.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.

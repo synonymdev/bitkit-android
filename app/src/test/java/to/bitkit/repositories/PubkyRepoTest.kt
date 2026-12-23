@@ -4384,7 +4384,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contacts start no wallet and allow no signer restore for a Ring identity`() = test {
+    fun `the contacts bitkit keeps for a Ring identity start no wallet and allow no signer restore`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubAdoptedRingSource()
 
@@ -4392,6 +4392,39 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService, never()).allowSignerRestore()
         verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenAnswer { throw TestAppError("keychain") }
+
+        assertFalse(sut.keepsRingContacts())
+    }
+
+    @Test
+    fun `a Ring identity's contacts wait for its wallet once that opened here, and never read as none`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.contacts()).thenAnswer { throw PaykitWalletClosedError() }
+        val start = Job()
+        walletStart = { start }
+
+        val loaded = sut.contactsLoadVersion.value
+        val load = async { sut.loadContacts() }
+        runCurrent()
+        assertFalse(load.isCompleted)
+        start.complete()
+        load.await()
+        assertEquals(loaded, sut.contactsLoadVersion.value)
+
+        walletStart = {
+            openWallet()
+            Job().apply { complete() }
+        }
+        assertTrue(sut.awaitContactsAvailable())
     }
 
     @Test

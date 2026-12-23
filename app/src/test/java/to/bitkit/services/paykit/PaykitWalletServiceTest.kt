@@ -1,11 +1,13 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.ListsLeftOut
 import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
@@ -52,7 +54,6 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -138,6 +139,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertContentEquals(byteArrayOf(1), PaykitWalletService.lastHandledId(events))
         assertNull(PaykitWalletService.lastHandledId(events.drop(1)))
         assertNull(PaykitWalletService.lastHandledId(emptyList()))
+    }
+
+    @Test
+    fun `events for the log only hold no later ones back`() {
+        val events = listOf(
+            AccountEvent.ListsUnverified(2uL, 1uL, contributed = false, ListsLeftOut.NOTHING),
+            AccountEvent.ListsDiffer(3uL, 2uL, 1uL),
+        )
+        for (event in events) {
+            val logged = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event))
+            val later = WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Other)
+            assertContentEquals(byteArrayOf(2), PaykitWalletService.lastHandledId(listOf(logged, later)), "$event")
+        }
     }
 
     @Test
@@ -368,6 +382,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             throw PaykitRailNotSent("no route")
         }
         fun payment(attemptId: String) = MethodPayment(
+            BOB_BYTES,
+            ALICE_BYTES,
             PaykitBitcoin.LIGHTNING_BOLT11,
             "bolt11",
             PaykitBitcoin.amount(1_000uL),
@@ -952,10 +968,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
-        inOrder(requests) {
-            verify(requests).onDenyListRead(eq(wallet), argThat { singleOrNull().contentEquals(BOB_BYTES) })
-            verify(requests).onDenyListRead(wallet, emptyList())
-        }
+        verify(requests).notifyChanged()
         verify(wallet, never()).allowConnect(any())
     }
 

@@ -54,7 +54,6 @@ data class PaymentRequestItem(
         fun from(
             request: PaykitIncomingRequest,
             needsCheck: Boolean = false,
-            isUnavailable: Boolean = false,
             isBusy: Boolean = false,
         ): PaymentRequestItem {
             // A payment that may already have gone out is never offered again.
@@ -75,7 +74,7 @@ data class PaymentRequestItem(
                 isActive = isPayable,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
-                payable = request.takeIf { isPayable && !isUnavailable },
+                payable = request.takeIf { isPayable },
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,

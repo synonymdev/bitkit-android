@@ -120,7 +120,6 @@
     <string name="contacts__nav_title">Контакты</string>
     <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Оплата контактам пока недоступна для профиля, связанного через Pubky Ring: он ещё не может подтверждать платежи Bitkit.</string>
     <string name="fee__custom__description">Зависит от комиссии</string>
     <string name="fee__custom__duration">Зависит от комиссии</string>
     <string name="fee__custom__shortDescription">Зависит от комиссии</string>

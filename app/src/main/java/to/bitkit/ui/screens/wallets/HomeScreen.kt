@@ -259,10 +259,8 @@ fun HomeScreen(
     val latestActivities by activityListViewModel.latestActivities.collectAsStateWithLifecycle()
     val hardwareIds by activityListViewModel.hardwareIds.collectAsStateWithLifecycle()
     val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
-    // A profile linked from Pubky Ring can't approve payments or requests yet, so it gets no requests bell.
-    val isRingIdentity by appViewModel.isRingIdentity.collectAsStateWithLifecycle()
-    val showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable &&
-        isRingIdentity == false && payableRequestCount > 0
+    val showPaymentRequests =
+        isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable && payableRequestCount > 0
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 

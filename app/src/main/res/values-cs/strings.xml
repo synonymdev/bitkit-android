@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Kontakty</string>
     <string name="contacts__not_saved">Tento kontakt už není uložen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Placení kontaktům zatím není dostupné pro profil propojený z Pubky Ring, který zatím nemůže schvalovat platby Bitkit.</string>
     <string name="fee__custom__description">Odvíjí se od poplatku</string>
     <string name="fee__custom__duration">Odvíjí se od poplatku</string>
     <string name="fee__custom__shortDescription">Odvíjí se od poplatku</string>

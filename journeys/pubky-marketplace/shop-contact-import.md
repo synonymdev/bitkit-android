@@ -24,8 +24,8 @@ sorting before the cursor are read then. Failed reads can take several passes. T
 not a fixed checkout-latency guarantee. Only missing, unblocked contacts are imported.
 Existing labels and records remain unchanged. A deleted contact isn't blocked: this
 device remembers it for the signed-in identity and skips it until it is added by hand.
-For a Pubky Ring identity the sellers go to the contacts Bitkit keeps itself. Importing
-never authorizes payment.
+For a Pubky Ring identity whose Paykit wallet hasn't opened here yet, the sellers go to
+the contacts Bitkit keeps itself. Importing never authorizes payment.
 
 The cases below were written for Paykit v0.1, where imports ran on each request poll
 and started linking; on v0.2 read "poll" as "import pass" and drop the linking checks.

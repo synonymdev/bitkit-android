@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contatos</string>
     <string name="contacts__not_saved">Este contato não está mais salvo</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Pagar contatos ainda não está disponível para um perfil vinculado pelo Pubky Ring, que ainda não pode aprovar pagamentos do Bitkit.</string>
     <string name="fee__custom__description">Depende da taxa</string>
     <string name="fee__custom__duration">Depende da taxa</string>
     <string name="fee__custom__shortDescription">Depende da taxa</string>

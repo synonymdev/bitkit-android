@@ -89,18 +89,6 @@ class PaymentRequestsViewModel @Inject constructor(
                 _uiState.update { it.copy(incoming = it.incoming.withPaying(paying).toImmutableList()) }
             }
         }
-        viewModelScope.launch {
-            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
-            pubkyRepo.awaitInitialization()
-            // Checked again on every sign-in change and after each teardown, as Home's bell is.
-            combine(
-                pubkyRepo.signIn,
-                pubkyRepo.backupStateVersion,
-                pubkyRepo.identityRefreshVersion,
-            ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }.collect { isRing ->
-                _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
-            }
-        }
     }
 
     private suspend fun load() = loadMutex.withLock {
@@ -171,15 +159,11 @@ data class PaymentRequestsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
-    /** A profile linked from Pubky Ring, which can't approve payments or requests yet. */
-    val isUnavailable: Boolean = false,
-    /** Whether [isUnavailable] is known; until then no pay or request action shows. */
-    val isIdentityChecked: Boolean = false,
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */
-    val isLoadingScreen: Boolean get() = !isIdentityChecked || !hasLoaded && items.isEmpty()
+    val isLoadingScreen: Boolean get() = !hasLoaded && items.isEmpty()
 
     val items: ImmutableList<PaymentRequestItem>
         get() = (
@@ -187,7 +171,6 @@ data class PaymentRequestsUiState(
                 PaymentRequestItem.from(
                     request = it,
                     needsCheck = it.id.requestHash.toHex() in checkedHashes,
-                    isUnavailable = isUnavailable || !isIdentityChecked,
                     isBusy = it.key in busyKeys,
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }

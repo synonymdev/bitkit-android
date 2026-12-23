@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +24,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.toastDescription
@@ -36,12 +38,15 @@ class ContactsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val paykitWalletService: PaykitWalletService,
+    private val ringSignInRepo: RingSignInRepo,
 ) : ViewModel() {
 
     private val _effects = MutableSharedFlow<ContactsEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
 
     private val isPreparingImport = MutableStateFlow(false)
+
+    private var walletRetry: Job? = null
 
     private val _searchText = MutableStateFlow("")
 
@@ -103,6 +108,13 @@ class ContactsViewModel @Inject constructor(
             isPreparingImport = isPreparing,
             isUnread = loadVersion == 0L && !state.isLoading,
         )
+    }.combine(
+        combine(paykitWalletService.openToken, paykitWalletService.startsInProgress, ::Pair),
+    ) { state, (openToken, starts) ->
+        state.copy(
+            canRetryWallet = state.canImportFromPubky && openToken == 0L,
+            isWalletOpening = starts > 0,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
     fun onSearchTextChange(text: String) {
@@ -110,8 +122,8 @@ class ContactsViewModel @Inject constructor(
     }
 
     /**
-     * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. A Pubky Ring identity has
-     * no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead.
+     * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. Until the wallet of a
+     * Pubky Ring identity first opened, these are the contacts Bitkit keeps for it.
      */
     fun refresh() {
         viewModelScope.launch {
@@ -125,6 +137,24 @@ class ContactsViewModel @Inject constructor(
                 pubkyRepo.loadContacts()
             } finally {
                 refreshes.update { it - 1 }
+            }
+        }
+    }
+
+    /**
+     * Opens the closed wallet of a Pubky Ring identity again, or asks Ring to approve Bitkit when Ring manages the
+     * identity. While that waits, it opens Ring again with the same request.
+     */
+    fun retryWallet() {
+        walletRetry?.cancel()
+        walletRetry = viewModelScope.launch {
+            ringSignInRepo.retryPaykitWallet().onFailure {
+                Logger.error("Failed to open the wallet of a Ring identity", it, context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.profile__auth_error_title),
+                    description = it.toastDescription(context),
+                )
             }
         }
     }
@@ -188,6 +218,9 @@ data class ContactsUiState(
     val isPreparingImport: Boolean = false,
     /** Whether loading ended without the contacts being read, so an empty list doesn't mean there are none. */
     val isUnread: Boolean = false,
+    /** Whether the wallet of a Pubky Ring identity is closed, so it can be opened again or Ring asked. */
+    val canRetryWallet: Boolean = false,
+    val isWalletOpening: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
 

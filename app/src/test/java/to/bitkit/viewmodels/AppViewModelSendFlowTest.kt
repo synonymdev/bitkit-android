@@ -738,7 +738,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.backupStateVersion).thenReturn(pubkyBackupStateVersion)
         whenever(pubkyRepo.identityRefreshVersion).thenReturn(MutableStateFlow(0L))
-        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { pubkyPublicKey.value?.let { PubkySignIn(it, 0L) } }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
@@ -2609,26 +2608,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             verify(paymentRequestPresenter, times(2)).reset()
         }
-
-    @Test
-    fun `ring identity is checked again once a sign-out teardown ends`() = test {
-        var isRing = true
-        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenAnswer { isRing }
-        // Kept current with nothing collecting it, as Home may be away.
-        pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
-        advanceUntilIdle()
-        assertEquals(true, sut.isRingIdentity.value)
-
-        // The sign-in ends before the Ring keys go, so that check still sees them.
-        pubkySignIn.value = null
-        advanceUntilIdle()
-        assertEquals(true, sut.isRingIdentity.value)
-
-        isRing = false
-        pubkyBackupStateVersion.value = 1L
-        advanceUntilIdle()
-        assertEquals(false, sut.isRingIdentity.value)
-    }
 
     @Test
     fun `cold pubky auth deeplink stops when Paykit is disabled during initialization`() = test {
@@ -6880,7 +6859,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a new pubky key opens adding it as a contact`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
 
@@ -6891,21 +6869,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `the own pubky key opens the profile while the session restore waits`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(testPublicKey)
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
 
         assertEquals(Routes.Profile, assertIs<PubkyKeyRoute.Open>(route).route)
-    }
-
-    @Test
-    fun `a Ring identity's new pubky key opens adding it as a contact`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-
-        val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
-
-        assertIs<Routes.AddContact>(assertIs<PubkyKeyRoute.Open>(route).route)
     }
 
     @Test
@@ -14327,6 +14294,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a request in sats that takes only USDT is reviewed for the USDT its rate gives`() = test {
+        usdtState.value = UsdtWalletState(balance = 1_500_000u)
+        openRequest(incomingRequest(PaykitBitcoin.amount(1_500u)), usdtDestination(1_500_000u))
+
+        assertEquals(SendRoute.UsdtReview, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+        assertEquals("1.50", sut.sendUiState.value.paykitAmount)
     }
 
     @Test
