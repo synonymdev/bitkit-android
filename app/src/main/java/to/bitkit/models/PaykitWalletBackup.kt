@@ -35,6 +35,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val NAMES = "names"
         private const val ADDED = "added"
         private const val WAITING_SINCE = "waitingSince"
+        private const val STATE = "state"
         private const val ROWS = "rows"
         private const val KIND = "kind"
         private const val PENDING = "pending"
@@ -128,6 +129,16 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun withLegacyImportWaiting(identity: ByteArray, nowMs: Long) =
         withLegacyImport(identity) { mapOf(WAITING_SINCE to JsonPrimitive(nowMs)) + it }
 
+    /**
+     * What the homeserver held for [identity] when it was last read, encoded, which is newer than the wallet backup's
+     * copy. Null if it never was, and once the import is done.
+     */
+    fun legacyState(identity: ByteArray): String? = legacyImport(identity)[STATE]?.text
+
+    /** Keeps [state] as one string, so adding another phone's backup never mixes two states. */
+    fun withLegacyState(identity: ByteArray, state: String) =
+        withLegacyImport(identity) { it + (STATE to JsonPrimitive(state)) }
+
     /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
     fun legacyRows(identity: ByteArray): Map<String, JsonElement> =
         (legacyImport(identity)[ROWS] as? JsonObject).orEmpty()
@@ -146,7 +157,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun withLegacyNoticeShown(identity: ByteArray) =
         withLegacyImport(identity) { it + (NOTICE to JsonPrimitive(true)) }
 
-    fun withLegacyImportDone(identity: ByteArray) = withLegacyImport(identity) { it + (DONE to JsonPrimitive(true)) }
+    fun withLegacyImportDone(identity: ByteArray) =
+        withLegacyImport(identity) { it - STATE + (DONE to JsonPrimitive(true)) }
 
     private fun legacyImport(identity: ByteArray): JsonObject =
         (parts[LEGACY_IMPORT] as? JsonObject)?.get(identity.toHex()) as? JsonObject ?: JsonObject(emptyMap())
