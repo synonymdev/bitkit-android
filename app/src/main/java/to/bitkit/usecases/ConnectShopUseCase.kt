@@ -76,7 +76,9 @@ class ConnectShopUseCase @Inject constructor(
             claim = request.bitkitClaim ?: return null,
         )
         return runSuspendCatching { walletService.signingWallet().answerTo(key) }
-            .onFailure { if (it !is PaykitWalletClosedError) Logger.error("Failed to read an answer", it, context = TAG) }
+            .onFailure {
+                if (it !is PaykitWalletClosedError) Logger.error("Failed to read a shop's answer", it, context = TAG)
+            }
             .getOrNull()
     }
 
@@ -147,22 +149,20 @@ class ConnectShopUseCase @Inject constructor(
         }.getOrThrow()
     }
 
-    private suspend fun approvedUsdtAddress(choice: ShopChoice): String? {
+    // Checked before any account changes.
+    private suspend fun approvedUsdtAddress(choice: ShopChoice): ByteArray? {
         val approved = choice.usdtAddress?.takeIf { usdtPreferences.enabled.first() } ?: return null
         if (usdtRepo.paymentEndpoint().getOrThrow().value != approved) throw PubkyAuthRequestError.InvalidPaymentDetails
-        return approved
+        return PaykitShopMessage.usdtAddressBytes(approved) ?: throw PubkyAuthRequestError.InvalidPaymentDetails
     }
 
     private suspend fun answer(
         shop: PubkyAuthShop,
         wallet: PaykitSigningWallet,
         prepared: PreparedWatchOnlyAccountClaim,
-        usdtAddress: String?,
+        usdtAddress: ByteArray?,
     ): PaykitShopAnswer {
-        val sharedAddress = usdtAddress?.takeIf { usdtPreferences.enabled.first() }?.removePrefix("0x")?.fromHex()
-        if (sharedAddress != null && sharedAddress.size != PaykitShopMessage.USDT_ADDRESS_LENGTH) {
-            throw PubkyAuthRequestError.InvalidPaymentDetails
-        }
+        val sharedAddress = usdtAddress?.takeIf { usdtPreferences.enabled.first() }
         return PaykitShopAnswer(
             accountId = prepared.account.id,
             sharesUsdt = sharedAddress != null,

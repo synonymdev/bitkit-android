@@ -388,7 +388,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             resume(AppApprovalOutcome.UNCONFIRMED)
             assertEquals(AppApprovalOutcome.UNCONFIRMED, awaitItem())
 
-            sut.approve(LINK, SHOP, wallet)
+            sut.approve(LINK, SHOP, walletService.signingWallet())
             val wait = launch { sut.awaitOutcome(SHOP.appId) }
             runCurrent()
             signInAgain()
@@ -410,7 +410,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             val gate = CompletableDeferred<Unit>()
             signer.outcome = outcome
             signer.approveGate = gate
-            val approval = launch { sut.approve(LINK, SHOP, wallet) }
+            val approval = launch { sut.approve(LINK, SHOP, walletService.signingWallet()) }
             runCurrent()
             signInAgain()
             gate.complete(Unit)

@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.SignedStatement
+import to.bitkit.ext.fromHex
 
 /**
  * What Bitkit sends a shop's server with the approval of its sign-in link: the account the server watches and, if the
@@ -11,10 +12,14 @@ object PaykitShopMessage {
     const val ACCOUNT_LABEL = "paykit-server/v1/watch-only-account"
     const val USDT_LABEL = "paykit-server/v1/usdt-address"
 
-    /** Length of an EVM address. */
-    const val USDT_ADDRESS_LENGTH = 20
-
     private const val VERSION: Byte = 2
+    private val USDT_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
+
+    /** The 20 bytes of [address]; null unless it is `0x` and 40 hex digits, and for the zero address nobody owns. */
+    fun usdtAddressBytes(address: String): ByteArray? = address.takeIf(USDT_ADDRESS::matches)
+        ?.removePrefix("0x")
+        ?.fromHex()
+        ?.takeUnless { bytes -> bytes.all { it == 0.toByte() } }
 
     suspend fun create(
         requestHash: ByteArray,

@@ -361,7 +361,8 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sharedAccount("other seller", accountIndex = 3, shop = SHOP.copy(sellerPubky = "another seller"))
                 .copy(setupState = authorizing),
             sharedAccount("reused", accountIndex = 4, shop = SHOP),
-            sharedAccount("other wallet", accountIndex = 1, shop = SHOP).copy(walletIndex = 1, setupState = authorizing),
+            sharedAccount("other wallet", accountIndex = 1, shop = SHOP)
+                .copy(walletIndex = 1, setupState = authorizing),
             sharedAccount("not delivered", accountIndex = 5, shop = SHOP).copy(setupState = authorizing),
         )
         stored.delivered = stored.accounts.map { it.id }.toSet() - "not delivered"

@@ -204,6 +204,23 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `text that is no USDT address is refused before an account is prepared`() = test {
+        val hex = USDT_ADDRESS.removePrefix("0x")
+        val texts = listOf(hex, "0X$hex", "0x${hex.drop(1)}", "0x${hex}00", "0x${hex.dropLast(1)}g")
+        for (text in texts + "0x${"0".repeat(40)}") {
+            whenever(usdtRepo.paymentEndpoint())
+                .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, text, rawPayload = "{}")))
+            val choice = ShopChoice("paykit server", usdtAddress = text)
+
+            val result = sut(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt), choice)
+
+            assertEquals(PubkyAuthRequestError.InvalidPaymentDetails, result.exceptionOrNull(), text)
+        }
+        verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `a message that was not sent approves nothing and unloads the new account`() = test {
         val failures = listOf(
             PubkyCompanionClaimException.InvalidAuthUrl("x"),

@@ -186,8 +186,8 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
 
     /**
-     * Finishes the setup of the account [shop] got, once that shop has joined with this wallet. One whose message didn't
-     * arrive for sure isn't the account it joined with, as when an earlier link's approval ends.
+     * Finishes the setup of the account that [shop] got from this wallet, once the shop has joined. An account whose
+     * message may not have arrived isn't the one it joined with, as when an earlier link's approval ends.
      */
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {

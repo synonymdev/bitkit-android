@@ -1,18 +1,20 @@
 package to.bitkit.usecases
 
 import com.synonym.bitkitcore.PubkyCompanionClaimException
+import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SignedStatement
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -58,7 +60,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     private var stored = WatchOnlyAccountData()
     private var sent = 0
     private val store = mock<WatchOnlyAccountStore> {
-        on { data } doAnswer { flowOf(stored) }
+        on { data } doReturn flow { emit(stored) }
         onBlocking { load() } doAnswer { stored.accounts }
         onBlocking { save(any()) } doAnswer { stored = stored.copy(accounts = it.getArgument(0)) }
         onBlocking { update(any()) } doAnswer {
@@ -95,6 +97,8 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         whenever(xpubSerializer.serialize(any())).thenReturn(ByteArray(78))
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(ByteArray(64), ByteArray(5)))
         whenever { paykitAppsRepo.open(LINK, null) }.thenReturn(Result.success(wallet))
+        whenever { paykitAppsRepo.approve(any(), any(), any()) }
+            .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
     }
 
     @Test
@@ -129,7 +133,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertEquals(listOf(WatchOnlyAccountSetupState.Authorizing), stored.accounts.map { it.setupState })
         assertEquals(listOf(true), stored.accounts.map { it.isTrackingEnabled })
 
-        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }.doSuspendableAnswer { sent++ }
+        countDeliveries()
         connect(ShopChoice("paykit server"))
         accountRepo.finishSetup(ACCOUNT_SHOP)
 
@@ -173,8 +177,8 @@ class ConnectShopAccountsTest : BaseUnitTest() {
             .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
         stored = stored.copy(accounts = stored.accounts + unfinished)
 
-        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }.doSuspendableAnswer { sent++ }
-        connect(ShopChoice("paykit server", isAsked = false))
+        countDeliveries()
+        connect(ShopChoice("paykit server", isAsked = false)).getOrThrow()
 
         assertEquals(1, sent)
         assertEquals(mapOf("chosen" to ACCOUNT_SHOP, "unfinished" to null), shops())
@@ -214,6 +218,12 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertEquals(listOf(1, 2), stored.accounts.map { it.accountIndex })
         assertTrue(accountRepo.hasIncompleteSetup(LINK, ACCOUNT_SHOP))
     }
+
+    private fun countDeliveries() = whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }
+        .doSuspendableAnswer {
+            sent++
+            Unit
+        }
 
     private fun failDelivery() = whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }
         .doSuspendableAnswer { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
