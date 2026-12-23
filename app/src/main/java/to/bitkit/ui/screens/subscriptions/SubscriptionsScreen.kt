@@ -782,6 +782,7 @@ fun SubscriptionSheet(
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     var isAccepting by remember(initialRoute) { mutableStateOf(false) }
+    var isCancelling by remember(initialRoute) { mutableStateOf(false) }
     // The payment's sheet takes this one's place, and closing this one would stop it from opening.
     var isOpeningPayment by remember(initialRoute) { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -789,7 +790,7 @@ fun SubscriptionSheet(
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
 
-    LaunchedEffect(isAccepting) { onLockChange(isAccepting) }
+    LaunchedEffect(isAccepting, isCancelling) { onLockChange(isAccepting || isCancelling) }
     LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
@@ -847,10 +848,17 @@ fun SubscriptionSheet(
                 subscription = subscription,
                 contact = contacts.contactFor(subscription),
                 onDetails = {
-                    previousRoute = route
-                    route = SubscriptionRoute.Details(subscription.id)
+                    if (!isCancelling) {
+                        previousRoute = route
+                        route = SubscriptionRoute.Details(subscription.id)
+                    }
                 },
-                onCancel = { viewModel.cancel(subscription).onSuccess { onClose() }.isSuccess },
+                onCancel = {
+                    isCancelling = true
+                    val result = viewModel.cancel(subscription)
+                    isCancelling = false
+                    result.onSuccess { onClose() }.isSuccess
+                },
             )
         }
     }
