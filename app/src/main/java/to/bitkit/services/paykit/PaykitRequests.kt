@@ -618,9 +618,8 @@ data class PaykitSentRequest(
 
     fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
-    /** Whether Paykit credited [usdtReceived] to it: it is paid, its receipt is kept, and no bitcoin paid it. */
-    val isPaidInUsdt: Boolean
-        get() = status == Status.PAID && receiptMsgId != null && paidWith == null && usdtReceived != null
+    /** Whether Paykit credited [usdtReceived] to it, which its receipt says also when bitcoin arrived for it too. */
+    val isPaidInUsdt: Boolean get() = status == Status.PAID && receiptMsgId != null && usdtReceived != null
 
     /**
      * What [usdtReceived] is to this request, null when none arrived. One that Paykit didn't credit may have paid
