@@ -358,8 +358,9 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
 
         verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
-        val recovery = WalletException.Recovery(failure("public_endpoint_change_pending"))
-        assertTrue(PublicPaykitRepo.isChangePending(recovery))
+        val pending = failure("public_endpoint_change_pending")
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.Recovery(pending)))
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.RetryLater(pending)))
         assertFalse(PublicPaykitRepo.isChangePending(WalletException.NeedsUser(failure("not_now"))))
     }
 

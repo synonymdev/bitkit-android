@@ -110,6 +110,7 @@ class PublicPaykitRepo @Inject constructor(
         /** Paykit kept the edit and signs it once what stopped its signing clears (host guide, wallet errors). */
         fun isChangePending(error: Throwable): Boolean = when (error) {
             is WalletException.NeedsUser -> error.failure.code() == CHANGE_PENDING_CODE
+            is WalletException.RetryLater -> error.failure.code() == CHANGE_PENDING_CODE
             is WalletException.Recovery -> error.failure.code() == CHANGE_PENDING_CODE
             else -> false
         }
