@@ -319,10 +319,10 @@ class ActivityRepo @Inject constructor(
         }
     }
 
+    /** Deletes the wallet's activities. The contacts kept for its payments stay, see [replaceHardwareContacts]. */
     suspend fun deleteForWallet(walletId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             val deleted = coreService.activity.deleteByWalletId(walletId)
-            cacheStore.removeHwActivityContacts(walletId)
             notifyActivitiesChanged(tagsChanged = true)
             Logger.info("Deleted '$deleted' activities for hardware wallet '$walletId'", context = TAG)
         }.onFailure {
@@ -1165,6 +1165,20 @@ class ActivityRepo @Inject constructor(
                 Unit
             }.onFailure {
                 Logger.error("Failed to move the payment contacts of '$fromWalletId'", it, context = TAG)
+            }
+        }
+
+    /**
+     * Replaces the contacts kept for the payments of a wallet that is removed with [contacts]: those it showed if its
+     * data is kept, by the ID it is found under again.
+     */
+    suspend fun replaceHardwareContacts(walletId: String, contacts: Map<String, String>): Result<Unit> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                cacheStore.replaceHwActivityContacts(walletId, contacts)
+                notifyActivitiesChanged(tagsChanged = true)
+            }.onFailure {
+                Logger.error("Failed to replace the payment contacts of '$walletId'", it, context = TAG)
             }
         }
 

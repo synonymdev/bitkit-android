@@ -118,6 +118,7 @@ class JadeRepoTest : BaseUnitTest() {
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
         whenever { activityRepo.moveHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.replaceHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
         whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(accountExport())
@@ -805,6 +806,7 @@ class JadeRepoTest : BaseUnitTest() {
         assertEquals(WALLET_ID, wired.walletId)
         assertEquals(null, wired.customLabel)
         verify(hwWalletStore, atLeastOnce()).setPendingName(LEGACY_WALLET_ID, null)
+        verify(activityRepo).replaceHardwareContacts(LEGACY_WALLET_ID, emptyMap())
         verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
         verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
@@ -1241,6 +1243,34 @@ class JadeRepoTest : BaseUnitTest() {
 
         assertEquals(WALLET_ID, added.walletId)
         assertEquals(null, added.customLabel)
+    }
+
+    @Test
+    fun `a qr export finds the id that only payment contacts are kept under`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(mapOf("$LEGACY_WALLET_ID:row" to "pubkyalice")))
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        whenever { jadeService.parseAccountExport(any()) }
+            .thenReturn(qrExport(wpkh = "${prefix}NS", tr = "${prefix}TR"))
+        val sut = createRepo()
+
+        assertEquals(LEGACY_WALLET_ID, sut.addQrDevice(byteArrayOf()).getOrThrow().walletId)
+    }
+
+    @Test
+    fun `a jade's other ids include its native segwit one when it was paired under another`() = test {
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        // Without taproot two accounts are left, which don't give the native segwit id.
+        val xpubs = mapOf(NATIVE_SEGWIT_KEY to "tpubNS", "nestedSegwit" to "upubSH", TAPROOT_KEY to "tpubTR")
+        val sut = createRepo()
+
+        assertEquals(listOf(WALLET_ID), sut.olderWalletIds(xpubs, LEGACY_WALLET_ID))
+        assertEquals(listOf(LEGACY_WALLET_ID), sut.olderWalletIds(xpubs, WALLET_ID))
     }
 
     @Test

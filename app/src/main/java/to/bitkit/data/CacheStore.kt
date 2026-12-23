@@ -126,9 +126,11 @@ class CacheStore internal constructor(
         return isMoved
     }
 
-    suspend fun removeHwActivityContacts(walletId: String) {
+    /** Replaces the contacts kept for [walletId] with [contacts], which win over those kept for the same payments. */
+    suspend fun replaceHwActivityContacts(walletId: String, contacts: Map<String, String>) {
         store.updateData {
-            it.copy(hwActivityContacts = it.hwActivityContacts - it.hwActivityContacts.ofWallet(walletId).keys)
+            val left = it.hwActivityContacts - it.hwActivityContacts.ofWallet(walletId).keys
+            it.copy(hwActivityContacts = left + (contacts - it.detachedActivityContacts))
         }
     }
 

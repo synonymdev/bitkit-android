@@ -102,6 +102,20 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removed wallet's kept contacts are replaced in one write`() = test {
+        val waiting = scopedActivityId("jade:old", "waiting")
+        val (shown, removed) = listOf("shown", "removed").map { scopedActivityId("jade:new", it) }
+        sut.keepHwActivityContacts(mapOf(waiting to "older", shown to "theirs"))
+        sut.setActivityContact("removed", "jade:new", contact = null)
+
+        sut.replaceHwActivityContacts("jade:old", mapOf(shown to "own", removed to "own"))
+        assertEquals(mapOf(shown to "own"), sut.data.first().hwActivityContacts)
+
+        sut.replaceHwActivityContacts("jade:new", emptyMap())
+        assertEquals(emptyMap(), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
     fun `a wallet reset forgets the own spark invoices`() = test {
         sut.addSparkOwnInvoice("ab12", expiresAt = 2_000, now = 1_000)
 
