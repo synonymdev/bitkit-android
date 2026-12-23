@@ -21,6 +21,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletNoticeKind
+import com.synonym.paykit.WalletStore
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,6 +53,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
@@ -529,7 +531,9 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun openForWake(): List<PaykitIncomingRequest>? = withContext(ioDispatcher) {
         if (!PaykitFeatureFlags.arePaymentsAvailable || Env.paykitDispatchOrigin == null) return@withContext null
-        openForWake { host(PaykitWakePaymentMethod(paymentMethod()), it).load(checkNotNull(it.appId).fromHex()) }
+        openForWake {
+            host(store, PaykitWakePaymentMethod(paymentMethod()), it).load(checkNotNull(it.appId).fromHex())
+        }
     }
 
     @VisibleForTesting
@@ -615,7 +619,7 @@ class PaykitWalletService @Inject constructor(
      * shares it no longer.
      *
      * Paykit finishes a call even when its caller stops waiting. So [block] runs to its end too, and a shutdown,
-     * sign-out or wipe waits for it.
+     * sign-out or wipe waits for it, though only for a few seconds, see [PaykitSigningWallet.awaitCalls].
      */
     suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T = scope.async {
         wallet.run { host ->
@@ -900,9 +904,15 @@ class PaykitWalletService @Inject constructor(
     private suspend fun closeLocked() {
         // Ends a pass under way first, which could send another list or publish, and lets no approval start any more.
         feedJob?.cancel()
-        openSigningWallet?.close()
-        withdrawLocked()
-        shutdownLocked()
+        val signingWallet = openSigningWallet
+        openSigningWallet = null
+        signingWallet?.close()
+        // Side by side, so an approval that runs and the withdrawals hold a sign-out up no longer than one of them.
+        coroutineScope {
+            launch { signingWallet?.awaitCalls() }
+            withdrawLocked()
+        }
+        shutdownLocked(signingWallet)
         // A tap on one would lead nowhere; the first feed pass of the next open brings them back.
         reminders.get().removeAll()
     }
@@ -972,13 +982,12 @@ class PaykitWalletService @Inject constructor(
         return scope.async { mutex.withLock { block() } }.await()
     }
 
-    private suspend fun shutdownLocked() {
+    private suspend fun shutdownLocked(signingWallet: PaykitSigningWallet? = openSigningWallet) {
         val feed = feedJob
         feedJob = null
         feed?.cancel()
         val wallet = nativeWallet
         nativeWallet = null
-        val signingWallet = openSigningWallet
         openSigningWallet = null
         signingWallet?.close()
         _openToken.update { 0L }
@@ -990,8 +999,8 @@ class PaykitWalletService @Inject constructor(
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
-        // An approval that runs still uses the store and the identity's key.
-        signingWallet?.awaitCalls()
+        // An approval that runs still uses the store and the identity's key. One that takes too long loses the store.
+        signingWallet?.end()
         // A wipe deletes the store next, so the feed must have stopped using it.
         feed?.join()
     }
@@ -1040,7 +1049,7 @@ class PaykitWalletService @Inject constructor(
     val ringSignIn: PaykitRingSignIn<NativeWallet> by lazy {
         PaykitRingSignIn(
             scope = scope,
-            steps = { PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(paymentMethod(), it)) },
+            steps = { PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(store, paymentMethod(), it)) },
             relay = PaykitSdkRingRelay(),
             signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
@@ -1082,7 +1091,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     // An app Ring approved writes with the session Ring granted it, any other with the identity's own.
-    private fun host(method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(
+    private fun host(store: WalletStore, method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(
         store,
         PaykitHomeserver(scope) { enrollment?.ringSessionOf(it) ?: pubkyService.sessionSecret(it) },
         method,
@@ -1102,8 +1111,9 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = resumableEnrollment(stateStore, identity)
 
-        val host = host(paymentMethod(), state)
-        openSigningWallet = PaykitSigningWallet(host, identity)
+        val handle = PaykitWalletStoreHandle(store)
+        val host = host(handle, paymentMethod(), state)
+        openSigningWallet = PaykitSigningWallet(host, identity, handle::revoke)
         val installed = state?.appId?.let { host.load(it.fromHex()) } ?: ringSignIn.install(identity)
         if (installed != null) {
             scope.launch { ringSignIn.finish() }
@@ -1113,7 +1123,7 @@ class PaykitWalletService @Inject constructor(
         val identitySecret = key.secretKeyHex.fromHex()
         try {
             val flow = PaykitEnrollmentFlow(
-                steps = PaykitSdkEnrollmentSteps(WalletEnrollment(store), host),
+                steps = PaykitSdkEnrollmentSteps(WalletEnrollment(handle), host),
                 stateStore = stateStore,
                 walletBackup = walletBackup,
                 clientId = PubkyService.clientId,

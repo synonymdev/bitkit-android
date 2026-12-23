@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.annotation.VisibleForTesting
 import androidx.core.graphics.scale
 import coil3.ImageLoader
 import com.synonym.bitkitcore.PubkyProfileSnapshot
@@ -77,6 +78,7 @@ import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.MetadataBackupV1
@@ -2996,10 +2998,17 @@ class PubkyRepo @Inject constructor(
             !keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name).isNullOrEmpty()
     }
 
-    suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> = runSuspendCatching {
+    suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> =
+        parseAuthUrl(authUrl, PaykitFeatureFlags.arePaymentsAvailable)
+
+    @VisibleForTesting
+    internal suspend fun parseAuthUrl(
+        authUrl: String,
+        arePaymentsAvailable: Boolean,
+    ): Result<PubkyAuthRequest> = runSuspendCatching {
         withContext(ioDispatcher) {
             validatedExpectedSigner(authUrl)
-            val appRequest = appRequest(authUrl)
+            val appRequest = appRequest(authUrl, arePaymentsAvailable)
             if (PubkyAuthRequest.isSignupUrl(authUrl) && !PubkyAuthRequest.isGrantSignupUrl(authUrl)) {
                 val request = PubkyAuthRequest.parseSignup(authUrl).getOrThrow()
                 pubkyService.validateSignupRequest(
@@ -3030,8 +3039,12 @@ class PubkyRepo @Inject constructor(
     }
 
     /** The request of the app [authUrl] would let join the identity, or null for a link that carries none. */
-    private suspend fun appRequest(authUrl: String): AppRequestView? {
+    private suspend fun appRequest(authUrl: String, arePaymentsAvailable: Boolean): AppRequestView? {
         if (!PubkyAuthRequest.hasAppRequest(authUrl)) return null
+        // The Paykit wallet that lets an app join never opens then.
+        if (!arePaymentsAvailable || !settingsStore.isPaykitSwitchOn.first()) {
+            throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Paykit payments are off"))
+        }
         if (PubkyAuthRequest.isSignupUrl(authUrl)) {
             throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Pubky signup carries an app request"))
         }

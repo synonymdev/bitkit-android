@@ -191,6 +191,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
         deletedProfile.value = null
         whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
@@ -2603,7 +2604,8 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).clearSessionAccess()
         // One left open would sign the identity in again once Ring has it back.
-        order.verify(ringSignIn).cancel()
+        verifyBlocking(ringSignIn) { cancel() }
+        verifyBlocking(ringShop) { cancel() }
     }
 
     @Test
@@ -7710,7 +7712,9 @@ class PubkyRepoTest : BaseUnitTest() {
             stubSignInDetails(authUrl)
             whenever { pubkyService.readAppRequest(authUrl) }.thenAnswer { throw TestAppError("not a request") }
 
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), request)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), request)
+            verifyBlocking(pubkyService) { readAppRequest(authUrl) }
         }
     }
 
@@ -7721,9 +7725,26 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(SHOP_LINK)
         whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
 
-        assertEquals("shop-1", sut.parseAuthUrl(shopLink).getOrThrow().shop?.label)
-        assertNull(sut.parseAuthUrl(SHOP_LINK).getOrThrow().shop)
+        assertEquals("shop-1", sut.parseAuthUrl(shopLink, arePaymentsAvailable = true).getOrThrow().shop?.label)
+        assertNull(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = true).getOrThrow().shop)
         verifyBlocking(pubkyService, never()) { readAppRequest(SHOP_LINK) }
+    }
+
+    @Test
+    fun `with payments off a shop's link is refused before anything reads it, and an ordinary sign-in is not`() = test {
+        val shopLink = "$SHOP_LINK&x-pubky-dispatch-request=a"
+        stubSignInDetails(shopLink)
+        stubSignInDetails(SHOP_LINK)
+        whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
+
+        val refused = sut.parseAuthUrl(shopLink, arePaymentsAvailable = false)
+
+        assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull())
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(false))
+        val switchedOff = sut.parseAuthUrl(shopLink, arePaymentsAvailable = true)
+        assertIs<PubkyAuthRequestError.InvalidUrl>(switchedOff.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
+        assertTrue(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = false).isSuccess)
     }
 
     @Test
@@ -7733,7 +7754,8 @@ class PubkyRepoTest : BaseUnitTest() {
             "pubkyauth://signup?hs=homeserver&x-pubky-dispatch-request=a",
         )
         for (authUrl in signups) {
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), authUrl)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), authUrl)
         }
         verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
         verifyBlocking(pubkyService, never()) { parseAuthUrl(any()) }
@@ -7745,7 +7767,8 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(authUrl)
         whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
 
-        assertEquals(PubkyAuthClaim.WatchOnlyAccount, sut.parseAuthUrl(authUrl).getOrThrow().bitkitClaim)
+        val request = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true).getOrThrow()
+        assertEquals(PubkyAuthClaim.WatchOnlyAccount, request.bitkitClaim)
     }
 
     @Test
