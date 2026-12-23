@@ -5,12 +5,27 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.utils.Logger
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * One opening of the Paykit wallet, for the calls the key of its identity [publicKey] signs. From its close on none
- * starts, and the close waits for those that run, so nothing is signed after a sign-out or a wipe.
+ * starts. The close waits a little for those that run and then takes the store from them through [revokeStore], so
+ * nothing new is signed after a sign-out or a wipe.
  */
-class PaykitSigningWallet(private val host: WalletHost, val publicKey: String) {
+class PaykitSigningWallet(
+    private val host: WalletHost,
+    val publicKey: String,
+    private val revokeStore: () -> Unit,
+) {
+    companion object {
+        private const val TAG = "PaykitSigningWallet"
+
+        /** How long a close waits for the calls that run. Without a connection one can take minutes. */
+        val CLOSE_LIMIT = 3.seconds
+    }
+
     private data class Calls(val isOpen: Boolean = true, val running: Int = 0)
 
     private val calls = MutableStateFlow(Calls())
@@ -29,8 +44,13 @@ class PaykitSigningWallet(private val host: WalletHost, val publicKey: String) {
     /** Lets no call start any more. */
     fun close() = calls.update { it.copy(isOpen = false) }
 
-    /** Returns once no call runs. */
+    /**
+     * Returns once no call runs, or after [CLOSE_LIMIT]. A call that runs on has lost the store by then, and Paykit
+     * signs and sends nothing new that it couldn't save.
+     */
     suspend fun awaitCalls() {
-        calls.first { it.running == 0 }
+        withTimeoutOrNull(CLOSE_LIMIT) { calls.first { it.running == 0 } }
+            ?: Logger.warn("Closed the Paykit wallet before its signer calls ended", context = TAG)
+        revokeStore()
     }
 }

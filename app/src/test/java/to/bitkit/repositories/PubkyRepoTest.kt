@@ -2133,10 +2133,10 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val adopted = checkNotNull(sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).isSuccess)
+        assertFalse(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).getOrThrow())
         assertEquals(adopted, sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(adopted).isSuccess)
+        assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
         verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }
@@ -2350,6 +2350,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertTrue(sut.adoptedSourceLost.value)
         verifyBlocking(pubkyService) { clearSessionAccess() }
+        // One left open would sign the identity in again once Ring has it back.
+        verifyBlocking(ringSignIn) { cancel() }
     }
 
     @Test
@@ -2560,6 +2562,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         val result = sut.adoptRingIdentity(ringPubky)
+        sut.completeRingAdoption()
 
         assertTrue(result.isSuccess)
         assertTrue(sut.isAuthenticated.value)
@@ -2631,7 +2634,9 @@ class PubkyRepoTest : BaseUnitTest() {
         release.complete(Unit)
         adoption.await()
 
-        // The adoption survives its failed profile load, so the removal runs once it ends.
+        // The adoption survives its failed profile load, but Ring may still take it back.
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+        sut.completeRingAdoption()
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
     }
 
@@ -4397,6 +4402,15 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService, never()).allowSignerRestore()
         verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenAnswer { throw TestAppError("keychain") }
+
+        assertFalse(sut.keepsRingContacts())
     }
 
     @Test
@@ -6982,7 +6996,9 @@ class PubkyRepoTest : BaseUnitTest() {
             stubSignInDetails(authUrl)
             whenever { pubkyService.readAppRequest(authUrl) }.thenAnswer { throw TestAppError("not a request") }
 
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), request)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), request)
+            verifyBlocking(pubkyService) { readAppRequest(authUrl) }
         }
     }
 
@@ -6993,9 +7009,23 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(SHOP_LINK)
         whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
 
-        assertEquals("shop-1", sut.parseAuthUrl(shopLink).getOrThrow().shop?.label)
-        assertNull(sut.parseAuthUrl(SHOP_LINK).getOrThrow().shop)
+        assertEquals("shop-1", sut.parseAuthUrl(shopLink, arePaymentsAvailable = true).getOrThrow().shop?.label)
+        assertNull(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = true).getOrThrow().shop)
         verifyBlocking(pubkyService, never()) { readAppRequest(SHOP_LINK) }
+    }
+
+    @Test
+    fun `with payments off a shop's link is refused before anything reads it, and an ordinary sign-in is not`() = test {
+        val shopLink = "$SHOP_LINK&x-pubky-dispatch-request=a"
+        stubSignInDetails(shopLink)
+        stubSignInDetails(SHOP_LINK)
+        whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
+
+        val refused = sut.parseAuthUrl(shopLink, arePaymentsAvailable = false)
+
+        assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
+        assertTrue(sut.parseAuthUrl(SHOP_LINK, arePaymentsAvailable = false).isSuccess)
     }
 
     @Test
@@ -7005,7 +7035,8 @@ class PubkyRepoTest : BaseUnitTest() {
             "pubkyauth://signup?hs=homeserver&x-pubky-dispatch-request=a",
         )
         for (authUrl in signups) {
-            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), authUrl)
+            val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
+            assertIs<PubkyAuthRequestError.InvalidUrl>(refused.exceptionOrNull(), authUrl)
         }
         verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
         verifyBlocking(pubkyService, never()) { parseAuthUrl(any()) }
@@ -7017,7 +7048,8 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignInDetails(authUrl)
         whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
 
-        assertEquals(PubkyAuthClaim.WatchOnlyAccount, sut.parseAuthUrl(authUrl).getOrThrow().bitkitClaim)
+        val request = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true).getOrThrow()
+        assertEquals(PubkyAuthClaim.WatchOnlyAccount, request.bitkitClaim)
     }
 
     @Test
@@ -8190,6 +8222,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         sut.adoptRingIdentity(identity).getOrThrow()
+        sut.completeRingAdoption()
         sut.restoreSessionIfNeeded()
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
