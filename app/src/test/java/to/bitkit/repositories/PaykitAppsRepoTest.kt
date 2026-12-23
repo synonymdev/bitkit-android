@@ -684,6 +684,31 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `neither the list nor an approval waits while the homeserver ends the grants of a disconnected app`() = test {
+        signer.listed = listOf(app("08", AppStandingView.Removed))
+        val calls = listOf<suspend () -> Unit>({ sut.disconnect("08") }, { sut.resumeOnce() })
+        for (call in calls) {
+            stored.value = PubkyStoreData()
+            signer.disconnects.clear()
+            val gate = CompletableDeferred<Unit>()
+            signer.endGrantsGate = gate
+            val disconnecting = launch { call() }
+            runCurrent()
+            assertEquals(listOf("revoke 08", "end /pub/paykit/v0/apps/08"), signer.disconnects)
+
+            val list = async { sut.loadApps() }
+            val approval = async { sut.approve(LINK, SHOP, SELLER) }
+            runCurrent()
+            val states = listOf(list.isCompleted, approval.isCompleted, disconnecting.isActive)
+            gate.complete(Unit)
+            disconnecting.join()
+
+            assertEquals(listOf(true, true, true), states)
+            assertEquals(finished("08"), stored.value.disconnectedApps)
+        }
+    }
+
+    @Test
     fun `an approval or a disconnect that outlasts its wallet keeps nothing of the app`() = test {
         signer.onReview = { wallet.close() }
         sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow()
@@ -897,9 +922,11 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         override suspend fun endGrants(path: String) {
             disconnects += "end $path"
+            endGrantsGate?.await()
             onEndGrants()
             grantsFailure?.let { throw it }
         }
+        var endGrantsGate: CompletableDeferred<Unit>? = null
         var onEndGrants = {}
         var onReview = {}
 
