@@ -4446,6 +4446,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleted contacts of a profile don't come back from another device's copy`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        val edits = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_B, "Bob")
+        // Taken over from another device while neither is on the list shown.
+        val stored = metadataBackup(
+            ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"))),
+            edits = edits,
+        )
+        sut.mergeStoredContacts(stored).getOrThrow()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertTrue(sut.contacts.value.isEmpty())
+
+        assertTrue(sut.deleteProfile().isSuccess)
+        sut.mergeStoredContacts(stored).getOrThrow()
+
+        assertNull(sut.snapshotRingContacts().getOrThrow())
+        assertNull(sut.snapshotContactEdits().getOrThrow())
+        val deleted = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        assertEquals(deleted, sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
     fun `a profile deletion waits for a wallet still opening and deletes its contacts`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)

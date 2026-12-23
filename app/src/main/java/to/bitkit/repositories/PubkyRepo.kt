@@ -1682,15 +1682,18 @@ class PubkyRepo @Inject constructor(
         whileSignedIn(signIn) { deleteWalletContacts(signIn) }
         // A sign-out or switch on the way ends the deletion: the contacts now are the next identity's.
         requireCurrent(signIn)
-        val deleted = _contacts.value.map { it.publicKey }
+        val listed = _contacts.value.map { it.publicKey }
+        val key = ringKey(signIn.publicKey)
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
+            // Also those not on the list yet, or the stored backup would bring them back.
+            val unlisted = data.ringContacts[key].orEmpty().map { it.publicKey } + data.contactEdits[key].orEmpty().keys
             data.copy(
-                contactEdits = data.withEdits(ringKey(signIn.publicKey), emptyMap()),
+                contactEdits = data.withEdits(key, emptyMap()),
                 contactNames = emptyMap(),
-                ringContacts = data.ringContacts - ringKey(signIn.publicKey),
-                deletedContacts = data.withDeleted(signIn, deleted),
+                ringContacts = data.ringContacts - key,
+                deletedContacts = data.withDeleted(signIn, listed + unlisted),
             )
         }
         notifyBackupStateChanged()
