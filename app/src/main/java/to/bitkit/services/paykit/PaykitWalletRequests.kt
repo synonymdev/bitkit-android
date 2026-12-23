@@ -859,7 +859,7 @@ class PaykitWalletRequests internal constructor(
         paidByHand += key
         while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
-            pay(wallet).also { keepIfSentOut(key, it.result) }
+            pay(wallet).also { keepIfSentOut(key, it) }
         } finally {
             release(key)
         }
@@ -933,13 +933,18 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
-    private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
-        val isSentOut = when (result) {
+    private fun keepIfSentOut(key: String, payment: PaykitPayment) = synchronized(sentOutLock) {
+        val isSentOut = when (val result = payment.result) {
             is PaykitPayResult.Outcome ->
                 PaykitOutcomeRank.of(result.outcome) != PaykitOutcomeRank.FAILED &&
                     PaykitOutcomeRank.attemptId(result.outcome) !in failedAttempts
 
-            is PaykitPayResult.Pending -> true
+            // The payment's own attempt can say that nothing went out, as when the wallet closed first or its failure was
+            // handled already. Without one, or while none can be read, it may have.
+            is PaykitPayResult.Pending -> payment.attempt?.let {
+                it.state != PaykitMethodAttempt.State.FAILED && it.attemptId !in failedAttempts
+            } ?: true
+
             is PaykitPayResult.MayBePaid, is PaykitPayResult.Refused -> false
         }
         if (isSentOut) sentOut += key

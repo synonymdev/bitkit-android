@@ -1390,6 +1390,57 @@ class PaykitWalletRequestsTest {
         assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = true)
 
     @Test
+    fun `an unclear answer leaves the request payable only when this payment's own attempt sent nothing`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val key = PaykitIncomingRequest.key(open.id)
+        val failed = lightningAttempt().copy(paysFor = key, state = PaykitMethodAttempt.State.FAILED)
+        whenever(wallet.requests()).thenReturn(listOf(open))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val cases = listOf<Triple<String, Boolean, suspend (PaykitWalletRequests) -> Unit>>(
+            Triple("The method sent nothing", true) {
+                it.journal.begin(failed)
+                stage.began("attempt")
+            },
+            Triple("Its failure came first", true) {
+                it.journal.begin(lightningAttempt())
+                stage.began("attempt")
+                it.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+            },
+            Triple("It may have gone out", false) {
+                it.journal.begin(lightningAttempt())
+                stage.began("attempt")
+            },
+            Triple("Only an earlier one failed", false) {
+                it.journal.begin(failed)
+                stage.began("later")
+            },
+            Triple("Nothing was begun", false) { it.journal.begin(failed) },
+            Triple("The journal can't be read", false) {
+                it.journal.begin(failed)
+                stage.began("attempt")
+                File(folder.root, "journal.json").writeText("damaged")
+            },
+        )
+        val unclear = listOf(WalletException.OutcomeUnknown(failure("timeout")), WalletException.Closed())
+        for ((reason, isPayable, happens) in cases) {
+            for (error in unclear.take(if (reason == "Nothing was begun") 1 else 2)) {
+                folder.root.listFiles()?.forEach { it.delete() }
+                val sut = createSut()
+                whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                    happens(sut)
+                    PaymentResult(PaymentDecision.Error(error), emptyList())
+                }
+
+                val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+                assertEquals(PaykitPayResult.Pending, result, reason)
+                File(folder.root, "journal.json").takeIf { "read" in reason }?.delete()
+                assertEquals(isPayable, sut.incomingRequests().single().isPayable, "$reason: $error")
+            }
+        }
+    }
+
+    @Test
     fun `an error Paykit doesn't know keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(IllegalStateException("the call ended early"), isThrown = true)
 
