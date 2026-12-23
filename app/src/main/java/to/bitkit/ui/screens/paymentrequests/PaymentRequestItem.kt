@@ -69,7 +69,7 @@ data class PaymentRequestItem(
                 counterparty = request.payee,
                 isIncoming = true,
                 amount = request.amount.toPaykitAmount(),
-                note = request.metadata.name ?: request.note,
+                note = request.note,
                 createdAtMs = request.createdAtMs,
                 statusRes = if (needsCheck) {
                     R.string.wallet__payment_request_needs_check

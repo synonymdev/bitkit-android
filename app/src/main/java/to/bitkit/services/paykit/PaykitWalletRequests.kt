@@ -451,7 +451,7 @@ class PaykitWalletRequests internal constructor(
         val requests = if (payment.period == null) incomingRequests() else recurringRequests()
         return requests.firstOrNull {
             it.id.requestHash.contentEquals(requestHash) && it.id.payee.contentEquals(payment.payee)
-        }?.let { it.metadata.name ?: it.note }.orEmpty()
+        }?.note.orEmpty()
     }
 
     /**
@@ -564,7 +564,7 @@ class PaykitWalletRequests internal constructor(
             return paying(request.key, plan) { wallet ->
                 val invoiced = invoiced(plan, destination)
                 readFeedUnlessFresh(wallet)
-                val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
+                val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
                 val staged = invoiced.copy(request = reviewed, payee = request.payee)
                 payReviewed(staged, PaidObligation(request.id.requestHash, period), wallet, isShown) {
                     wallet.payPeriod(request.id, period, destination.paymentOptions)
@@ -1013,8 +1013,8 @@ class PaykitWalletRequests internal constructor(
             periodDeadlineS = null,
             perPeriodEndpoints = false,
             metadataJson = order.frequency?.let {
-                PaykitSubscriptionMetadata(order.note, order.description, iconUri = order.iconUri)
-                    .toJson().encodeToByteArray()
+                PaykitSubscriptionMetadata(order.description, iconUri = order.iconUri)
+                    .toJson(order.note).encodeToByteArray()
             },
             inviteCode = null,
         )

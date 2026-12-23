@@ -24,9 +24,11 @@ import kotlin.time.Instant
 
 enum class PaykitSubscriptionRole { Payer, Payee }
 
-/** How the payee presents a subscription. It travels as the request's metadata, which is any text a sender likes. */
+/**
+ * How the payee presents a subscription beside its note, which is its name. It travels as the request's metadata,
+ * which is any text a sender likes.
+ */
 data class PaykitSubscriptionMetadata(
-    val name: String? = null,
     val description: String? = null,
     val benefits: List<String> = emptyList(),
     val iconUri: String? = null,
@@ -42,13 +44,11 @@ data class PaykitSubscriptionMetadata(
         /** What Bitkit can show of [json], everything it can't read left out. */
         fun parse(json: String?): PaykitSubscriptionMetadata {
             val metadata = json?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject
-            val name = metadata?.get("note").clean(MAX_NAME_LENGTH)
             val subscription = metadata?.get("subscription") as? JsonObject
             if ((subscription?.get("version") as? JsonPrimitive)?.contentOrNull != VERSION) {
-                return PaykitSubscriptionMetadata(name)
+                return PaykitSubscriptionMetadata()
             }
             return PaykitSubscriptionMetadata(
-                name = name,
                 description = subscription["description"].clean(MAX_DESCRIPTION_LENGTH),
                 benefits = (subscription["benefits"] as? JsonArray).orEmpty().take(MAX_BENEFITS)
                     .mapNotNull { it.clean(MAX_BENEFIT_LENGTH) },
@@ -60,8 +60,8 @@ data class PaykitSubscriptionMetadata(
             (this as? JsonPrimitive)?.contentOrNull?.trim()?.take(limit)?.takeIf(String::isNotEmpty)
     }
 
-    fun toJson(): String = buildJsonObject {
-        put("note", name.orEmpty())
+    fun toJson(note: String): String = buildJsonObject {
+        put("note", note)
         putJsonObject("subscription") {
             put("version", VERSION.toInt())
             put("description", description.orEmpty())
@@ -179,7 +179,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         id = PaykitIncomingRequest.key(id),
         counterparty = payee,
         amount = subscriptionAmount(amount) ?: return null,
-        note = (metadata.name ?: note).ifBlank { null },
+        note = note.ifBlank { null },
         proposalExpiresAt = expiresAtMs?.let(Instant::fromEpochMilliseconds),
         recurrence = recurrence,
         metadata = metadata,
@@ -215,7 +215,7 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
         note = note.ifBlank { null },
         proposalExpiresAt = expiresAtMs?.let(Instant::fromEpochMilliseconds),
         recurrence = recurrence,
-        metadata = PaykitSubscriptionMetadata(name = note, description = description, iconUri = iconUri),
+        metadata = PaykitSubscriptionMetadata(description = description, iconUri = iconUri),
         role = PaykitSubscriptionRole.Payee,
         state = when (status) {
             PaykitSentRequest.Status.SENDING, PaykitSentRequest.Status.REQUESTED -> PaykitSubscription.State.PROPOSED

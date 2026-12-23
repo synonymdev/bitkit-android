@@ -45,13 +45,15 @@ class PaykitSubscriptionTest {
     @Test
     fun `metadata a payer reads is what the payee wrote`() {
         val metadata = PaykitSubscriptionMetadata(
-            name = "Gym \"Fit\"",
             description = "Every\nweek",
             benefits = listOf("Sauna"),
             iconUri = "pubky://icon",
         )
 
-        assertEquals(metadata, PaykitSubscriptionMetadata.parse(metadata.toJson()))
+        val json = metadata.toJson("Gym \"Fit\"")
+
+        assertEquals(metadata, PaykitSubscriptionMetadata.parse(json))
+        assertEquals("Gym \"Fit\"", payeeNote(json.encodeToByteArray(), label = "shop", paymentReference = "id"))
     }
 
     @Test
@@ -60,23 +62,21 @@ class PaykitSubscriptionTest {
         listOf(null, "", "{", "[]", "\"text\"", "{\"note\":{}}", "{\"note\":\" \"}").forEach {
             assertEquals(nothing, PaykitSubscriptionMetadata.parse(it), "$it")
         }
-        val named = PaykitSubscriptionMetadata(name = "Gym")
         val otherVersion = """{"note":"Gym","subscription":{"version":2,"description":"New"}}"""
-        assertEquals(named, PaykitSubscriptionMetadata.parse(otherVersion))
+        assertEquals(nothing, PaykitSubscriptionMetadata.parse(otherVersion))
         val wrongTypes = """
             {"note":"Gym","subscription":{"version":1,"description":[],"benefits":"none","icon_uri":"https://icon"}}
         """
-        assertEquals(named, PaykitSubscriptionMetadata.parse(wrongTypes))
+        assertEquals(nothing, PaykitSubscriptionMetadata.parse(wrongTypes))
     }
 
     @Test
     fun `metadata longer than Bitkit sends is cut`() {
         val long = "a".repeat(5_000)
         val metadata = PaykitSubscriptionMetadata.parse(
-            PaykitSubscriptionMetadata(name = long, description = long, benefits = List(50) { long }).toJson()
+            PaykitSubscriptionMetadata(description = long, benefits = List(50) { long }).toJson("Gym")
         )
 
-        assertEquals(PaykitSubscriptionMetadata.MAX_NAME_LENGTH, metadata.name?.length)
         assertEquals(PaykitSubscriptionMetadata.MAX_DESCRIPTION_LENGTH, metadata.description?.length)
         assertEquals(8, metadata.benefits.size)
         assertEquals(160, metadata.benefits.first().length)
@@ -139,17 +139,16 @@ class PaykitSubscriptionTest {
     }
 
     @Test
-    fun `the name the payee gave comes before the reference, and a paid period knows its method`() {
+    fun `a subscription is named by its note, and a paid period knows its method`() {
         val subscription = assertNotNull(
             request.copy(
-                metadata = PaykitSubscriptionMetadata(name = "Fitness"),
                 paidPeriods = listOf(PERIOD),
                 paidEndpoints = mapOf(PERIOD to MethodId.Bolt11.rawValue),
             ).toSubscription()
         )
 
-        assertEquals("Fitness", subscription.note)
-        assertEquals("Gym", request.toSubscription()?.note)
+        assertEquals("Gym", subscription.note)
+        assertNull(request.copy(note = "").toSubscription()?.note)
         assertEquals(mapOf(PERIOD.toPaykitBillingPeriod() to MethodId.Bolt11), subscription.paymentMethods)
         assertTrue(subscription.wasAccepted)
     }

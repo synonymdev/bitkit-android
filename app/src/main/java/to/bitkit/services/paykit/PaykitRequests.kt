@@ -216,7 +216,7 @@ data class PaykitIncomingRequest(
                 id = request.id,
                 payee = payee,
                 amount = request.amount,
-                note = request.label ?: PaykitPaymentReference.note(request.paymentReference),
+                note = payeeNote(request.metadataJson, request.label, request.paymentReference),
                 createdAtMs = request.createdAtMs.toLong(),
                 // A proposal's expiry ends with its acceptance: a renewal period has none.
                 expiresAtMs = expiresAtMs,
