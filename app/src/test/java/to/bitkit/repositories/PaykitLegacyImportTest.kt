@@ -30,6 +30,7 @@ import to.bitkit.di.json
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitJsonFile
@@ -409,6 +410,24 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
 
         assertEquals(emptyMap(), names())
+    }
+
+    @Test
+    fun `whom the user adds as a wipe closes the wallet is kept nowhere`() = test {
+        reader.server = { CURRENT }
+        sut.run(list)
+        openToken.value = 0
+        sut.resetForWipe()
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+
+        assertEquals(setOf(SAVED), names().keys)
+        // The same identity's wallet, restored without what this one had kept.
+        walletBackup.update { PaykitWalletBackup() }
+        list.contacts = emptySet()
+        openToken.value = 2
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED), names().keys)
     }
 
     @Test

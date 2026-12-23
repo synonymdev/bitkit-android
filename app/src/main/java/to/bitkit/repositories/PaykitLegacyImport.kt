@@ -122,10 +122,12 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /**
-     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
-     * names they had there. Called before they are saved.
+     * The user of [publicKey] added [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called once they are saved, before an import can block anyone else. A closed wallet may be
+     * one that is being wiped, for which nothing is saved any more.
      */
-    suspend fun forget(publicKey: String, contacts: Set<String>) {
+    suspend fun forget(publicKey: String, contacts: Set<String>) = saving.withLock<Unit> {
+        if (wallet.openToken.value == 0L) return@withLock
         addedHere.update { all -> all + contacts.map { publicKey to it } }
         runSuspendCatching {
             val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
