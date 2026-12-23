@@ -29,7 +29,7 @@ import kotlin.time.Duration.Companion.minutes
  */
 @Singleton
 class PaykitLocksReaders internal constructor(
-    private val payments: PaykitOrderPayments,
+    private val orderPayments: () -> PaykitOrderPayments,
     private val backup: PaykitWalletBackupStore,
     /** Saves a reader of a seller as a contact, or decides not to; false, or an error, while that can't be told. */
     private val importReader: suspend (seller: String, reader: String) -> Boolean,
@@ -55,10 +55,12 @@ class PaykitLocksReaders internal constructor(
         walletBackup: PaykitWalletBackupStore,
         keychain: Keychain,
     ) : this(
-        payments = PaykitOrderPayments(
-            rails = { rails.get() },
-            paymentsVersion = { activityRepo.get().activitiesChanged.value },
-        ),
+        orderPayments = {
+            PaykitOrderPayments(
+                rails = { rails.get() },
+                paymentsVersion = { activityRepo.get().activitiesChanged.value },
+            )
+        },
         backup = walletBackup,
         importReader = { seller, reader -> pubkyRepo.get().importLocksReader(seller, reader) },
         isRestorePending = { keychain.hasPendingWalletRestore() },
@@ -69,11 +71,14 @@ class PaykitLocksReaders internal constructor(
     // Conflated: a check asked for while one runs follows it, with the newest records.
     private val checks = Channel<Check>(Channel.CONFLATED)
 
-    // When each paid request was paid, by request hash: its payment is searched for only once.
-    private val paidAtMs = mutableMapOf<String, Long>()
+    /** What counts for one open wallet only: the next may be another pubky's or a restored one. */
+    private class Session(val payments: PaykitOrderPayments) {
+        /** When each paid request was paid, by request hash: its payment is searched for only once. */
+        val paidAtMs = mutableMapOf<String, Long>()
 
-    // When a reader's profile couldn't be read, by public key.
-    private val failedAtMs = mutableMapOf<String, Long>()
+        /** When a reader's profile couldn't be read, by public key. */
+        val failedAtMs = mutableMapOf<String, Long>()
+    }
 
     /**
      * Has [run] look for new paying readers in what the connected services sold, and returns at once. Without a Locks
@@ -88,15 +93,16 @@ class PaykitLocksReaders internal constructor(
 
     /** Runs the checks of the open [wallet], whose close cancels this and waits for it. */
     suspend fun run(wallet: NativeWallet) {
+        val session = Session(orderPayments())
         for (check in checks) {
             if (check.wallet !== wallet) continue
-            runSuspendCatching { saveNewReaders(check.records, wallet) }.onFailure {
+            runSuspendCatching { session.saveNewReaders(check.records, wallet) }.onFailure {
                 Logger.warn("Failed to check the Locks readers: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
     }
 
-    private suspend fun saveNewReaders(records: List<PayeeRequest>, wallet: NativeWallet) {
+    private suspend fun Session.saveNewReaders(records: List<PayeeRequest>, wallet: NativeWallet) {
         if (isRestorePending()) return
         val seller = wallet.identity()
         val handled = backup.load().locksReaders(seller)
@@ -112,14 +118,14 @@ class PaykitLocksReaders internal constructor(
         }
     }
 
-    private fun isWaiting(reader: String): Boolean {
+    private fun Session.isWaiting(reader: String): Boolean {
         val failedAt = failedAtMs[reader] ?: return false
         return clock.nowMs() - failedAt in 0 until RETRY_PAUSE.inWholeMilliseconds
     }
 
     // Whose request the service sent a receipt for, which it does only for a full payment in time, whatever it was paid
     // in, or whose request this wallet received in full at its own address, in a block no later than its deadline.
-    private suspend fun paidReaders(records: List<PayeeRequest>): List<ByteArray> {
+    private suspend fun Session.paidReaders(records: List<PayeeRequest>): List<ByteArray> {
         val (credited, others) = records.partition { it.status == PayeeStatus.RECEIPTED }
         paidAtMs += payments.find(others.mapNotNull { PaykitSentRequest.ofService(it) }).mapValues { it.value.paidAtMs }
         val received = others.filter { record ->

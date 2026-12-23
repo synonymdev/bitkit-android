@@ -41,7 +41,6 @@ class PaykitLocksReadersTest {
     }
 
     private val wallet = mock<NativeWallet>()
-    private val payments = mock<PaykitOrderPayments>()
     private val backup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private val paidAtMs = mutableMapOf<String, Long>()
     private val lookedFor = mutableListOf<PaykitSentRequest>()
@@ -54,20 +53,26 @@ class PaykitLocksReadersTest {
 
     @Before
     fun setUp() {
-        // As the real one: a payment found is told once, until the wallet takes in another.
-        whenever { payments.find(any()) }.thenAnswer { call ->
-            val orders = call.getArgument<List<PaykitSentRequest>>(0)
-            lookedFor += orders
-            orders.mapNotNull { order ->
-                paidAtMs.remove(order.id)?.let { order.id to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, it) }
-            }.toMap()
-        }
         whenever { wallet.identity() }.thenReturn(SELLER)
         stubAllowList()
     }
 
+    // As the real one: it tells a payment it found only once.
+    private fun orderPayments(): PaykitOrderPayments {
+        val told = mutableSetOf<String>()
+        val payments = mock<PaykitOrderPayments>()
+        whenever { payments.find(any()) }.thenAnswer { call ->
+            val orders = call.getArgument<List<PaykitSentRequest>>(0)
+            lookedFor += orders
+            orders.filter { it.id in paidAtMs && told.add(it.id) }.associate {
+                it.id to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs.getValue(it.id))
+            }
+        }
+        return payments
+    }
+
     private fun createSut() = PaykitLocksReaders(
-        payments = payments,
+        orderPayments = ::orderPayments,
         backup = backup,
         importReader = { seller, reader ->
             assertEquals(publicKey(SELLER), seller)
@@ -94,6 +99,7 @@ class PaykitLocksReadersTest {
         paidAtMs[byteArrayOf(hash).toHex()] = at
     }
 
+    /** Opens the wallet, checks [records] and closes it again. */
     private fun TestScope.check(
         vararg records: PayeeRequest,
         sut: PaykitLocksReaders = this@PaykitLocksReadersTest.sut,
@@ -115,7 +121,6 @@ class PaykitLocksReadersTest {
 
         pay(2)
         check(purchase(), purchase(hash = 2))
-        pay(2)
         check(purchase(), purchase(hash = 2), sut = createSut())
         assertEquals(1, imported.size)
     }
@@ -180,7 +185,8 @@ class PaykitLocksReadersTest {
             purchase().copy(recurring = true),
         )
 
-        verifyNoInteractions(wallet, payments)
+        verifyNoInteractions(wallet)
+        assertEquals(emptyList(), lookedFor)
         assertEquals(emptyList(), imported)
     }
 
@@ -189,21 +195,36 @@ class PaykitLocksReadersTest {
         pay()
         pay(2)
         importFailure = IllegalStateException("offline")
-        val purchases = arrayOf(purchase(), purchase(OTHER, hash = 2))
+        val purchases = listOf(purchase(), purchase(OTHER, hash = 2))
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.run(wallet) }
 
-        check(*purchases)
+        sut.check(purchases, wallet)
         assertEquals(listOf(READER, OTHER).map(::publicKey), imported)
         assertEquals(emptySet(), handled())
 
         importFailure = null
         nowMs += PaykitLocksReaders.RETRY_PAUSE.inWholeMilliseconds - 1
-        check(*purchases)
+        sut.check(purchases, wallet)
         assertEquals(2, imported.size, "Each receive would ask again")
 
         nowMs += 1
-        check(*purchases)
+        sut.check(purchases, wallet)
         assertEquals(4, imported.size)
         assertEquals(setOf(READER.toHex(), OTHER.toHex()), handled())
+    }
+
+    @Test
+    fun `a look-up that failed for a closed wallet holds nobody up in the next one`() = runTest {
+        pay()
+        importFailure = IllegalStateException("offline")
+        check(purchase())
+        assertEquals(emptySet(), handled())
+
+        importFailure = null
+        check(purchase())
+
+        assertEquals(2, imported.size)
+        assertEquals(setOf(READER.toHex()), handled())
     }
 
     @Test
