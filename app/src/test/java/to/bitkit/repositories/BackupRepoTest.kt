@@ -1392,6 +1392,20 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a last upload of the paykit store doesn't wait for a pay screen the reset closes`() = test {
+        stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+
+        inOrder(paykitStoreBackups) {
+            verify(paykitStoreBackups).setPayScreenOpen(false)
+            verifyBlocking(paykitStoreBackups) { upload() }
+        }
+    }
+
+    @Test
     fun `the paykit wallet that waited for a restore opens at its end, not after one that is incomplete`() = test {
         whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn("malformed")
         assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)

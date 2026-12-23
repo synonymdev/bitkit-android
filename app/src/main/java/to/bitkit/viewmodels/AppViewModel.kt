@@ -1038,7 +1038,9 @@ class AppViewModel @Inject constructor(
     private fun observePayScreen() {
         viewModelScope.launch {
             try {
-                _currentSheet.map { it is Sheet.Send }.distinctUntilChanged()
+                // The PIN lock and a reset cover the sheet and leave it set.
+                combine(_currentSheet, _isAuthenticated) { sheet, isUnlocked -> sheet is Sheet.Send && isUnlocked }
+                    .distinctUntilChanged()
                     .collect { backupRepo.setPayScreenOpen(it) }
             } finally {
                 backupRepo.setPayScreenOpen(false)

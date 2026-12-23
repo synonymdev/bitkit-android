@@ -1199,10 +1199,12 @@ class BackupRepo @Inject constructor(
 
     /**
      * Uploads Paykit's store once more when a change of it still waits for that, before a reset deletes it. The reset
-     * has begun by then, which refuses every other backup.
+     * has begun by then, which refuses every other backup and covers a Send sheet left open. An upload under way ends
+     * first.
      */
     suspend fun finishPaykitStoreBackup(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
+            setPayScreenOpen(false)
             categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
                 val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
                 val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
