@@ -74,6 +74,7 @@ import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -88,6 +89,7 @@ import kotlin.time.Instant
 class PaykitWalletSubscriptionsTest {
     companion object {
         private val PAYER_BYTES = ByteArray(32) { 4 }
+        private val PAYEE_BYTES = ByteArray(32) { 6 }
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
         private val HASH = ByteArray(32) { 9 }
         private val RECORD = ByteArray(8) { 7 }
@@ -137,8 +139,9 @@ class PaykitWalletSubscriptionsTest {
     private fun createSut(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
-        wallet = { wallet },
+        wallet = openWallet,
         orders = orders,
         journal = PaykitMethodJournal(
             PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
@@ -179,6 +182,7 @@ class PaykitWalletSubscriptionsTest {
             SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
         }
         nowMs = DAY
+        whenever(wallet.identity()).thenReturn(PAYEE_BYTES)
 
         val sent = sut.sendSubscription(
             PAYER,
@@ -189,8 +193,8 @@ class PaykitWalletSubscriptionsTest {
                 frequency = SubscriptionFrequency.WEEKLY,
                 expiresIn = 1.days,
                 acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
-                iconUri = "pubky://icon",
             ),
+            uploadIcon = { "pubky://icon" },
         )
 
         val sentDraft = checkNotNull(draft)
@@ -317,6 +321,50 @@ class PaykitWalletSubscriptionsTest {
         }
 
         assertEquals(emptyList(), accepted)
+    }
+
+    @Test
+    fun `a proposal goes out only from the wallet it was made in, with the icon of that wallet's identity`() = runTest {
+        val other = mock<NativeWallet>()
+        for (sender in listOf(wallet, other)) {
+            whenever(sender.sendRequest(any(), any()))
+                .thenReturn(SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH)))
+        }
+        whenever(wallet.identity()).thenReturn(PAYEE_BYTES)
+        val draft = PaykitSubscriptionDraft(
+            amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+            name = "Gym",
+            description = "",
+            frequency = SubscriptionFrequency.WEEKLY,
+            expiresIn = 1.days,
+            acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+        )
+
+        // While the icon uploads, the identity stays, signs out, or another signs in.
+        for (openAfterUpload in listOf(wallet, null, other)) {
+            var open: NativeWallet? = wallet
+            val sut = createSut(openWallet = { open })
+            val uploads = mutableListOf<String>()
+
+            val sent = runCatching {
+                sut.sendSubscription(PAYER, draft) {
+                    uploads += it
+                    open = openAfterUpload
+                    "pubky://icon"
+                }
+            }
+
+            assertEquals(listOf(PubkyPublicKeyFormat.fromBytes(PAYEE_BYTES)), uploads.toList())
+            if (openAfterUpload === wallet) {
+                assertEquals("pubky://icon", sent.getOrThrow().iconUri)
+            } else {
+                assertIs<PaykitWalletClosedError>(sent.exceptionOrNull())
+            }
+        }
+
+        verify(wallet, times(1)).sendRequest(any(), any())
+        verify(other, never()).sendRequest(any(), any())
+        assertEquals(1, orders.load().size)
     }
 
     @Test

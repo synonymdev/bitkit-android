@@ -1081,7 +1081,7 @@ class PaykitWalletRequests internal constructor(
             usdCents = price.amount.atomic.takeIf { price.amount.asset == PaykitAsset.USD },
             usdtUnits = price.usdtUnits,
         )
-        send(order, price.rates, endpoints)
+        send(order, price.rates, endpoints, openWallet())
     }
 
     /** Where a request asks for USDT: this wallet's own address, the same for every request. */
@@ -1091,12 +1091,18 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
-     * payer finds then, of the kinds the user accepts.
+     * payer finds then, of the kinds the user accepts. It goes out only from the wallet open now, whose identity
+     * [uploadIcon] gets: while the icon uploads, the identity can sign out and another sign in.
      */
     suspend fun sendSubscription(
         payer: String,
         draft: PaykitSubscriptionDraft,
+        uploadIcon: (suspend (identity: String) -> String)? = null,
     ): PaykitSentRequest = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val iconUri = uploadIcon?.let { upload ->
+            upload(requireNotNull(PubkyPublicKeyFormat.fromBytes(wallet.identity())) { "Invalid identity" })
+        }
         val nowMs = clock.nowMs()
         val order = PaykitSentRequest(
             id = UUID.randomUUID().toString(),
@@ -1108,7 +1114,7 @@ class PaykitWalletRequests internal constructor(
             usdCents = draft.amount.atomic.takeIf { draft.amount.asset == PaykitAsset.USD },
             frequency = draft.frequency,
             description = draft.description.ifEmpty { null },
-            iconUri = draft.iconUri,
+            iconUri = iconUri,
             acceptedEndpointIdentifiers = draft.acceptedEndpointIdentifiers,
         )
         val rates = PaykitRequestPricing.rates(
@@ -1117,7 +1123,7 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        runSuspendCatching { send(order, rates, endpoints = null) }
+        runSuspendCatching { send(order, rates, endpoints = null, wallet = wallet) }
             .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
     }
 
@@ -1132,9 +1138,9 @@ class PaykitWalletRequests internal constructor(
         order: PaykitSentRequest,
         rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>?,
+        wallet: NativeWallet,
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
-        val wallet = openWallet()
         synchronized(ordersLock) { sendsInFlight += order.id }
         return try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,

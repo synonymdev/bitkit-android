@@ -80,8 +80,6 @@ data class PaykitSubscriptionDraft(
     val frequency: SubscriptionFrequency,
     val expiresIn: Duration,
     val acceptedEndpointIdentifiers: List<String>,
-    /** Where the icon was uploaded. */
-    val iconUri: String? = null,
 )
 
 /** A subscription as the screens show it, from either side: one a contact proposed, or one this identity created. */

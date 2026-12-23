@@ -26,14 +26,17 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionDraft
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -137,16 +140,21 @@ class CreateSubscriptionViewModel @Inject constructor(
     }
 
     private suspend fun propose(draft: PaykitSubscriptionDraft, payer: String): PaykitSubscription {
-        val iconUri = iconBytes?.let { pubkyRepo.uploadAvatar(it, signIn = pubkyRepo.signIn.value).getOrThrow() }
+        val icon = iconBytes
         val sent = requests.sendSubscription(
             payer = payer,
-            draft = draft.copy(
-                name = draft.name.trim(),
-                description = draft.description.trim(),
-                iconUri = iconUri,
-            ),
+            draft = draft.copy(name = draft.name.trim(), description = draft.description.trim()),
+            uploadIcon = icon?.let { { identity -> upload(it, identity) } },
         )
         return checkNotNull(sent.toSubscription())
+    }
+
+    /** Makes [icon] a public file of [identity]'s, never of another one that signed in since. */
+    private suspend fun upload(icon: ByteArray, identity: String): String {
+        val signIn = pubkyRepo.signIn.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, identity) }
+            ?: throw PaykitWalletClosedError()
+        return pubkyRepo.uploadAvatar(icon, signIn = signIn)
+            .getOrElse { throw if (it is PubkyContactError.SignInChanged) PaykitWalletClosedError() else it }
     }
 
     private suspend fun toastQueued() = ToastEventBus.send(
