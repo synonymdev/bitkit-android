@@ -2420,30 +2420,29 @@ class PaykitWalletRequestsTest {
 
     private val unclearErrors
         get() = listOf(
-            WalletException.OutcomeUnknown(failure("transport_no_answer")),
-            WalletException.Recovery(failure("recovery")),
-            WalletException.Storage(StorageException.Unavailable()),
-            WalletException.RestoreQuestionOpen(),
+            WalletException.OutcomeUnknown(failure("maybe_sent")),
             IllegalStateException("no answer"),
         )
 
     @Test
-    fun `a request of an app that isn't one of the identity any more never went out`() = runTest {
-        whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("dispatch_not_current")) }
-        val errors = listOf("dispatch_not_current", "gone", "left").map { WalletException.Recovery(failure(it)) } +
-            WalletException.NeedsUser(failure("app_removed"))
+    fun `a request Paykit answered with an error never went out, also when it can't be read then`() = runTest {
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        val errors = listOf(
+            WalletException.NeedsUser(failure("app_removed")),
+            WalletException.Recovery(failure("recovery_required")),
+            WalletException.Recovery(failure("dispatch_not_current")),
+            WalletException.RetryLater(failure("transport")),
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
+            WalletException.Storage(StorageException.Unavailable()),
+            WalletException.RestoreQuestionOpen(),
+        )
         for (error in errors) {
             whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }
 
             assertEquals<Throwable>(error, assertFailsWith<WalletException> { sendCoffee() })
-            assertTrue(orders.load().isEmpty())
+            assertTrue(orders.load().isEmpty(), "$error")
         }
         verify(wallet, never()).receive()
-
-        // Paykit stopped for another reason, maybe before it could write that the request went out.
-        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.Recovery(failure("alarm")) }
-
-        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
     }
 
     @Test
@@ -2485,7 +2484,7 @@ class PaykitWalletRequestsTest {
         val file = File(folder.root, "sent.json")
         var kept: String? = null
         whenever(wallet.sendRequest(any(), any()))
-            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("maybe_sent")) }
         whenever(wallet.payeeActivity()).thenAnswer {
             if (kept == null) {
                 kept = file.readText()
@@ -2508,7 +2507,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.receive()).thenAnswer { read() }
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         whenever(wallet.sendRequest(any(), any()))
-            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("maybe_sent")) }
         val refusal = mock<PaymentRefusal>()
         val unfinished = listOf(
             receiveReport(stopped = true),
@@ -2542,29 +2541,10 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request refused until the wallet recovers never went out`() = runTest {
-        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
-        for (code in listOf("recovery_required", "own_recovery_required", "dispatch_recovery_required")) {
-            val error = WalletException.Recovery(failure(code))
-            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }
-
-            assertEquals(error, assertFailsWith<WalletException.Recovery>(code) { sendCoffee() })
-            assertTrue(orders.load().isEmpty(), code)
-        }
-        verify(wallet, never()).receive()
-
-        // Paykit stopped for another reason, maybe before it could write that the request went out.
-        val stopped = WalletException.Recovery(failure("alarm"))
-        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw stopped }
-
-        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
-    }
-
-    @Test
     fun `a request whose send ended unclear stays sending while a record can't be opened`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(leftOut = 1uL))
         whenever(wallet.sendRequest(any(), any()))
-            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("maybe_sent")) }
 
         assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
         sut.afterReceive(wallet)

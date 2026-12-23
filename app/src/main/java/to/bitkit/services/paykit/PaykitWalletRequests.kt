@@ -173,15 +173,8 @@ class PaykitWalletRequests internal constructor(
         private val RECIPIENT_REFUSALS =
             setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
 
-        /** Refusals of a send that stop the whole wallet before it writes anything; nothing went out. */
-        private val NOT_SENT_REFUSALS = setOf(
-            "recovery_required",
-            "own_recovery_required",
-            "dispatch_recovery_required",
-            "dispatch_not_current",
-            "gone",
-            "left",
-        )
+        /** Paykit's code for a send it can't tell the end of: the request may still go out. */
+        private const val MAYBE_SENT = "maybe_sent"
 
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status {
             // Paid stays paid: a request paid without a proof is cancelled at the payer, which undoes no payment.
@@ -891,12 +884,6 @@ class PaykitWalletRequests internal constructor(
         else -> hasBegun && failure(error) == null
     }
 
-    private fun mayHaveSent(error: WalletException) = when (error) {
-        // The wallet may have stopped before it could write that the request went out.
-        is WalletException.Recovery -> error.failure.code() !in NOT_SENT_REFUSALS
-        else -> mayHavePaid(error, hasBegun = false)
-    }
-
     // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
     private suspend fun unlessUnknown(hasBegun: () -> Boolean, pay: suspend () -> PaymentResult): PaymentResult? =
         runSuspendCatching { pay() }.getOrElse { error ->
@@ -1192,9 +1179,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * What became of [order], whose send ended in [error]. Only Paykit's own refusal says that nothing went out. After
-     * any other error a second send could reach the payer beside the first, so this throws only once the feed shows
-     * that there is no first one. While that can't be read, the order stays sending, and the feed decides it later.
+     * What became of [order], whose send ended in [error]. Any error Paykit answered with says that no request exists,
+     * but [MAYBE_SENT]. After that one, or an error that isn't Paykit's, a second send could reach the payer beside the
+     * first, so this throws only once the feed shows that there is no first one. While that can't be read, the order
+     * stays sending, and the feed decides it later.
      */
     private suspend fun lookedUp(
         order: PaykitSentRequest,
@@ -1202,7 +1190,7 @@ class PaykitWalletRequests internal constructor(
         wallet: NativeWallet,
     ): PaykitSentRequest {
         if (error is WalletException.Closed) throw error
-        val isRefused = error is WalletException && !mayHaveSent(error)
+        val isRefused = error is WalletException && failure(error)?.code() != MAYBE_SENT
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
             // The kept requests and the sends under way are read in one go: a twin has its record or is still sending.
