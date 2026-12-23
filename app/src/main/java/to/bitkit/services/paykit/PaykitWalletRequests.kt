@@ -286,7 +286,7 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
-    // The wallet whose last read left more of the feed, or stopped at an event with more behind it.
+    // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
 
@@ -1385,9 +1385,24 @@ class PaykitWalletRequests internal constructor(
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
-            behind = wallet.takeIf { report.more || report.stopped }
+            behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
             if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
         }
+
+    /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record listed. */
+    suspend fun readToEnd(wallet: NativeWallet): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { isReadToEnd(wallet) }.getOrElse {
+            Logger.warn("Failed to read Paykit to its end: '${PaykitWalletService.describe(it)}'", context = TAG)
+            false
+        }
+    }
+
+    private suspend fun isReadToEnd(wallet: NativeWallet): Boolean {
+        repeat(MAX_FEED_READS) {
+            if (readFeed(wallet, followsOrders = false) != PaykitFeedReadEnd.MORE) return behind !== wallet
+        }
+        return false
+    }
 
     // A read made here goes through the feed as the service's does, so what it brings is handled and reaches the lists.
     // One that a payment, a send or the pass over the orders waits for leaves the orders to the next pass.
