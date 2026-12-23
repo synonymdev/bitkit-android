@@ -2655,17 +2655,20 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request address waits for the reservation import, but not for a backup`() = test {
+    fun `a request address waits for the reservation import and is backed up before it goes out`() = test {
         whenever(privatePaykitAddressReservationRepo.newContactAddress("payer"))
-            .thenReturn(Result.success(ADDRESS))
+            .thenReturn(Result.success(ADDRESS), Result.failure(AppError("none left")))
 
         assertEquals(ADDRESS, sut.newRequestAddress("payer").getOrThrow())
         // An import of the other device's reservations is waited for first, so both never give out the same address.
         inOrder(backupRepo, privatePaykitAddressReservationRepo) {
             verifyBlocking(backupRepo) { awaitReservationImport() }
             verifyBlocking(privatePaykitAddressReservationRepo) { newContactAddress("payer") }
+            verifyBlocking(backupRepo) { backUpWalletBeforeSending() }
         }
-        verifyBlocking(backupRepo, never()) { backUpWalletBeforeSending() }
+
+        assertTrue(sut.newRequestAddress("payer").isFailure)
+        verifyBlocking(backupRepo, times(1)) { backUpWalletBeforeSending() }
     }
 
     @Test

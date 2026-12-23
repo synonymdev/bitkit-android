@@ -1188,10 +1188,8 @@ class BackupRepo @Inject constructor(
      * same, and the backup stays due. Returns whether a backup with the address was uploaded in that time.
      */
     suspend fun backUpWalletBeforeSending(): Boolean {
-        var isUploaded = false
-        val upload = scope.launch { isUploaded = triggerBackup(BackupCategory.WALLET).isSuccess }
-        withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.join() }
-        return isUploaded
+        val upload = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
+        return withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.await() } ?: false
     }
 
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
