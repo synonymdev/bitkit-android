@@ -39,6 +39,7 @@ data class PaykitBackedUpRequest(
     val requestHash: String? = null,
     val status: Status,
     val paidAt: Long? = null,
+    val paidWith: Rail? = null,
     val usdtReceived: UsdtReceived? = null,
 ) {
     companion object {
@@ -58,6 +59,7 @@ data class PaykitBackedUpRequest(
                 requestHash = order.requestHash,
                 status = Status.valueOf(order.status.name),
                 paidAt = order.paidAtMs,
+                paidWith = order.paidWith?.let { Rail.valueOf(it.name) },
                 usdtReceived = order.usdtReceived?.let { UsdtReceived(it.transfer, it.units, it.receivedAtMs) },
             )
         }
@@ -91,6 +93,18 @@ data class PaykitBackedUpRequest(
     }
 
     @Serializable
+    enum class Rail {
+        @SerialName("lightning")
+        LIGHTNING,
+
+        @SerialName("onchain")
+        ONCHAIN,
+
+        @SerialName("usdt")
+        USDT,
+    }
+
+    @Serializable
     data class UsdtReceived(val transfer: String, val units: ULong, val receivedAt: Long)
 
     /** Null for a request priced in something this version can't show. */
@@ -110,6 +124,7 @@ data class PaykitBackedUpRequest(
             status = PaykitSentRequest.Status.valueOf((if (paidAt != null) Status.PAID else status).name),
             usdCents = usdCents,
             paidAtMs = paidAt,
+            paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
             usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
         )

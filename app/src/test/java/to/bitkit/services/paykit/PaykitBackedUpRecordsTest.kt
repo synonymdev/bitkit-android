@@ -130,6 +130,7 @@ class PaykitBackedUpRecordsTest {
                 address = "bcrt1qrequest",
                 requestHash = "22".repeat(32),
                 status = PaykitSentRequest.Status.PAID,
+                paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
                 paidAtMs = 1766365200000,
             ),
             PaykitSentRequest(
@@ -200,6 +201,29 @@ class PaykitBackedUpRecordsTest {
         assertEquals("here", usdtContacts.contact(sample.transfer()))
         assertEquals(listOf(here, sampleOrders().last()), orders.load())
         assertEquals(JsonPrimitive("Here"), json(sut.snapshot()).sent().getValue(IOS_REQUEST).jsonObject["note"])
+    }
+
+    @Test
+    fun `what a request was paid with comes back as both apps write it`() = runTest {
+        enroll(IDENTITY)
+        val paid = sampleOrders().first()
+        val names = mapOf(
+            PaykitMethodAttempt.Rail.LIGHTNING to "lightning",
+            PaykitMethodAttempt.Rail.ONCHAIN to "onchain",
+            PaykitMethodAttempt.Rail.USDT to "usdt",
+        )
+        for ((rail, name) in names) {
+            orders.save(listOf(paid.copy(paidWith = rail)))
+
+            val snapshot = sut.snapshot()
+
+            val written = json(snapshot).sent().getValue(IOS_REQUEST).jsonObject
+            assertEquals(JsonPrimitive(name), written["paidWith"])
+            saved.update { snapshot }
+            orders.save(emptyList())
+            sut.restore(wallet)
+            assertEquals(rail, orders.load().single().paidWith)
+        }
     }
 
     @Test
