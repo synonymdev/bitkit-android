@@ -39,6 +39,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -133,7 +134,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Before
     fun setUp() = test {
-        whenever(addressReservationRepo.newContactAddress(any())).doSuspendableAnswer {
+        whenever(addressReservationRepo.newContactAddress(any(), eq(true))).doSuspendableAnswer {
             steps += "address"
             Result.success("bcrt1qaddress${++addresses}")
         }
@@ -141,9 +142,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
-        whenever(addressReservationRepo.isTakenElsewhere(any(), any(), any())).thenAnswer {
+        whenever(addressReservationRepo.startSending(any(), any(), any())).thenAnswer {
             val address = it.getArgument<String>(1)
-            address in givenElsewhere || (!it.getArgument<Boolean>(2) && address in reservedElsewhere)
+            address !in givenElsewhere && (it.getArgument<Boolean>(2) || address !in reservedElsewhere)
         }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
@@ -425,6 +426,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to list(1)), seen())
         assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `an address counts as the contact's for good before its list starts to go out`() = test {
+        val wallet = wallet()
+
+        open(wallet = wallet)
+
+        inOrder(addressReservationRepo, wallet) {
+            verify(addressReservationRepo).startSending(ALICE, "bcrt1qaddress1", isBackedUp = false)
+            verify(wallet).publishListTo(any(), any())
+        }
     }
 
     @Test

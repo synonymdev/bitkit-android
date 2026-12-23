@@ -6348,6 +6348,29 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet merge gives up an address whose list never went out before the upload is made`() = test {
+        val (alice, bob) = "pubky" + "y".repeat(52) to "pubky" + "z".repeat(52)
+        val reservations = reservationRepo()
+        assertEquals("address12", reservations.newContactAddress(bob, isForList = true).getOrThrow())
+        assertEquals("address13", reservations.newContactAddress(bob, isForList = true).getOrThrow())
+        val theirs = PaykitGivenAddress("nativeSegwit", 12, "address12")
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitGivenAddresses": {"$alice": [${json.encodeToString(theirs)}]}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(stored)
+        storeWalletCopy(stored)
+
+        createSut(reservationRepo = reservations).triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertEquals(
+            mapOf(alice to listOf(theirs), bob to listOf(PaykitGivenAddress("nativeSegwit", 13, "address13"))),
+            json.decodeFromString<WalletBackupV1>(String(data.firstValue)).paykitGivenAddresses,
+        )
+    }
+
+    @Test
     fun `wallet merge doesn't take this device's own reservations for the other device's`() = test {
         val alice = "pubky" + "y".repeat(52)
         val reservationData = MutableStateFlow(
@@ -6369,7 +6392,7 @@ class BackupRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(mapOf("nativeSegwit" to 9), reservations.restoredCeilings())
-        assertFalse(reservations.isTakenElsewhere(alice, address, isBackedUp = false))
+        assertTrue(reservations.startSending(alice, address, isBackedUp = false))
         assertEquals(listOf("nativeSegwit"), settingsData.value.addressTypesToMonitor)
     }
 
