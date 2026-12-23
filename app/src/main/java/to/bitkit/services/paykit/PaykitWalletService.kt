@@ -357,8 +357,7 @@ class PaykitWalletService @Inject constructor(
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        // Until a pending wallet restore ends, the signer its backup names may be missing here.
-        if (isRunning || isTearingDown || keychain.hasPendingWalletRestore()) return
+        if (isRunning || isTearingDown || isRestorePending()) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -376,6 +375,14 @@ class PaykitWalletService @Inject constructor(
             runIfCurrent(wallet, isCurrent())
         }
     }
+
+    /**
+     * Whether a wallet restore has to end first: until then, the signer its backup names may be missing here. A state
+     * that cannot be read counts as pending.
+     */
+    private fun isRestorePending(): Boolean = runCatching { keychain.hasPendingWalletRestore() }
+        .onFailure { Logger.warn("Failed to read the pending wallet restore for Paykit", it, context = TAG) }
+        .getOrDefault(true)
 
     /**
      * Opens the wallet for a push wake, as from a WorkManager worker in a cold process: it reads the feed and returns
