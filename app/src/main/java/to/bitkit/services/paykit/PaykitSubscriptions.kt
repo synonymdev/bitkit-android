@@ -204,8 +204,8 @@ class PaykitSubscriptionReminders internal constructor(
     }
 
     /**
-     * Reads [requests] under the lock and schedules their reminders, unless a sign-out, wipe or shutdown removed them
-     * or a newer reschedule began meanwhile: only the newest read schedules.
+     * Reads [requests] under the lock and schedules their reminders, unless they were removed or a newer reschedule
+     * began meanwhile: only the newest read schedules.
      */
     suspend fun reschedule(requests: suspend () -> List<PaykitIncomingRequest>) = mutex.withLock {
         val before = synchronized(lock) { generation }
@@ -227,7 +227,7 @@ class PaykitSubscriptionReminders internal constructor(
         }
     }
 
-    /** A sign-out or wipe takes the identity's reminders with it, and those of a schedule under way. */
+    /** A close of the wallet takes the identity's reminders with it, and those of a schedule under way. */
     fun removeAll() = synchronized(lock) {
         generation++
         cancelAll()

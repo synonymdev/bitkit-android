@@ -1,11 +1,13 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.ListsLeftOut
 import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
@@ -135,9 +137,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `events for the log only hold no later ones back`() {
+        val events = listOf(
+            AccountEvent.ListsUnverified(2uL, 1uL, contributed = false, ListsLeftOut.NOTHING),
+            AccountEvent.ListsDiffer(3uL, 2uL, 1uL),
+        )
+        for (event in events) {
+            val logged = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event))
+            val later = WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Other)
+            assertContentEquals(byteArrayOf(2), PaykitWalletService.lastHandledId(listOf(logged, later)), "$event")
+        }
+    }
+
+    @Test
     fun `an error is described by its kind, never by its message`() {
         assertEquals("unexpected", PaykitWalletService.describe(IllegalStateException("secret aa")))
         assertEquals("homeserver timeout", PaykitWalletService.describe(HomeserverException.Timeout()))
+        assertEquals("signer_restore_used", PaykitWalletService.describe(PaykitSignerRestoreUsed()))
     }
 
     @Test
@@ -163,6 +179,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(reminders, times(2)).removeAll()
         verify(allowances, times(2)).reset()
+    }
+
+    @Test
+    fun `a close forgets the reminders, which lead nowhere, and keeps the allowance state`() = test {
+        sut.close()
+
+        verify(reminders).removeAll()
+        verify(allowances, never()).reset()
     }
 
     @Test
@@ -421,6 +445,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = listOf(
             WalletException.NotSigner() to true,
             WalletException.SignerRestoreRequired() to true,
+            PaykitSignerRestoreUsed() to false,
             WalletException.EnrollmentUnavailable() to false,
             WalletException.EnrollmentConflict() to false,
             WalletException.Closed() to false,
@@ -648,6 +673,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(5.seconds)
 
         assertEquals(2, resumes)
+    }
+
+    @Test
+    fun `a payment paykit left unfinished resumes at each read, until its failure reaches the request flows`() = test {
+        val failed = PaymentOutcome.Failed("attempt", "on-chain send failed")
+        var stage = PaymentStage.PAYING
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(List(5) { report() })
+        stubReads(wallet, left)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        var resumes = 0
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes < 3) return@doSuspendableAnswer emptyList()
+            stage = PaymentStage.FINISHED
+            listOf(failed)
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(left.isEmpty())
+        assertEquals(3, resumes)
+        verify(requests).handleOutcomes(listOf(failed), wallet)
     }
 
     @Test

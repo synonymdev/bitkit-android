@@ -356,6 +356,23 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
+    fun `the first pass after a removal schedules every reminder again`() = withDays {
+        runTest {
+            val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), START.toLong())
+            reminders.reschedule { listOf(running) }
+
+            reminders.removeAll()
+            reminders.reschedule { listOf(running) }
+
+            verify(workManager, times(2 * PaykitSubscriptionReminders.MAX_REMINDERS)).enqueueUniqueWork(
+                any<String>(),
+                eq(ExistingWorkPolicy.REPLACE),
+                any<OneTimeWorkRequest>(),
+            )
+        }
+    }
+
+    @Test
     fun `a newer reschedule waits for an older read and replaces its reminders`() = withDays {
         runTest {
             val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), START.toLong())

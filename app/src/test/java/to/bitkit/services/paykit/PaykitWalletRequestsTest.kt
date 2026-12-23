@@ -219,6 +219,7 @@ class PaykitWalletRequestsTest {
         expiresAtMs: ULong? = null,
         deadlineMs: ULong? = null,
         label: String? = null,
+        metadata: String? = null,
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
@@ -228,6 +229,7 @@ class PaykitWalletRequestsTest {
         on { proposalExpiresAtMs } doReturn expiresAtMs
         on { paymentDeadlineMs } doReturn deadlineMs
         on { this.label } doReturn label
+        on { metadataJson } doReturn metadata?.encodeToByteArray()
     }
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
@@ -573,6 +575,7 @@ class PaykitWalletRequestsTest {
         receipt: Receipt? = null,
     ) = mock<OneTimeRequest> {
         on { this.id } doReturn id
+        on { paymentReference } doReturn "Dinner"
         on { this.status } doReturn status
         on { this.receipt } doReturn receipt
         on { proposalExpiresAtMs } doReturn expiresAtMs
@@ -1115,6 +1118,51 @@ class PaykitWalletRequestsTest {
         whenever(wallet.requests()).thenReturn(listOf(shop, contact))
 
         assertEquals(listOf(true, false), sut.incomingRequests().map { it.isMerchantRequest })
+    }
+
+    @Test
+    fun `a request's note is the one in its metadata, on one line and of 256 characters at most`() = runTest {
+        val notes = mapOf(
+            """{"note":" Pubky Shop order 1a2b3c4d "}""" to "Pubky Shop order 1a2b3c4d",
+            """{"order":7,"note":"Two\nlines\u0000"}""" to "Two lines",
+            """{"note":"${"a".repeat(300)}"}""" to "a".repeat(256),
+        )
+        for ((metadata, note) in notes) {
+            val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop", metadata = metadata)
+            val contact = request(2, OneTimeRequestStatus.OPEN, metadata = metadata)
+            whenever(wallet.requests()).thenReturn(listOf(shop, contact))
+            assertEquals(listOf(note, note), sut.incomingRequests().map { it.note }, metadata)
+        }
+    }
+
+    @Test
+    fun `a shop's request without a note in its metadata shows none, never its reference`() = runTest {
+        val unreadable = listOf(
+            null, "", "{", "[]", "\"note\"", "{}", """{"note":null}""", """{"note":7}""", """{"note":{"a":"b"}}""",
+            """{"note":" \n"}""",
+        )
+        for (metadata in unreadable) {
+            val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop", metadata = metadata)
+            val contact = request(2, OneTimeRequestStatus.OPEN, metadata = metadata)
+            whenever(wallet.requests()).thenReturn(listOf(shop, contact))
+            assertEquals(listOf("", "Dinner"), sut.incomingRequests().map { it.note }, metadata)
+        }
+    }
+
+    @Test
+    fun `a payment is handed the note its request shows`() = runTest {
+        val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop", metadata = """{"note":"Order 7"}""")
+        whenever(wallet.requests()).thenReturn(listOf(shop))
+        var note: String? = null
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            note = stage.current?.request?.note
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        }
+
+        sut.pay(shop.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+        assertEquals("Order 7", note)
+        assertEquals("Order 7", sut.review(sut.incomingRequests().single()).note)
     }
 
     @Test

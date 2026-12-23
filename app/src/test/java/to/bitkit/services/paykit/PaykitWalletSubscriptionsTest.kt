@@ -193,10 +193,8 @@ class PaykitWalletSubscriptionsTest {
         assertNull(sentDraft.conversion)
         assertEquals(false, sentDraft.perPeriodEndpoints)
         val metadata = PaykitSubscriptionMetadata.parse(sentDraft.metadataJson?.decodeToString())
-        assertEquals(
-            PaykitSubscriptionMetadata(name = "Gym", description = "Every week", iconUri = "pubky://icon"),
-            metadata,
-        )
+        assertEquals(PaykitSubscriptionMetadata(description = "Every week", iconUri = "pubky://icon"), metadata)
+        assertEquals("Gym", payeeNote(sentDraft.metadataJson, label = null, sentDraft.paymentReference))
         assertEquals(listOf(sent), orders.load())
         assertEquals("Every week", sent.description)
     }
@@ -615,6 +613,25 @@ class PaykitWalletSubscriptionsTest {
 
         assertEquals(setOf(duePeriod().key), paying)
         assertTrue(sut.paying.value.isEmpty())
+    }
+
+    @Test
+    fun `a subscription is named by the note in its metadata, and its payment is handed that note`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val shop = subscription().copy(label = "shop", metadataJson = "{\"note\":\"Box\"}".encodeToByteArray())
+            whenever(wallet.recurringRequests()).thenReturn(listOf(shop, shop.copy(metadataJson = null)))
+            assertEquals(listOf("Box", ""), sut.recurringRequests().map { it.note })
+            var note: String? = null
+            whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+                note = stage.current?.request?.note
+                PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+            }
+
+            sut.payPeriod(duePeriod().copy(note = "Box"), plan, reviewed) { true }
+
+            assertEquals("Box", note)
+        }
     }
 
     @Test
