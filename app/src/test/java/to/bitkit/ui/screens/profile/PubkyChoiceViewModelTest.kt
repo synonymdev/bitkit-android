@@ -406,6 +406,28 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in that finished under another screen goes on to the profile once the user is back`() = test {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
+            Result.success(true)
+        }
+        pendingImportContacts.value = listOf(PubkyProfile.placeholder("pubky$RING_PUBKY"))
+        createSut()
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.navigateToProfile)
+        assertNull(sut.uiState.value.adoptingPubky)
+        verify(pubkyRepo).clearPendingImport()
+
+        signIn.value = null
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.navigateToProfile, "Signed out meanwhile")
+    }
+
+    @Test
     fun `onIdentityClick leaves a replacement sign-in to the profile redirect`() = test {
         whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(OTHER_RING_PUBKY, generation = 2)
