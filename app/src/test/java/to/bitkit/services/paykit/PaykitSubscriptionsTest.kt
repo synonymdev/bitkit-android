@@ -177,6 +177,26 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
+    fun `a period that may already be paid needs a check, and one an attempt here is open for is pending`() = withDays {
+        val now = (START + DAY + DAY / 2uL).toLong()
+
+        val payments = incoming(
+            RecurringRequestStatus.SUBSCRIBED,
+            emptyList(),
+            now,
+            acceptedAtMs = 0L,
+            attempted = setOf(day(1uL)),
+            mayBePaid = listOf(day(0uL), day(1uL)),
+        ).duePayments()
+
+        assertEquals(
+            listOf(PaykitIncomingRequest.Status.MAY_BE_PAID, PaykitIncomingRequest.Status.BEING_PAID),
+            payments.map { it.status },
+        )
+        assertFalse(payments.any { it.isPayable || it.isOver })
+    }
+
+    @Test
     fun `a subscription whose record is divergent is unavailable and isn't reminded`() = withDays {
         val now = (START + DAY / 2uL).toLong()
 
@@ -467,6 +487,7 @@ class PaykitSubscriptionsTest {
         proposalExpiresAt: ULong? = null,
         acceptedAtMs: Long = nowMs,
         attempted: Set<BillingPeriod> = emptySet(),
+        mayBePaid: List<BillingPeriod> = emptyList(),
     ) =
         PaykitIncomingRequest.from(
             RecurringRequest(
@@ -491,12 +512,23 @@ class PaykitSubscriptionsTest {
                 recurrence = recurrence,
                 destination = RequestDestination.Any,
                 perPeriodEndpoints = false,
-                periods = paid.map { PeriodView(ByteArray(0), it, emptyList(), true, false, false, null, null) },
+                periods = paid.map { periodView(it, isPaid = true) } + mayBePaid.map { periodView(it, isPaid = false) },
             ),
             payee = "payee",
             nowMs = nowMs,
             attempted = attempted,
         )
+
+    private fun periodView(period: BillingPeriod, isPaid: Boolean) = PeriodView(
+        record = ByteArray(0),
+        billingPeriod = period,
+        details = emptyList(),
+        paid = isPaid,
+        mayBePaid = !isPaid,
+        credited = false,
+        receipt = null,
+        allowance = null,
+    )
 
     /** Paykit's `billingPeriodAt` as whole days from [START]; [stuckAt] answers itself again for its end. */
     private fun withDays(stuckAt: BillingPeriod? = null, block: () -> Unit) {
