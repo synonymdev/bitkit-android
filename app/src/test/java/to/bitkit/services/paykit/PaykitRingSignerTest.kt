@@ -40,6 +40,10 @@ class PaykitRingSignerTest : BaseUnitTest() {
         walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 11 }) }
         assertEquals("0b".repeat(16), sut.load()?.signerId, "Changed signer")
 
+        walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(15) { 11 }) }
+        assertNull(sut.load(), "Not a signer ID")
+
+        walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 11 }) }
         keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
         assertNull(sut.load(), "Signed out")
     }
