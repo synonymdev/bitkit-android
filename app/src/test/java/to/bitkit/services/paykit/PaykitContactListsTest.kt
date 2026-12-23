@@ -89,6 +89,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     val folder = TemporaryFolder()
 
     private val synced = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+    private val offline = synced.copy(lastSyncError = AppError("offline"))
     private val lightningState = MutableStateFlow(synced)
     private val sparkState = MutableStateFlow(SparkState(isReady = true))
     private val activitiesChanged = MutableStateFlow(0L)
@@ -110,6 +111,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
     private var canAskServer = true
+    private var isServerAway = false
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
@@ -164,6 +166,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(addressReservationRepo.isFunded(any())).thenAnswer {
             val asked = it.getArgument<String>(0)
             askedAddresses += asked
+            if (isServerAway) lightningState.value = offline
             if (canAskServer) asked in fundedAddresses else null
         }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
@@ -883,6 +886,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         canAskServer = false
         activitiesChanged.update { it + 1 }
         runCurrent()
+        read()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
         assertEquals(emptyList(), seen())
         canAskServer = true
 
@@ -892,34 +897,40 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(ALICE to list(2)), seen())
     }
 
-    // The node says "no money" when the server doesn't answer, and its last sync then failed too.
+    // The node says "no money" when the server doesn't answer, and its next sync then fails too.
     @Test
-    fun `an address asked about while the server doesn't answer is asked about again at the next open`() = test {
-        val job = open()
+    fun `an address asked about while the server doesn't answer is asked about again once it does`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
         seen()
-        lightningState.value = synced.copy(lastSyncError = AppError("offline"))
+        isServerAway = true
         activitiesChanged.update { it + 1 }
         runCurrent()
         assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
-        close(job)
+        askedAddresses.clear()
+        isServerAway = false
         lightningState.value = synced
         fundedAddresses += "bcrt1qaddress1"
 
-        open()
+        read()
 
-        assertEquals(listOf(ALICE to list(2)), seen())
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+        assertEquals(listOf(ALICE to list(3)), seen())
     }
 
     @Test
-    fun `a server that doesn't answer about one address isn't asked about the others`() = test {
+    fun `no address is asked about after a failed sync, and each once a sync worked again`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         open()
-        lightningState.value = synced.copy(lastSyncError = AppError("offline"))
-
+        lightningState.value = offline
         activitiesChanged.update { it + 1 }
         runCurrent()
+        assertEquals(emptyList(), askedAddresses)
+        lightningState.value = synced
 
-        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
+        repeat(2) { read() }
+
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
     }
 
     @Test

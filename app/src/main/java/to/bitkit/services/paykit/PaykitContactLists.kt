@@ -269,9 +269,11 @@ class PaykitContactLists internal constructor(
         val dueHere = dueContacts(open, contacts, lists, paid.reasons)
         // The server isn't asked about a list that is replaced anyway.
         val kept = lists.filterKeys { (dueHere[it] ?: LIGHTNING_READY) == LIGHTNING_READY }
-        val due = dueHere + if (hasNewActivities) fundedContacts(kept) else emptyMap()
+        val funded = if (hasNewActivities) fundedLists(kept) else PaidLists()
+        val due = dueHere + funded.reasons
         val left = makeLists(open, due)
-        open.checkedActivities = activities.takeIf { left.isEmpty() && paid.unchecked.isEmpty() }
+        val isChecked = left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
+        open.checkedActivities = activities.takeIf { isChecked }
         // A list that can't be used any more doesn't go out, nor does one that may be paid already. One that only lacks
         // an invoice can be paid as it is.
         val replaced = due.keys - left
@@ -456,7 +458,7 @@ class PaykitContactLists internal constructor(
 
     // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
     // server does, with a request per address, so each is asked about once the app starts and then once a day.
-    private suspend fun fundedContacts(lists: Map<String, PaykitContactList>): Map<String, String> {
+    private suspend fun fundedLists(lists: Map<String, PaykitContactList>): PaidLists {
         val nowMs = clock.nowMs()
         balanceChecks.keys.retainAll(record().lists.values.mapTo(mutableSetOf()) { it.address })
         val due = lists.values.map { it.address }.filter { address ->
@@ -464,13 +466,21 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        for (address in due) {
-            val isFunded = addressReservationRepo.get().isFunded(address)
-            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would asking on.
-            if (isFunded != true && !lightningRepo.get().lightningState.value.isSyncHealthy) break
-            isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
-        }
-        return lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" }
+        val unasked = due.dropWhile { askServer(it, nowMs) }
+        return PaidLists(
+            reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" },
+            unchecked = lists.filterValues { it.address in unasked }.keys,
+        )
+    }
+
+    // False when the server can't be reached. The node then says no for every address, and its syncs fail too.
+    private suspend fun askServer(address: String, nowMs: Long): Boolean {
+        val lightningState = lightningRepo.get().lightningState
+        if (!lightningState.value.isSyncHealthy) return false
+        val isFunded = addressReservationRepo.get().isFunded(address)
+        if (isFunded != true && !lightningState.value.isSyncHealthy) return false
+        isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
+        return true
     }
 
     // Null when it can't be told now.
