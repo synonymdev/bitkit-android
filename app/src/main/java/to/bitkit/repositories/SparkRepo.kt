@@ -790,17 +790,9 @@ class SparkRepo @Inject constructor(
                         dropUnsentSend()
                         throw SparkError.InvoiceExpired(it)
                     }
-                    // Spark selects leaves again after an operator error, so a short balance can follow a transfer
-                    // this send committed, and only the operators can show it left nothing, for instance when an
-                    // earlier send spent the balance after it was read. Under a key an earlier attempt used, it can
-                    // hide the transfer that attempt committed, so that send stays held.
-                    if (it is SdkException.InsufficientFunds && !isReusedKey && isUnsentPerOperators(bolt11)) {
-                        dropUnsentSend()
-                        throw SparkError.SendRefused("Spark balance can't cover the payment", it)
-                    }
-                    // Leaves Spark still can't select after its retries can follow a transfer it committed, as the SDK
-                    // selects them again after an operator error, so that send stays held until Spark settles it or its
-                    // invoice expires, as any other unknown outcome does.
+                    // Any other failure stays held until Spark settles it or its invoice expires. A short balance, or
+                    // leaves Spark still can't select, prove nothing here: Spark selects leaves again after an operator
+                    // error, so either can follow a transfer this send committed.
                     Logger.warn("Failed to learn the outcome of Spark send '$paymentHash'", it, context = TAG)
                     settleUncertainSend(paymentHash, expiresAt, attemptId)
                     throw PaymentPendingException(paymentHash)
@@ -904,10 +896,9 @@ class SparkRepo @Inject constructor(
             // authorization check can suspend, so the deadline and an exit hold are read after it.
             if (!onBeforeSend() || !canRetry()) return result
             val retried = runSuspendCatching { sparkService.send(prepared, attemptId) }
-            // A failed try can have committed a transfer before Spark selected leaves again, so a short balance or an
-            // expiry on a retry, which would read as nothing sent, ends with the earlier leaf failure instead.
-            val error = retried.exceptionOrNull()
-            if (error is SdkException.InsufficientFunds || error?.isInvoiceExpired() == true) return result
+            // A failed try can have committed a transfer before Spark selected leaves again, so an expiry on a retry,
+            // which would read as nothing sent, ends with the earlier leaf failure instead.
+            if (retried.exceptionOrNull()?.isInvoiceExpired() == true) return result
             result = retried
         }
         return result
