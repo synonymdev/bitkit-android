@@ -33,6 +33,7 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
@@ -73,6 +74,7 @@ class ActivityRepo @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val blocktankRepo: BlocktankRepo,
     private val cacheStore: CacheStore,
+    private val hwWalletStore: HwWalletStore,
     private val transferRepo: TransferRepo,
     private val clock: Clock,
 ) {
@@ -1128,8 +1130,10 @@ class ActivityRepo @Inject constructor(
      */
     suspend fun getHardwareContacts(): Result<Map<String, String>> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val shown = getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }
-            cacheStore.data.first().hwActivityContacts + shown.contacts()
+            val kept = cacheStore.data.first().hwActivityContacts
+            // Without a hardware wallet no payment is one's, which spares reading them all at every metadata backup.
+            if (hwWalletStore.loadKnownDevices().isEmpty()) return@runSuspendCatching kept
+            kept + getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }.contacts()
         }.onFailure {
             Logger.error("Failed to read the contacts of hardware payments", it, context = TAG)
         }

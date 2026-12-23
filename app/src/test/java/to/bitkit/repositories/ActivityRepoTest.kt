@@ -39,10 +39,12 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.ActivityBackupV1
+import to.bitkit.models.KnownDevice
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
@@ -69,6 +71,7 @@ class ActivityRepoTest : BaseUnitTest() {
     private val cacheStore = mock<CacheStore>()
     private val clock = mock<Clock>()
 
+    private val hwWalletStore = mock<HwWalletStore>()
     private lateinit var sut: ActivityRepo
 
     private val testPaymentDetails = mock<PaymentDetails> {
@@ -151,6 +154,7 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(coreService.activity).thenReturn(mock())
         whenever { coreService.activity.getWalletIds() }.thenReturn(setOf(WalletScope.default))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
         mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
@@ -164,6 +168,7 @@ class ActivityRepoTest : BaseUnitTest() {
             lightningRepo = lightningRepo,
             blocktankRepo = blocktankRepo,
             cacheStore = cacheStore,
+            hwWalletStore = hwWalletStore,
             transferRepo = transferRepo,
             clock = clock,
         )
@@ -1125,7 +1130,22 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `without a hardware wallet a metadata backup reads no payments for their contacts`() = test {
+        val kept = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "waiting") to PAYEE)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = kept)))
+        stubActivities(emptyList())
+
+        assertEquals(kept, sut.getHardwareContacts().getOrThrow())
+
+        verify(coreService.activity, never()).get(
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+        )
+    }
+
+    @Test
     fun `the hardware contacts to back up are the payments' own and those still waiting for theirs`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(mock<KnownDevice>()))
         val row = baseOnchainActivity.copy(id = "row", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
         val own = baseOnchainActivity.copy(id = "own", walletId = WalletScope.default, contact = PAYEE)
         stubActivities(listOf(row, row.copy(id = "plain", contact = null), own).map { Activity.Onchain(it) })
