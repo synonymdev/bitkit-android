@@ -1319,7 +1319,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `keeping contacts unblocks only a denied peer, then keeps it with no reply grant`() = test {
+    fun `keeping contacts adds no reply grant, then unblocks only a denied peer`() = test {
         val list = allowList(deny = listOf(BOB_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
@@ -1327,8 +1327,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(wallet)
         order.verify(wallet).keepPeer(ALICE_BYTES)
-        order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
+        order.verify(wallet).unblock(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
         verify(requests).notifyChanged()
         verify(wallet, never()).allowConnect(any())
@@ -1336,7 +1336,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a save cut short after its unblock leaves no contact and finishes when saved again`() = test {
+    fun `a failed save leaves a blocked peer blocked and finishes when saved again`() = test {
         var deny = listOf(ALICE_BYTES.copyOf())
         var peers = emptyList<AllowedPeer>()
         var isOffline = true
@@ -1350,6 +1350,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE)) }
+        assertEquals(1, deny.size)
         assertEquals(emptyList(), sut.contacts())
         verify(contactLists).contactsSaved()
 

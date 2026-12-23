@@ -4448,6 +4448,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import leaves out a seller deleted on another device while it added an earlier one`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val added = mutableListOf<String>()
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { call ->
+            call.getArgument<List<String>>(0).also { added += it }
+        }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.success(null))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isSuccess)
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), added)
+    }
+
+    @Test
     fun `a sign-out during the read of deleted contacts keeps them out`() = test {
         val store = stubGatedPubkyStore()
         whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
@@ -5891,6 +5911,25 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
         assertEquals(VALID_SELF_KEY, store().ownerPublicKey)
+    }
+
+    @Test
+    fun `a moved ring contact keeps its name when the lookup of its profile gets no answer`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A))
+            .doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).thenAnswer {
+            throw TestAppError("offline")
+        }
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(store().ringContacts.isEmpty())
+        assertTrue(store().contactEdits.isEmpty())
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
     }
 
     @Test
