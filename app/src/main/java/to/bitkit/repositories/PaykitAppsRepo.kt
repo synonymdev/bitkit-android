@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -79,8 +80,27 @@ class PaykitAppsRepo @Inject constructor(
 
     private val _resumedOutcomes = Channel<AppApprovalOutcome>(Channel.BUFFERED)
 
-    /** How approvals ended that were still open when the user last saw them, each once. */
+    /**
+     * How approvals ended that were still open when the user last saw them, each once. One that [awaitOutcome] waits
+     * for is told by its caller instead.
+     */
     val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
+
+    // An app is in it once for each caller that waits.
+    private val awaitedApps = MutableStateFlow<List<String>>(emptyList())
+
+    /**
+     * Waits until the pending approval of the app [appId] ends and returns how. Null once Paykit no longer names the
+     * approval: it ended, and nothing here tells how. The caller tells the user, [resumedOutcomes] doesn't.
+     */
+    suspend fun awaitOutcome(appId: String): AppApprovalOutcome? {
+        awaitedApps.update { it + appId }
+        return try {
+            _outcomes.map { it[appId] }.first { it != AppApprovalOutcome.PENDING }
+        } finally {
+            awaitedApps.update { it - appId }
+        }
+    }
 
     /**
      * Lets [shop] join the identity. The user reviewed and accepted its link [authUrl] for the pubky [shownPublicKey],
@@ -213,9 +233,12 @@ class PaykitAppsRepo @Inject constructor(
         resumed.approvals.forEach { approval ->
             val appId = approval.appId.toHex()
             val outcome = approval.outcome
+            // Read first, as the update below ends the wait.
+            val isAwaited = appId in awaitedApps.value
             val previous = _outcomes.getAndUpdate { it + (appId to outcome) }[appId]
             // Paykit names an unconfirmed approval again at every resume, for an hour.
-            if (outcome != previous && outcome != AppApprovalOutcome.PENDING) _resumedOutcomes.trySend(outcome)
+            val isNews = outcome != previous && outcome != AppApprovalOutcome.PENDING
+            if (isNews && !isAwaited) _resumedOutcomes.trySend(outcome)
         }
     }
 

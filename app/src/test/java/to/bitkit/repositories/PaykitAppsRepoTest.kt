@@ -9,6 +9,7 @@ import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -263,6 +264,37 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
         }
         assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes.value)
+    }
+
+    @Test
+    fun `an approval a sheet waits for is told only there, also when Paykit no longer names it`() = test {
+        val ends = mapOf(
+            AppApprovalOutcome.COMPLETED to resumedApprovals(AppApprovalOutcome.COMPLETED),
+            AppApprovalOutcome.DROPPED to resumedApprovals(AppApprovalOutcome.DROPPED),
+            null to ResumedAppApprovals(emptyList(), null),
+        )
+        signer.outcome = AppApprovalOutcome.PENDING
+        sut.resumedOutcomes.test {
+            for ((expected, resumed) in ends) {
+                sut.approve(LINK, SHOP, SELLER)
+                // The sheet that was closed and opened again waits anew.
+                val left = launch { sut.awaitOutcome(SHOP.appId) }
+                val end = async { sut.awaitOutcome(SHOP.appId) }
+                runCurrent()
+                left.cancel()
+                resume(AppApprovalOutcome.PENDING)
+                assertTrue(end.isActive)
+
+                signer.resumed = resumed
+                sut.resumeApprovalsOnce()
+                assertEquals(expected, end.await())
+                expectNoEvents()
+            }
+
+            sut.approve(LINK, SHOP, SELLER)
+            resume(AppApprovalOutcome.COMPLETED)
+            assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
+        }
     }
 
     @Test

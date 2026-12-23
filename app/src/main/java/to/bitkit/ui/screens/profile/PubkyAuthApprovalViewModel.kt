@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -372,24 +371,25 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return
         }
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
-        when (outcome) {
-            AppApprovalOutcome.COMPLETED -> {
-                showSuccess(authUrl)
-                if (openUrl != authUrl) outcome.showToast(context)
-            }
-
-            AppApprovalOutcome.PENDING -> {
-                showFinishing(authUrl)
-                pendingSheet = inFlightAuthorization.get()?.uiState
-                pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
-            }
-
-            // Authorizing the same link again changes nothing, so the sheet closes.
-            AppApprovalOutcome.UNCONFIRMED, AppApprovalOutcome.DROPPED -> {
-                outcome.showToast(context)
-                dismiss(authUrl)
-            }
+        if (outcome == AppApprovalOutcome.PENDING) {
+            showFinishing(authUrl)
+            pendingSheet = inFlightAuthorization.get()?.uiState
+            pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
+        } else {
+            tellEnd(outcome, authUrl)
         }
+    }
+
+    /** Tells once how an approval ended: a success on its sheet while that is open, anything else by a toast. */
+    private suspend fun tellEnd(outcome: AppApprovalOutcome, authUrl: String) {
+        if (outcome == AppApprovalOutcome.COMPLETED) {
+            showSuccess(authUrl)
+            if (openUrl != authUrl) outcome.showToast(context)
+            return
+        }
+        // Authorizing the same link again changes nothing, so the sheet closes.
+        outcome.showToast(context)
+        dismiss(authUrl)
     }
 
     private suspend fun dismiss(authUrl: String) {
@@ -407,16 +407,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         return true
     }
 
-    /** Ends a sheet the user left open once the approval it shows is finished; a toast tells how it ended. */
+    /** Waits for the end of an approval Bitkit still finishes, and tells it. */
     private suspend fun followPendingApproval(shop: PubkyAuthShop, authUrl: String) {
-        val outcome = paykitAppsRepo.outcomes.mapNotNull { it[shop.appId] }.first { it != AppApprovalOutcome.PENDING }
-        val state = _uiState.value
-        if (state.authUrl != authUrl || state.state != ApprovalState.Authorizing) return
-        if (outcome == AppApprovalOutcome.COMPLETED) {
-            showSuccess(authUrl)
-        } else {
-            _effects.emit(PubkyAuthApprovalEffect.Dismiss)
-        }
+        // One that ended unseen may have gone through or not, so a sheet that still waits for it says to check.
+        val outcome = paykitAppsRepo.awaitOutcome(shop.appId)
+            ?: AppApprovalOutcome.UNCONFIRMED.takeIf { openUrl == authUrl }
+            ?: return
+        tellEnd(outcome, authUrl)
     }
 
     private fun showFinishing(authUrl: String) {

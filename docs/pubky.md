@@ -70,10 +70,10 @@ An approval belongs to the pubky the sheet showed and to one opening of the wall
 | --- | --- | --- |
 | `COMPLETED` | The shop has joined | The success screen, or a toast once the sheet is closed |
 | `PENDING` | Saved, and finished later without the user | The sheet says that Bitkit finishes it |
-| `UNCONFIRMED` | The grant may have been made | A toast asks to check the service |
+| `UNCONFIRMED` | The grant may have been made | A toast asks to check the service. An open sheet says the same when Paykit no longer names its pending approval |
 | `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
 
-`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. While one is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. No screen waits for it.
+`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. While one is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. A sheet that shows a pending approval waits in `PaykitAppsRepo.awaitOutcome()` and tells its end once: on the sheet while that is open, by a toast after. How any other approval ended comes from `resumedOutcomes`, as a toast.
 
 ## Repository Layer (`PubkyRepo`)
 

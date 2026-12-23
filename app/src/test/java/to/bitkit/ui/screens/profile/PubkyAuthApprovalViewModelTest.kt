@@ -11,6 +11,8 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -100,6 +102,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private val shopOutcomes = MutableStateFlow<Map<String, AppApprovalOutcome>>(emptyMap())
     private val paykitAppsRepo: PaykitAppsRepo = mock {
         on { outcomes } doReturn shopOutcomes
+        onBlocking { awaitOutcome(any()) } doSuspendableAnswer { call ->
+            shopOutcomes.map { it[call.getArgument<String>(0)] }.first { it != AppApprovalOutcome.PENDING }
+        }
     }
 
     @Before
@@ -1748,17 +1753,10 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a pending approval stays on the sheet, blocks no other request and ends with the resumed outcome`() = test {
-        whenever(paykitAppsRepo.approve(SHOP_LINK, SHOP, SELLER)).thenReturn(Result.success(AppApprovalOutcome.PENDING))
         val sut = createSut()
 
-        authorizeShop(sut)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
-        assertTrue(sut.uiState.value.isFinishing)
-
-        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+        leavePending(sut)
+        assertFinishing(sut)
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
@@ -1835,12 +1833,52 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the end of a pending approval is told once, on its sheet or by a toast when that is closed`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+
+        ToastEventBus.events.test {
+            val open = createSut()
+            leavePending(open)
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, open.uiState.value.state)
+            expectNoEvents()
+
+            val closed = createSut()
+            leavePending(closed)
+            closed.onSheetClosed(SHOP_LINK)
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+            assertEquals("Authorized", awaitItem().title)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a pending approval Paykit no longer names closes its open sheet and says to check the service`() = test {
+        ToastEventBus.events.test {
+            val open = createSut()
+            leavePending(open)
+            open.effects.test {
+                shopOutcomes.value = emptyMap()
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            val toast = awaitItem()
+            assertEquals("Not confirmed" to "Check the service", toast.title to toast.description)
+
+            val closed = createSut()
+            leavePending(closed)
+            closed.onSheetClosed(SHOP_LINK)
+            shopOutcomes.value = emptyMap()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a pending approval does not stand for a new link of the same shop`() = test {
-        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
-        whenever(paykitAppsRepo.approve(SHOP_LINK, SHOP, SELLER)).thenReturn(Result.success(AppApprovalOutcome.PENDING))
         val sut = createSut()
-        authorizeShop(sut)
-        advanceUntilIdle()
+        leavePending(sut)
 
         val newLink = "$SHOP_LINK-2"
         whenever(pubkyRepo.parseAuthUrl(newLink)).thenReturn(Result.success(shopRequest(newLink)))
@@ -1988,6 +2026,13 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(SHOP_LINK, sut.uiState.value.authUrl)
         assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
         assertTrue(sut.uiState.value.isFinishing)
+    }
+
+    private suspend fun TestScope.leavePending(sut: PubkyAuthApprovalViewModel) {
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
+        whenever(paykitAppsRepo.approve(SHOP_LINK, SHOP, SELLER)).thenReturn(Result.success(AppApprovalOutcome.PENDING))
+        authorizeShop(sut)
+        advanceUntilIdle()
     }
 
     private suspend fun TestScope.authorizeShop(sut: PubkyAuthApprovalViewModel) {
