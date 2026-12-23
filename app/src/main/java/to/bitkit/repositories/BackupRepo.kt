@@ -1402,14 +1402,23 @@ class BackupRepo @Inject constructor(
         }
         // Once the ceilings are saved, Receive gets a new address, also when nothing was raised here. A failed or
         // cancelled merge leaves the address cleared for the next refresh, rather than taking one under the old
-        // ceilings. Outside the wallet backup lock this merge runs under, which the receive state may wait on. A
-        // wipe, restore or stop cancels it.
+        // ceilings.
         currentCoroutineContext().ensureActive()
-        receiveAddressJob?.cancel()
-        receiveAddressJob = scope.launch {
-            walletRepo.get().replaceReusableReceiveAddress()
-            // The node takes on a type only between its syncs, and has its reserved addresses revealed after that.
-            lightningRepo.get().watchMonitoredTypes()
+        startReceiveAddressReplacement()
+    }
+
+    // Outside the wallet backup lock a merge runs under, which the receive state may wait on. A wipe, restore or stop
+    // cancels it under the same lock, so a merge they overtook starts none after them, and a reset waits for its end.
+    private fun startReceiveAddressReplacement() {
+        synchronized(lifecycleLock) {
+            if (_isWiping.value || isRestoreInProgress()) return
+            receiveAddressJob?.cancel()
+            receiveAddressJob = pendingScope.launch {
+                walletRepo.get().replaceReusableReceiveAddress()
+                if (_isWiping.value || isRestoreInProgress()) return@launch
+                // The node takes on a type only between its syncs, and has its reserved addresses revealed after that.
+                lightningRepo.get().watchMonitoredTypes()
+            }
         }
     }
 
@@ -1644,9 +1653,8 @@ class BackupRepo @Inject constructor(
         cancelReceiveAddressReplacement()
     }
 
-    private fun cancelReceiveAddressReplacement() {
-        receiveAddressJob?.cancel()
-        receiveAddressJob = null
+    private fun cancelReceiveAddressReplacement(): Job? = synchronized(lifecycleLock) {
+        receiveAddressJob?.also { it.cancel() }
     }
 
     private suspend fun mergeStoredCopiesWithRetry(owner: BackupOwner, session: Any) {
@@ -2080,7 +2088,7 @@ class BackupRepo @Inject constructor(
 
         _isRestoring.update { true }
         activityUploadCache = ActivityUploadCache()
-        cancelReceiveAddressReplacement()
+        val receiveAddressReplacement = cancelReceiveAddressReplacement()
 
         // Mutated only by the sequential restore steps below, inside this single coroutine.
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
@@ -2088,6 +2096,8 @@ class BackupRepo @Inject constructor(
 
         val result = try {
             runSuspendCatching {
+                // It can be changing the watched address types, which this restores.
+                receiveAddressReplacement?.join()
                 val addressReservations = privatePaykitAddressReservationRepo.get()
                 val requiresMetadata = walletBackupMutex.withLock {
                     // Drain admitted uploads before arming the restore guards or importing metadata.

@@ -6488,6 +6488,91 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet merge that a restore or a wipe overtakes changes neither Receive nor the watched types`() = test {
+        stubWalletBackup()
+        val overtakes = listOf<suspend TestScope.() -> Unit>(
+            { launch { sut.performFullRestoreFromLatestBackup() } },
+            { sut.setWiping(true) },
+            { sut.setRestorePending(true) },
+        )
+        for (overtake in overtakes) {
+            val merging = stubWalletMerge()
+            val backup = async { sut.triggerBackup(BackupCategory.WALLET) }
+            runCurrent()
+            assertFalse(backup.isCompleted)
+
+            overtake()
+            runCurrent()
+            merging.complete(Unit)
+            backup.await()
+            runCurrent()
+
+            verifyBlocking(walletRepo, never()) { replaceReusableReceiveAddress() }
+            verifyBlocking(lightningRepo, never()) { watchMonitoredTypes() }
+            sut.setWiping(false)
+            sut.setRestorePending(false)
+        }
+    }
+
+    @Test
+    fun `a restore announced while Receive gets its new address leaves the watched types to it`() = test {
+        stubWalletMerge().complete(Unit)
+        whenever(walletRepo.replaceReusableReceiveAddress()).doSuspendableAnswer {
+            sut.setRestorePending(true)
+            Result.success(Unit)
+        }
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+        verifyBlocking(lightningRepo, never()) { watchMonitoredTypes() }
+    }
+
+    @Test
+    fun `a reset and a restore wait for the end of the change of watched types a wallet merge started`() = test {
+        stubWalletBackup()
+        val ends = listOf<suspend () -> Unit>(
+            { sut.reset() },
+            { sut.performFullRestoreFromLatestBackup() },
+        )
+        for (end in ends) {
+            stubWalletMerge().complete(Unit)
+            whenever(walletRepo.replaceReusableReceiveAddress()).thenReturn(Result.success(Unit))
+            val changed = CompletableDeferred<Unit>()
+            // The node's own part of the change can't be cancelled.
+            whenever(lightningRepo.watchMonitoredTypes()).doSuspendableAnswer {
+                withContext(NonCancellable) { changed.await() }
+                Result.success(Unit)
+            }
+            sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+            runCurrent()
+
+            val ending = async { end() }
+            runCurrent()
+            assertFalse(ending.isCompleted)
+            verifyBlocking(privatePaykitAddressReservationRepo, never()) { preparePublicAddressRestore() }
+
+            changed.complete(Unit)
+            ending.await()
+        }
+        verifyBlocking(privatePaykitAddressReservationRepo) { preparePublicAddressRestore() }
+    }
+
+    /** Another device's copy raises a ceiling here, saved once the returned deferred completes. */
+    private fun stubWalletMerge(): CompletableDeferred<Unit> {
+        val merging = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }.doSuspendableAnswer {
+            merging.await()
+            Result.success(true)
+        }
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+        return merging
+    }
+
+    @Test
     fun `wallet merge leaves out the other device's running spark exit and adds its other transfers`() = test {
         val transfer = TransferEntity(id = "theirs", type = TransferType.TO_SPENDING, amountSats = 1000, createdAt = 1)
         val running = TransferEntity(id = "exit", type = TransferType.SPARK_EXIT, amountSats = 2000, createdAt = 1)
