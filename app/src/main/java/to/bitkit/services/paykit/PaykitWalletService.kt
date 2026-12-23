@@ -1298,17 +1298,19 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Ends the reads of a [wallet] whose app was removed. Where Pubky Ring did that, it is kept, the wallet closes and
-     * the identity is disconnected. An app restored from a backup may have been removed, or have left, long before: the
-     * next open drops it and enrolls a new one. An identity made in Bitkit signs for that one itself. False when a
-     * removal can't be kept now.
+     * Ends the reads of a [wallet] whose app was removed, and closes it. Where Pubky Ring did that, it is kept and the
+     * identity is disconnected. An identity made in Bitkit signs for its apps itself, so the next open enrolls a new
+     * one, beside what the removed one left. An app restored from a backup may have been removed, or have left, long
+     * before: the next open drops it and enrolls. False when a removal can't be kept now.
      */
     private suspend fun endRemoved(wallet: NativeWallet): Boolean = runSuspendCatching {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { it.appId == wallet.appId().toHex() }
             ?: return@runSuspendCatching false
-        if (state.isRestoredUnread) {
-            Logger.warn("Closed a restored Paykit wallet, as its app was removed", context = TAG)
+        val pubky = ringPubky()?.takeIf { state.isFor(it) }
+        if (state.isRestoredUnread || pubky == null) {
+            if (!state.isRestoredUnread) stateStore.save(state.removed())
+            Logger.warn("Closed a Paykit wallet to enroll anew, as its app was removed", context = TAG)
             // Not awaited: the shutdown waits for the feed, which ends with this.
             scope.launch {
                 shutdown()
@@ -1316,7 +1318,6 @@ class PaykitWalletService @Inject constructor(
             }
             return@runSuspendCatching true
         }
-        val pubky = ringPubky()?.takeIf { state.isFor(it) } ?: return@runSuspendCatching true
         // First, as an approval still kept for this app would count as a new one.
         ringSignIn.cancel()
         stateStore.save(state.removed())
@@ -1328,7 +1329,7 @@ class PaykitWalletService @Inject constructor(
         }
         true
     }.onFailure {
-        Logger.warn("Failed to keep that Ring removed Bitkit: '${describe(it)}'", context = TAG)
+        Logger.warn("Failed to keep that Bitkit was removed: '${describe(it)}'", context = TAG)
     }.getOrDefault(false)
 
     /**

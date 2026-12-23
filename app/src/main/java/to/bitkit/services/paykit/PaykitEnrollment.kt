@@ -27,8 +27,8 @@ import java.security.SecureRandom
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
  * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
  * Pubky Ring granted the app it approved, null for one approved with the identity's key. [removedAppId] is
- * the App ID whose approval Ring took back: that app never opens again, and Ring has to approve a new one. The next
- * app's marker still names it, as the store holds what it left.
+ * the App ID whose approval was taken back: that app never opens again, and Ring, or for an identity made in Bitkit its
+ * own key, approves a new one. The next app's marker still names it, as the store holds what it left.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -270,8 +270,10 @@ class PaykitEnrollmentFlow<W>(
         giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ): W {
-        val state = stateStore.loadFor(identity)
-            ?: PaykitEnrollmentState.fresh(identity, random).also { stateStore.save(it) }
+        val saved = stateStore.loadFor(identity)
+        // The reference of a removed app would open that one again.
+        val state = saved?.takeUnless { it.isRemoved }
+            ?: PaykitEnrollmentState.fresh(identity, random).after(saved).also { stateStore.save(it) }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val reference = state.reference.fromHex()
         val clientKey = state.clientKey.fromHex()

@@ -1032,22 +1032,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a removal of an identity made in bitkit, or of an earlier app, is not kept as ring's`() = test {
+    fun `a removal of an earlier app is not kept`() = test {
         stubRingIdentity()
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE))
         val (ofAnotherApp, _) = refusingWallet(removal())
         testScheduler.advanceTimeBy(5.minutes)
         ofAnotherApp.shutdown()
 
-        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
-        stubEnrollment(ringEnrollment())
-        val (ofBitkit, wallet) = refusingWallet(removal())
-        testScheduler.advanceTimeBy(5.minutes)
-        verifyBlocking(wallet, times(1)) { receive() }
-        ofBitkit.shutdown()
-
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
+    fun `a removed app of an identity made in bitkit is closed for the next open to enroll a new one`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val (service, wallet) = refusingWallet(removal())
+
+        testScheduler.advanceTimeBy(5.minutes)
+
+        verifyBlocking(wallet, times(1)) { receive() }
+        verifyBlocking(wallet) { shutdown() }
+        assertNull(service.nativeWallet)
+        verifyBlocking(keychain, times(1)) {
+            upsertString(
+                eq(Keychain.Key.PAYKIT_ENROLLMENT.name),
+                argThat { Json.decodeFromString<PaykitEnrollmentState>(this).isRemoved },
+            )
+        }
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+        verify(store, never()).delete()
     }
 
     @Test

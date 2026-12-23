@@ -73,6 +73,25 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity whose app was removed enrolls a new one, which a kill resumes`() = test {
+        val removed = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY).removed()
+        stateStore.state = removed
+        steps.failAccept = true
+
+        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false } }
+        steps.failAccept = false
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+
+        assertEquals(3, randomCalls)
+        assertEquals(1, steps.references.toSet().size)
+        assertTrue(removed.reference !in steps.references)
+        assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+        // What the removed app left is in the same store.
+        assertEquals("0102", stateStore.state?.removedAppId)
+        assertEquals(false, stateStore.state?.isRemoved)
+    }
+
+    @Test
     fun `an enrollment left by another identity, or naming none, is dropped and never resumed`() = test {
         val left = listOf(
             PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex(), identity = OTHER_IDENTITY),
