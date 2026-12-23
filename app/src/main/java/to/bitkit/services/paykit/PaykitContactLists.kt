@@ -241,6 +241,9 @@ class PaykitContactLists internal constructor(
         }
     }
 
+    /** Whether a contact may still hold a list that the end of a sign-in or a wipe has to withdraw. */
+    val hasListsToWithdraw: Boolean get() = record().run { lists.isNotEmpty() || withdrawing.isNotEmpty() }
+
     /** Reads the file again once the store it lives in was deleted. */
     fun reload() = synchronized(recordLock) { loaded = null }
 

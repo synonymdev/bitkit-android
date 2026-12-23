@@ -1052,12 +1052,14 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         // Also once the app starts again.
         close(following)
         val restarted = createSut()
+        assertTrue(restarted.hasListsToWithdraw)
         open(restarted, wallet)
         repeat(3) {
             now += 1.hours
             read(restarted)
         }
         assertEquals(List(4) { "withdraw" }, steps)
+        assertFalse(restarted.hasListsToWithdraw)
     }
 
     @Test
@@ -1116,7 +1118,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         seen()
         whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
 
+        assertTrue(sut.hasListsToWithdraw)
         assertNull(withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
+        assertFalse(sut.hasListsToWithdraw)
         open()
 
         assertEquals(listOf(ALICE to list(2)), seen())

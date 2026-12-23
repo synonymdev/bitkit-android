@@ -452,6 +452,120 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `with no wallet open every end of an identity withdraws its lists through the installed one`() = test {
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.withdrawContactLists() },
+            { it.close() },
+            { it.signOut() },
+            { it.wipe() },
+        )
+        for (end in ends) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+
+            end(service)
+
+            inOrder(contactLists, wallet) {
+                verify(contactLists).withdrawAll(wallet)
+                verify(wallet).shutdown()
+            }
+            assertNull(service.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a ring identity's installed wallet withdraws the lists with the session ring granted it`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service, ringSession = "ring", ownSession = null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
+
+        service.signOut()
+
+        verify(contactLists).withdrawAll(wallet)
+    }
+
+    @Test
+    fun `a wipe of the identity signed in next leaves the lists of the one before alone`() = test {
+        // Alice signed out, and Bob signed in without opening a wallet yet: hers is still the one installed.
+        val service = createSut(testDispatcher)
+        installedWallet(service, ringSession = "ring")
+        service.derivePublicKey = { BOB }
+        whenever(pubkyService.sessionSecret(BOB)).thenReturn("bob")
+        var loads = 0
+        service.loadInstalled = { mock<NativeWallet>().also { loads++ } }
+
+        service.withdrawContactLists()
+        service.wipe()
+
+        assertEquals(0, loads)
+        verify(contactLists, never()).withdrawAll(any())
+    }
+
+    @Test
+    fun `no wallet opens to withdraw nothing, without a session to withdraw with, or at a plain close`() = test {
+        val service = createSut(testDispatcher)
+        var loads = 0
+        installedWallet(service, ownSession = null)
+        service.loadInstalled = { mock<NativeWallet>().also { loads++ } }
+
+        service.signOut()
+        whenever(pubkyService.sessionSecret(ALICE)).thenReturn("own")
+        service.shutdown()
+        whenever(contactLists.hasListsToWithdraw).thenReturn(false)
+        service.signOut()
+
+        assertEquals(0, loads)
+        verify(contactLists, never()).withdrawAll(any())
+    }
+
+    @Test
+    fun `an installed wallet that cannot open ends neither a sign-out nor a wipe`() = test {
+        val service = createSut(testDispatcher)
+        installedWallet(service)
+        service.loadInstalled = { throw StorageException.InUse() }
+
+        service.withdrawContactLists()
+        service.signOut()
+
+        verify(contactLists, never()).withdrawAll(any())
+        assertNull(service.nativeWallet)
+    }
+
+    @Test
+    fun `a server that never answers holds a sign-out or a wipe no longer with no wallet open`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service)
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { awaitCancellation() }
+
+        for (end in listOf<suspend () -> Unit>({ service.withdrawContactLists() }, { service.signOut() })) {
+            val start = testScheduler.currentTime
+            end()
+            assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        }
+        verify(wallet, times(2)).shutdown()
+    }
+
+    @Test
+    fun `no other wallet opens on the store while a closed one withdraws the lists`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        val withdrawn = CompletableDeferred<Unit>()
+        whenever(contactLists.withdrawAll(wallet)).doSuspendableAnswer { withdrawn.await() }
+        val withdrawal = launch { service.withdrawContactLists() }
+        var loads = 0
+
+        assertNull(service.openForWake { mock<NativeWallet>().also { loads++ } })
+        withdrawn.complete(Unit)
+        withdrawal.join()
+
+        assertEquals(0, loads)
+        verify(wallet).shutdown()
+    }
+
+    @Test
     fun `a payment still open at a sign-out resumes once the same identity is back`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallets = List(2) { mock<NativeWallet>() }
@@ -1399,6 +1513,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(wake.payment("attempt"))
         verifyBlocking(method) { payment("attempt") }
         verifyBlocking(method, never()) { pay(any()) }
+    }
+
+    /** A wallet installed for [ALICE], who is signed in and whose contacts hold lists. It is not open. */
+    private fun installedWallet(
+        service: PaykitWalletService,
+        ringSession: String? = null,
+        ownSession: String? = "own",
+    ): NativeWallet {
+        val state = PaykitEnrollmentState(
+            reference = "ref",
+            clientKey = "key",
+            authSecret = "auth",
+            appId = "0102",
+            scopes = PaykitEnrollmentState.SCOPES,
+            identity = ALICE,
+            ringSession = ringSession,
+        )
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        whenever(store.exists).thenReturn(true)
+        whenever(pubkyService.sessionSecret(ALICE)).thenReturn(ownSession)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        service.derivePublicKey = { ALICE }
+        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
+        val wallet = mock<NativeWallet>()
+        service.loadInstalled = { wallet }
+        return wallet
     }
 
     private suspend fun stubWakeEnrollment() {
