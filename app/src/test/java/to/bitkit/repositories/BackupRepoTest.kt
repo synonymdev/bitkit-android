@@ -576,6 +576,7 @@ class BackupRepoTest : BaseUnitTest() {
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
         paymentRequestPresenter = Provider { mock() },
+        paykitLegacyImport = Provider { mock() },
     )
 
     @Test
