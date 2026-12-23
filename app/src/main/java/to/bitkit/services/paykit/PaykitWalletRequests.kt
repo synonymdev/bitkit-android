@@ -1099,8 +1099,16 @@ class PaykitWalletRequests internal constructor(
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
         val key = PaykitIncomingRequest.key(request.id)
-        recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }?.duePayments()
-            ?.firstOrNull { it.isPayable }
+        // Accepted all the same when that can't be read: the payment then waits in the list.
+        val subscription = runSuspendCatching {
+            recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        }.onFailure {
+            Logger.warn(
+                "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+        }.getOrNull()
+        subscription?.duePayments()?.firstOrNull { it.isPayable }
     }
 
     /**

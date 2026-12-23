@@ -619,6 +619,15 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription Paykit accepted is no failure when its first payment can't be read`() = runTest {
+        whenever(wallet.recurringRequests()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+
+        assertNull(sut.subscribe(proposal(day(0))))
+
+        verify(wallet).acceptSubscription(any(), isNull())
+    }
+
+    @Test
     fun `a subscription whose caller is gone once it was accepted still tells screens and reminders`() = runTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = {
