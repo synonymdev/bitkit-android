@@ -3,6 +3,8 @@ package to.bitkit.wear
 import android.app.Application
 import android.os.StrictMode
 import android.text.format.DateFormat
+import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.compose.foundation.ExperimentalFoundationApi
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineDispatcher
@@ -47,6 +49,7 @@ class WearApp : Application() {
         if (Env.isDebug) logMainThreadBlocking()
         super.onCreate()
         if (Env.isDebug) Logger.init { filesDir }
+        restoreSwipesDuringPageChange()
         // Off the main thread, which a cold start needs for the first frame: building the wallet's singletons for
         // these two took about 100 ms there, and so did the clock's first time zone and pattern lookups.
         CoroutineScope(ioDispatcher).launch {
@@ -54,6 +57,13 @@ class WearApp : Application() {
             phoneLinkRepo.get()
             tileUpdates.get().start()
         }
+    }
+
+    /** In Compose Foundation 1.13 a pager that is still settling takes the next swipe, so the page does not scroll. */
+    @OptIn(ExperimentalFoundationApi::class)
+    private fun restoreSwipesDuringPageChange() {
+        ComposeFoundationFlags.isDraggableInitialPassConsumptionFixEnabled = false
+        ComposeFoundationFlags.isDraggableZeroDeltaConsumptionEnabled = false
     }
 
     private fun warmUpClock() {

@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.Application
 import android.app.Application.ActivityLifecycleCallbacks
 import android.os.Bundle
+import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -84,6 +86,7 @@ internal open class App : Application(), Configuration.Provider {
         RustlsInit.ensureInitialized(this)
         super.onCreate()
         installUncaughtExceptionLogger()
+        restoreSwipesDuringPageChange()
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
         SingletonImageLoader.setSafe { imageLoader }
@@ -128,6 +131,13 @@ internal open class App : Application(), Configuration.Provider {
             Logger.error("Uncaught exception on thread '${thread.name}'", throwable, context = TAG)
             previous?.uncaughtException(thread, throwable)
         }
+    }
+
+    /** In Compose Foundation 1.13 a pager that is still settling takes the next swipe, so the page does not scroll. */
+    @OptIn(ExperimentalFoundationApi::class)
+    private fun restoreSwipesDuringPageChange() {
+        ComposeFoundationFlags.isDraggableInitialPassConsumptionFixEnabled = false
+        ComposeFoundationFlags.isDraggableZeroDeltaConsumptionEnabled = false
     }
 
     companion object {

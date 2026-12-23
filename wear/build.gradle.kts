@@ -86,7 +86,9 @@ val requestedNdkVersion = providers.environmentVariable("NDK_VERSION").orNull?.t
 
 android {
     namespace = "to.bitkit.wear"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     requestedNdkVersion?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "to.bitkit"
@@ -225,7 +227,8 @@ kotlin {
         allWarningsAsErrors = true
         freeCompilerArgs.addAll(
             listOf(
-                "-Xannotation-default-target=param-property",
+                // Kotlin 2.5 reports ignored results by default, which allWarningsAsErrors turns into errors.
+                "-Xreturn-value-checker=disable",
                 // Library deprecations stay visible without breaking the build.
                 "-Xwarning-level=DEPRECATION:warning",
             )
@@ -250,6 +253,11 @@ androidComponents {
             BuildConfigField(type = "boolean", value = isMainnetOn.toString(), comment = null),
         )
     }
+}
+
+configurations.configureEach {
+    // Hilt 2.61 brings a kotlin-metadata-jvm that cannot read Kotlin 2.5 classes; see google/dagger#5415.
+    resolutionStrategy.force(libs.kotlin.metadata.jvm)
 }
 
 dependencies {

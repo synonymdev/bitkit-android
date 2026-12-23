@@ -45,3 +45,7 @@
     <fields>;
     <init>(...);
 }
+
+# kotlinx-datetime 0.9 uses this class only in TimeZone.toString(), and it is not in the public Android SDK.
+# Do not print a kotlinx TimeZone; use its id.
+-dontwarn java.time.zone.ZoneRulesProvider

@@ -194,7 +194,9 @@ val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
 
 android {
     namespace = "to.bitkit"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     requestedNdkVersion?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "to.bitkit"
@@ -352,7 +354,8 @@ kotlin {
         allWarningsAsErrors = true
         freeCompilerArgs.addAll(
             listOf(
-                "-Xannotation-default-target=param-property",
+                // Kotlin 2.5 reports ignored results by default, which allWarningsAsErrors turns into errors.
+                "-Xreturn-value-checker=disable",
                 // Library deprecations stay visible without breaking the build.
                 "-Xwarning-level=DEPRECATION:warning",
             )
@@ -609,6 +612,11 @@ configurations.configureEach {
     }
 }
 
+configurations.configureEach {
+    // Hilt 2.61 brings a kotlin-metadata-jvm that cannot read Kotlin 2.5 classes; see google/dagger#5415.
+    resolutionStrategy.force(libs.kotlin.metadata.jvm)
+}
+
 dependencies {
     attributesSchema { attribute(singleRustlsVerifier) }
     artifactTypes.maybeCreate("aar").attributes.attribute(singleRustlsVerifier, false)
@@ -678,7 +686,8 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
-    implementation(libs.compose.runtime.tracing)
+    // Its manifest exports a receiver without a permission, so keep it out of release builds.
+    debugImplementation(libs.compose.runtime.tracing)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
