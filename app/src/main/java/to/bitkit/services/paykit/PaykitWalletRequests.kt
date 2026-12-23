@@ -360,7 +360,7 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * The one-time requests, without the open and the ended ones of payees this identity blocked, as on Bitkit 3.2.
+     * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2.
      * One being paid, or that a payment may have gone out for, reads as being paid.
      */
     suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
@@ -374,7 +374,10 @@ class PaykitWalletRequests internal constructor(
                 val isBeingPaid = PaykitIncomingRequest.key(request.id) in beingPaid
                 PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid)
             }
-        }.filterNot { it.isOver && it.id.payee.toHex() in blocked }
+        }.filterNot {
+            // Paykit doesn't mark what a restore holds as blocked.
+            (it.isOver || it.status == PaykitIncomingRequest.Status.HELD) && it.id.payee.toHex() in blocked
+        }
         incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
         withPaymentRails(withDismissals(requests), wallet)
     }
@@ -387,6 +390,7 @@ class PaykitWalletRequests internal constructor(
         val wallet = openWallet()
         val listed = wallet.recurringRequests()
         if (listed.isEmpty()) return@withContext emptyList()
+        val blocked = blockedPeers(wallet)
         val nowMs = clock.nowMs()
         val states = synchronized(subscriptionsLock) { subscriptions.load() }
         val payments = wallet.payments().filter { it.period != null }
@@ -398,7 +402,8 @@ class PaykitWalletRequests internal constructor(
                 it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
             }
             val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
-            val isBlocked = request.status == RecurringRequestStatus.BLOCKED
+            // Paykit marks only a running one as blocked, not one that was canceled or that a restore holds.
+            val isBlocked = request.status == RecurringRequestStatus.BLOCKED || request.id.payee.toHex() in blocked
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,

@@ -616,6 +616,18 @@ class PaykitWalletRequestsTest {
         verify(wallet, never()).allowList()
     }
 
+    @Test
+    fun `nothing a restore holds for a blocked contact is listed`() = runTest {
+        val held = request(1, OneTimeRequestStatus.HELD, mock<PaymentRefusal>())
+        whenever(wallet.requests()).thenReturn(listOf(held))
+        assertEquals(PaykitIncomingRequest.Status.HELD, sut.incomingRequests().single().status)
+
+        // Paykit keeps the status of what a restore holds, whoever the payee is.
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        assertTrue(sut.incomingRequests().isEmpty())
+    }
+
     private fun incoming(
         id: RequestId,
         status: OneTimeRequestStatus,

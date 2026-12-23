@@ -129,6 +129,7 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
         whenever { wallet.requests() }.thenReturn(emptyList())
         whenever { wallet.recurringRequests() }.thenReturn(emptyList())
+        whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
     }
@@ -789,15 +790,33 @@ class PaykitWalletSubscriptionsTest {
     fun `a subscription of a blocked payee is listed only while one of its payments may have gone out`() = runTest {
         withDays {
             nowMs = 1
-            val blocked = subscription().copy(status = RecurringRequestStatus.BLOCKED)
-            whenever(wallet.recurringRequests()).thenReturn(listOf(blocked))
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            val payment = paymentEntry(day(0), PaymentStage.PAYING)
+            // Paykit marks only a running one as blocked: one a restore holds keeps that status.
+            for (status in listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.HELD)) {
+                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(status = status)))
+                whenever(wallet.payments()).thenReturn(emptyList())
+
+                assertTrue(sut.recurringRequests().isEmpty(), "$status")
+                assertTrue(sut.duePayments().isEmpty(), "$status")
+
+                whenever(wallet.payments()).thenReturn(listOf(payment))
+                assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
+            }
+        }
+    }
+
+    @Test
+    fun `a canceled subscription leaves the lists while its payee is blocked`() = runTest {
+        withDays {
+            nowMs = 1
+            val canceled = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.CANCELLED)
+            whenever(wallet.recurringRequests()).thenReturn(listOf(canceled))
+            assertEquals(1, sut.recurringRequests().single().paidPayments().size)
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
 
             assertTrue(sut.recurringRequests().isEmpty())
-            assertTrue(sut.duePayments().isEmpty())
-
-            val payment = paymentEntry(day(0), PaymentStage.PAYING)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
-            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status)
         }
     }
 
