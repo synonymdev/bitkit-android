@@ -384,6 +384,9 @@ class PaykitWalletService @Inject constructor(
         val isRunning = nativeWallet != null && _openToken.value != 0L
         if (isRunning || isTearingDown) return false
         val key = identityKey() ?: return false
+        // A sign-out ends the sign-in first and deletes the key last. An app Ring approved opens without the identity's
+        // session, whose lock a start would wait for.
+        if (key.ringPubky != null && pubkyRepo.get().currentSignIn() == null) return false
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
         ensureSession(key, isCurrent).onFailure {

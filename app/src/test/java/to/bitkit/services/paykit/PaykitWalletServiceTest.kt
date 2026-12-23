@@ -67,6 +67,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -451,13 +452,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an app ring approved needs no session of the identity`() = test {
+    fun `an app ring approved needs no session of the identity, but opens only while it is signed in`() = test {
         stubRingIdentity()
         val approved = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, ALICE)
             .withRingSession("ring_session")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(approved))
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw AppError("stops here") }
 
+        // A sign-out ends the sign-in first and deletes the identity's keys last.
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+        sut.start(DISPATCH_ORIGIN)
+        verifyBlocking(pubkyService, never()) { publicKeyFromSecret(any()) }
+
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, generation = 1))
         sut.start(DISPATCH_ORIGIN)
 
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
@@ -469,6 +476,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.success(RING_KEY))
         whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, generation = 1))
     }
 
     @Test
