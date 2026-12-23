@@ -6,6 +6,10 @@ import com.synonym.paykit.RequestId
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import to.bitkit.R
+import to.bitkit.models.MethodId
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import kotlin.test.assertEquals
@@ -17,6 +21,9 @@ class PaymentRequestEndpointsTest {
     companion object {
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
         private const val INVOICE = "lnbcrt1invoice"
+        private val LIGHTNING = MethodId.Bolt11.rawValue
+        private val ONCHAIN = MethodId.P2wpkh.rawValue
+        private val USDT = MethodId.UsdtArbitrum.rawValue
     }
 
     @Test
@@ -27,11 +34,12 @@ class PaymentRequestEndpointsTest {
             sats = 25_000uL,
             note = "Dinner",
             lifetime = 1.hours,
-            rails = PaymentRequestRail.entries,
+            methods = listOf(LIGHTNING, ONCHAIN),
             invoice = { sats, description, expiry ->
                 INVOICE.also { invoiceArgs = Triple(sats, description, expiry) }
             },
             address = { ADDRESS },
+            usdt = { error("not asked") },
         )
 
         assertEquals(Triple(25_000uL, "Dinner", 3_600u), invoiceArgs)
@@ -52,18 +60,54 @@ class PaymentRequestEndpointsTest {
             sats = 1_000uL,
             note = "x".repeat(PaymentRequestEndpoints.MAX_INVOICE_DESCRIPTION_BYTES + 1),
             lifetime = 5.seconds,
-            rails = listOf(PaymentRequestRail.Spending),
+            methods = listOf(LIGHTNING),
             invoice = { _, description, expiry -> INVOICE.also { invoiceArgs = description to expiry } },
             address = { error("not asked") },
+            usdt = { error("not asked") },
         )
 
         assertEquals("" to 60u, invoiceArgs)
     }
 
     @Test
-    fun `savings is offered only from the dust limit up`() {
-        assertEquals(listOf(PaymentRequestRail.Spending), PaymentRequestEndpoints.available(545uL, true))
-        assertEquals(listOf(PaymentRequestRail.Savings), PaymentRequestEndpoints.available(546uL, false))
+    fun `a request paid only in USDT asks for no invoice and no address`() = runTest {
+        val usdt = ListEndpoint(USDT, "0xabc")
+
+        val endpoints = PaymentRequestEndpoints.build(
+            sats = null,
+            note = "Dinner",
+            lifetime = 1.hours,
+            methods = listOf(USDT),
+            invoice = { _, _, _ -> error("not asked") },
+            address = { error("not asked") },
+            usdt = { usdt },
+        )
+
+        assertEquals(listOf(usdt), endpoints)
+    }
+
+    @Test
+    fun `savings is offered for a bitcoin amount only from the dust limit up`() {
+        fun available(asset: PaykitAsset, atomic: ULong) =
+            PaymentRequestEndpoints.available(PaykitAmount(asset, atomic), listOf(LIGHTNING, ONCHAIN))
+
+        assertEquals(listOf(LIGHTNING), available(PaykitAsset.BTC, 545uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, 546uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.USD, 545uL))
+    }
+
+    @Test
+    fun `savings is offered for a dollar amount only when its quote reaches the dust limit`() {
+        val rate = PaykitExchangeRate(price = "100000", timestampMillis = 0)
+        fun available(cents: ULong) = PaymentRequestEndpoints.available(
+            PaykitAmount(PaykitAsset.USD, cents),
+            listOf(LIGHTNING, ONCHAIN),
+            rate,
+        )
+
+        assertEquals(listOf(LIGHTNING), available(1uL))
+        assertEquals(listOf(LIGHTNING), available(54uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(55uL))
     }
 
     @Test

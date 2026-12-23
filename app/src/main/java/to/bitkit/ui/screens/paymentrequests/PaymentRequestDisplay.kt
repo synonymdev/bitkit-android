@@ -12,15 +12,16 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import java.math.RoundingMode
 
-/** A Paykit amount as the app shows it: bitcoin in sats (a fraction rounded up), USDT in atomic units. */
-internal fun Amount.toPaykitAmount(): PaykitAmount? {
-    PaykitUsdtProfile.units(this)?.let { return PaykitAmount(PaykitAsset.USDT, it) }
-    return PaykitBitcoin.satsRoundedUp(this)?.let { PaykitAmount(PaykitAsset.BTC, it) }
+/** A Paykit amount as the app shows it: dollars in cents and bitcoin in sats, rounded up, USDT in atomic units. */
+internal fun Amount.toPaykitAmount(): PaykitAmount? = when (asset) {
+    PaykitAsset.USD.code -> value.toBigDecimalOrNull()?.movePointRight(PaykitAsset.USD.decimals)
+        ?.setScale(0, RoundingMode.CEILING)?.toPlainString()?.toULongOrNull()?.let { PaykitAmount(PaykitAsset.USD, it) }
+
+    PaykitUsdtProfile.ASSET -> PaykitUsdtProfile.units(this)?.let { PaykitAmount(PaykitAsset.USDT, it) }
+    else -> PaykitBitcoin.satsRoundedUp(this)?.let { PaykitAmount(PaykitAsset.BTC, it) }
 }
-
-internal val PaykitSentRequest.paykitAmount: PaykitAmount
-    get() = usdtUnits?.let { PaykitAmount(PaykitAsset.USDT, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
 
 internal fun List<PubkyProfile>.contactFor(publicKey: String): PubkyProfile =
     firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) } ?: PubkyProfile.placeholder(publicKey)
@@ -41,7 +42,7 @@ internal object PaymentRequestDisplay {
 
         PaykitIncomingRequest.Status.BEING_PAID,
         PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
-        -> R.string.wallet__payment_request_status_pending
+        -> R.string.wallet__payment_request_pending
 
         PaykitIncomingRequest.Status.MAY_BE_PAID -> R.string.wallet__payment_request_needs_check
         PaykitIncomingRequest.Status.PAID -> R.string.wallet__payment_request_status_paid
@@ -55,7 +56,7 @@ internal object PaymentRequestDisplay {
     fun statusRes(status: PaykitSentRequest.Status): Int = when (status) {
         PaykitSentRequest.Status.SENDING -> R.string.wallet__payment_request_sending
         PaykitSentRequest.Status.REQUESTED -> R.string.wallet__payment_request_waiting
-        PaykitSentRequest.Status.ACCEPTED -> R.string.wallet__payment_request_status_accepted
+        PaykitSentRequest.Status.ACCEPTED -> R.string.wallet__payment_request_pending
         PaykitSentRequest.Status.DECLINED -> R.string.wallet__payment_request_status_rejected
         PaykitSentRequest.Status.CANCELLED -> R.string.wallet__payment_request_status_canceled
         PaykitSentRequest.Status.PROOF_RECEIVED -> R.string.wallet__payment_request_status_proof_submitted
@@ -68,35 +69,13 @@ internal object PaymentRequestDisplay {
      * and an accepted request never expires.
      */
     fun isExpired(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
-        (request.status == PaykitSentRequest.Status.SENDING || request.status == PaykitSentRequest.Status.REQUESTED) &&
-            request.expiresAtMs?.let { it <= nowMs } == true
+        request.isUnanswered && request.expiresAtMs?.let { it <= nowMs } == true
 
     @StringRes
     fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int =
         if (isExpired(request, nowMs)) R.string.wallet__payment_request_status_expired else statusRes(request.status)
 
+    /** Whether a sent request still waits for the payer's answer. */
     fun isActive(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
-        !isExpired(request, nowMs) && isActive(request.status)
-
-    /** Whether a request still waits on someone: the user to pay an incoming one, the payer to pay a sent one. */
-    fun isActive(status: PaykitIncomingRequest.Status): Boolean = when (status) {
-        PaykitIncomingRequest.Status.PAYABLE,
-        PaykitIncomingRequest.Status.MAY_BE_PAID,
-        PaykitIncomingRequest.Status.BEING_PAID,
-        PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
-        PaykitIncomingRequest.Status.HELD,
-        -> true
-
-        else -> false
-    }
-
-    fun isActive(status: PaykitSentRequest.Status): Boolean = when (status) {
-        PaykitSentRequest.Status.SENDING,
-        PaykitSentRequest.Status.REQUESTED,
-        PaykitSentRequest.Status.ACCEPTED,
-        PaykitSentRequest.Status.PROOF_RECEIVED,
-        -> true
-
-        else -> false
-    }
+        request.isUnanswered && !isExpired(request, nowMs)
 }

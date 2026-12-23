@@ -247,7 +247,7 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
     private val lock = Any()
     private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyMap())) }
 
-    /** The payee's public key by transfer ID, read from the file on first collection. */
+    /** The public key of who was paid or paid, by transfer ID, read from the file on first collection. */
     val contacts: Flow<Map<String, String>> = flow { emitAll(state) }
 
     fun contact(transferId: String): String? = synchronized(lock) { file.load()[transferId] }

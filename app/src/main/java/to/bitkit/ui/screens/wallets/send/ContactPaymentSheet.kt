@@ -28,9 +28,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.transactionSpeedUiText
 import to.bitkit.services.paykit.PaykitPublicEndpoint
@@ -58,6 +60,7 @@ import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.viewmodels.AmountInputViewModel
+import kotlin.time.Instant
 
 @Composable
 fun ContactPaymentSheet(
@@ -90,10 +93,15 @@ fun ContactPaymentSheet(
         when (uiState.step) {
             ContactPaymentStep.AMOUNT -> PaymentRequestAmountContent(
                 amountInputViewModel = amountInputViewModel,
-                initialAmount = PaykitAmount(PaykitAsset.BTC, uiState.sats),
+                initialDraft = PaykitPaymentRequestDraft(
+                    amount = PaykitAmount(PaykitAsset.BTC, uiState.sats),
+                    note = "",
+                    expiresAt = Instant.DISTANT_FUTURE,
+                ),
                 contact = contact,
                 onBack = onClose,
-                onContinue = { viewModel.setAmount(it.atomic) },
+                onContinue = { viewModel.setAmount(it.amount.atomic) },
+                allowedAssets = persistentListOf(PaykitAsset.BTC),
                 modifier = modifier
             )
 

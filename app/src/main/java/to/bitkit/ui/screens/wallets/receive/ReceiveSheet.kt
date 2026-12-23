@@ -83,7 +83,7 @@ fun ReceiveSheet(
         if (startRoute is ReceiveRoute.PaymentRequestAmount) createRequestViewModel.start(startRoute.publicKey)
     }
     val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
-    val canRequestFromContacts by createRequestViewModel.canRequestFromContacts.collectAsStateWithLifecycle()
+    val requestTargets by createRequestViewModel.targets.collectAsStateWithLifecycle()
     // A request being sent holds the sheet open: no dismiss, and Back leaves no screen of it.
     LaunchedEffect(createRequestState.isSending) { onLockChange(createRequestState.isSending) }
     LaunchedEffect(createRequestState.sent?.id) {
@@ -156,7 +156,7 @@ fun ReceiveSheet(
                         onRetryHardwareAddress = hwReceiveViewModel::retryAddress,
                         onRetryInvoice = { wallet.retryReceiveInvoice() },
                         onVerifyHardwareAddress = hwReceiveViewModel::verifyAddress,
-                        showPaymentRequestContacts = canRequestFromContacts,
+                        showPaymentRequestContacts = requestTargets.targets.isNotEmpty(),
                         onClickPaymentRequestContacts = {
                             createRequestViewModel.startFromContacts()
                             navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
@@ -179,7 +179,8 @@ fun ReceiveSheet(
                             wallet.updateBip21Description(invoiceEditState.note)
                             wallet.setBip21AmountSats(it)
                         },
-                        showPaymentRequestButton = canRequestFromContacts && !invoiceEditState.isHardwareInvoice,
+                        showPaymentRequestButton = requestTargets.targets.isNotEmpty() &&
+                            !invoiceEditState.isHardwareInvoice,
                         onClickPaymentRequest = { sats, note ->
                             createRequestViewModel.prefill(sats, note)
                             navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)

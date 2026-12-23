@@ -1,10 +1,14 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import com.synonym.paykit.Amount
 import org.junit.Test
 import to.bitkit.R
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
 import to.bitkit.services.paykit.PaykitSentRequest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PaymentRequestDisplayTest {
@@ -30,8 +34,16 @@ class PaymentRequestDisplayTest {
         val accepted = request.copy(status = PaykitSentRequest.Status.ACCEPTED)
         assertFalse(PaymentRequestDisplay.isExpired(accepted, nowMs = 5_000))
         assertEquals(
-            R.string.wallet__payment_request_status_accepted,
+            R.string.wallet__payment_request_pending,
             PaymentRequestDisplay.statusRes(accepted, nowMs = 5_000),
         )
+    }
+
+    @Test
+    fun `an amount in dollars, bitcoin or usdt shows in its own currency, rounded up`() {
+        assertEquals(PaykitAmount(PaykitAsset.USD, 1_235uL), Amount("usd", "12.341").toPaykitAmount())
+        assertEquals(PaykitAmount(PaykitAsset.BTC, 25_000uL), Amount("btc", "0.00025").toPaykitAmount())
+        assertEquals(PaykitAmount(PaykitAsset.USDT, 2_000_000uL), Amount("usdt", "2").toPaykitAmount())
+        assertNull(Amount("usd", "a lot").toPaykitAmount())
     }
 }

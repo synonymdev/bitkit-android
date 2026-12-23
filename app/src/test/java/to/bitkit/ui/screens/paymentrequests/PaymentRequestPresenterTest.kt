@@ -1,14 +1,18 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import app.cash.turbine.test
 import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -27,7 +31,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         private const val BOB = "pubky8pinxras7ttb4i1bix6bgnpy9n3fqn9i9o4pg7stpmu5m7qyh4co"
     }
 
-    private val requests = mock<PaykitWalletRequests>()
+    private val paying = MutableStateFlow(emptySet<String>())
+    private val requests = mock<PaykitWalletRequests> { on { paying } doReturn paying }
     private var stored: String? = null
     private val keychain = mock<Keychain> {
         on { loadString(any()) } doAnswer { stored }
@@ -129,7 +134,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         check.join()
 
         assertTrue(shown.isEmpty())
-        assertEquals(0, sut.payableCount.value)
+        assertEquals(0, sut.payableCount.first())
     }
 
     @Test
@@ -171,7 +176,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         incoming = listOf(payable())
         sut.presentNext({ true }, present)
         assertTrue(shown.isEmpty())
-        assertEquals(1, sut.payableCount.value)
+        assertEquals(1, sut.payableCount.first())
 
         isSynced = true
         sut.presentNext({ true }, present)
@@ -199,7 +204,42 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { shown += it }
 
         assertTrue(shown.isEmpty())
-        assertEquals(1, sut.payableCount.value)
+        assertEquals(1, sut.payableCount.first())
+    }
+
+    @Test
+    fun `a request being paid waits on the bell no more`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable(), payable(2)))
+        val sut = presenter()
+        sut.presentNext({ false }) {}
+        assertEquals(2, sut.payableCount.first())
+
+        paying.value = setOf(payable().key)
+
+        assertEquals(1, sut.payableCount.first())
+    }
+
+    @Test
+    fun `the user hears once of a request that expired unopened, and not of one being paid or never seen`() = test {
+        val expired = PaykitIncomingRequest.Status.EXPIRED
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests())
+            .thenReturn(listOf(payable(), payable(2), payable(3, expired)))
+            .thenReturn(listOf(payable(1, expired), payable(2, expired), payable(3, expired)))
+        val sut = presenter()
+
+        sut.expired.test {
+            sut.presentNext({ false }) {}
+            expectNoEvents()
+
+            paying.value = setOf(payable(2).key)
+            sut.presentNext({ false }) {}
+            assertEquals(listOf(payable().key), awaitItem().map { it.key })
+
+            sut.presentNext({ false }) {}
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -217,7 +257,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertEquals(PaykitIncomingRequest.Status.UNAVAILABLE, status)
         assertFalse(unrecorded.isPayable)
         assertTrue(shown.isEmpty())
-        assertEquals(0, sut.payableCount.value)
+        assertEquals(0, sut.payableCount.first())
     }
 
     private fun payable(

@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.paymentrequests
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -10,10 +11,12 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -23,9 +26,12 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
@@ -51,10 +57,18 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
     private val checks = mock<PaykitPaymentChecks>()
     private val backupStateVersion = MutableStateFlow(0L)
+    private val publicKey = MutableStateFlow<String?>("pubkyowner")
+    private val contactsLoadVersion = MutableStateFlow(0L)
     private val pubkyRepo = mock<PubkyRepo> {
         on { signIn } doReturn MutableStateFlow(null)
         on { backupStateVersion } doReturn backupStateVersion
         on { identityRefreshVersion } doReturn MutableStateFlow(0L)
+        on { publicKey } doReturn publicKey
+        on { contactsLoadVersion } doReturn contactsLoadVersion
+    }
+    private var nowMs = 0L
+    private val clock = object : Clock {
+        override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
 
     @Test
@@ -71,7 +85,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             if (reads == 1) emptyList() else listOf(SENT)
         }
         whenever(requests.incomingRequests()).thenReturn(emptyList())
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         runCurrent()
 
         repeat(3) {
@@ -102,7 +116,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
                 emptyList()
             }
         }
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         runCurrent()
 
         sut.decline(OPEN)
@@ -129,7 +143,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             if (paying.value.isNotEmpty()) paymentEnds.await()
             listOf(if (paymentEnds.isCompleted) PAID else OPEN, OTHER)
         }
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertEquals(listOf(OPEN, OTHER), sut.uiState.value.incoming)
 
@@ -160,7 +174,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             if (isClosed) throw PaykitWalletClosedError()
             emptyList()
         }
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertEquals(listOf(SENT), sut.uiState.value.sent)
         assertEquals(setOf("ab"), sut.uiState.value.checkedHashes)
@@ -183,12 +197,12 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.incomingRequests()).thenReturn(emptyList())
 
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
-        val other = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val other = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertFalse(other.uiState.value.isUnavailable)
 
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        val ring = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val ring = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertTrue(ring.uiState.value.isUnavailable)
         assertTrue(ring.uiState.value.isIdentityChecked)
@@ -205,7 +219,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val initialized = CompletableDeferred<Unit>()
         whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
 
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isIdentityChecked)
         assertFalse(sut.uiState.value.isUnavailable)
@@ -225,7 +239,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.incomingRequests()).thenReturn(emptyList())
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
 
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.isUnavailable)
 
@@ -234,6 +248,76 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         backupStateVersion.value = 1L
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isUnavailable)
+    }
+
+    @Test
+    fun `a sent request that expires moves to the past requests with the next load`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT.copy(expiresAtMs = 1_000)))
+        nowMs = 999
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.items.single().isActive)
+
+        nowMs = 1_000
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.items.single().isActive)
+    }
+
+    @Test
+    fun `dismissing says whether the request was declined, and keeps its buttons busy meanwhile`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        val declines = CompletableDeferred<Unit>()
+        whenever(requests.decline(any())).doSuspendableAnswer { declines.await() }
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        val dismissal = async { sut.dismiss(OPEN) }
+        runCurrent()
+        assertTrue(sut.uiState.value.items.single().isBusy)
+        assertFalse(sut.dismiss(OPEN))
+
+        declines.completeExceptionally(AppError("offline"))
+        assertFalse(dismissal.await())
+        assertFalse(sut.uiState.value.items.single().isBusy)
+
+        whenever(requests.decline(any())).thenReturn(Unit)
+        assertTrue(sut.dismiss(OPEN))
+    }
+
+    @Test
+    fun `there is nobody to ask without a profile or once no contact is listed`() = test {
+        val contacts = MutableStateFlow(emptyList<PubkyProfile>())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertFalse(sut.hasNoContacts.value)
+
+        contactsLoadVersion.value = 1L
+        advanceUntilIdle()
+        assertTrue(sut.hasNoContacts.value)
+
+        contacts.value = listOf(PubkyProfile.placeholder("pubkyalice"))
+        advanceUntilIdle()
+        assertFalse(sut.hasNoContacts.value)
+
+        publicKey.value = null
+        advanceUntilIdle()
+        assertTrue(sut.hasNoContacts.value)
     }
 }
 
@@ -249,7 +333,10 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         on { signIn } doReturn MutableStateFlow(null)
         on { backupStateVersion } doReturn backupStateVersion
         on { identityRefreshVersion } doReturn MutableStateFlow(0L)
+        on { publicKey } doReturn MutableStateFlow(null)
+        on { contactsLoadVersion } doReturn MutableStateFlow(0L)
     }
+    private val clock = Clock.System
 
     @Test
     fun `the first load runs while the view model is still being built`() = test {
@@ -260,7 +347,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         whenever(requests.sentRequests()).thenReturn(listOf(PaykitSentRequest("id", "pubkypayer", 1uL, "", 0L)))
         whenever(requests.incomingRequests()).thenReturn(emptyList())
 
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
 
         assertTrue(sut.uiState.value.hasLoaded)
         assertEquals(1, sut.uiState.value.sent.size)

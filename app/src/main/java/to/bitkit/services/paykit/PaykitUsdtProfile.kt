@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.EndpointSupport
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -127,6 +128,7 @@ data class PaykitUsdtVerified(
 )
 
 /** A USDT transfer this wallet received for a Paykit attempt. */
+@Serializable
 data class PaykitUsdtReceived(
     /** Its ID in the wallet's history: the transaction's hash and the transfer's log index, in lower case. */
     val transfer: String,

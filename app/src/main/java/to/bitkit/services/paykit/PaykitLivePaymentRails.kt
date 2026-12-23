@@ -526,27 +526,62 @@ class PaykitLivePaymentRails @Inject constructor(
         return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { lookup.await() } ?: throw PaykitRailUnavailable()
     }
 
-    override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
+    override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
         // A send of our own, a self-send to the request's address included, is no payment received.
         val confirmed = payments.filter { it.direction == PaymentDirection.INBOUND }
             .mapNotNull { it.kind as? PaymentKind.Onchain }
             .mapNotNull { kind -> (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid to it } }
             .distinctBy { (txid, _) -> txid }
-            .sortedBy { (_, status) -> status.height }
+            .groupBy { (_, status) -> status.height }
+            .toSortedMap()
         val service = lightningService.get()
-        var received = 0uL
+        val earlier = mutableListOf<OnchainPart>()
         var hasUnread = false
-        for ((txid, status) in confirmed) {
-            val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
-            if (outputs == null) hasUnread = true
-            val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
-                .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
-            received = received.safe() + paid.safe()
-            if (paid > 0uL && received >= sats) return status.timestamp.toLong() * MS_PER_SECOND
+        for (block in confirmed.values) {
+            val parts = block.mapNotNull { (txid, _) ->
+                val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
+                if (outputs == null) hasUnread = true
+                val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
+                    .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
+                OnchainPart(txid, paid).takeIf { paid > 0uL }
+            }.sortedWith(OnchainPart.smallestFirst)
+            if (total(earlier + parts) >= sats) {
+                val confirmedAtMs = block.first().second.timestamp.toLong() * MS_PER_SECOND
+                return PaykitOnchainReceived(confirmedAtMs, needed(sats, earlier, parts).map { it.txid })
+            }
+            earlier += parts
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
+    }
+
+    /** What one transaction paid to a request's address. */
+    private data class OnchainPart(val txid: String, val sats: ULong) {
+        companion object {
+            val smallestFirst = compareBy<OnchainPart>({ it.sats }, { it.txid })
+            val largestFirst = compareByDescending<OnchainPart> { it.sats }.thenBy { it.txid }
+        }
+    }
+
+    private fun total(parts: List<OnchainPart>): ULong =
+        parts.fold(0uL) { total, part -> total.safe() + part.sats.safe() }
+
+    /**
+     * The payments that covered [sats], the same ones each time and none it doesn't need. Of [last], the block that
+     * reached it, that is the smallest one that covers what the [earlier] blocks left open, else its largest ones.
+     */
+    private fun needed(sats: ULong, earlier: List<OnchainPart>, last: List<OnchainPart>): List<OnchainPart> {
+        val missing = sats.safe() - total(earlier).safe()
+        val reached = last.firstOrNull { it.sats >= missing }?.let { listOf(it) }
+            ?: last.sortedWith(OnchainPart.largestFirst).let { parts ->
+                parts.filterIndexed { index, _ -> total(parts.take(index)) < missing }
+            }
+        var surplus = total(earlier + reached).safe() - sats.safe()
+        val unneeded = earlier.sortedWith(OnchainPart.smallestFirst).filter { part ->
+            (part.sats <= surplus).also { if (it) surplus -= part.sats }
+        }
+        return earlier - unneeded.toSet() + reached
     }
 
     override fun invoiceMsats(bolt11: String): ULong? =

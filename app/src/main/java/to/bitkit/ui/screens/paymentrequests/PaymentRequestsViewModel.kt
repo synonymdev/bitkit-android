@@ -12,17 +12,20 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
@@ -35,6 +38,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Clock
 
 /** The requests this identity received and sent, reloaded when they change. */
 @HiltViewModel
@@ -43,12 +47,22 @@ class PaymentRequestsViewModel @Inject constructor(
     private val requests: PaykitWalletRequests,
     private val checks: PaykitPaymentChecks,
     private val pubkyRepo: PubkyRepo,
+    private val clock: Clock,
 ) : ViewModel() {
     companion object {
         private const val TAG = "PaymentRequestsViewModel"
     }
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+
+    /** Whether there is nobody to ask yet; contacts still loading count as some. */
+    val hasNoContacts: StateFlow<Boolean> = combine(
+        pubkyRepo.publicKey,
+        pubkyRepo.contactsLoadVersion,
+        pubkyRepo.contacts,
+    ) { publicKey, loadVersion, contacts ->
+        publicKey == null || loadVersion > 0 && contacts.isEmpty()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _uiState = MutableStateFlow(PaymentRequestsUiState())
     val uiState: StateFlow<PaymentRequestsUiState> = _uiState.asStateFlow()
@@ -93,6 +107,7 @@ class PaymentRequestsViewModel @Inject constructor(
                     incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
                     checkedHashes = checked.toImmutableSet(),
+                    loadedAtMs = clock.nowMs(),
                 )
             }
         }.onFailure { error ->
@@ -115,15 +130,22 @@ class PaymentRequestsViewModel @Inject constructor(
     }
 
     fun decline(request: PaykitIncomingRequest) {
+        viewModelScope.launch { dismiss(request) }
+    }
+
+    /** Declines the request, with an error shown when it can't be; returns whether it was declined. */
+    suspend fun dismiss(request: PaykitIncomingRequest): Boolean {
         val key = request.key
-        if (key in _uiState.value.busyKeys) return
+        if (key in _uiState.value.busyKeys) return false
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
-        viewModelScope.launch {
-            runSuspendCatching { requests.decline(request.id) }.onFailure {
+        return try {
+            val declined = runSuspendCatching { requests.decline(request.id) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
                 ToastEventBus.send(it)
             }
             load()
+            declined.isSuccess
+        } finally {
             _uiState.update { it.copy(busyKeys = (it.busyKeys - key).toImmutableSet()) }
         }
     }
@@ -142,6 +164,18 @@ data class PaymentRequestsUiState(
     val isUnavailable: Boolean = false,
     /** Whether [isUnavailable] is known; until then no pay or request action shows. */
     val isIdentityChecked: Boolean = false,
+    /** When the requests were read, which says the ones expired by then and on which day each was sent. */
+    val loadedAtMs: Long = 0,
 ) {
-    fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
+    val items: ImmutableList<PaymentRequestItem>
+        get() = (
+            incoming.map {
+                PaymentRequestItem.from(
+                    request = it,
+                    needsCheck = it.id.requestHash.toHex() in checkedHashes,
+                    isUnavailable = isUnavailable || !isIdentityChecked,
+                    isBusy = it.key in busyKeys,
+                )
+            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }
+            ).toImmutableList()
 }

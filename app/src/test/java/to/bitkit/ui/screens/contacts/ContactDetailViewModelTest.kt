@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -23,6 +24,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
@@ -42,6 +44,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val requestTargetsRepo: PaykitRequestTargetsRepo = mock()
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
     private val signInFlow = MutableStateFlow<PubkySignIn?>(signIn)
 
@@ -64,6 +67,60 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             assertFalse(sut.uiState.value.showDeleteDialog)
             assertEquals(ContactDetailEffect.ContactDeleted, awaitItem())
         }
+    }
+
+    @Test
+    fun `pay tap shows request or pay sheet for an eligible contact`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val check = CompletableDeferred<Boolean>()
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        sut.onClickPay()
+        runCurrent()
+        assertTrue(sut.uiState.value.isPayLoading)
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        check.complete(true)
+        advanceUntilIdle()
+
+        verify(requestTargetsRepo).canRequest(TEST_PUBLIC_KEY)
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+        sut.dismissRequestOrPaySheet()
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `pay tap opens payment when the contact cannot receive requests`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(false)
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.onClickPay()
+            advanceUntilIdle()
+
+            assertEquals(ContactDetailEffect.OpenPayment(TEST_PUBLIC_KEY), awaitItem())
+            assertFalse(sut.uiState.value.isPayLoading)
+            assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        }
+    }
+
+    @Test
+    fun `pay tap offers both when the check takes too long`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
     }
 
     @Test
@@ -146,6 +203,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         val sut = ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            requestTargetsRepo = requestTargetsRepo,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
         )
         runCurrent()
@@ -176,6 +234,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         val sut = ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            requestTargetsRepo = requestTargetsRepo,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
         )
         advanceUntilIdle()
@@ -554,6 +613,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             whenever(it.signIn).thenReturn(signInFlow)
             whenever(it.isRingAdoptedIdentity()).thenReturn(isRing)
         },
+        requestTargetsRepo = requestTargetsRepo,
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
     )
 

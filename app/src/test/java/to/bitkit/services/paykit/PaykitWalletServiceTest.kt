@@ -98,6 +98,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val receipts = mock<PaykitReceipts>()
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -303,6 +304,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).delete()
         verify(paymentChecks, never()).reload()
         verify(usdtContacts, never()).reload()
+        verify(receipts, never()).reload()
         verify(requests, times(2)).onReset()
         verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
@@ -1193,6 +1195,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
+        receipts = Lazy { receipts },
         ioDispatcher = ioDispatcher,
     )
 }

@@ -242,6 +242,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
     private fun contactScreen() = ContactDetailViewModel(
         context = context,
         pubkyRepo = repo,
+        requestTargetsRepo = mock(),
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
     )
 

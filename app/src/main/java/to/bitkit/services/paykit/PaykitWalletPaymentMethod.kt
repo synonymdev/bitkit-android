@@ -129,13 +129,20 @@ interface PaykitPaymentRails {
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
     /**
-     * When the confirmed payments to the output [script] first added up to [sats], in epoch milliseconds, what was
-     * spent since included; null while they don't. Throws when the wallet can't tell.
+     * The confirmed payments to the output [script] that first added up to [sats], ones spent since included and none
+     * that isn't needed; null while they don't. Throws when the wallet can't tell.
      */
-    suspend fun receivedOnchain(script: String, sats: ULong): Long?
+    suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived?
 }
 
 data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
+
+/** The payments to an address that together reached an amount. */
+data class PaykitOnchainReceived(
+    /** When the one that reached it confirmed, in epoch milliseconds. */
+    val confirmedAtMs: Long,
+    val txids: List<String>,
+)
 
 data class PaykitRailPayment(
     val status: Status,
@@ -293,6 +300,11 @@ class PaykitWalletPaymentMethod(
      * asked for, and again each time Paykit asks again.
      */
     private val onUsdtReceived: (attemptId: String, PaykitUsdtReceived) -> Unit = { _, _ -> },
+    /**
+     * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
+     * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
+     */
+    private val onVerified: (attemptId: String, payments: List<String>) -> Unit = { _, _ -> },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
@@ -846,7 +858,7 @@ class PaykitWalletPaymentMethod(
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         val invoice = proof.payload?.takeIf { proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 }
         if (invoice != null && rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }
+        return received { rails.receivedLightning(hash, msats) }?.also { onVerified(proof.attemptId, listOf(hash)) }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -855,7 +867,9 @@ class PaykitWalletPaymentMethod(
         val script = proof.payload?.let { PaykitBitcoin.script(it) } ?: return null
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
-        return received { rails.receivedOnchain(script, sats) }
+        val received = received { rails.receivedOnchain(script, sats) } ?: return null
+        onVerified(proof.attemptId, received.txids)
+        return received.confirmedAtMs
     }
 
     // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after
@@ -879,7 +893,9 @@ class PaykitWalletPaymentMethod(
         runCatching { onUsdtReceived(proof.attemptId, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // At least the amount, also for a payment without a request: nothing here tells whose amount it is.
-        return receivedAtMs.toULong().takeIf { verified.units >= units }
+        if (verified.units < units) return null
+        onVerified(proof.attemptId, listOf(received.transfer))
+        return receivedAtMs.toULong()
     }
 
     override fun settlementId(endpoint: String, proofJson: ByteArray): ByteArray? =

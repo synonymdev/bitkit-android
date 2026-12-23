@@ -300,9 +300,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
     private val requestChanges = MutableSharedFlow<Unit>()
+    private val expiredRequests = MutableSharedFlow<List<PaykitIncomingRequest>>()
     private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
         on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
+        on { expired } doReturn expiredRequests
     }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -9493,15 +9495,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a payment request sheet visible under the lock is marked shown only once unlocked`() = test {
-        val request = PaykitIncomingRequest(
-            id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
-            payee = "pubky",
-            amount = Amount("btc", "0.0001"),
-            note = "",
-            expiresAtMs = null,
-            status = PaykitIncomingRequest.Status.PAYABLE,
-            manualOnly = false,
-        )
+        val request = paymentRequest(1)
         sut.setIsAuthenticated(true)
         sut.showSheet(Sheet.PaymentRequest(request))
         advanceUntilIdle()
@@ -9518,6 +9512,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paymentRequestPresenter) { markShown(request) }
     }
+
+    @Test
+    fun `the user hears of a request that expired unopened, and not of the opened one`() = test {
+        val opened = paymentRequest(1)
+        sut.showSheet(Sheet.PaymentRequest(opened))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        expiredRequests.emit(listOf(opened))
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(any())
+
+        expiredRequests.emit(listOf(opened, paymentRequest(2)))
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    private fun paymentRequest(seed: Byte) = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32) { seed }),
+        payee = "pubky",
+        amount = Amount("btc", "0.0001"),
+        note = "",
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.PAYABLE,
+        manualOnly = false,
+    )
 
     @Test
     fun `idle sheet host only retries an unseen undecided USDT intro`() = test {

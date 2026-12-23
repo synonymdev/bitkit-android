@@ -222,6 +222,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PubkyService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TimedSheetType
@@ -2472,7 +2473,8 @@ class AppViewModel @Inject constructor(
     // region Payment requests
 
     /** How many incoming payment requests the user can pay now. */
-    val payableRequestCount = paymentRequestPresenter.payableCount
+    val payableRequestCount: StateFlow<Int> =
+        paymentRequestPresenter.payableCount.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     /**
      * Whether the profile is linked from Pubky Ring, which can't approve payments or requests yet; null until checked.
@@ -2492,6 +2494,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
         // A payment recorded before its request was known gets its payer, as on master after each refresh.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { activityRepo.backfillPaykitContacts() } }
+        viewModelScope.launch { paymentRequestPresenter.expired.collect(::toastExpiredPaymentRequests) }
         // Unlocking presents, like coming to the foreground.
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
         // A closing sheet presents the next request, as on master, once it has slid out: none opens into it before.
@@ -2531,6 +2534,20 @@ class AppViewModel @Inject constructor(
      */
     fun presentIncomingPaymentRequest() {
         viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
+    fun showPaymentRequests() = showSheet(Sheet.PaymentRequests)
+
+    private fun toastExpiredPaymentRequests(expired: List<PaykitIncomingRequest>) {
+        // The opened request gives its own feedback.
+        val opened = (currentSheet.value as? Sheet.PaymentRequest)?.request?.key
+        if (expired.all { it.key == opened }) return
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__payment_request),
+            description = context.getString(R.string.wallet__payment_request_expired),
+            testTag = "PaymentRequestExpiredToast",
+        )
     }
 
     private suspend fun presentNextPaymentRequest() {
