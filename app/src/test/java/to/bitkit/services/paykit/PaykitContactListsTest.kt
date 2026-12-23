@@ -638,7 +638,65 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         now += 1.hours
         read()
 
+        assertEquals(listOf(onchain(1)), seen().single().second.drop(1))
+        assertEquals(2, addresses)
+    }
+
+    // Paykit counts the 30 days of a list from when it takes it.
+    @Test
+    fun `a list that waited more than an hour goes out with a fresh invoice`() = test {
+        refusals += listOf("transport", "transport")
+        close(open())
+        now += 1.hours
+        close(open(createSut()))
+        assertEquals(1, invoices)
+        now += 1.seconds
+
+        val lists = createSut()
+        open(lists)
+
+        assertEquals(listOf(ALICE to listOf(list(2).first(), onchain(1))), seen())
+        assertEquals(1, steps.count { it == "backup" }, "A backup holds the address already")
+        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
+
+        paidInvoices += "hash2"
+        activitiesChanged.value++
+        runCurrent()
+        assertEquals(onchain(2), seen().single().second.last(), "A payment to the fresh invoice counts")
+    }
+
+    // It kept the list although the call failed. It takes a changed one only with another address.
+    @Test
+    fun `a list paykit holds already goes out unchanged however long it waited`() = test {
+        refusals += listOf("transport", "endpoint_reused")
+        open()
+        now += 1.hours + 1.seconds
+
+        read()
+        read()
+
         assertEquals(listOf(ALICE to list(1)), seen())
+        assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `a list that waited goes out as it is when no invoice can be made`() = test {
+        val withoutInvoice = listOf({ isInvoiceFailing = true }, { hasRouteHints = false }, { canReceive = false })
+        for (change in withoutInvoice) {
+            folder.root.listFiles()?.forEach { it.delete() }
+            isInvoiceFailing = false
+            hasRouteHints = true
+            canReceive = true
+            refusals += "transport"
+            close(open(createSut()))
+            val held = listOf(list(invoices).first(), onchain(addresses))
+            change()
+            now += 1.hours + 1.seconds
+
+            close(open(createSut()))
+
+            assertEquals(listOf(ALICE to held), seen())
+        }
     }
 
     @Test

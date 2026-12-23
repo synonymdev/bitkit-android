@@ -88,6 +88,9 @@ class PaykitContactLists internal constructor(
          */
         private val UNDELIVERED_PAUSE = 1.days
 
+        /** How long a list still to be sent keeps its invoice, as Paykit counts its 30 days from when it takes it. */
+        private val UNSENT_INVOICE_MAX_AGE = 1.hours
+
         /** How long an address the server showed no money on isn't asked about again. */
         private val BALANCE_MAX_AGE = 1.days
 
@@ -322,16 +325,24 @@ class PaykitContactLists internal constructor(
         addressReservationRepo.get().startSending(contact, list.address, list.isBackedUp)
 
     private suspend fun sendList(open: OpenWallet, contact: String) {
-        val list = record().lists[contact]
+        val kept = record().lists[contact]
         // Removed meanwhile, or all are being withdrawn.
-        if (list == null || isHalted()) return
+        if (kept == null || isHalted()) return
+        var list = withFreshInvoice(open, contact, kept)
         if (!isStillTheirs(contact, list)) {
             Logger.info("Dropped a contact's payment list, as another phone took its address", context = TAG)
             forget(contact)
             passes.update { it?.plus(1) }
             return
         }
-        runSuspendCatching { open.native.publishListTo(peer(contact), endpoints(list)) }
+        var result = publish(open, contact, list)
+        if (list != kept && result.exceptionOrNull()?.let { isEndpointReused(it) } == true) {
+            // Paykit holds the list since an earlier try, and takes it only unchanged.
+            change { it.copy(lists = it.lists + (contact to kept)) }
+            list = kept
+            result = publish(open, contact, list)
+        }
+        result
             .onSuccess {
                 sendPauses.remove(contact)
                 change { it.copy(lists = it.lists + (contact to list.copy(isSent = true))) }
@@ -340,8 +351,29 @@ class PaykitContactLists internal constructor(
                 if (it is WalletException.Closed) throw it
                 warn("Failed to send a contact their payment list", it)
                 pauseSending(contact)
-                if (requests.get().refusalCode(it) == ENDPOINT_REUSED) forget(contact)
+                if (isEndpointReused(it)) forget(contact)
             }
+    }
+
+    private suspend fun publish(open: OpenWallet, contact: String, list: PaykitContactList): Result<Unit> =
+        runSuspendCatching { open.native.publishListTo(peer(contact), endpoints(list)) }
+
+    private fun isEndpointReused(error: Throwable): Boolean = requests.get().refusalCode(error) == ENDPOINT_REUSED
+
+    // For a list that waited to be sent, so its invoice lasts as long as Paykit keeps the list. The address stays, as a
+    // backup knows whose it is. While no invoice can be made, the list goes out as it is.
+    private suspend fun withFreshInvoice(
+        open: OpenWallet,
+        contact: String,
+        list: PaykitContactList,
+    ): PaykitContactList {
+        val expiresAtMs = list.invoice?.expiresAtMs ?: return list
+        val ageMs = clock.nowMs() + INVOICE_EXPIRY.inWholeMilliseconds - expiresAtMs
+        if (ageMs <= UNSENT_INVOICE_MAX_AGE.inWholeMilliseconds) return list
+        val invoice = runSuspendCatching { newInvoice(open) }
+            .onFailure { warn("Failed to make a fresh invoice for an unsent payment list", it) }
+            .getOrNull() ?: return list
+        return list.copy(invoice = invoice).also { give(contact, it) }
     }
 
     private fun isPaused(contact: String): Boolean = sendPauses[contact]?.let { it.endsAtMs > clock.nowMs() } == true
@@ -486,16 +518,18 @@ class PaykitContactLists internal constructor(
             usdtAddress = usdtAddress().getOrDefault(record().lists[contact]?.usdtAddress),
             madeAtMs = clock.nowMs(),
         )
-        change {
-            val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(invoice?.paymentHash)
-            it.copy(
-                lists = it.lists + (contact to list),
-                paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
-                withdrawing = it.withdrawing - contact,
-            )
-        }
+        give(contact, list)
         Logger.info("Made a contact's new payment list for reason '$reason'", context = TAG)
         true
+    }
+
+    private fun give(contact: String, list: PaykitContactList) = change {
+        val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(list.invoice?.paymentHash)
+        it.copy(
+            lists = it.lists + (contact to list),
+            paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
+            withdrawing = it.withdrawing - contact,
+        )
     }
 
     // None while the wallet can't take Lightning, or when payers would find no way to it.
