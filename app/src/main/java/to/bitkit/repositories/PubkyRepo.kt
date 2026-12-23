@@ -1077,7 +1077,6 @@ class PubkyRepo @Inject constructor(
 
                 Logger.warn("Adopted ring identity '${redacted(reference)}' is gone, clearing session", context = TAG)
                 tearingDown {
-                    // While the session still lets the wallet take its public endpoints down.
                     stopPaykitWallet()
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
@@ -3725,7 +3724,7 @@ class PubkyRepo @Inject constructor(
 
     /**
      * The Paykit wallet runs on the identity's key and session, so it stops before they go or change: until then it can
-     * take back the payment lists its contacts hold.
+     * take back the payment lists its contacts hold and the public endpoints it published.
      */
     private suspend fun stopPaykitWallet() {
         runSuspendCatching { paykitWalletService.signOut() }

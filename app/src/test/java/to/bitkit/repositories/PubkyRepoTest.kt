@@ -2384,7 +2384,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
-        // The wallet first: it takes the contacts' payment lists back with that session.
+        // The wallet first: it takes what the identity shares back with that session.
         val order = inOrder(paykitWalletService, pubkyService, keychain)
         order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).signOut()
@@ -3521,7 +3521,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.adoptRingIdentity(identity) { throw TestAppError("Profile handoff failed") }
 
         assertTrue(result.isFailure)
-        // The wallet first: it takes the contacts' payment lists back with that session.
+        // The wallet first: it takes what the identity shares back with that session.
         val order = inOrder(paykitWalletService, pubkyService)
         order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).signOut()
@@ -7631,6 +7631,9 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.approveSignupAuth(ringSignupRequest()).isFailure)
 
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).clearSessionAccess()
         verify(keychain).delete(Keychain.Key.PAYKIT_SESSION.name)
         verify(keychain).delete(Keychain.Key.PUBKY_SECRET_KEY.name)
         assertNull(sut.publicKey.value)
