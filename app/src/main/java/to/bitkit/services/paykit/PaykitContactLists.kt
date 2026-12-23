@@ -437,13 +437,14 @@ class PaykitContactLists internal constructor(
     private fun routes(): Any =
         sparkRepo.get().state.value.isReady to lightningRepo.get().getChannels()?.map { it.channelId to it.isUsable }
 
-    // A withdrawal Paykit couldn't deliver yet is its own to finish, so a failure stops no removal.
+    // Forgotten first, so a contact whose removal is cut short gets a new list. A withdrawal Paykit couldn't deliver
+    // yet is its own to finish, so a failure stops no removal.
     private suspend fun withdraw(wallet: NativeWallet, contact: String) {
+        forget(contact)
         runSuspendCatching { wallet.withdrawListFrom(peer(contact)) }.onFailure {
             if (it is WalletException.Closed) throw it
             warn("Failed to withdraw a contact's payment list", it)
         }
-        forget(contact)
     }
 
     private fun forget(contact: String) = change { it.copy(lists = it.lists - contact) }

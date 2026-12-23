@@ -632,6 +632,19 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact whose removal was cut short gets a new list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
+
+        assertNull(withTimeoutOrNull(3.seconds) { sut.removing(wallet, ALICE) {} })
+        read()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
     fun `withdrawing all lists forgets them, also when the time for it runs out`() = test {
         val wallet = wallet()
         close(open(wallet = wallet))
