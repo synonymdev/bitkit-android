@@ -70,6 +70,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     companion object {
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
         private const val NEWER_LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=b"
+        private const val NEWEST_LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=c"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val CLIENT_ID = "shop.example"
@@ -326,6 +327,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `an approval that could not be saved is not made again, and a resume tells how it ended`() = test {
+        sut.resumeOnce()
         for (outcome in AppApprovalOutcome.entries) {
             signer.approved.clear()
             signer.resumes = 0
@@ -633,14 +635,98 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new approval that failed is not taken for one of several earlier ones`() = test {
+        val pending = AppApprovalOutcome.PENDING
+        val unconfirmed = AppApprovalOutcome.UNCONFIRMED
+        val completed = AppApprovalOutcome.COMPLETED
+        // How the two earlier ones stood, those Paykit names after the failure, and how the new one stands then.
+        val cases = listOf(
+            Triple(listOf(pending, completed), listOf(completed), null),
+            Triple(listOf(pending, completed), listOf(completed, pending), pending),
+            Triple(listOf(unconfirmed, AppApprovalOutcome.DROPPED), listOf(unconfirmed), null),
+            Triple(listOf(unconfirmed, unconfirmed), listOf(unconfirmed, unconfirmed), null),
+            Triple(listOf(unconfirmed, unconfirmed), listOf(unconfirmed, unconfirmed, completed), completed),
+        )
+        for ((earlier, named, expected) in cases) {
+            signInAgain()
+            resume()
+            listOf(LINK, NEWER_LINK).zip(earlier).forEach { (link, outcome) ->
+                signer.outcome = outcome
+                approve(link).getOrThrow()
+            }
+
+            assertEquals(expected, approveUnsaved(NEWEST_LINK, *named.toTypedArray()), "$earlier $named")
+        }
+    }
+
+    @Test
+    fun `a new approval that failed is not taken for one the wallet opened with`() = test {
+        for (hasResumed in listOf(false, true)) {
+            signInAgain()
+            if (hasResumed) resume(AppApprovalOutcome.PENDING)
+
+            assertNull(approveUnsaved(LINK, AppApprovalOutcome.COMPLETED), "$hasResumed")
+        }
+    }
+
+    @Test
+    fun `an approval kept at its second try still counts beside an earlier one`() = test {
+        val pending = AppApprovalOutcome.PENDING
+        resume()
+        signer.outcome = pending
+        approve(LINK).getOrThrow()
+        approve(NEWER_LINK).getOrThrow()
+        assertEquals(pending, approveUnsaved(NEWER_LINK, pending, pending))
+
+        assertNull(approveUnsaved(NEWEST_LINK, pending, pending))
+    }
+
+    @Test
+    fun `an earlier approval that completes finishes no account set up for a newer link that failed`() = test {
+        for (newer in listOf(null, AppApprovalOutcome.DROPPED)) {
+            signInAgain()
+            resume()
+            signer.outcome = AppApprovalOutcome.PENDING
+            approve(LINK).getOrThrow()
+            newer?.let {
+                signer.outcome = it
+                approve(NEWER_LINK).getOrThrow()
+            }
+            clearInvocations(accountRepo)
+
+            assertNull(approveUnsaved(NEWEST_LINK, AppApprovalOutcome.COMPLETED))
+
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWEST_LINK) }
+            verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+        }
+    }
+
+    @Test
+    fun `an approval that may have been saved is the last one for the accounts`() = test {
+        resume()
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve(LINK).getOrThrow()
+        signer.approveFailures += WalletException.Storage(StorageException.Full())
+        signer.failures += WalletException.Storage(StorageException.Full())
+        assertTrue(approve(NEWER_LINK).isFailure)
+
+        resume(AppApprovalOutcome.COMPLETED, AppApprovalOutcome.PENDING)
+
+        verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+        verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+    }
+
+    @Test
     fun `an approval that may have been saved is told once it ended, though an earlier one had ended`() = test {
+        backgroundScope.launch { sut.followPendingApprovals() }
         approveOnSheet()
         signer.approveFailures += WalletException.Storage(StorageException.Full())
         signer.failures += WalletException.RuntimeUnavailable()
         assertIs<WalletException.Storage>(approveOnSheet(NEWER_LINK).exceptionOrNull())
 
         sut.untoldOutcomes.test {
-            resume(AppApprovalOutcome.DROPPED)
+            signer.resumed = resumedApprovals(AppApprovalOutcome.DROPPED)
+            advanceTimeBy(61.seconds)
             assertEquals(AppApprovalOutcome.DROPPED, awaitItem())
         }
     }
@@ -1215,6 +1301,13 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     private suspend fun approve(link: String = LINK) =
         sut.approve(link, SHOP, CLIENT_ID, walletService.signingWallet())
 
+    // Fails to save the approval of [link], after which Paykit names [named]. Null when it doesn't count as kept.
+    private suspend fun approveUnsaved(link: String, vararg named: AppApprovalOutcome): AppApprovalOutcome? {
+        signer.approveFailures += WalletException.Storage(StorageException.Full())
+        signer.resumed = resumedApprovals(*named)
+        return approve(link).onFailure { assertIs<WalletException.Storage>(it) }.getOrNull()
+    }
+
     private fun names(name: String) = mapOf("pubky$SELLER" to mapOf(SHOP.appId to name))
 
     private fun finished(vararg appIds: String) = mapOf("pubky$SELLER" to appIds.toSet())
@@ -1266,6 +1359,34 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         advanceTimeBy(10.minutes)
         assertEquals(3, signer.resumes)
         assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes)
+    }
+
+    @Test
+    fun `an earlier pending approval goes on every minute until it ends, though a newer one has ended`() = test {
+        backgroundScope.launch { sut.followPendingApprovals() }
+        val ends = listOf(AppApprovalOutcome.COMPLETED, AppApprovalOutcome.DROPPED, AppApprovalOutcome.UNCONFIRMED)
+        for (newer in ends) {
+            signInAgain()
+            signer.outcome = AppApprovalOutcome.PENDING
+            approveOnSheet(LINK)
+            signer.outcome = newer
+            approveOnSheet(NEWER_LINK)
+            // An unconfirmed one is named again for an hour.
+            val named = listOfNotNull(newer.takeIf { it == AppApprovalOutcome.UNCONFIRMED }).toTypedArray()
+            val resumesBefore = signer.resumes
+
+            sut.untoldOutcomes.test {
+                signer.resumed = resumedApprovals(AppApprovalOutcome.PENDING, *named)
+                advanceTimeBy(121.seconds)
+                assertEquals(resumesBefore + 2, signer.resumes, "$newer")
+
+                signer.resumed = resumedApprovals(AppApprovalOutcome.COMPLETED, *named)
+                advanceTimeBy(10.minutes)
+                assertEquals(resumesBefore + 3, signer.resumes, "$newer")
+                expectNoEvents()
+            }
+            assertEquals(mapOf(SHOP.appId to newer), sut.outcomes)
+        }
     }
 
     @Test
