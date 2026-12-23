@@ -105,6 +105,7 @@ If sending the details fails, the next tap sends the same message again without 
 - An app's name is what its sign-in link called itself when it was approved on this phone. An app approved elsewhere is shown by its App ID.
 - An app with exactly a shop's rights is a service, and one that may pay, request payments and manage contacts is another wallet. For anything else the permissions are shown as unavailable.
 - A list that can't be loaded is a failure with a retry, never an empty list.
+- An open list is loaded again when a shop joined or a disconnect was finished meanwhile (`PaykitAppsRepo.listChanges`). If that fails, it stays as it is.
 
 `PaykitAppsRepo.disconnect()` revokes the app in Paykit and then ends every homeserver grant that names its app record. It fails only while the app is still connected. If Paykit kept the revocation but couldn't publish it, or the grants couldn't be ended, the app stays listed as disconnected and `resume()` finishes it. `PubkyStore` keeps which disconnects are finished for each identity, because Paykit lists a removed app for good. That and an app's name are kept only while the wallet is open, so nothing is left of a call that outlasts a sign-out or a wipe. An app Paykit still lists as connected is always shown. An expired app is never disconnected by itself: it can be renewed under its App ID and needs its grants for that.
 

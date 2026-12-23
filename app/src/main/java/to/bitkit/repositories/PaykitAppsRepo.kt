@@ -12,10 +12,13 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -116,6 +119,14 @@ class PaykitAppsRepo @Inject constructor(
      * in [following] is left to its caller.
      */
     val untoldOutcomes: Flow<AppApprovalOutcome> = _approvals.transform { takeUntold().forEach { emit(it) } }
+
+    private val _listChanges = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Each time an app joined or a disconnect was finished here, so that an open list of the apps is out of date. */
+    val listChanges = _listChanges.asSharedFlow()
 
     init {
         // One resume runs at a time. However often it was asked for meanwhile, one more follows: the wallet can be
@@ -354,6 +365,7 @@ class PaykitAppsRepo @Inject constructor(
                 },
             )
         }
+        if (outcome == AppApprovalOutcome.COMPLETED) _listChanges.tryEmit(Unit)
     }
 
     // What a sign-in that ended still brings changes nothing.
@@ -387,10 +399,11 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishDisconnects(): Boolean {
         val wallet = walletService.signingWallet()
         val finished = finishedDisconnects(wallet)
-        return withSigner(wallet) { it.apps() }
+        val areFinished = withSigner(wallet) { it.apps() }
             .filter { it.isRevoked() && it.appId.toHex() !in finished }
             .map { app -> attempt("finish disconnecting an app") { endAccess(wallet, app.appId.toHex()) } }
-            .all { it }
+        if (areFinished.any { it }) _listChanges.tryEmit(Unit)
+        return areFinished.all { it }
     }
 
     private suspend fun finishedDisconnects(wallet: PaykitSigningWallet): Set<String> =

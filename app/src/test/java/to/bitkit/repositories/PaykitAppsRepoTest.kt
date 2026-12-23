@@ -617,6 +617,28 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open list hears of an app that joined and of a disconnect that was finished`() = test {
+        sut.listChanges.test {
+            approve()
+            awaitItem()
+            for (outcome in AppApprovalOutcome.entries - AppApprovalOutcome.COMPLETED) {
+                signer.outcome = outcome
+                approve()
+            }
+            expectNoEvents()
+            resume(AppApprovalOutcome.COMPLETED)
+            awaitItem()
+
+            signer.resumed = ResumedAppApprovals(emptyList(), null)
+            signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+            sut.resumeOnce()
+            awaitItem()
+            sut.resumeOnce()
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a return to the app resumes again after an hour, or at once while something is open`() = test {
         assertTrue(sut.isResumeDue())
         resume(AppApprovalOutcome.COMPLETED)
