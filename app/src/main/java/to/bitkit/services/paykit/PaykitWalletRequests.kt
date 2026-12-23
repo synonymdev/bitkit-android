@@ -979,6 +979,7 @@ class PaykitWalletRequests internal constructor(
             // One accepted earlier, as on another device, is subscribed to all the same.
             if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
         }
+        onStoreChanged()
         notifyChanged()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
@@ -1386,6 +1387,7 @@ class PaykitWalletRequests internal constructor(
         PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) {
             wallet.cancelSentRequest(record.fromHex(), null)
         }
+        onStoreChanged()
         mutateOrders(wallet) { orders ->
             orders.map { if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it }
         }
@@ -1522,7 +1524,10 @@ class PaykitWalletRequests internal constructor(
                         readFeed(wallet)
                     }
                     PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(period.record, null) }
-                }.onSuccess { isStale = true }.onFailure {
+                }.onSuccess {
+                    isStale = true
+                    onStoreChanged()
+                }.onFailure {
                     Logger.warn(
                         "Failed to credit a subscription's period: '${PaykitWalletService.describe(it)}'",
                         context = TAG,

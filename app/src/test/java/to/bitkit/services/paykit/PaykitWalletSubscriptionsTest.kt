@@ -112,6 +112,7 @@ class PaykitWalletSubscriptionsTest {
         amount = PaykitBitcoin.amount(5uL),
     )
     private var nowMs = 0L
+    private var storeChanges = 0
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
@@ -169,6 +170,7 @@ class PaykitWalletSubscriptionsTest {
         ioDispatcher = ioDispatcher,
         clock = clock,
         scheduleReminders = scheduleReminders,
+        onStoreChanged = { storeChanges++ },
     )
 
     @Test
@@ -331,6 +333,25 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet).confirmPayment(periodRecord, null)
         verify(wallet, never()).confirmPayment(RECORD, null)
+    }
+
+    @Test
+    fun `each change to a subscription asks for a backup of the store`() = runTest {
+        val sold = payee(PayeeStatus.ACCEPTED).copy(periods = listOf(periodView(BillingPeriod(0uL, 10uL))))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(sold))
+        val order = PaykitSentRequest("id", PAYER, 5uL, "", 0L, requestHash = HASH.toHex(), record = RECORD.toHex())
+        orders.save(listOf(order))
+        val changes = mapOf<String, suspend () -> Unit>(
+            "subscribed" to { sut.subscribe(proposal(day(0))) },
+            "ended by the payer" to { sut.endSubscription(RequestId(PAYER_BYTES, HASH)) },
+            "a period credited" to { sut.followOrders(wallet) },
+            "canceled by the payee" to { sut.cancelSubscription("id") },
+        )
+        for ((name, change) in changes) {
+            storeChanges = 0
+            change()
+            assertEquals(1, storeChanges, name)
+        }
     }
 
     @Test
