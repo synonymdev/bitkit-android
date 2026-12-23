@@ -317,12 +317,12 @@ class PaykitAutomaticPayments internal constructor(
         for ((request, sats) in unanswered) {
             // A payment can take a while, and Allowances can be turned off meanwhile.
             if (!isEnabled.first()) break
-            // The feed is read meanwhile, and the user can answer the request.
-            if (unanswered(listOf(request), active).isEmpty()) continue
             val payers = active.filter { it.isFrom(request) }
             val fitting = payers.filter { it.fits(sats) }
             when {
                 payers.isEmpty() -> Unit
+                // The feed is read meanwhile, and the user can answer the request.
+                unanswered(listOf(request), active).isEmpty() -> Unit
                 fitting.isEmpty() -> onLimitReached(request, sats)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
