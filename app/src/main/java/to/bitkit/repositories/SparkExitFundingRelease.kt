@@ -16,6 +16,30 @@ object SparkExitFundingRelease {
         return this.txid.equals(txid, ignoreCase = true) || candidateTxids.any { it.equals(txid, ignoreCase = true) }
     }
 
+    /**
+     * Whether [attempt] pays a Spark exit's funding address, current or earlier, or the exit cannot be read: Payment
+     * Pending pays it again only while the exit still asks for it, and offers its release once the exit no longer does.
+     */
+    fun isFundingOfStoredExit(attempt: OnchainSendAttempt): Boolean {
+        if (!attempt.mayFundSparkExit) return false
+        // An approved release is finished from here, even once the exit's record is gone.
+        if (attempt.releaseApproved) return true
+        val exit = storedExit(attempt) ?: return true
+        return isExitFunding(attempt, exit)
+    }
+
+    /** Whether the order, request or exit [attempt] pays has ended, so its unconfirmed send may be released. */
+    fun hasEnded(attempt: OnchainSendAttempt): Boolean {
+        // Blocktank no longer sells channels, so its order has always ended.
+        if (attempt.isBlocktankFunding) return attempt.canBeAbandoned
+        // Nothing reads a Paykit request's state anymore, so one that never reached the network can be released.
+        if (attempt.requestId != null) return attempt.canBeAbandoned
+        if (!attempt.mayFundSparkExit) return false
+        val exit = storedExit(attempt)?.takeIf { attempt.canBeAbandoned } ?: return false
+        if (attempt.releaseApproved) return !isAdopted(attempt, exit)
+        return exitNoLongerNeeds(attempt, exit)
+    }
+
     /** Whether [attempt] pays the funding address of the exit in [exit]'s record or of an earlier exit. */
     fun isExitFunding(attempt: OnchainSendAttempt, exit: Exit): Boolean =
         attempt.mayFundSparkExit && (

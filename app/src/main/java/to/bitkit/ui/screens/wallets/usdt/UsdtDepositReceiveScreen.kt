@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,7 +72,6 @@ internal fun ColumnScope.UsdtDepositReceiveScreen(
     tabLabels: ImmutableMap<ReceiveTab, String> = persistentMapOf(),
     onBack: () -> Unit,
     onBlockingChange: (Boolean) -> Unit,
-    onContacts: (() -> Unit)? = null,
     deposits: UsdtDepositViewModel = hiltViewModel(),
 ) {
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
@@ -133,18 +129,6 @@ internal fun ColumnScope.UsdtDepositReceiveScreen(
                     }
                 ),
                 onBack = whenCurrent(isCurrent, back).takeIf { target != ReceivePage.ADDRESS },
-                action = if (target == ReceivePage.ADDRESS && onContacts != null) {
-                    {
-                        IconButton(onClick = whenCurrent(isCurrent, onContacts)) {
-                            Icon(
-                                painterResource(R.drawable.ic_users),
-                                stringResource(R.string.wallet__payment_request_choose_recipient)
-                            )
-                        }
-                    }
-                } else {
-                    null
-                },
             )
             VerticalSpacer(
                 if (target == ReceivePage.NETWORKS || target == ReceivePage.AMOUNT) 8.dp else 16.dp

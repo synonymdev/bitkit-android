@@ -66,7 +66,6 @@ class JadeRepoTest : BaseUnitTest() {
     private val hwWalletStore = mock<HwWalletStore>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val activityRepo = mock<ActivityRepo>()
-    private val paykitPaymentProofRepo = mock<PaykitPaymentProofRepo>()
     private val externalDisconnect = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val transportRestored = MutableSharedFlow<TransportType>(extraBufferCapacity = 1)
 
@@ -971,20 +970,6 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wired connect moves a pending payment off the older id to the wallet id`() = test {
-        stubWiredConnectAfterQrAdd()
-        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID, "trezor:other"))
-        val sut = createRepo()
-        sut.scan()
-
-        sut.connect(USB_PATH).getOrThrow()
-        advanceUntilIdle()
-
-        verify(paykitPaymentProofRepo).moveHardwareProofs(fromWalletId = LEGACY_WALLET_ID, toWalletId = WALLET_ID)
-        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(eq("trezor:other"), any())
-    }
-
-    @Test
     fun `a wired connect leaves the name of an older id another pairing still holds`() = test {
         stubWiredConnectAfterQrAdd(pendingNames = mapOf(LEGACY_WALLET_ID to "Other Jade"))
         val holder = knownUsb.copy(
@@ -1009,9 +994,8 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wired connect leaves the tags and payments of an older id another pairing still holds`() = test {
+    fun `a wired connect leaves the tags of an older id another pairing still holds`() = test {
         stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
-        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID))
         whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(knownUsb.copy(walletId = LEGACY_WALLET_ID)))
         val sut = createRepo()
         sut.scan()
@@ -1019,7 +1003,6 @@ class JadeRepoTest : BaseUnitTest() {
         sut.connect(USB_PATH).getOrThrow()
         advanceUntilIdle()
 
-        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(any(), any())
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(eq(LEGACY_WALLET_ID), any())
     }
 
@@ -1148,7 +1131,6 @@ class JadeRepoTest : BaseUnitTest() {
         hwWalletStore = hwWalletStore,
         preActivityMetadataRepo = preActivityMetadataRepo,
         activityRepo = { activityRepo },
-        paykitPaymentProofRepo = { paykitPaymentProofRepo },
         clock = Clock.System,
         ioDispatcher = testDispatcher,
     )

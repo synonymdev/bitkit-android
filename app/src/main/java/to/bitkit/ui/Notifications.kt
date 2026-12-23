@@ -27,11 +27,6 @@ import kotlin.random.Random
 const val ID_NOTIFICATION_SKIPPED = -1
 const val ID_NOTIFICATION_NODE = 1
 const val ID_NOTIFICATION_WAKE = 2
-const val EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE = "paykit_subscription_payment_due"
-const val EXTRA_PAYKIT_PAYER_IDENTITY = "paykit_payer_identity"
-const val EXTRA_PAYKIT_PAYMENT_REQUEST_ID = "paykit_payment_request_id"
-const val EXTRA_PAYKIT_COUNTERPARTY = "paykit_counterparty"
-const val EXTRA_PAYKIT_BILLING_PERIOD_STARTS_AT = "paykit_billing_period_starts_at"
 const val EXTRA_SPARK_EXIT = "spark_exit"
 
 /**

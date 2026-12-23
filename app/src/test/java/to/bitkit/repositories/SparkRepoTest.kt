@@ -88,9 +88,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.paykitSats
-import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.SparkExitBackupV1
-import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
@@ -138,7 +136,6 @@ class SparkRepoTest : BaseUnitTest() {
     private val sparkEvents = MutableSharedFlow<SdkEvent>()
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
-    private val contactResolver = mock<PrivatePaykitContactResolver>()
     private val pendingPaymentRepo = PendingPaymentRepo()
     private val onchainService = mock<OnchainService>()
     private val coreService = mock<CoreService> { on { onchain } doReturn onchainService }
@@ -161,7 +158,6 @@ class SparkRepoTest : BaseUnitTest() {
         sparkService = sparkService,
         activityRepo = { activityRepo },
         cacheStore = cacheStore,
-        contactResolver = { contactResolver },
         pendingPaymentRepo = pendingPaymentRepo,
         clock = clock,
         coreService = { coreService },
@@ -3402,34 +3398,6 @@ class SparkRepoTest : BaseUnitTest() {
             SparkClaimStep.of(SparkClaimOffer.Standard("txid", 0u, 198uL, 3u), 500uL)
         )
         assertEquals(SparkClaimStep.Adding, SparkClaimStep.of(SparkClaimOffer.Automatic("txid", 0u, 250uL, 0u), 500uL))
-    }
-
-    @Test
-    fun `a receive recorded without its event gets its paykit contact`() = test {
-        whenever { contactResolver.contactPublicKeyForPrivateInvoicePaymentHash("hash") }.thenReturn("pubky-contact")
-        whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
-        whenever(sparkService.isConnected).thenReturn(true)
-
-        createSut().start(0).getOrThrow()
-
-        val activity = argumentCaptor<Activity>()
-        verify(activityRepo).upsertActivity(activity.capture())
-        assertEquals("pubky-contact", (activity.firstValue as Activity.Lightning).v1.contact)
-    }
-
-    @Test
-    fun `a receive whose contact the user detached stays without one`() = test {
-        cacheData.value = AppCacheData(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "hash")))
-        whenever { contactResolver.contactPublicKeyForPrivateInvoicePaymentHash("hash") }.thenReturn("pubky-contact")
-        whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
-        whenever(sparkService.isConnected).thenReturn(true)
-
-        createSut().start(0).getOrThrow()
-
-        val activity = argumentCaptor<Activity>()
-        verify(activityRepo).upsertActivity(activity.capture())
-        assertNull((activity.firstValue as Activity.Lightning).v1.contact)
-        verify(contactResolver, never()).contactPublicKeyForPrivateInvoicePaymentHash(any())
     }
 
     @Test

@@ -22,21 +22,18 @@ import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
-import to.bitkit.data.hasPaykitState
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtDisableError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
-import to.bitkit.utils.SubscriptionClockOffset
 import javax.inject.Inject
 
 @HiltViewModel
@@ -44,7 +41,6 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsStore: SettingsStore,
     private val pubkyRepo: PubkyRepo,
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
@@ -52,16 +48,6 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     private companion object {
         const val TAG = "SettingsViewModel"
-    }
-
-    init {
-        viewModelScope.launch {
-            val settings = settingsStore.data.first()
-            val isPaykitEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
-            if (!isPaykitEnabled && settings.hasPaykitState()) {
-                clearPaykitState()
-            }
-        }
     }
 
     fun reset() = viewModelScope.launch { settingsStore.reset() }
@@ -195,9 +181,6 @@ class SettingsViewModel @Inject constructor(
 
     val isPubkyAuthenticated = pubkyRepo.isAuthenticated
     val pubkyIdentityExists = pubkyRepo.identityExists
-    val hasPubkyContacts = pubkyRepo.contacts.map { it.isNotEmpty() }
-        .asStateFlow(initialValue = false)
-
     val quickPayIntroSeen = settingsStore.data.map { it.quickPayIntroSeen }
         .asStateFlow(initialValue = false)
 
@@ -266,42 +249,6 @@ class SettingsViewModel @Inject constructor(
 
     fun setWatchLinkMainnetOverride(value: Boolean) {
         viewModelScope.launch { settingsStore.setWatchLinkMainnetOverride(value) }
-    }
-
-    val areAllowancesEnabled = settingsStore.areAllowancesEnabled
-        .asStateFlow(initialValue = PaykitFeatureFlags.areAllowancesEnabledByDefault)
-
-    fun setAreAllowancesEnabled(value: Boolean) {
-        viewModelScope.launch { settingsStore.setAreAllowancesEnabled(value) }
-    }
-
-    val subscriptionClockOffsetDays = settingsStore.subscriptionClockOffsetDays
-        .map { SubscriptionClockOffset.clampedOffsetDays(it) }
-        .asStateFlow(initialValue = 0)
-
-    fun setSubscriptionClockOffsetDays(days: Int) {
-        viewModelScope.launch {
-            settingsStore.setSubscriptionClockOffsetDays(SubscriptionClockOffset.clampedOffsetDays(days))
-        }
-    }
-
-    fun setIsPaykitEnabled(value: Boolean) {
-        viewModelScope.launch {
-            updatePaykitEnabled(value)
-        }
-    }
-
-    private suspend fun updatePaykitEnabled(value: Boolean) {
-        val shouldEnable = value && PaykitFeatureFlags.isUiAvailable
-        settingsStore.setIsPaykitEnabled(shouldEnable)
-        if (!shouldEnable) clearPaykitState()
-    }
-
-    private suspend fun clearPaykitState() {
-        contactPaymentSettingsRepo.disablePaykit()
-            .onFailure {
-                Logger.warn("Failed to remove Paykit endpoints after disabling Paykit UI", it, context = TAG)
-            }
     }
 
     val isPinEnabled = settingsStore.data.map { it.isPinEnabled }

@@ -30,15 +30,11 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.repositories.ActivityRepo
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendEvidence
-import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.ui.LocalSettingsViewModel
@@ -68,17 +64,9 @@ class SendPendingObservationDeviceTest {
 
     @Inject lateinit var activityRepo: ActivityRepo
 
-    @Inject lateinit var paykitPaymentProofRepo: PaykitPaymentProofRepo
-
     @Inject lateinit var settingsStore: SettingsStore
 
     @Inject lateinit var pubkyRepo: PubkyRepo
-
-    @Inject lateinit var contactPaymentSettingsRepo: ContactPaymentSettingsRepo
-
-    @Inject lateinit var publicPaykitRepo: PublicPaykitRepo
-
-    @Inject lateinit var privatePaykitRepo: PrivatePaykitRepo
 
     @Inject lateinit var widgetsStore: WidgetsStore
 
@@ -125,12 +113,11 @@ class SendPendingObservationDeviceTest {
             assertEquals(original.attemptId, pending.attemptId)
             assertEquals(original.originalInputs, store.current()?.originalInputs)
             assertEquals(original.candidateTxids, store.current()?.candidateTxids)
-            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, paykitPaymentProofRepo)
+            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo)
             val settings = SettingsViewModel(
                 context,
                 settingsStore,
                 pubkyRepo,
-                contactPaymentSettingsRepo,
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
@@ -155,7 +142,6 @@ class SendPendingObservationDeviceTest {
                                 onRecovered = { txid, amount -> recovered = txid to amount },
                                 savedStateHandle = SavedStateHandle(),
                                 onNavigateToPin = { error("Observation must not request spend authentication") },
-                                beginPaymentReview = { error("Observation must not hold payment review") },
                             )
                         } else {
                             Text("Original payment recovered")

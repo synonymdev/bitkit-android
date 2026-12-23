@@ -89,7 +89,6 @@ class JadeRepo @Inject constructor(
     private val hwWalletStore: HwWalletStore,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val activityRepo: Provider<ActivityRepo>,
-    private val paykitPaymentProofRepo: Provider<PaykitPaymentProofRepo>,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -1048,7 +1047,7 @@ class JadeRepo @Inject constructor(
         val tagged = tagRows.getOrDefault(emptyList())
             .map { it.walletId }
             .toSet()
-        // An id another pairing still holds keeps its tags, activities and proofs: they belong to that pairing.
+        // An id another pairing still holds keeps its tags and activities: they belong to that pairing.
         val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
             .getOrElse { return }
         val legacyIds = legacyJadeWalletIds(
@@ -1068,19 +1067,6 @@ class JadeRepo @Inject constructor(
                 ).getOrDefault(false)
             }.any { it }
             if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
-        }
-        // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
-        val proofs = paykitPaymentProofRepo.get()
-        val paying = runSuspendCatching { proofs.hardwareWalletIds() }.getOrDefault(emptySet())
-        val payingIds = legacyJadeWalletIds(
-            xpubs,
-            walletId = toWalletId,
-            keptWalletIds = paying,
-            derive = jadeService::deriveWalletId,
-        )
-        payingIds.filterNot { it in held }.forEach { legacyId ->
-            runSuspendCatching { proofs.moveHardwareProofs(fromWalletId = legacyId, toWalletId = toWalletId) }
-                .onFailure { Logger.warn("Failed to move pending payments to the Jade's wallet id", it, context = TAG) }
         }
     }
 

@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.profile
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -94,12 +93,12 @@ fun ProfileScreen(
     LaunchedEffect(Unit) {
         viewModel.effects.collect {
             when (it) {
-                is ProfileEffect.SignedOut -> if (viewModel.isRemovalCurrent(it)) onBackClick()
+                ProfileEffect.SignedOut -> onBackClick()
             }
         }
     }
 
-    ProfileContent(
+    Content(
         uiState = uiState,
         onBackClick = onBackClick,
         onClickEdit = onEditProfile,
@@ -114,12 +113,11 @@ fun ProfileScreen(
         onDismissAddTagSheet = { viewModel.dismissAddTagSheet() },
         onSaveTag = { viewModel.addTag(it) },
         onDismissCopiedPopup = { viewModel.dismissCopiedPopup() },
-        onClickRemoteRetry = { viewModel.showSignOutConfirmation(remoteRetry = true) },
     )
 }
 
 @Composable
-internal fun ProfileContent(
+private fun Content(
     uiState: ProfileUiState,
     onBackClick: () -> Unit,
     onClickEdit: () -> Unit,
@@ -134,55 +132,19 @@ internal fun ProfileContent(
     onDismissAddTagSheet: () -> Unit,
     onSaveTag: (String) -> Unit,
     onDismissCopiedPopup: () -> Unit,
-    onClickRemoteRetry: () -> Unit = {},
 ) {
-    BackHandler(enabled = uiState.isSigningOut) {}
-
     val currentProfile = uiState.profile
     val cachedProfile = uiState.cachedProfile
     val topBar = @Composable { modifier: Modifier ->
         AppTopBar(
             titleText = stringResource(R.string.profile__nav_title),
-            onBackClick = { if (!uiState.isSigningOut) onBackClick() },
-            actions = { if (!uiState.isSigningOut) DrawerNavIcon() },
+            onBackClick = onBackClick,
+            actions = { DrawerNavIcon() },
             modifier = modifier,
         )
     }
 
     when {
-        uiState.recoveryPending -> ScreenColumn {
-            topBar(Modifier)
-            VerticalSpacer(32.dp)
-            BodyM(
-                text = stringResource(
-                    if (uiState.recoveryCanDisconnect) {
-                        R.string.profile__cleanup_pending
-                    } else {
-                        R.string.profile__wallet_recovery_pending
-                    },
-                ),
-            )
-            if (uiState.recoveryCanDisconnect) {
-                VerticalSpacer(24.dp)
-                if (uiState.recoveryCanRetry) {
-                    PrimaryButton(
-                        text = stringResource(R.string.common__retry),
-                        onClick = onClickRemoteRetry,
-                        enabled = !uiState.isSigningOut,
-                        modifier = Modifier.testTag("ProfileRecoveryRetry"),
-                    )
-                    VerticalSpacer(16.dp)
-                }
-                PrimaryButton(
-                    text = stringResource(R.string.profile__sign_out),
-                    onClick = onClickSignOut,
-                    enabled = !uiState.isSigningOut,
-                    modifier = Modifier.testTag("ProfileRecoveryDisconnect"),
-                )
-            }
-            if (uiState.isSigningOut) GradientCircularProgressIndicator(Modifier.size(32.dp))
-        }
-
         currentProfile != null -> Box(modifier = Modifier.screen()) {
             ProfileBody(
                 profile = currentProfile,
@@ -195,7 +157,6 @@ internal fun ProfileContent(
                 onRemoveTag = onRemoveTag,
                 onClickSignOut = onClickSignOut,
                 onClickRetry = onClickRetry,
-                needsUpdate = uiState.needsUpdate,
             )
             topBar(Modifier.background(TopBarGradient))
             CopiedPopup(
@@ -216,7 +177,6 @@ internal fun ProfileContent(
                 LoadingState()
             } else {
                 EmptyState(
-                    needsUpdate = uiState.needsUpdate,
                     onClickRetry = onClickRetry,
                     onClickSignOut = onClickSignOut,
                 )
@@ -227,13 +187,7 @@ internal fun ProfileContent(
     if (uiState.showSignOutDialog) {
         AppAlertDialog(
             title = stringResource(R.string.profile__sign_out_title),
-            text = stringResource(
-                if (uiState.localDisconnect) {
-                    R.string.profile__disconnect_local_description
-                } else {
-                    R.string.profile__sign_out_description
-                }
-            ),
+            text = stringResource(R.string.profile__sign_out_description),
             confirmText = stringResource(R.string.profile__sign_out),
             onConfirm = onConfirmSignOut,
             onDismiss = onDismissSignOutDialog,
@@ -287,7 +241,6 @@ private fun ProfileBody(
     onRemoveTag: (String) -> Unit,
     onClickSignOut: () -> Unit,
     onClickRetry: () -> Unit,
-    needsUpdate: Boolean,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTablet = maxWidth >= TABLET_MIN_WIDTH
@@ -425,7 +378,6 @@ private fun ProfileBody(
 
             VerticalSpacer(16.dp)
             if (!canEdit) {
-                if (needsUpdate) UpdateRequiredHint()
                 SecondaryButton(
                     text = stringResource(R.string.profile__retry_load),
                     onClick = onClickRetry,
@@ -556,19 +508,7 @@ private fun LoadingState() {
 }
 
 @Composable
-private fun UpdateRequiredHint() {
-    BodyM(
-        text = stringResource(R.string.profile__update_required),
-        color = Colors.White64,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.testTag("ProfileUpdateRequired")
-    )
-    VerticalSpacer(16.dp)
-}
-
-@Composable
 private fun EmptyState(
-    needsUpdate: Boolean,
     onClickRetry: () -> Unit,
     onClickSignOut: () -> Unit,
 ) {
@@ -581,7 +521,6 @@ private fun EmptyState(
     ) {
         BodyM(text = stringResource(R.string.profile__empty_state), color = Colors.White64)
         VerticalSpacer(16.dp)
-        if (needsUpdate) UpdateRequiredHint()
         SecondaryButton(
             text = stringResource(R.string.profile__retry_load),
             onClick = onClickRetry,
@@ -601,7 +540,7 @@ private fun EmptyState(
 @Composable
 private fun PreviewCached() {
     AppThemeSurface {
-        ProfileContent(
+        Content(
             uiState = ProfileUiState(
                 cachedProfile = PubkyCachedProfile(
                     publicKey = "pk8e3qm5...gxag",
@@ -631,7 +570,7 @@ private fun PreviewCached() {
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        ProfileContent(
+        Content(
             uiState = ProfileUiState(
                 profile = PubkyProfile(
                     publicKey = "pk8e3qm5...gxag",

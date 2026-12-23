@@ -126,6 +126,10 @@ internal object Env {
 
     val vssStoreIdPrefix get() = "bitkit_v1_${network.name.lowercase()}"
 
+    /** The Pubky Dispatch the Paykit wallet enrolls at: staging off mainnet, none on mainnet until production runs. */
+    val paykitDispatchOrigin: String?
+        get() = if (network == Network.BITCOIN) null else "https://dispatch.staging.pubky.app"
+
     private val backupTestEndpoints get() = BackupTestEndpoints.resolve(
         enabled = isDebug && isE2eTest,
         vss = BuildConfig.E2E_VSS_SERVER_URL,

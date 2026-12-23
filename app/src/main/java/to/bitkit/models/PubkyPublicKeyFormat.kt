@@ -1,6 +1,5 @@
 package to.bitkit.models
 
-import com.synonym.paykit.PaykitPublicKeys
 import to.bitkit.ext.ellipsisMiddle
 import java.util.Locale
 
@@ -11,6 +10,10 @@ object PubkyPublicKeyFormat {
     /** Mask for the only data bit in the final symbol of a 32-byte key. */
     private const val zBase32FinalSymbolDataMask = 0b10000
 
+    /** Z-base-32 characters in a raw 32-byte key. */
+    private const val rawKeyLength = 52
+
+    private const val pubkyPrefix = "pubky"
     private const val displayEdgeLength = 4
     private const val redactedLength = 16
     const val maximumInputLength = 57
@@ -23,7 +26,10 @@ object PubkyPublicKeyFormat {
     }
 
     fun normalized(input: String): String? {
-        return runCatching { PaykitPublicKeys.normalize(bounded(input)) }.getOrNull()
+        val trimmed = bounded(input)
+        val rawKey = if (trimmed.length == maximumInputLength) trimmed.removePrefix(pubkyPrefix) else trimmed
+        if (rawKey.length != rawKeyLength || rawKey.any { it !in zBase32Alphabet }) return null
+        return pubkyPrefix + rawKey
     }
 
     fun canonicalized(input: String): String? {
@@ -40,7 +46,7 @@ object PubkyPublicKeyFormat {
     }
 
     fun display(input: String): String {
-        val rawKey = bounded(input).removePrefix("pubky")
+        val rawKey = bounded(input).removePrefix(pubkyPrefix)
         return if (rawKey.length > displayEdgeLength * 2) {
             "${rawKey.take(displayEdgeLength)}...${rawKey.takeLast(displayEdgeLength)}"
         } else {

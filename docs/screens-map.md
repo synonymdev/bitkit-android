@@ -54,34 +54,12 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | ComingSoonScreen.kt | Soon › Coming Soon |
 
-## ui/screens/contacts
-
-| Android | Figma |
-| - | - |
-| AddContactScreen.kt | Contacts › Add new contact |
-| ContactActivityScreen.kt | Contacts › Contact activity |
-| ContactDetailScreen.kt | Contacts › Contact details |
-| ContactImportOverviewScreen.kt | Profile › Profile Contacts Import |
-| ContactImportSelectScreen.kt | Profile › Profile Contacts Import Select |
-| ContactsIntroScreen.kt | Contacts › My contacts |
-| ContactsScreen.kt | Contacts › My contacts list |
-| EditContactScreen.kt | Contacts › Contact Edit |
-
-## ui/screens/paymentrequests
-
-| Android | Figma |
-| - | - |
-| CreatePaymentRequestScreen.kt | Payment Request (from Receive > Contacts OR Contact profile OR Payment Requests) › Request payment enter amount / Payment Request (from Edit invoice) › Request payment details |
-| IncomingPaymentRequestDetailsScreen.kt | Subscriptions › Payment Request Details |
-| PaymentRequestsScreen.kt | Payment Requests › Payment Requests |
-
 ## ui/screens/profile
 
 | Android | Figma |
 | - | - |
 | CreateProfileScreen.kt | Profile › Profile Create |
 | EditProfileScreen.kt | Profile › Profile Edit |
-| PayContactsScreen.kt | Profile › Pay Contacts Setup |
 | ProfileIntroScreen.kt | Profile › Profile Intro |
 | ProfileScreen.kt | Profile › Profile active |
 | PubkyChoiceScreen.kt | Profile › Profile Create or use existing |
@@ -118,14 +96,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | ShopIntroScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Onboarding |
 | shopDiscover/ShopDiscoverScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Discover |
 | shopWebView/ShopWebViewScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Gift Cards |
-
-## ui/screens/subscriptions
-
-| Android | Figma |
-| - | - |
-| AllowancesScreen.kt | `todo` |
-| CreateSubscriptionScreen.kt | Subscriptions › Create Subscription / Choose Subscription Recipient / Sent Subscription Proposal |
-| SubscriptionsScreen.kt | Subscriptions › Subscriptions Intro / Subscriptions overview |
 
 ## ui/screens/transfer
 
@@ -180,7 +150,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
-| ActivityAssignContactScreen.kt | Wallet Lightning - Transfer to Spending Balance › TX Lightning Assign Contact |
 | ActivityDetailScreen.kt | Transaction Details › TX On-chain Confirmed / TX Lightning |
 | ActivityExploreScreen.kt | Transaction Details › TX On-chain Technical |
 | AllActivityScreen.kt | Activity › Activity |
@@ -202,7 +171,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | SendAmountScreen.kt | Send (Paste) (On-chain) › Set amount |
 | SendCoinSelectionScreen.kt | Send (Paste) (On-chain) › Coin selection |
 | SendConfirmScreen.kt | Send (Paste) (On-chain) › Confirm Send Onchain |
-| SendContactSelectScreen.kt | Send (Contact) (Lightning) › Send to contact |
 | SendErrorScreen.kt | Send (Paste) (On-chain) › Transaction failed |
 | SendFeeCustomScreen.kt | Send (Paste) (On-chain) › Set custom fee |
 | SendFeeRateScreen.kt | Send (Paste) (On-chain) › Speed |

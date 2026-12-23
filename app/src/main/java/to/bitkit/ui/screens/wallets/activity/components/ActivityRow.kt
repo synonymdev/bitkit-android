@@ -40,14 +40,11 @@ import to.bitkit.ext.uiDateStyleFor
 import to.bitkit.ext.walletId
 import to.bitkit.models.FeeRate.Companion.getFeeShortDescription
 import to.bitkit.models.PrimaryDisplay
-import to.bitkit.models.PubkyProfile
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.activityListViewModel
-import to.bitkit.ui.appViewModel
 import to.bitkit.ui.blocktankViewModel
-import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.CaptionB
@@ -71,21 +68,11 @@ fun ActivityRow(
     testTag: String,
     title: String? = null,
     isHardware: Boolean = false,
-    contact: PubkyProfile? = null,
 ) {
     val blocktankInfo by blocktankViewModel?.info?.collectAsStateWithLifecycle() ?: remember {
         mutableStateOf(null)
     }
     val feeRates = blocktankInfo?.onchain?.feeRates
-    val appViewModel = appViewModel
-    val receiptStatuses by appViewModel?.paykitReceiptStatuses?.collectAsStateWithLifecycle() ?: remember {
-        mutableStateOf(emptyMap())
-    }
-    val paymentId = when (item) {
-        is Activity.Lightning -> item.v1.id
-        is Activity.Onchain -> item.v1.txId
-    }.lowercase()
-    val receiptStatus = receiptStatuses[paymentId].takeIf { item.txType() == PaymentType.RECEIVED }
 
     val status: PaymentState? = when (item) {
         is Activity.Lightning -> item.v1.status
@@ -106,9 +93,6 @@ fun ActivityRow(
     val resolvedTitle = title.takeIf {
         shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
     }
-    val resolvedContact = contact.takeIf {
-        shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
-    }
 
     LaunchedEffect(item) {
         isCpfpChild = if (item is Activity.Onchain && activityListViewModel != null) {
@@ -124,7 +108,6 @@ fun ActivityRow(
             size = 40.dp,
             isCpfpChild = isCpfpChild,
             isHardware = isHardware,
-            contact = resolvedContact,
         )
         HorizontalSpacer(16.dp)
         Column(
@@ -174,11 +157,7 @@ fun ActivityRow(
                     }
                 }
             }
-            ActivitySubtitleWithReceipt(
-                subtitle = subtitleText,
-                receiptStatus = receiptStatus,
-                onRetryClick = { appViewModel?.retryPaykitReceipt(paymentId) },
-            )
+            CaptionB(text = subtitleText, color = Colors.White64, maxLines = 1)
         }
         HorizontalSpacer(16.dp)
         AmountView(

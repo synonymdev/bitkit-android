@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.SettingsData
@@ -23,12 +24,42 @@ data class WalletBackupV1(
     val transfers: List<TransferEntity>,
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
     val publicPaykitLegacyAddresses: List<String>? = null,
+    /** Paykit v0.1's SDK backup, carried unchanged until the v0.2 restore flow migrates it. */
     val paykitSdkBackupState: String? = null,
     val watchOnlyAccounts: List<WatchOnlyAccountRecord>? = null,
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
 )
+
+/**
+ * The on-chain send guard, which rides in the Paykit v0.1 payment state. The v0.1 fields this build no longer reads
+ * are carried unchanged ([PaykitLegacyBackup]) until the v0.2 restore flow migrates them.
+ */
+@Serializable
+data class PaykitPaymentStateBackup(
+    val subscriptions: Map<String, JsonElement> = emptyMap(),
+    val pendingProofs: List<JsonElement> = emptyList(),
+    val activeOnchainAttempt: ActiveOnchainAttemptBackup? = null,
+    val usdt: JsonElement? = null,
+    val acceptedOneTimeRequests: JsonElement? = null,
+    val allowances: JsonElement? = null,
+    val sentReceipts: JsonElement? = null,
+)
+
+/** The Paykit v0.1 parts of the wallet backup, as the last backup or restore held them. */
+@Serializable
+data class PaykitLegacyBackup(
+    val paykitSdkBackupState: String? = null,
+    val paymentState: PaykitPaymentStateBackup? = null,
+) {
+    companion object {
+        fun from(backup: WalletBackupV1?) = PaykitLegacyBackup(
+            paykitSdkBackupState = backup?.paykitSdkBackupState,
+            paymentState = backup?.paykitPaymentState?.copy(activeOnchainAttempt = null),
+        )
+    }
+}
 
 @Serializable
 data class MetadataBackupV1(

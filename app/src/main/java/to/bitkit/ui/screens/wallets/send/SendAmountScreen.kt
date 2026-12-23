@@ -145,11 +145,6 @@ fun SendAmountScreen(
     }
     val currentMaxExceededMessage by rememberUpdatedState(maxExceededMessage)
 
-    val pendingRequests = app?.pendingPaymentRequests?.collectAsStateWithLifecycle()?.value
-    LaunchedEffect(pendingRequests, uiState.paykitUsesUsdt) {
-        app?.refreshPaykitRequestAmount()
-    }
-
     LaunchedEffect(uiState.hardwareWalletId, uiState.address, uiState.incomingPaymentRequestId) {
         app?.releaseRetainedFeeLock()
         app?.refreshRetainedRetryAmount()

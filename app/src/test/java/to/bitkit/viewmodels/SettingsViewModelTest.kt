@@ -12,12 +12,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
@@ -26,19 +22,11 @@ import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.WidgetsStore
-import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.ContactPaymentSettingsRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PubkySignIn
-import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
-import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
-import to.bitkit.utils.AppError
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -49,8 +37,6 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val context = mock<Context>()
     private val settingsStore = mock<SettingsStore>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val publicPaykitRepo = mock<PublicPaykitRepo>()
-    private val privatePaykitRepo = mock<PrivatePaykitRepo>()
     private val widgetsStore = mock<WidgetsStore>()
     private val widgetsRepo = mock<WidgetsRepo>()
     private val usdtEnabled = MutableStateFlow(false)
@@ -59,28 +45,13 @@ class SettingsViewModelTest : BaseUnitTest() {
         on { enabled }.thenReturn(usdtEnabled)
         on { canDisable }.thenReturn(usdtCanDisable)
     }
-    private val contactPaymentSettingsRepo = mock<ContactPaymentSettingsRepo>()
-
     private val settingsData = MutableStateFlow(SettingsData())
     private val isPaykitEnabled = MutableStateFlow(false)
-    private val contacts = MutableStateFlow(
-        listOf(
-            PubkyProfile(
-                publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
-                name = "Alice",
-                bio = "",
-                imageUrl = null,
-                links = emptyList(),
-                status = null,
-            )
-        )
-    )
 
     @Before
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
-        whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
         whenever { settingsStore.update(any()) }.thenAnswer {
@@ -88,34 +59,8 @@ class SettingsViewModelTest : BaseUnitTest() {
             settingsData.value = transform(settingsData.value)
             Unit
         }
-        whenever { settingsStore.setIsPaykitEnabled(any()) }.thenAnswer {
-            isPaykitEnabled.value = it.getArgument(0)
-            Unit
-        }
         whenever(pubkyRepo.isAuthenticated).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.identityExists).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.contacts).thenReturn(contacts)
-        whenever(pubkyRepo.currentSignIn()).thenAnswer { PubkySignIn("identity", 0L) }
-        whenever(pubkyRepo.isCurrent(any())).thenAnswer {
-            val signIn = it.getArgument<PubkySignIn>(0)
-            signIn.publicKey == "identity" && signIn.generation == 0L
-        }
-        whenever(privatePaykitRepo.isProfileDeletionInProgress).thenReturn(MutableStateFlow(false))
-        whenever { publicPaykitRepo.syncPublishedEndpoints(eq(false), eq(Priority.Interactive), any()) }
-            .thenReturn(Result.success(Unit))
-        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }.thenReturn(Result.success(Unit))
-        whenever { privatePaykitRepo.disableSharingAndPruneUnsavedContactState(any<Collection<String>>(), anyOrNull()) }
-            .thenReturn(Result.success(Unit))
-        val sharingRepo = ContactPaymentSettingsRepo(
-            settingsStore,
-            publicPaykitRepo,
-            privatePaykitRepo,
-            pubkyRepo,
-            testDispatcher,
-        )
-        whenever { contactPaymentSettingsRepo.disablePaykit() }.doSuspendableAnswer {
-            sharingRepo.disablePaykit()
-        }
 
         sut = createViewModel()
     }
@@ -129,150 +74,6 @@ class SettingsViewModelTest : BaseUnitTest() {
             assertFalse(awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
-    }
-
-    @Test
-    fun `disabling Paykit clears settings and removes published endpoints`() = test {
-        isPaykitEnabled.value = true
-        settingsData.value = SettingsData(
-            hasConfirmedPublicPaykitEndpoints = true,
-            sharesPublicPaykitEndpoints = true,
-            sharesPrivatePaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1old",
-            publicPaykitBolt11PaymentHash = "hash",
-            publicPaykitBolt11ExpiresAtMillis = 123L,
-        )
-
-        sut.setIsPaykitEnabled(false)
-        advanceUntilIdle()
-
-        val settings = settingsData.value
-        assertFalse(isPaykitEnabled.value)
-        assertFalse(settings.hasConfirmedPublicPaykitEndpoints)
-        assertFalse(settings.sharesPublicPaykitEndpoints)
-        assertFalse(settings.sharesPrivatePaykitEndpoints)
-        assertFalse(settings.publicPaykitCleanupPending)
-        assertEquals("", settings.publicPaykitBolt11)
-        assertEquals("", settings.publicPaykitBolt11PaymentHash)
-        assertEquals(0L, settings.publicPaykitBolt11ExpiresAtMillis)
-        verify(publicPaykitRepo).syncPublishedEndpoints(eq(false), eq(Priority.Interactive), any())
-        verify(
-            privatePaykitRepo
-        ).disableSharingAndPruneUnsavedContactState(eq(contacts.value.map { it.publicKey }), any())
-    }
-
-    @Test
-    fun `disabling Paykit keeps public cleanup pending when public removal fails`() = test {
-        whenever { publicPaykitRepo.syncPublishedEndpoints(eq(false), eq(Priority.Interactive), any()) }
-            .thenReturn(Result.failure(SettingsViewModelTestError("cleanup failed")))
-        isPaykitEnabled.value = true
-        settingsData.value = SettingsData(
-            hasConfirmedPublicPaykitEndpoints = true,
-            sharesPublicPaykitEndpoints = true,
-        )
-
-        sut.setIsPaykitEnabled(false)
-        advanceUntilIdle()
-
-        assertTrue(settingsData.value.publicPaykitCleanupPending)
-        verify(
-            privatePaykitRepo
-        ).disableSharingAndPruneUnsavedContactState(eq(contacts.value.map { it.publicKey }), any())
-    }
-
-    @Test
-    fun `disabling Paykit with private-only state does not create public cleanup pending`() = test {
-        clearInvocations(publicPaykitRepo)
-        isPaykitEnabled.value = true
-        settingsData.value = SettingsData(
-            sharesPrivatePaykitEndpoints = true,
-        )
-
-        sut.setIsPaykitEnabled(false)
-        advanceUntilIdle()
-
-        assertFalse(settingsData.value.publicPaykitCleanupPending)
-        verify(publicPaykitRepo, never()).syncPublishedEndpoints(
-            publish = eq(false),
-            appSyncPriority = eq(Priority.Interactive),
-            isStillCurrent = any(),
-        )
-        verify(publicPaykitRepo).syncPaykitApp(eq(false), canSync = any())
-        verify(
-            privatePaykitRepo
-        ).disableSharingAndPruneUnsavedContactState(eq(contacts.value.map { it.publicKey }), any())
-    }
-
-    @Test
-    fun `disabling Paykit with private-only state keeps cleanup pending when marker removal fails`() = test {
-        clearInvocations(publicPaykitRepo)
-        whenever {
-            publicPaykitRepo.syncPaykitApp(
-                privateSharingEnabled = eq(false),
-                canSync = any(),
-            )
-        }
-            .thenReturn(Result.failure(SettingsViewModelTestError("marker cleanup failed")))
-        isPaykitEnabled.value = true
-        settingsData.value = SettingsData(
-            sharesPrivatePaykitEndpoints = true,
-        )
-
-        sut.setIsPaykitEnabled(false)
-        advanceUntilIdle()
-
-        assertTrue(settingsData.value.publicPaykitCleanupPending)
-        verify(publicPaykitRepo, never()).syncPublishedEndpoints(
-            publish = eq(false),
-            appSyncPriority = eq(Priority.Interactive),
-            isStillCurrent = any(),
-        )
-        verify(publicPaykitRepo).syncPaykitApp(eq(false), canSync = any())
-        verify(
-            privatePaykitRepo
-        ).disableSharingAndPruneUnsavedContactState(eq(contacts.value.map { it.publicKey }), any())
-    }
-
-    @Test
-    fun `init disables stale Paykit publication state when local flag is off`() = test {
-        settingsData.value = SettingsData(
-            hasConfirmedPublicPaykitEndpoints = true,
-            sharesPublicPaykitEndpoints = true,
-            sharesPrivatePaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1old",
-            publicPaykitBolt11PaymentHash = "hash",
-            publicPaykitBolt11ExpiresAtMillis = 123L,
-        )
-
-        createViewModel()
-        advanceUntilIdle()
-
-        val settings = settingsData.value
-        assertFalse(isPaykitEnabled.value)
-        assertFalse(settings.hasConfirmedPublicPaykitEndpoints)
-        assertFalse(settings.sharesPublicPaykitEndpoints)
-        assertFalse(settings.sharesPrivatePaykitEndpoints)
-        assertFalse(settings.publicPaykitCleanupPending)
-        assertEquals("", settings.publicPaykitBolt11)
-        verify(publicPaykitRepo).syncPublishedEndpoints(eq(false), eq(Priority.Interactive), any())
-        verify(
-            privatePaykitRepo
-        ).disableSharingAndPruneUnsavedContactState(eq(contacts.value.map { it.publicKey }), any())
-        verify(settingsStore, never()).setIsPaykitEnabled(any())
-    }
-
-    @Test
-    fun `disabling Paykit without a live profile retains public cleanup`() = test {
-        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
-        isPaykitEnabled.value = true
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true)
-
-        sut.setIsPaykitEnabled(false)
-        advanceUntilIdle()
-
-        assertFalse(isPaykitEnabled.value)
-        assertFalse(settingsData.value.sharesPrivatePaykitEndpoints)
-        assertTrue(settingsData.value.publicPaykitCleanupPending)
     }
 
     @Test
@@ -342,12 +143,9 @@ class SettingsViewModelTest : BaseUnitTest() {
         context = context,
         settingsStore = settingsStore,
         pubkyRepo = pubkyRepo,
-        contactPaymentSettingsRepo = contactPaymentSettingsRepo,
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
         usdtPreferences = usdtPreferences,
         watchLinkGate = WatchLinkGate(settingsStore, WatchLinkStore(InMemoryDataStore(WatchLinkData()))),
     )
-
-    private class SettingsViewModelTestError(message: String) : AppError(message)
 }

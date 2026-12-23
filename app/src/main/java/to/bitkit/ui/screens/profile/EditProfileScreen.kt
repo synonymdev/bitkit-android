@@ -35,13 +35,10 @@ import to.bitkit.models.PROFILE_LINKS_MAX_COUNT
 import to.bitkit.models.isValidProfileName
 import to.bitkit.ui.components.AddLinkSheet
 import to.bitkit.ui.components.AddTagSheet
-import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.ProfileEditForm
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.components.PubkyImage
-import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.pubkyAppLinkErrorText
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
@@ -62,12 +59,14 @@ fun EditProfileScreen(
         viewModel.effects.collect {
             when (it) {
                 EditProfileEffect.SaveSuccess -> onBackClick()
-                is EditProfileEffect.RemovalCompleted -> if (viewModel.isRemovalCurrent(it)) onExitProfile()
+                EditProfileEffect.DeleteSuccess,
+                EditProfileEffect.DisconnectSuccess,
+                -> onExitProfile()
             }
         }
     }
 
-    EditProfileContent(
+    Content(
         uiState = uiState,
         onBackClick = onBackClick,
         onNameChange = viewModel::onNameChange,
@@ -85,7 +84,6 @@ fun EditProfileScreen(
         onRetryDelete = viewModel::retryDeleteProfile,
         onDismissDeleteFailureDialog = viewModel::dismissDeleteFailureDialog,
         onDisconnectProfile = viewModel::disconnectProfile,
-        onLocalDisconnect = viewModel::showLocalDisconnectConfirmation,
         onDismissAddLinkSheet = viewModel::dismissAddLinkSheet,
         onSaveLink = viewModel::addLink,
         onDismissAddTagSheet = viewModel::dismissAddTagSheet,
@@ -94,7 +92,7 @@ fun EditProfileScreen(
 }
 
 @Composable
-internal fun EditProfileContent(
+private fun Content(
     uiState: EditProfileUiState,
     onBackClick: () -> Unit,
     onNameChange: (String) -> Unit,
@@ -112,7 +110,6 @@ internal fun EditProfileContent(
     onRetryDelete: () -> Unit,
     onDismissDeleteFailureDialog: () -> Unit,
     onDisconnectProfile: () -> Unit,
-    onLocalDisconnect: () -> Unit,
     onDismissAddLinkSheet: () -> Unit,
     onSaveLink: (String, String) -> Unit,
     onDismissAddTagSheet: () -> Unit,
@@ -185,7 +182,7 @@ internal fun EditProfileContent(
                 isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() && !uiState.isBusy,
                 topBar = topBar,
                 isSaving = uiState.isSaving,
-                isDeleting = uiState.isDeleting || uiState.isPreparingRemoval,
+                isDeleting = uiState.isDeleting,
                 maxLinks = PROFILE_LINKS_MAX_COUNT,
                 avatarContent = {
                     AvatarSection(
@@ -199,65 +196,28 @@ internal fun EditProfileContent(
                 deleteLabel = stringResource(removal.label),
                 deleteSectionLabel = stringResource(removal.sectionLabel),
                 deleteIcon = removal.icon,
-                additionalActions = {
-                    if (uiState.canDisconnectLocally) {
-                        VerticalSpacer(16.dp)
-                        BodyS(
-                            text = stringResource(R.string.profile__disconnect_local_description),
-                            color = Colors.White64,
-                        )
-                        VerticalSpacer(12.dp)
-                        SecondaryButton(
-                            text = stringResource(R.string.profile__sign_out),
-                            enabled = !uiState.isBusy,
-                            onClick = onLocalDisconnect,
-                            modifier = Modifier.testTag("ProfileLocalDisconnect")
-                        )
-                    }
-                },
             )
         }
     }
 
     if (uiState.showDeleteDialog) {
         AppAlertDialog(
-            title = stringResource(
-                if (uiState.isLocalDisconnect) R.string.profile__sign_out_title else removal.confirmTitle
-            ),
-            text = stringResource(
-                if (uiState.isLocalDisconnect) {
-                    R.string.profile__disconnect_local_description
-                } else {
-                    removal.confirmDescription
-                }
-            ),
-            confirmText = stringResource(
-                if (uiState.isLocalDisconnect) R.string.profile__sign_out else removal.confirmText
-            ),
+            title = stringResource(removal.confirmTitle),
+            text = stringResource(removal.confirmDescription),
+            confirmText = stringResource(removal.confirmText),
             onConfirm = onConfirmDelete,
             onDismiss = onDismissDeleteDialog,
-            confirmTestTag = if (uiState.isLocalDisconnect) "ProfileLocalDisconnectConfirm" else "DialogConfirm",
         )
     }
 
     if (uiState.showDeleteFailureDialog) {
         AppAlertDialog(
             title = stringResource(removal.errorTitle),
-            text = stringResource(
-                if (uiState.canReviewRemoval) {
-                    R.string.profile__delete_review_description
-                } else {
-                    R.string.profile__cleanup_pending
-                }
-            ),
-            confirmText = stringResource(
-                if (uiState.canReviewRemoval) R.string.profile__review_removal else R.string.profile__sign_out
-            ),
-            dismissText = stringResource(
-                if (uiState.canReviewRemoval) R.string.profile__sign_out else R.string.common__close
-            ),
-            onConfirm = if (uiState.canReviewRemoval) onRetryDelete else onDisconnectProfile,
-            onDismiss = if (uiState.canReviewRemoval) onDisconnectProfile else onDismissDeleteFailureDialog,
+            text = stringResource(removal.errorDescription),
+            confirmText = stringResource(R.string.common__retry),
+            dismissText = stringResource(R.string.profile__sign_out),
+            onConfirm = onRetryDelete,
+            onDismiss = onDisconnectProfile,
             onDismissRequest = onDismissDeleteFailureDialog,
             properties = DialogProperties(
                 dismissOnClickOutside = true,
@@ -320,7 +280,7 @@ private fun AvatarSection(
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        EditProfileContent(
+        Content(
             uiState = EditProfileUiState(
                 name = "Satoshi",
                 bio = "Authored the Bitcoin white paper",
@@ -343,7 +303,6 @@ private fun Preview() {
             onRetryDelete = {},
             onDismissDeleteFailureDialog = {},
             onDisconnectProfile = {},
-            onLocalDisconnect = {},
             onDismissAddLinkSheet = {},
             onSaveLink = { _, _ -> },
             onDismissAddTagSheet = {},

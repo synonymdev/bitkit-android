@@ -34,7 +34,7 @@ import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.test.receiptResolverFixture
+import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -69,7 +69,7 @@ class ActivityServiceTest : BaseUnitTest() {
             cacheStore = cacheStore,
             lightningService = lightningService,
             settingsStore = mock(),
-            privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
+            connectionRecovery = { connectionRecoveryFixture(mock()) },
         )
     }
 

@@ -261,7 +261,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `refused Shop send retains guard until original proof cleanup succeeds`() = test {
+    fun `refused v0_1 Shop send releases its guard, as v0_2 keeps no v0_1 proof`() = test {
         val fixture = preparedJournal(shop = true)
         fixture.onSave = { saved ->
             if (saved.initialDispatchAttempted) {
@@ -270,18 +270,6 @@ class LightningServiceTest : BaseUnitTest() {
         }
         assertFailsWith<OnchainSendNotDispatchedError> { fixture.broadcast() }
         fixture.store.releaseBeforeDispatch(fixture.attempt.attemptId, 0)
-        val pending = requireNotNull(fixture.store.current())
-        assertTrue(pending.preparationPending)
-        assertFalse(pending.initialDispatchAttempted)
-        assertTrue(pending.candidateTxids.isEmpty())
-        assertFalse(fixture.store.releaseInterruptedShopPreparation { false })
-        assertEquals(pending, fixture.store.current())
-        assertTrue(
-            fixture.store.releaseInterruptedShopPreparation {
-                assertEquals(pending, fixture.read())
-                true
-            }
-        )
         assertNull(fixture.store.current())
         verify(fixture.native, never()).broadcast()
     }

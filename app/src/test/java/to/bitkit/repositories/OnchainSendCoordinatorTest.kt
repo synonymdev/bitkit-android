@@ -16,7 +16,6 @@ import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 @OptIn(kotlin.time.ExperimentalTime::class)
@@ -134,52 +133,6 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertTrue(restarted.current()?.blocksNextSend == true)
         assertTrue(restarted.current()?.hasPositiveEvidence == false)
         assertEquals(listOf(firstTxid, nextTxid), restarted.current()?.candidateTxids)
-    }
-
-    @Test
-    fun `retry retains deadline through authorization and rejects expired queued broadcast`() = test {
-        for (expired in listOf(false, true)) {
-            val f = Fixture()
-            val original = f.unresolved()
-            val deadline = Instant.fromEpochSeconds(1_800_000_000)
-            var dispatchTime = deadline
-            var broadcasts = 0
-            val sender = object : OnchainPreparedSender {
-                override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error("unused")
-                override suspend fun prepareRecovery(
-                    attempt: OnchainSendAttempt,
-                    feeRateSatsPerVByte: ULong,
-                    paymentDeadlineAt: Instant?,
-                ) = PreparedOnchainSend(f.receipt(nextTxid)) {
-                    if (paymentDeadlineAt != null && dispatchTime > paymentDeadlineAt) {
-                        throw PaykitPaymentRequestError.RequestExpired
-                    }
-                    it()
-                    broadcasts++
-                    OnchainSendOutcome.Unknown(nextTxid)
-                }
-            }
-            val result = OnchainSendCoordinator(f.store, sender, testDispatcher).retryOriginal(
-                original.attemptId,
-                original.walletId,
-                2uL,
-                deadline,
-            ) { dispatchTime = if (expired) deadline + 1.milliseconds else deadline }
-            assertEquals(if (expired) 0 else 1, broadcasts, "Expired retry must not broadcast")
-            assertEquals(expired, result.isFailure)
-            val retained = requireNotNull(f.store.current())
-            assertEquals(original.attemptId, retained.attemptId)
-            assertEquals(original.amountSats, retained.amountSats)
-            assertEquals(original.originalInputs, retained.originalInputs)
-            assertTrue(retained.blocksNextSend)
-            assertEquals(!expired, nextTxid in retained.candidateTxids)
-            if (expired) {
-                assertEquals(original.candidateTxids, retained.candidateTxids)
-                assertEquals(original.candidateMiningFees, retained.candidateMiningFees)
-                assertEquals(original.txid, retained.txid)
-                assertEquals(original.evidence, retained.evidence)
-            }
-        }
     }
 
     @Test

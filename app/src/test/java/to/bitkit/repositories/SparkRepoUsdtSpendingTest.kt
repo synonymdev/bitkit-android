@@ -86,7 +86,6 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         sparkService = sparkService,
         activityRepo = { activityRepo },
         cacheStore = cacheStore,
-        contactResolver = { mock() },
         pendingPaymentRepo = PendingPaymentRepo(),
         clock = clock,
         coreService = { mock<CoreService>() },

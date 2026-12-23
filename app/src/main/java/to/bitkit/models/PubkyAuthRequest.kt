@@ -7,8 +7,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.MethodId
 import to.bitkit.utils.AppError
 import java.net.URI
 import java.net.URLDecoder
@@ -25,7 +23,6 @@ value class PubkyAuthClaim private constructor(val items: ImmutableList<Item>) {
     }
 
     enum class Item(val wireValue: String) {
-        PAYKIT_ACCESS_V1("paykit-access-v1"),
         WATCH_ONLY_ACCOUNT_V1("watch-only-account-v1"),
         USDT_ADDRESS_V1("usdt-address-v1"),
     }
@@ -33,7 +30,6 @@ value class PubkyAuthClaim private constructor(val items: ImmutableList<Item>) {
     val wireValue: String get() = items.joinToString(".") { it.wireValue }
     val includesWatchOnlyAccount: Boolean
         get() = Item.WATCH_ONLY_ACCOUNT_V1 in items
-    val includesPaykitAccess: Boolean get() = Item.PAYKIT_ACCESS_V1 in items
 
     val sharesBitcoin: Boolean get() = includesWatchOnlyAccount
     val sharesUsdt: Boolean get() = Item.USDT_ADDRESS_V1 in items

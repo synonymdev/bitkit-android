@@ -80,6 +80,7 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
 import to.bitkit.ext.channelId
@@ -97,7 +98,6 @@ import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
-import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.RbfOriginalConfirmed
@@ -120,7 +120,7 @@ class CoreService @Inject constructor(
     private val lightningService: LightningService,
     private val cacheStore: CacheStore,
     private val settingsStore: SettingsStore,
-    private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
+    private val connectionRecovery: Provider<WalletConnectionRecovery>,
 ) {
     internal var walletIndex: Int = 0
         private set
@@ -131,7 +131,7 @@ class CoreService @Inject constructor(
             cacheStore = cacheStore,
             lightningService = lightningService,
             settingsStore = settingsStore,
-            privatePaykitContactResolver = privatePaykitContactResolver,
+            connectionRecovery = connectionRecovery,
         )
     }
     val blocktank: BlocktankService by lazy {
@@ -167,7 +167,6 @@ class CoreService @Inject constructor(
 
     suspend fun wipeData(): Result<Unit> = ServiceQueue.CORE.background {
         runCatching {
-            activity.invalidatePaykitContactBackfill()
             val result = wipeAllDatabases()
             Logger.info("Core DB wipe: '$result'", context = TAG)
         }.onFailure {
@@ -405,28 +404,16 @@ class ActivityService(
     private val cacheStore: CacheStore,
     private val lightningService: LightningService,
     private val settingsStore: SettingsStore,
-    private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
+    private val connectionRecovery: Provider<WalletConnectionRecovery>,
 ) {
     private val defaultWalletId = WalletScope.default
-    private var paykitActivityRevision = 0L
-    private var lastPaykitContactBackfill: PaykitContactBackfillState? = null
-
-    private data class PaykitContactBackfillState(
-        val associations: PrivatePaykitContactResolver.ReceiptSnapshot,
-        val activityRevision: Long,
-    )
 
     private suspend fun <T> withReceiptOperation(
-        block: suspend (PrivatePaykitContactResolver.Receipt) -> T,
-    ): T = privatePaykitContactResolver.get().withReceiptOperation(block)
-
-    internal suspend fun invalidatePaykitContactBackfill() = ServiceQueue.CORE.background {
-        paykitActivityRevision++
-    }
+        block: suspend (WalletConnectionRecovery.Session) -> T,
+    ): T = connectionRecovery.get().withReceiptOperation(block)
 
     suspend fun removeAll() {
         ServiceQueue.CORE.background {
-            invalidatePaykitContactBackfill()
             // Get all activities and delete them one by one
             val activities = getActivities(
                 walletId = null,
@@ -449,17 +436,14 @@ class ActivityService(
     }
 
     suspend fun deleteByWalletId(walletId: String): UInt = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         deleteActivitiesByWalletId(walletId)
     }
 
     suspend fun insert(activity: Activity) = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         insertActivity(activity)
     }
 
     suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         upsertActivity(activity)
     }
 
@@ -471,12 +455,10 @@ class ActivityService(
     ) = ServiceQueue.CORE.background {
         val original = getActivityById(walletId, originalActivityId) as? Activity.Onchain
         if (original?.v1?.confirmed == true) throw RbfOriginalConfirmed()
-        invalidatePaykitContactBackfill()
         coreRecordRbfBoost(walletId, originalActivityId, replacementTxId, feeRate)
     }
 
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         upsertActivities(activities)
     }
 
@@ -487,7 +469,6 @@ class ActivityService(
     suspend fun insertMissing(activities: List<Activity>) = ServiceQueue.CORE.background {
         val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
         if (missing.isEmpty()) return@background
-        invalidatePaykitContactBackfill()
         upsertActivities(missing)
     }
 
@@ -507,7 +488,6 @@ class ActivityService(
         transactionDetails: List<BitkitCoreTransactionDetails>,
         transferChannelIdsByFundingTxId: Map<String, String>,
     ): HwSnapshotResult = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         val existingActivities = getActivities(
             walletId = walletId,
             filter = ActivityFilter.ONCHAIN,
@@ -672,89 +652,10 @@ class ActivityService(
     }
 
     suspend fun update(id: String, activity: Activity) = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         updateActivity(activityId = id, activity = activity)
     }
 
-    suspend fun backfillPaykitContacts(): Boolean = withReceiptOperation { receipt ->
-        ServiceQueue.CORE.background {
-            receipt.requireCurrent()
-            val associations = receipt.snapshot ?: return@background false
-            val snapshot = PaykitContactBackfillState(associations, paykitActivityRevision)
-            if (snapshot == lastPaykitContactBackfill) return@background false
-            val activities = getActivities(
-                walletId = null,
-                filter = ActivityFilter.ALL,
-                txType = PaymentType.RECEIVED,
-                tags = null,
-                search = null,
-                minDate = null,
-                maxDate = null,
-                limit = null,
-                sortDirection = null,
-            )
-            var changed = false
-            var complete = true
-            for (activity in activities) {
-                val (contact, hydrated) = receivedPaykitContact(activity, receipt)
-                complete = complete && hydrated
-                receipt.requireCurrent()
-                val cache = cacheStore.data.first()
-                receipt.commit {
-                    val latest = getActivityById(walletId = activity.walletId(), activityId = activity.rawId())
-                    if (latest != activity) {
-                        complete = false
-                    } else if (contact != null && !cache.isContactDetached(activity.rawId(), activity.walletId()) &&
-                        !cache.isActivityDeleted(activity.rawId(), activity.walletId())
-                    ) {
-                        val updated = when (activity) {
-                            is Activity.Lightning -> Activity.Lightning(activity.v1.copy(contact = contact))
-                            is Activity.Onchain -> Activity.Onchain(activity.v1.copy(contact = contact))
-                        }
-                        updateActivity(activityId = activity.rawId(), activity = updated)
-                        changed = true
-                    }
-                }
-            }
-            receipt.commit {
-                if (complete && receipt.associationsComplete && paykitActivityRevision == snapshot.activityRevision) {
-                    lastPaykitContactBackfill = snapshot
-                }
-            }
-            changed
-        }
-    }
-
-    private suspend fun receivedPaykitContact(
-        activity: Activity,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ): Pair<String?, Boolean> = when (activity) {
-        is Activity.Lightning -> {
-            val row = activity.v1
-            if (row.contact != null || row.txType != PaymentType.RECEIVED || row.status == PaymentState.FAILED) {
-                null to true
-            } else {
-                receipt.contactForInvoice(row.id) to true
-            }
-        }
-        is Activity.Onchain -> {
-            val row = activity.v1
-            if (row.contact != null || row.txType != PaymentType.RECEIVED) {
-                null to true
-            } else {
-                val details = getBitkitCoreTransactionDetails(walletId = row.walletId, txId = row.txId)
-                val addresses = details?.outputs?.mapNotNull { it.scriptpubkeyAddress }.orEmpty()
-                if (row.address !in addresses) {
-                    null to false
-                } else {
-                    receipt.contactForAddresses(row.address, addresses) to true
-                }
-            }
-        }
-    }
-
     suspend fun delete(id: String, walletId: String = defaultWalletId): Boolean = ServiceQueue.CORE.background {
-        invalidatePaykitContactBackfill()
         deleteActivityById(walletId = walletId, activityId = id)
     }
 
@@ -1008,7 +909,7 @@ class ActivityService(
         payments: List<PaymentDetails>,
         forceUpdate: Boolean,
         channelIdsByTxId: Map<String, String>,
-        receipt: PrivatePaykitContactResolver.Receipt,
+        receipt: WalletConnectionRecovery.Session,
     ) = coroutineScope {
         val allResults = mutableListOf<Result<String>>()
         payments.chunked(CHUNK_SIZE).forEach { chunk ->
@@ -1034,7 +935,7 @@ class ActivityService(
         payment: PaymentDetails,
         forceUpdate: Boolean,
         channelIdsByTxId: Map<String, String>,
-        receipt: PrivatePaykitContactResolver.Receipt,
+        receipt: WalletConnectionRecovery.Session,
     ) {
         receipt.requireCurrent()
         val state = when (payment.status) {
@@ -1067,7 +968,7 @@ class ActivityService(
         kind: PaymentKind.Bolt11,
         payment: PaymentDetails,
         state: PaymentState,
-        receipt: PrivatePaykitContactResolver.Receipt,
+        receipt: WalletConnectionRecovery.Session,
     ) {
         // Skip pending inbound payments, just means an invoice was created
         if (
@@ -1080,33 +981,27 @@ class ActivityService(
         val pendingMessage = payment.id.takeIf { payment.direction == PaymentDirection.OUTBOUND }
             ?.let { cacheStore.data.first().pendingLightningMessages[it] }
 
-        val resolvedContact = if (payment.direction == PaymentDirection.INBOUND && state != PaymentState.FAILED) {
-            receipt.contactForInvoice(payment.id)
-        } else {
-            null
-        }
         receipt.requireCurrent()
         val cache = cacheStore.data.first()
-        val applied = receipt.commit {
-            if (cache.isActivityDeleted(payment.id, defaultWalletId)) return@commit false
+        val applied = receipt.commitReceiptState {
+            if (cache.isActivityDeleted(payment.id, defaultWalletId)) return@commitReceiptState false
             val existing = getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Lightning
             // A pending or failed update cannot undo success or end a pending Spark retry.
-            if (existing?.v1?.status == PaymentState.SUCCEEDED && state != PaymentState.SUCCEEDED) return@commit false
+            if (existing?.v1?.status == PaymentState.SUCCEEDED && state != PaymentState.SUCCEEDED) {
+                return@commitReceiptState false
+            }
             if (existing?.v1?.status == PaymentState.PENDING && state == PaymentState.FAILED &&
                 payment.id.lowercase() in cache.sparkSendHashes
             ) {
-                return@commit false
-            }
-            val contact = existing?.v1?.contact ?: resolvedContact.takeUnless {
-                cache.isContactDetached(payment.id, defaultWalletId)
+                return@commitReceiptState false
             }
             if (existing != null && (existing.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
-                existing.v1.status == state && !(existing.v1.contact == null && contact != null)
+                existing.v1.status == state
             ) {
-                return@commit false
+                return@commitReceiptState false
             }
             val ln = if (existing != null) {
-                existing.v1.withPaymentUpdate(payment, kind, state, contact)
+                existing.v1.withPaymentUpdate(payment, kind, state, existing.v1.contact)
             } else {
                 LightningActivity.create(
                     id = payment.id,
@@ -1118,11 +1013,10 @@ class ActivityService(
                     fee = msatFloorOf(payment.feePaidMsat ?: 0u),
                     message = kind.description.orEmpty(),
                     preimage = kind.preimage,
-                    contact = contact,
+                    contact = null,
                     seenAt = null,
                 )
             }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
-            if (existing != Activity.Lightning(ln)) paykitActivityRevision++
             if (existing != null) {
                 updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))
             } else {
@@ -1219,7 +1113,6 @@ class ActivityService(
         kind: PaymentKind.Onchain,
         payment: PaymentDetails,
         details: BitkitCoreTransactionDetails?,
-        receipt: PrivatePaykitContactResolver.Receipt,
     ): String? {
         if (payment.direction != PaymentDirection.INBOUND) return null
 
@@ -1241,18 +1134,6 @@ class ActivityService(
                 currentWalletAddress = currentWalletAddress,
                 selectedAddressType = selectedAddressType,
             )
-            ?: findPrivateReservedAddress(details, receipt)
-    }
-
-    private suspend fun findPrivateReservedAddress(
-        details: BitkitCoreTransactionDetails,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ): String? {
-        for (output in details.outputs) {
-            val address = output.scriptpubkeyAddress ?: continue
-            if (receipt.isReservedReceiveAddress(address)) return address
-        }
-        return null
     }
 
     private suspend fun searchReceivingAddressWithLdk(
@@ -1548,7 +1429,7 @@ class ActivityService(
         forceUpdate: Boolean,
         channelId: String? = null,
         transactionDetails: BitkitCoreTransactionDetails? = null,
-        receipt: PrivatePaykitContactResolver.Receipt,
+        receipt: WalletConnectionRecovery.Session,
     ) {
         receipt.requireCurrent()
         val timestamp = payment.latestUpdateTimestamp
@@ -1570,33 +1451,11 @@ class ActivityService(
 
         val details = transactionDetails ?: payment.takeIf { it.direction == PaymentDirection.INBOUND }
             ?.let { fetchTransactionDetails(kind.txid) }
-        val resolvedAddress = resolveAddressForInboundPayment(kind, payment, details, receipt)
-        val resolvedContact = if (
-            payment.direction == PaymentDirection.INBOUND && payment.status != PaymentStatus.FAILED &&
-            !details?.outputs.isNullOrEmpty()
-        ) {
-            val contactCache = cacheStore.data.first()
-            val snapshot =
-                (getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Onchain)?.v1
-                    ?: getActivityByTxId(walletId = defaultWalletId, txId = kind.txid)
-            if (
-                snapshot?.contact != null ||
-                contactCache.isContactDetached(snapshot?.id ?: payment.id, defaultWalletId)
-            ) {
-                null
-            } else {
-                receipt.contactForAddresses(
-                    receivingAddress = resolvedAddress,
-                    addresses = details.outputs.mapNotNull { it.scriptpubkeyAddress },
-                )
-            }
-        } else {
-            null
-        }
+        val resolvedAddress = resolveAddressForInboundPayment(kind, payment, details)
 
         receipt.requireCurrent()
         val cache = cacheStore.data.first()
-        receipt.commit {
+        receipt.commitReceiptState {
             val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)
                 ?: getActivityByTxId(walletId = defaultWalletId, txId = kind.txid)?.let { Activity.Onchain(it) }
             val existingOnchainActivity = existingActivity as? Activity.Onchain
@@ -1604,12 +1463,9 @@ class ActivityService(
                 (existingOnchainActivity.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
                 !(existingOnchainActivity.v1.contact == null && payment.direction == PaymentDirection.INBOUND)
             ) {
-                return@commit
+                return@commitReceiptState
             }
-            val activityId = existingOnchainActivity?.v1?.id ?: payment.id
-            val contact = existingOnchainActivity?.v1?.contact ?: resolvedContact.takeUnless {
-                cache.isContactDetached(activityId, defaultWalletId)
-            }
+            val contact = existingOnchainActivity?.v1?.contact
 
             val ldkValue = payment.amountSats ?: 0u
             val onChain = if (existingOnchainActivity != null) {
@@ -1635,10 +1491,9 @@ class ActivityService(
 
             if (cache.isActivityDeleted(onChain.id, onChain.walletId) && !forceUpdate) {
                 Logger.verbose("Activity ${onChain.id} was already deleted, skipping", context = TAG)
-                return@commit
+                return@commitReceiptState
             }
 
-            if (existingActivity != Activity.Onchain(onChain)) paykitActivityRevision++
             if (existingActivity is Activity.Onchain) {
                 upsertOnchainActivityPreservingFeeRate(onChain)
             } else {
@@ -1840,8 +1695,7 @@ class ActivityService(
                 receipt.requireCurrent()
                 runSuspendCatching {
                     val coreDetails = mapToCoreTransactionDetails(txid, details)
-                    invalidatePaykitContactBackfill()
-                    receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
+                    receipt.commitReceiptState { upsertTransactionDetails(listOf(coreDetails)) }
 
                     val payments = lightningService.listPayments() ?: run {
                         Logger.warn("No payments available for transaction $txid", context = TAG)
@@ -1875,8 +1729,7 @@ class ActivityService(
                 receipt.requireCurrent()
                 runSuspendCatching {
                     val coreDetails = mapToCoreTransactionDetails(txid, details)
-                    invalidatePaykitContactBackfill()
-                    receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
+                    receipt.commitReceiptState { upsertTransactionDetails(listOf(coreDetails)) }
 
                     val payments = lightningService.listPayments() ?: run {
                         Logger.warn("No payments available for transaction $txid", context = TAG)
@@ -1924,7 +1777,7 @@ class ActivityService(
                     }
                 }
                 val cache = cacheStore.data.first()
-                receipt.commit {
+                receipt.commitReceiptState {
                     val original = checkNotNull(getActivityByTxId(defaultWalletId, originalTxId))
                     if (original.confirmed) throw RbfOriginalConfirmed()
                     val replacement = checkNotNull(getActivityByTxId(defaultWalletId, replacementTxId))
@@ -1949,14 +1802,17 @@ class ActivityService(
             ServiceQueue.CORE.background {
                 receipt.requireCurrent()
                 runSuspendCatching {
-                    receipt.commit { markReplacedActivity(txid, getActivityByTxId(defaultWalletId, txid), conflicts) }
+                    receipt.commitReceiptState {
+                        markReplacedActivity(txid, getActivityByTxId(defaultWalletId, txid), conflicts)
+                    }
                     for (conflictTxid in conflicts) {
                         runSuspendCatching {
                             getOrCreateReplacementActivity(conflictTxid, receipt) ?: return@runSuspendCatching
                             val cache = cacheStore.data.first()
-                            receipt.commit {
+                            receipt.commitReceiptState {
                                 val replacedActivity = getActivityByTxId(defaultWalletId, txid)
-                                val replacement = getActivityByTxId(defaultWalletId, conflictTxid) ?: return@commit
+                                val replacement = getActivityByTxId(defaultWalletId, conflictTxid)
+                                    ?: return@commitReceiptState
                                 updateReplacementActivity(
                                     txid,
                                     conflictTxid,
@@ -1992,7 +1848,6 @@ class ActivityService(
                 isBoosted = false,
                 updatedAt = nowTimestamp().epochSecond.toULong()
             )
-            paykitActivityRevision++
             upsertOnchainActivityPreservingFeeRate(updatedActivity)
             Logger.info("Marked transaction $txid as replaced", context = TAG)
         } else {
@@ -2006,7 +1861,7 @@ class ActivityService(
 
     private suspend fun getOrCreateReplacementActivity(
         conflictTxid: String,
-        receipt: PrivatePaykitContactResolver.Receipt,
+        receipt: WalletConnectionRecovery.Session,
     ): OnchainActivity? {
         receipt.requireCurrent()
         getActivityByTxId(defaultWalletId, conflictTxid)?.let { return it }
@@ -2043,7 +1898,6 @@ class ActivityService(
             val tags = getTags(defaultWalletId, replacedActivity.id)
             if (tags.isNotEmpty()) addTags(defaultWalletId, replacementActivity.id, tags)
         }
-        paykitActivityRevision++
         upsertOnchainActivityPreservingFeeRate(updated.v1)
         Logger.info("Updated replacement '$conflictTxid' with boostTxId '$txid'", context = TAG)
         return updated
@@ -2063,7 +1917,6 @@ class ActivityService(
                     updatedAt = System.currentTimeMillis().toULong() / 1000u
                 )
 
-                invalidatePaykitContactBackfill()
                 upsertOnchainActivityPreservingFeeRate(updatedActivity)
             }.onFailure { e ->
                 Logger.error("Error handling onchain transaction reorged for $txid", e, context = TAG)
@@ -2084,7 +1937,6 @@ class ActivityService(
                     updatedAt = System.currentTimeMillis().toULong() / 1000u
                 )
 
-                invalidatePaykitContactBackfill()
                 upsertOnchainActivityPreservingFeeRate(updatedActivity)
             }.onFailure { e ->
                 Logger.error("Error handling onchain transaction evicted for $txid", e, context = TAG)

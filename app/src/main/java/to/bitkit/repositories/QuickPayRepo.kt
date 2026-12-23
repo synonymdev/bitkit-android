@@ -1213,7 +1213,7 @@ internal data class SpendSnapshot(
 )
 
 internal fun classifyDispatchError(error: Throwable): QuickPayDispatchClass {
-    // Spark refuses only before anything leaves the wallet, as PaykitPaymentProofRepo reads it.
+    // Spark refuses only before anything leaves the wallet.
     if (generateSequence(error) { it.cause }.any { it is SparkError.SendRefused }) {
         return QuickPayDispatchClass.PRE_DISPATCH_REJECTION
     }

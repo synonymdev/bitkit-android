@@ -26,7 +26,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.test.receiptResolverFixture
+import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
@@ -172,7 +172,7 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         cacheStore = cacheStore,
         lightningService = lightningService,
         settingsStore = mock(),
-        privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
+        connectionRecovery = { connectionRecoveryFixture(mock()) },
     )
 
     private fun sent(

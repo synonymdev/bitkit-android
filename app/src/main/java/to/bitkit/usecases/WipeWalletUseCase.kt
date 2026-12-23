@@ -1,8 +1,11 @@
 package to.bitkit.usecases
 
+import android.content.Context
+import androidx.datastore.dataStoreFile
 import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -21,27 +24,21 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
-import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.PaykitReceiptRepo
-import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
-import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
@@ -53,6 +50,7 @@ import kotlin.time.Duration.Companion.seconds
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
+    @ApplicationContext private val context: Context,
     @BgDispatcher bgDispatcher: CoroutineDispatcher,
     private val backupRepo: BackupRepo,
     private val keychain: Keychain,
@@ -67,18 +65,13 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
-    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
-    private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
+    private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
     private val firebaseInstallations: FirebaseInstallations,
     private val migrationService: MigrationService,
-    private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
-    private val paykitUsdtPaymentRepo: PaykitUsdtPaymentRepo,
     private val profileRemovalStore: ProfileRemovalStore,
-    private val contactPaymentSettingsRepo: Provider<ContactPaymentSettingsRepo>,
-    private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
@@ -106,8 +99,11 @@ class WipeWalletUseCase @Inject constructor(
                 lightningRepo.setWiping(true)
                 hwWalletRepo.setWiping(true)
                 wipeAdmitted = true
-                // Drain profile removal first: backup reset must follow it and still precede VSS client suspension.
-                contactPaymentSettingsRepo.get().withWalletWipe(pubkyRepo::withWalletWipeAdmission) {
+                // Before the admission below, which ends a session restore this still needs. A contact still on Paykit
+                // v0.1 would pay these after the wipe.
+                remoteStep("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
+                // Drain identity work first: backup reset must follow it and still precede VSS client suspension.
+                pubkyRepo.withWalletWipeAdmission {
                     connectionRecovery.withIdentityChange(
                         isStillNeeded = {
                             expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
@@ -115,27 +111,25 @@ class WipeWalletUseCase @Inject constructor(
                         },
                         beforeClientsSuspend = { backupRepo.reset() },
                     ) {
-                        paykitSdkService.withWalletWipe {
+                        // Until the keychain wipe, a Paykit start could still sign in and open on the old identity.
+                        paykitWalletService.tearingDown {
                             expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
                             val pending = profileRemovalStore.pendingState()
                             val attemptId = pending.attemptId ?: UUID.randomUUID().toString()
                             profileRemovalStore.withAccess(attemptId, ProfileRemovalScope.WALLET_WIPE) {
-                                privatePaykitRepo.get().withProfileDeletionPaused { pause ->
-                                    requiredStep(WipeStep.STOP_NODE) { lightningRepo.stop().getOrThrow() }
-                                    profileRemovalStore.begin(attemptId)
-                                    // A reset stopped before its local wipe withdraws the endpoints again: only
-                                    // the local wipe erases what that needs.
-                                    val isLocalWipeResumed =
-                                        pending.scope == ProfileRemovalScope.WALLET_WIPE && pending.localCleanupStarted
-                                    if (!isLocalWipeResumed) cleanupRemote()
-                                    awaitWipeDrain { privatePaykitRepo.get().awaitPublicationIdle() }
-                                    profileRemovalStore.beginLocalCleanup()
-                                    wipeLocal(walletIndex, pause) { credentialsMayBeErased = true }.getOrThrow()
-                                    profileRemovalStore.complete(attemptId)
-                                    resetWalletState()
-                                    requiredStep(WipeStep.COMMIT) { keychain.deleteWipePending() }
-                                    onSuccess()
-                                }
+                                requiredStep(WipeStep.STOP_NODE) { lightningRepo.stop().getOrThrow() }
+                                profileRemovalStore.begin(attemptId)
+                                // Only the local wipe erases what the remote cleanup needs, so a reset stopped before
+                                // it runs that cleanup again.
+                                val isLocalWipeResumed =
+                                    pending.scope == ProfileRemovalScope.WALLET_WIPE && pending.localCleanupStarted
+                                if (!isLocalWipeResumed) cleanupRemote()
+                                profileRemovalStore.beginLocalCleanup()
+                                wipeLocal(walletIndex) { credentialsMayBeErased = true }
+                                profileRemovalStore.complete(attemptId)
+                                resetWalletState()
+                                requiredStep(WipeStep.COMMIT) { keychain.deleteWipePending() }
+                                onSuccess()
                             }
                         }
                     }
@@ -161,10 +155,6 @@ class WipeWalletUseCase @Inject constructor(
     }
 
     private suspend fun cleanupRemote() {
-        remoteStep("remove Paykit published endpoints") {
-            privatePaykitRepo.get().removePublishedEndpointsForCleanup(TAG)
-        }
-        remoteStep("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         remoteStep("unregister wake device") { wakeRepo.unregister() }
         step("unregister from FCM") { firebaseMessaging.unregister().awaitWithinTimeout() }
         step("delete Firebase installation") { firebaseInstallations.delete().awaitWithinTimeout() }
@@ -178,13 +168,8 @@ class WipeWalletUseCase @Inject constructor(
         checkNotNull(finished) { "Timed out waiting for Firebase" }
     }
 
-    private suspend fun wipeLocal(
-        walletIndex: Int,
-        pause: PrivatePaykitRepo.ProfileDeletionPause,
-        onCredentialWipe: () -> Unit,
-    ): Result<Unit> {
+    private suspend fun wipeLocal(walletIndex: Int, onCredentialWipe: () -> Unit) {
         requiredStep(WipeStep.LDK_STORAGE) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
-        pubkySwapsRouteRepo.resetForWipe()
         migrationService.setNeedsPostMigrationSync(false)
         migrationService.cleanupAfterMigration()
         // The paired watch is told to unpair while the link keys exist, on a resumed wipe too, which skips the remote
@@ -194,12 +179,11 @@ class WipeWalletUseCase @Inject constructor(
         requiredStep(WipeStep.KEYCHAIN) {
             usdtRepo.wipe { keychain.wipe(retaining = RETAINED_KEYS) }
         }.getOrThrow()
-        paykitUsdtPaymentRepo.resetForWipe()
-        step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         // Consumption watermarks survive until the keychain wipe is acknowledged. Pending remains on any failure.
         privatePaykitAddressReservationRepo.clear()
-        privatePaykitRepo.get().finishProfileRemoval(pause).getOrElse { return Result.failure(it) }
-        pubkyRepo.finishProfileWipeLocally()
+        paykitWalletService.wipe()
+        step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
+        pubkyRepo.wipeLocalState()
         coreService.wipeData().getOrThrow()
         db.clearAllTables()
         requiredStep(WipeStep.SETTINGS) { settingsStore.reset() }
@@ -213,7 +197,6 @@ class WipeWalletUseCase @Inject constructor(
         requiredStep(WipeStep.LEGACY_DATA) { migrationService.removeLegacyAppData().getOrThrow() }
         requiredStep(WipeStep.MIGRATION) { migrationService.markMigrationChecked() }
         requiredStep(WipeStep.PIN) { deletePin() }
-        return Result.success(Unit)
     }
 
     private suspend fun deletePin() {
@@ -250,6 +233,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** Paykit v0.1 stores nothing reads any more, kept for the history until a wipe. */
+        internal val PAYKIT_LEGACY_FILES = listOf("private_paykit_cache.json", "paykit_outbound_delivery.json")
 
         /** Bounds each network cleanup step, so an unreachable server cannot hold up the wipe. */
         private val REMOTE_STEP_TIMEOUT = 15.seconds

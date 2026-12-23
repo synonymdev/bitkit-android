@@ -57,7 +57,6 @@ class SendConfirmApprovalTest {
                         savedStateHandle = SavedStateHandle(),
                         uiState = state,
                         isNodeRunning = isNodeRunning,
-                        canAutoStart = false,
                         canGoBack = true,
                         onBack = {},
                         onEvent = {},

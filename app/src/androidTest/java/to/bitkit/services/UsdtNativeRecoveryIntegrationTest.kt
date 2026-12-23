@@ -27,7 +27,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.PaykitUsdtStateBackup
 import to.bitkit.test.annotations.DeviceIntegration
 import java.io.File
 import java.net.HttpURLConnection
@@ -75,7 +74,7 @@ class UsdtNativeRecoveryIntegrationTest {
                 backup = object : UsdtBackup {
                     override suspend fun persist(snapshot: String) {
                         runSuspendCatching {
-                            store.persist(snapshot, PaykitUsdtStateBackup(emptyList(), emptyList()))
+                            store.persist(snapshot)
                         }.getOrElse {
                             throw UsdtException.BackupUnavailable()
                         }
@@ -124,9 +123,7 @@ class UsdtNativeRecoveryIntegrationTest {
                         assertTrue(wallet.history().isEmpty())
                         store.restore(
                             legacyWallet = null,
-                            legacyPaymentState = null,
                             restoreWallet = { wallet.restoreBackup(it) },
-                            restorePayments = { assertTrue(it.attempts.isEmpty() && it.receipts.isEmpty()) },
                         )
                     } else {
                         assertEquals("resume", phase)

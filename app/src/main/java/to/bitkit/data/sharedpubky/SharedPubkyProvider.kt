@@ -8,6 +8,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Binder
+import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -19,7 +20,6 @@ import to.bitkit.data.sharedpubky.SharedPubkyContract.COLUMN_SECRET_KEY
 import to.bitkit.data.sharedpubky.SharedPubkyContract.PATH_CREDENTIAL
 import to.bitkit.data.sharedpubky.SharedPubkyContract.PATH_IDENTITIES
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.services.PaykitSdkService
 import to.bitkit.utils.Logger
 
 private const val TAG = "SharedPubkyProvider"
@@ -35,7 +35,7 @@ class SharedPubkyProvider : ContentProvider() {
         }
     }
 
-    internal var derivePublicKey: (String) -> String = PaykitSdkService::publicKeyFromSecret
+    internal var derivePublicKey: (String) -> String = ::pubkyPublicKeyFromSecret
 
     private val uriMatcher by lazy {
         UriMatcher(UriMatcher.NO_MATCH).apply {

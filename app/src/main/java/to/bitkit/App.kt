@@ -29,9 +29,10 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
+import to.bitkit.services.RustlsInit
+import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
-import to.bitkit.utils.SubscriptionClockOffsetSync
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
@@ -50,7 +51,7 @@ internal open class App : Application(), Configuration.Provider {
     lateinit var pubkyAuthHandlerRegistrar: PubkyAuthHandlerRegistrar
 
     @Inject
-    lateinit var subscriptionClockOffsetSync: SubscriptionClockOffsetSync
+    lateinit var paykitWalletStarter: PaykitWalletStarter
 
     @Inject
     lateinit var wipeCoordinator: WipeCoordinator
@@ -78,8 +79,10 @@ internal open class App : Application(), Configuration.Provider {
     override fun onCreate() {
         // Runs before super.onCreate(), where Hilt starts building services that open TLS connections
         Crypto.installSecurityProvider()
-        super.onCreate()
+        // First, so a log written while loading native code reaches the log file.
         Env.initAppStoragePath(filesDir.absolutePath)
+        RustlsInit.ensureInitialized(this)
+        super.onCreate()
         installUncaughtExceptionLogger()
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
@@ -90,7 +93,7 @@ internal open class App : Application(), Configuration.Provider {
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
         BluetoothInit.ensureInitialized()
         pubkyAuthHandlerRegistrar.start()
-        subscriptionClockOffsetSync.start()
+        paykitWalletStarter.start()
         observeAppForeground()
         startWatchLink()
     }

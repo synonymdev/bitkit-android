@@ -34,6 +34,7 @@ class PubkyStore @Inject constructor(
             PubkyStoreData(
                 pubkyAppProfileOwners = it.pubkyAppProfileOwners,
                 pubkyAppAvatarPending = it.pubkyAppAvatarPending,
+                legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
             )
         }
     }
@@ -51,6 +52,8 @@ data class PubkyStoreData(
     val pubkyAppProfileOwners: Set<String> = emptySet(),
     /** Identities whose Bitkit avatar is still to be moved to pubky.app, retried on each profile load. */
     val pubkyAppAvatarPending: Set<String> = emptySet(),
+    /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
+    val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)

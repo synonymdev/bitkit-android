@@ -4,24 +4,23 @@ import com.synonym.bitkitcore.UsdtException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
-import to.bitkit.models.PaykitUsdtStateBackup
 import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class UsdtRecoveryBackupStoreTest {
-    private val payments = PaykitUsdtStateBackup(emptyList(), emptyList())
-
     @Test
     fun `independent writers preserve all snapshots and complete wallet backup`() = runTest {
         val remote = mutableMapOf("WALLET" to "complete-wallet-backup".encodeToByteArray())
         val first = store(remote)
         val second = store(remote)
         awaitAll(
-            async { first.persist("signed-one", payments) },
-            async { second.persist("signed-two", payments) },
+            async { first.persist("signed-one") },
+            async { second.persist("signed-two") },
         )
         assertContentEquals("complete-wallet-backup".encodeToByteArray(), remote["WALLET"])
         assertEquals(setOf("signed-one", "signed-two"), store(remote).snapshots().map { it.usdtWallet }.toSet())
@@ -38,9 +37,9 @@ class UsdtRecoveryBackupStoreTest {
             keys = { remote.keys.toList() },
             get = { remote[it] },
         )
-        assertFailsWith<IOException> { interrupted.persist("same-signed-payment", payments) }
+        assertFailsWith<IOException> { interrupted.persist("same-signed-payment") }
         val restarted = store(remote)
-        restarted.persist("same-signed-payment", payments)
+        restarted.persist("same-signed-payment")
         assertEquals(1, remote.size)
         assertEquals("same-signed-payment", restarted.snapshots().single().usdtWallet)
     }
@@ -48,13 +47,13 @@ class UsdtRecoveryBackupStoreTest {
     @Test
     fun `failed upload retains previous acknowledged snapshots`() = runTest {
         val remote = mutableMapOf<String, ByteArray>()
-        store(remote).persist("previous", payments)
+        store(remote).persist("previous")
         val unavailable = UsdtRecoveryBackupStore(
             put = { _, _ -> throw IOException("VSS unavailable") },
             keys = { remote.keys.toList() },
             get = { remote[it] },
         )
-        assertFailsWith<IOException> { unavailable.persist("pending", payments) }
+        assertFailsWith<IOException> { unavailable.persist("pending") }
         assertEquals(listOf("previous"), store(remote).snapshots().map { it.usdtWallet })
     }
 
@@ -67,7 +66,7 @@ class UsdtRecoveryBackupStoreTest {
     @Test
     fun `missing and corrupt records fail restore`() = runTest {
         val remote = mutableMapOf<String, ByteArray>()
-        store(remote).persist("signed", payments)
+        store(remote).persist("signed")
         val missing = UsdtRecoveryBackupStore(put = { _, _ -> }, keys = { remote.keys.toList() }, get = { null })
         assertFailsWith<UsdtException.InvalidBackup> { missing.snapshots() }
         remote[remote.keys.single()] = "corrupt".encodeToByteArray()
@@ -77,36 +76,24 @@ class UsdtRecoveryBackupStoreTest {
     @Test
     fun `interrupted migration replays legacy and every journal snapshot after restart`() = runTest {
         val remote = mutableMapOf<String, ByteArray>()
-        store(remote).persist("signed-one", payments)
-        store(remote).persist("signed-two", payments)
-        for (failureAt in 0 until 6) {
+        store(remote).persist("signed-one")
+        store(remote).persist("signed-two")
+        for (failureAt in 0 until 3) {
             var step = 0
             val restored = mutableSetOf<String>()
             assertFailsWith<IOException> {
-                store(remote).restore(
-                    legacyWallet = "legacy",
-                    legacyPaymentState = payments,
-                    restoreWallet = {
-                        if (step++ == failureAt) throw IOException("Interrupted wallet restore")
-                        restored.add(it)
-                    },
-                    restorePayments = {
-                        if (step++ == failureAt) throw IOException("Interrupted association restore")
-                    },
-                )
+                store(remote).restore(legacyWallet = "legacy") {
+                    if (step++ == failureAt) throw IOException("Interrupted wallet restore")
+                    restored.add(it)
+                }
             }
-            store(remote).restore(
-                legacyWallet = "legacy",
-                legacyPaymentState = payments,
-                restoreWallet = { restored.add(it) },
-                restorePayments = {},
-            )
+            store(remote).restore(legacyWallet = "legacy") { restored.add(it) }
             assertEquals(setOf("legacy", "signed-one", "signed-two"), restored)
         }
     }
 
     @Test
-    fun `iOS and Android envelope encodings restore with their original content hashes`() = runTest {
+    fun `iOS and Android v0_1 envelopes carrying paykit state restore their wallet`() = runTest {
         val android = "{\"version\":1,\"usdtWallet\":\"{\\\"identity\\\":\\\"42161:0x11111111111111" +
             "11111111111111111111111111\\\",\\\"transfers\\\":[]}\",\"paykitUsdtState\"" +
             ":{\"attempts\":[],\"receipts\":[]}}"
@@ -123,7 +110,18 @@ class UsdtRecoveryBackupStoreTest {
         assertEquals(2, restored.size)
         val wallet = """{"identity":"42161:0x1111111111111111111111111111111111111111","transfers":[]}"""
         assertEquals(setOf(wallet), restored.map { it.usdtWallet }.toSet())
-        assertEquals(listOf(payments, payments), restored.map { it.paykitUsdtState })
+    }
+
+    @Test
+    fun `a record still carries an empty paykit state, which 3_2_0 requires`() = runTest {
+        val remote = mutableMapOf<String, ByteArray>()
+        store(remote).persist("signed")
+
+        val record = Json.parseToJsonElement(remote.values.single().decodeToString()).jsonObject
+        assertEquals(
+            Json.parseToJsonElement("""{"attempts":[],"receipts":[]}"""),
+            record["paykitUsdtState"],
+        )
     }
 
     private fun store(remote: MutableMap<String, ByteArray>) = UsdtRecoveryBackupStore(

@@ -1,7 +1,6 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
-import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.composable
@@ -103,56 +102,6 @@ class SendSheetNavigationTest {
                 SendRoute.Pending(paymentHash = "payment", amount = 1000, walletId = "wallet0")
             )
             assertNull(navController.previousBackStackEntry)
-            navController.popBackStack()
-            assertNull(navController.currentDestination)
-        }
-    }
-
-    @Test
-    fun `amount review discards confirmations while contact payments retain their previous screen`() {
-        for (start in listOf(SendRoute.Confirm, SendRoute.Amount, SendRoute.ContactSelect)) {
-            val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
-                navigatorProvider.addNavigator(ComposeNavigator())
-                graph = createGraph(startDestination = start) {
-                    composable<SendRoute.Confirm> {}
-                    composable<SendRoute.ContactSelect> {}
-                    composable<SendRoute.Amount> {}
-                    composable<SendRoute.UsdtReview> {}
-                }
-            }
-            navController.navigateToSendAmount(start)
-            navController.navigateTo(SendRoute.UsdtReview)
-            assertTrue(navController.popBackStack())
-            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
-            repeat(2) {
-                navController.navigateTo(SendRoute.Confirm)
-                navController.navigateToSendAmount(start)
-                assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
-            }
-            navController.popBackStack()
-            if (start == SendRoute.ContactSelect) {
-                assertTrue(navController.currentDestination?.hasRoute<SendRoute.ContactSelect>() == true)
-            } else {
-                assertNull(navController.currentDestination)
-            }
-        }
-    }
-
-    @Test
-    fun `amount fallback after a pay from switch clears the replacing confirmation`() {
-        val switches = listOf(SendRoute.UsdtReview to SendRoute.Confirm, SendRoute.Confirm to SendRoute.UsdtReview)
-        for ((start, switched) in switches) {
-            val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
-                navigatorProvider.addNavigator(ComposeNavigator())
-                graph = createGraph(startDestination = start) {
-                    composable<SendRoute.Confirm> {}
-                    composable<SendRoute.Amount> {}
-                    composable<SendRoute.UsdtReview> {}
-                }
-            }
-            navController.navigateTo(switched) { popUpTo(start) { inclusive = true } }
-            navController.navigateToSendAmount(start)
-            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
             navController.popBackStack()
             assertNull(navController.currentDestination)
         }

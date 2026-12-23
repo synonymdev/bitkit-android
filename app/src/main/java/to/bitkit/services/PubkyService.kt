@@ -1,163 +1,221 @@
 package to.bitkit.services
 
+import com.synonym.bitkitcore.PubkyAuthCompanionClaim
+import com.synonym.bitkitcore.PubkyAuthDetails
+import com.synonym.bitkitcore.PubkyGrantSession
+import com.synonym.bitkitcore.PubkyProfileSnapshot
+import com.synonym.bitkitcore.PubkyProfileUpdate
 import com.synonym.bitkitcore.approvePubkyAuth
+import com.synonym.bitkitcore.defaultPubkyClientConfig
+import com.synonym.bitkitcore.fetchPubkyFileBounded
+import com.synonym.bitkitcore.fetchPubkyFollows
+import com.synonym.bitkitcore.fetchPubkyProfileWithRevision
+import com.synonym.bitkitcore.listPubkyDirectoryPage
+import com.synonym.bitkitcore.normalizePubkyPublicKey
+import com.synonym.bitkitcore.parsePubkyAuthUrl
+import com.synonym.bitkitcore.pubkyAppProfileSessionCapabilities
+import com.synonym.bitkitcore.pubkyApproveAuthWithCompanionClaim
+import com.synonym.bitkitcore.pubkyApproveGrantAuth
+import com.synonym.bitkitcore.pubkyConfigureClient
+import com.synonym.bitkitcore.pubkyGrantSignIn
+import com.synonym.bitkitcore.pubkyGrantSignUp
+import com.synonym.bitkitcore.pubkyImportGrantSession
+import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
+import com.synonym.bitkitcore.pubkyRepublishIdentity
+import com.synonym.bitkitcore.pubkyRevokeGrantSession
+import com.synonym.bitkitcore.pubkySecretKeyFromMnemonic
+import com.synonym.bitkitcore.pubkySessionDelete
+import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionPut
+import com.synonym.bitkitcore.publishPubkyProfile
+import com.synonym.bitkitcore.uploadPubkyAppAvatar
 import com.synonym.bitkitcore.wakeSignPubkyProof
-import com.synonym.paykit.ContactRecord
-import com.synonym.paykit.ContactUpdate
-import com.synonym.paykit.PaykitProfile
-import com.synonym.paykit.PaykitProfileRecord
-import com.synonym.paykit.PaykitPublicKeys
-import com.synonym.paykit.ProfileResolution
-import com.synonym.paykit.PubkyAuthCompanionClaim
-import com.synonym.paykit.PubkyProfileSnapshot
-import com.synonym.paykit.PubkyProfileUpdate
-import com.synonym.paykit.PubkySessionBootstrapResult
-import com.synonym.paykit.normalizePubkyPublicKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.ServiceQueue
+import to.bitkit.data.PubkyStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.env.Env
+import to.bitkit.ext.isPubkyConnectionFailure
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyAuthRequest
+import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyProfileData
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitHomeserver
 import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import com.synonym.bitkitcore.parsePubkyAuthUrl as parseLegacyPubkyAuthUrl
+import kotlin.time.TimeSource
+import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
 
+/**
+ * Pubky identity on bitkit-core: the grant session, sign-in and sign-up, auth approval, profile and public reads.
+ * bitkit-core holds one live session; this service keeps its secret in the keychain and restores it once per process.
+ */
 @Singleton
 class PubkyService @Inject constructor(
-    private val paykitSdkService: PaykitSdkService,
+    private val keychain: Keychain,
+    private val pubkyStore: PubkyStore,
 ) {
     companion object {
+        private const val TAG = "PubkyService"
+
         /** Maximum wait for a Pubky authorization network response. */
         internal val AUTHORIZATION_TIMEOUT = 30.seconds
+
+        /** Most follows read for one identity. */
+        private const val FOLLOWS_MAX_ENTRIES = 10_000u
+
+        /** Minimum delay between successful identity republications. */
+        private val IDENTITY_REPUBLISH_INTERVAL = 30.minutes
+
+        /** Maximum time identity republication may delay its caller. */
+        private val IDENTITY_REPUBLISH_WAIT_TIMEOUT = 5.seconds
+
+        /** Grant client id; the same one Paykit v0.1 used, so its stored sessions restore. */
+        val clientId: String
+            get() = if (Env.network == Network.BITCOIN) "bitkit.to" else "staging.bitkit.to"
+
+        /** Bitkit's profile copy, which Paykit v0.1 wrote: it holds the tags, and a profile from before pubky.app. */
+        private const val BITKIT_PROFILE_COPY_PATH = "/pub/paykit/profile.json"
+
+        /** Largest Bitkit profile copy read. */
+        private const val BITKIT_PROFILE_COPY_MAX_BYTES = 262_144uL
+
+        /** Where Paykit v0.1 kept Bitkit's profile copy; every v0.1 session holds it. */
+        private const val BITKIT_PROFILE_COPY_CAPABILITY = "/pub/paykit/:rw"
+
+        /** Where Paykit v0.1 published payment endpoints, one file per method, beside its own state files. */
+        private const val LEGACY_PAYKIT_PATH = "/pub/paykit/v0/"
+        private val LEGACY_PAYKIT_STATE_FILES = setOf("app-registry.json", "shared-state.bin")
+
+        /** Where Bitkit 2.6.0 to 3.2.0 published its Paykit v0.1 payment endpoints. */
+        private const val LEGACY_BITKIT_ENDPOINTS_PATH = "/pub/paykit/v0/apps/bitkit/endpoints/"
+        private const val LEGACY_LIST_PAGE_SIZE: UShort = 100u
+
+        /** How often and how long a new identity's sign-up is tried again while the connection fails. */
+        private const val SIGN_UP_ATTEMPTS = 3
+        private val SIGN_UP_RETRY_DELAY = 1.seconds
+        private val SIGN_UP_RETRY_WINDOW = 10.seconds
+
+        /**
+         * Capabilities Bitkit's own session asks for: the pubky.app profile and Bitkit's profile copy. A session from
+         * before 3.2.0 holds only the copy's, so a restore asks for that alone, and a pubky.app write signs in again.
+         */
+        fun sessionCapabilities(): String = "${pubkyAppProfileSessionCapabilities()},$BITKIT_PROFILE_COPY_CAPABILITY"
+
+        fun deriveSecretKey(mnemonic: String): String = pubkySecretKeyFromMnemonic(mnemonicPhrase = mnemonic)
+
+        /** Paths Paykit self-enrollment writes through the identity's own session (Paykit FFI README). */
+        private val DISPATCH_CAPABILITIES = listOf(
+            "/pub/pubky-dispatch/v1/:rw",
+            "/priv/pubky-dispatch/v1/signer-backup.json:rw",
+        )
     }
 
-    internal suspend fun preparePublicProfileRecovery() = ServiceQueue.PUBKY.background {
-        paykitSdkService.preparePublicProfileRecovery()
+    private val configureMutex = Mutex()
+    private var isConfigured = false
+    private val republishMutex = Mutex()
+    private var republishedKey: String? = null
+    private var nextRepublishAt = 0L
+
+    @Volatile
+    private var session: PubkyGrantSession? = null
+
+    /** The live session secret of [publicKey], for the Paykit host's homeserver. Null when it is not signed in. */
+    fun sessionSecret(publicKey: String): String? = ownSessionSecret(publicKey)
+
+    /**
+     * Paykit self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the
+     * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
+     * identity's session is extended. Returns whether it was replaced.
+     */
+    suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = pubkyCall {
+        val current = checkNotNull(session) { "No Pubky session to extend" }
+        check(PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
+            "The Pubky session belongs to another identity"
+        }
+        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@pubkyCall false
+        val signedIn = pubkyGrantSignIn(
+            secretKeyHex = secretKeyHex,
+            clientId = clientId,
+            capabilities = dispatchSessionCapabilities(),
+        )
+        replaceSession(signedIn, secretKeyHex)
+        true
     }
 
-    suspend fun initialize() = ServiceQueue.PUBKY.background {
-        paykitSdkService.initialize()
+    suspend fun initialize() = configureMutex.withLock {
+        if (isConfigured) return@withLock
+        val config = defaultPubkyClientConfig().let {
+            if (Env.isLocalE2eBackend) it.copy(localTestnetHost = Env.e2eLocalHost) else it
+        }
+        pubkyConfigureClient(config)
+        isConfigured = true
     }
 
-    suspend fun initializeAndImportSession(secret: String): Result<String> = ServiceQueue.PUBKY.background {
-        paykitSdkService.initializeAndImportSession(secret).map { it.publicKey }
+    suspend fun initializeAndImportSession(secret: String): Result<String> = pubkyCall {
+        runSuspendCatching { importSession(secret) }
     }
-
-    suspend fun republishIdentityIfNeeded(publicKey: String? = null) =
-        paykitSdkService.republishIdentityIfNeeded(publicKey)
 
     // region Session management
 
-    suspend fun importSession(secret: String): String = ServiceQueue.PUBKY.background {
-        paykitSdkService.importSession(secret).publicKey
+    suspend fun importSession(secret: String): String = pubkyCall {
+        val imported = pubkyImportGrantSession(
+            sessionSecret = secret,
+            clientId = clientId,
+            capabilities = BITKIT_PROFILE_COPY_CAPABILITY,
+            secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)?.takeIf { it.isNotBlank() },
+        )
+        activate(imported, secretKeyHex = null)
+        imported.publicKey
     }
 
-    suspend fun currentPublicKey(): String? = ServiceQueue.PUBKY.background {
-        paykitSdkService.currentPublicKey()
+    fun currentPublicKey(): String? = session?.publicKey
+
+    /** Revokes the session, then forgets it. A failed or cancelled revocation keeps it, so a retry revokes it. */
+    suspend fun signOut(): Unit = cancellableCall {
+        session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
+        clearSessionAccess()
     }
 
-    suspend fun signOut() = ServiceQueue.PUBKY.background {
-        paykitSdkService.signOut()
+    /**
+     * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
+     * keep paying them, and no Bitkit since reads or removes them.
+     */
+    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = cancellableCall {
+        deleteLegacyPaymentEndpoints(expectedIdentity, requireSessionFor(expectedIdentity))
     }
 
-    // Keep the initiating Job here, before ServiceQueue replaces it for individual native calls.
-    internal suspend fun <T> withProfileRemoval(isOwnerCurrent: () -> Boolean, operation: suspend () -> T): T =
-        paykitSdkService.withProfileRemoval(isOwnerCurrent, operation)
-
-    suspend fun forgetSessionAccess() = ServiceQueue.PUBKY.background {
-        paykitSdkService.forgetSessionAccess()
-    }
-
-    internal suspend fun forgetLocalProfileAccess() = ServiceQueue.PUBKY.background {
-        paykitSdkService.forgetLocalProfileAccess()
-    }
-
-    internal suspend fun captureProfileLogout(publicKey: String, isOwnerCurrent: () -> Boolean): PaykitProfileLogout {
-        var captured: PaykitProfileLogout? = null
-        return try {
-            ServiceQueue.PUBKY.background {
-                paykitSdkService.captureProfileLogout(publicKey, isOwnerCurrent).also { captured = it }
-            }
-        } catch (error: Throwable) {
-            // Queue cancellation can hide the successful native capture from its original caller.
-            captured?.revoke()
-            throw error
-        }
-    }
-
-    internal suspend fun executeProfileLogout(logout: PaykitProfileLogout) =
-        ServiceQueue.PUBKY.background { paykitSdkService.executeProfileLogout(logout) }
-
-    internal suspend fun validateProfileLogout(logout: PaykitProfileLogout) =
-        ServiceQueue.PUBKY.background { paykitSdkService.validateProfileLogout(logout) }
-
-    internal suspend fun eraseProfileLogoutCredentials(logout: PaykitProfileLogout, localOnly: Boolean) =
-        ServiceQueue.PUBKY.background { paykitSdkService.eraseProfileLogoutCredentials(logout, localOnly) }
-
-    internal fun revokeProfileLogout() = paykitSdkService.revokeProfileLogout()
-
-    internal fun beginWalletWipe() = paykitSdkService.beginWalletWipe()
-
-    internal fun endWalletWipe() = paykitSdkService.endWalletWipe()
-
-    internal suspend fun requireWalletWipe() = paykitSdkService.requireWalletWipe()
-
-    suspend fun clearSessionAccess() = ServiceQueue.PUBKY.background {
-        paykitSdkService.clearSessionAccess()
-    }
-
-    suspend fun removeBitkitPaymentEndpoints() = ServiceQueue.PUBKY.background {
-        val endpointError = runSuspendCatching {
-            val report = paykitSdkService.syncPublicEndpoints(emptyList())
-            if (report.failed.isNotEmpty()) throw AppError("Failed to remove Paykit payment endpoints")
-        }.exceptionOrNull()
-        val appError = runSuspendCatching {
-            paykitSdkService.syncPaykitApp(privatePaymentsEnabled = false)
-        }.exceptionOrNull()
-        val cleanupError = endpointError ?: appError
-        if (endpointError != null && appError != null) endpointError.addSuppressed(appError)
-        cleanupError?.let { throw it }
-    }
-
-    internal suspend fun removeBitkitPaymentEndpointsForRemoval(
-        endpointsAcknowledged: Boolean,
-        appAcknowledged: Boolean,
-        onEndpointsAcknowledged: () -> Unit,
-        onAppAcknowledged: () -> Unit,
-    ): Unit = ServiceQueue.PUBKY.background {
-        val endpointError = runSuspendCatching {
-            if (!endpointsAcknowledged) {
-                val report = paykitSdkService.syncPublicEndpoints(emptyList(), onEndpointsAcknowledged) { true }
-                check(report != null && report.failed.isEmpty()) { "Failed to remove Paykit payment endpoints" }
-            }
-        }.exceptionOrNull()
-        val appError = runSuspendCatching {
-            if (!appAcknowledged) {
-                paykitSdkService.syncPaykitApp(
-                    privatePaymentsEnabled = false,
-                    priority = PaykitSdkOperationLock.Priority.Ordered,
-                    canSync = { true },
-                    onAcknowledged = onAppAcknowledged,
-                )
-            }
-        }.exceptionOrNull()
-        if (endpointError != null && appError != null) endpointError.addSuppressed(appError)
-        (endpointError ?: appError)?.let { throw it }
+    suspend fun clearSessionAccess(): Unit = ServiceQueue.PUBKY.background {
+        session = null
+        keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        keychain.delete(Keychain.Key.PAYKIT_SESSION.name)
+        keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name)
     }
 
     // endregion
 
     // region Key derivation
 
-    suspend fun deriveSecretKey(mnemonic: String): String = ServiceQueue.PUBKY.background {
-        PaykitSdkService.deriveSecretKey(mnemonic)
+    suspend fun secretKeyFromMnemonic(mnemonic: String): String = pubkyCall {
+        deriveSecretKey(mnemonic)
     }
 
-    suspend fun publicKeyFromSecret(secretKeyHex: String): String = ServiceQueue.PUBKY.background {
-        PaykitSdkService.publicKeyFromSecret(secretKeyHex)
+    suspend fun publicKeyFromSecret(secretKeyHex: String): String = pubkyCall {
+        pubkyPublicKeyFromSecret(secretKeyHex)
     }
 
     // endregion
@@ -173,51 +231,109 @@ class PubkyService @Inject constructor(
 
     // region Homeserver auth
 
-    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
-        ServiceQueue.PUBKY.background {
-            paykitSdkService.signUp(secretKeyHex, homeserverZ32, signupCode)
-            Unit
-        }
+    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) {
+        val registered = registerIdentity(secretKeyHex, homeserverZ32, signupCode)
+        pubkyCall { activate(registered, secretKeyHex) }
+    }
 
+    /**
+     * Signs up without activating the session, so the caller can publish a profile first. The lookup of a new
+     * identity's record often fails at first, so a failed connection is tried again with the same [signupCode].
+     */
     suspend fun registerIdentity(
         secretKeyHex: String,
         homeserverZ32: String,
         signupCode: String?,
-    ): PubkySessionBootstrapResult =
+    ): PubkyGrantSession {
+        val startedAt = TimeSource.Monotonic.markNow()
+        repeat(SIGN_UP_ATTEMPTS - 1) { attempt ->
+            runSuspendCatching { grantSignUp(secretKeyHex, homeserverZ32, signupCode) }
+                .onSuccess { return it }
+                .onFailure {
+                    if (!it.isPubkyConnectionFailure() || startedAt.elapsedNow() >= SIGN_UP_RETRY_WINDOW) throw it
+                    Logger.warn("Retrying Pubky sign-up after a failed connection", it, context = TAG)
+                }
+            delay(SIGN_UP_RETRY_DELAY * (attempt + 1))
+        }
+        return grantSignUp(secretKeyHex, homeserverZ32, signupCode)
+    }
+
+    private suspend fun grantSignUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) = pubkyCall {
+        pubkyGrantSignUp(
+            secretKeyHex = secretKeyHex,
+            homeserverPublicKey = homeserverZ32,
+            signupCode = signupCode,
+            clientId = clientId,
+            capabilities = sessionCapabilities(),
+        )
+    }
+
+    suspend fun activateRegisteredIdentity(registered: PubkyGrantSession, secretKeyHex: String) =
         ServiceQueue.PUBKY.background {
-            paykitSdkService.registerIdentity(secretKeyHex, homeserverZ32, signupCode)
+            runSuspendCatching { activate(registered, secretKeyHex) }.onFailure { clearSessionAccess() }.getOrThrow()
         }
 
-    suspend fun activateRegisteredIdentity(result: PubkySessionBootstrapResult) = ServiceQueue.PUBKY.background {
-        paykitSdkService.activateRegisteredIdentity(result)
+    /** Signs in again, keeping the Dispatch paths when the identity's current session already holds them. */
+    suspend fun signIn(secretKeyHex: String): Unit = pubkyCall {
+        val current = session
+        val keepsDispatch = current != null &&
+            current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) &&
+            PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))
+        val signedIn = pubkyGrantSignIn(
+            secretKeyHex = secretKeyHex,
+            clientId = clientId,
+            capabilities = if (keepsDispatch) dispatchSessionCapabilities() else sessionCapabilities(),
+        )
+        replaceSession(signedIn, secretKeyHex)
     }
 
-    suspend fun signIn(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
-        paykitSdkService.signIn(secretKeyHex)
-        Unit
+    private fun dispatchSessionCapabilities(): String =
+        (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(",")
+
+    /** Rebroadcasts the identity record when one exists. Returns false only when the network reports none. */
+    suspend fun hasIdentityRecord(publicKey: String): Boolean = pubkyCall {
+        pubkyRepublishIdentity(publicKey)
     }
 
-    suspend fun hasIdentityRecord(publicKey: String): Boolean = ServiceQueue.PUBKY.background {
-        paykitSdkService.hasIdentityRecord(publicKey)
+    /** Rebroadcasts the identity record at most every [IDENTITY_REPUBLISH_INTERVAL], waiting a few seconds at most. */
+    suspend fun republishIdentityIfNeeded(publicKey: String? = null) {
+        val identity = (publicKey ?: currentPublicKey())?.let(PubkyPublicKeyFormat::normalized) ?: return
+        withTimeoutOrNull(IDENTITY_REPUBLISH_WAIT_TIMEOUT) {
+            republishMutex.withLock {
+                val now = nowMillis()
+                if (identity == republishedKey && now < nextRepublishAt) return@withLock
+                runSuspendCatching {
+                    initialize()
+                    pubkyRepublishIdentity(identity)
+                }
+                    .onSuccess {
+                        // No record found yet (a DHT miss or a new identity): the next call tries again.
+                        if (!it) return@onSuccess
+                        republishedKey = identity
+                        nextRepublishAt = now + IDENTITY_REPUBLISH_INTERVAL.inWholeMilliseconds
+                    }
+                    .onFailure { Logger.warn("Failed to republish Pubky identity", it, context = TAG) }
+            }
+        } ?: Logger.debug("Continuing while Pubky identity publication is pending", context = TAG)
     }
 
     // endregion
 
     // region Auth approval
 
-    suspend fun parseAuthUrl(url: String) = ServiceQueue.PUBKY.background {
-        PaykitSdkService.parseAuthUrl(url)
+    suspend fun parseAuthUrl(url: String): PubkyAuthDetails = pubkyCall {
+        parsePubkyAuthUrl(url)
     }
 
     suspend fun validateSignupRequest(authorizationUrl: String?, homeserverPublicKey: String): Unit =
-        ServiceQueue.PUBKY.background {
-            authorizationUrl?.let { parseLegacyPubkyAuthUrl(it) }
-            PaykitPublicKeys.normalize(homeserverPublicKey)
+        pubkyCall {
+            authorizationUrl?.let { parsePubkyAuthUrl(it) }
+            normalizePubkyPublicKey(homeserverPublicKey)
             Unit
         }
 
-    /** Throws unless [publicKey] decodes to an Ed25519 point; `PaykitPublicKeys.normalize` checks only its spelling. */
-    suspend fun validatePublicKey(publicKey: String): Unit = ServiceQueue.PUBKY.background {
+    /** Throws unless [publicKey] decodes to an Ed25519 point. */
+    suspend fun validatePublicKey(publicKey: String): Unit = pubkyCall {
         normalizePubkyPublicKey(publicKey)
         Unit
     }
@@ -227,18 +343,22 @@ class PubkyService @Inject constructor(
         expectedCapabilities: String,
         approvedClientId: String,
         secretKeyHex: String,
-    ) = ServiceQueue.PUBKY.background {
-        paykitSdkService.republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
-        paykitSdkService.approveAuth(authUrl, expectedCapabilities, approvedClientId, secretKeyHex)
+    ) = pubkyCall {
+        republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
+        withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
+            pubkyApproveGrantAuth(
+                authUrl = authUrl,
+                expectedCapabilities = expectedCapabilities,
+                clientId = validatedApprovalClientId(authUrl, approvedClientId),
+                secretKeyHex = secretKeyHex,
+            )
+        } ?: throw PubkyRingAuthTimeoutError()
     }
 
-    suspend fun approveRingAuth(
-        authUrl: String,
-        secretKeyHex: String,
-        timeout: Duration = AUTHORIZATION_TIMEOUT,
-    ) = ServiceQueue.PUBKY.background {
-        paykitSdkService.republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
-        withTimeoutOrNull(timeout) {
+    /** Approves a legacy Pubky Ring signup's cookie authorization, which has no grant client to check. */
+    suspend fun approveRingAuth(authUrl: String, secretKeyHex: String) = pubkyCall {
+        republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
+        withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
             approvePubkyAuth(authUrl, secretKeyHex)
         } ?: throw PubkyRingAuthTimeoutError()
     }
@@ -249,170 +369,185 @@ class PubkyService @Inject constructor(
         approvedClientId: String,
         secretKeyHex: String,
         claim: PubkyAuthCompanionClaim,
-    ) = ServiceQueue.PUBKY.background {
-        paykitSdkService.republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
-        paykitSdkService.approveAuthWithCompanionClaim(
-            authUrl = authUrl,
-            expectedCapabilities = expectedCapabilities,
-            approvedClientId = approvedClientId,
-            secretKeyHex = secretKeyHex,
-            claim = claim,
-        )
+    ) = pubkyCall {
+        republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
+        withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
+            pubkyApproveAuthWithCompanionClaim(
+                authUrl = authUrl,
+                expectedCapabilities = expectedCapabilities,
+                clientId = validatedApprovalClientId(authUrl, approvedClientId),
+                secretKeyHex = secretKeyHex,
+                claim = claim,
+            )
+        } ?: throw PubkyRingAuthTimeoutError()
+    }
+
+    internal fun validatedApprovalClientId(authUrl: String, approvedClientId: String): String {
+        val details = parsePubkyAuthUrl(authUrl)
+        if (PubkyAuthRequest.displayRelay(details.relay) == null) {
+            throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Relay is not an http(s) URL"))
+        }
+        val requestClientId = details.clientId.orEmpty()
+        if (approvedClientId.isBlank() || approvedClientId != requestClientId) {
+            throw PubkyAuthRequestError.RequesterChanged
+        }
+        return requestClientId
     }
 
     // endregion
 
     // region File operations
 
-    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellablePublicRead {
-        paykitSdkService.fetchFile(uri, maxBytes)
+    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellableCall {
+        fetchPubkyFileBounded(uri, maxBytes) ?: throw PubkyFileNotFoundError()
     }
 
     suspend fun listPublicDirectoryPage(uri: String, cursor: String?, limit: UShort): List<String> =
-        cancellablePublicRead { paykitSdkService.listPublicDirectoryPage(uri, cursor, limit) }
-
-    suspend fun fetchPublicFile(uri: String, maxBytes: ULong): ByteArray = cancellablePublicRead {
-        paykitSdkService.fetchPublicFile(uri, maxBytes)
-    }
-
-    suspend fun importShopContacts(
-        publicKeys: List<String>,
-        expectedIdentity: String,
-        isStillCurrent: () -> Boolean,
-    ): List<ContactRecord> = ServiceQueue.PUBKY.background(ServiceQueue.PUBKY.queueContext.minusKey(Job)) {
-        paykitSdkService.importShopContacts(publicKeys, expectedIdentity, isStillCurrent)
-    }
+        cancellableCall { listPubkyDirectoryPage(uri, cursor, limit) }
 
     // endregion
 
-    // region Profile & contacts
+    // region Profile
 
-    suspend fun publishPaykitProfile(profile: PaykitProfile, expectedIdentity: String) = ServiceQueue.PUBKY.background {
-        paykitSdkService.publishPaykitProfile(profile, expectedIdentity)
-    }
-
-    suspend fun uploadProfileAvatar(bytes: ByteArray, contentType: String): String = ServiceQueue.PUBKY.background {
-        paykitSdkService.uploadProfileAvatar(bytes, contentType)
-    }
-
-    internal suspend fun captureProfileDeletion(
-        publicKey: String,
-        isStillCurrent: () -> Boolean,
-    ): PaykitProfileDeletionSnapshot = ServiceQueue.PUBKY.background {
-        paykitSdkService.captureProfileDeletion(publicKey, isStillCurrent)
-    }
-
-    internal suspend fun validateProfileDeletion(snapshot: PaykitProfileDeletionSnapshot) =
-        ServiceQueue.PUBKY.background {
-            paykitSdkService.validateProfileDeletion(snapshot)
-        }
-
-    internal suspend fun deletePaykitProfile(snapshot: PaykitProfileDeletionSnapshot) =
-        deletePaykitProfile(snapshot) {}
-
-    internal suspend fun deletePaykitProfile(
-        snapshot: PaykitProfileDeletionSnapshot,
-        onAcknowledged: () -> Unit,
-    ) = ServiceQueue.PUBKY.background {
-        paykitSdkService.deletePaykitProfile(snapshot, onAcknowledged)
-    }
-    suspend fun checkProfileDeletionAllowed() = ServiceQueue.PUBKY.background {
-        paykitSdkService.checkProfileDeletionAllowed()
-    }
-
-    suspend fun removeContactsForProfile(publicKeys: List<String>): List<ContactRecord> =
-        ServiceQueue.PUBKY.background {
-            paykitSdkService.removeContactsForProfile(publicKeys)
-        }
-
-    suspend fun deletePaykitProfile() = ServiceQueue.PUBKY.background {
-        paykitSdkService.deletePaykitProfile()
-    }
-
-    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellablePublicRead {
-        paykitSdkService.fetchPubkyProfileWithRevision(publicKey)
-    }
-
-    suspend fun fetchPaykitProfile(publicKey: String): PaykitProfileRecord? = cancellablePublicRead {
-        paykitSdkService.fetchPaykitProfile(publicKey)
+    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellableCall {
+        fetchPubkyProfileWithRevision(publicKey, ownSessionSecret(publicKey))
     }
 
     suspend fun publishPubkyProfile(
         update: PubkyProfileUpdate,
         expectedRevision: String?,
         expectedIdentity: String,
-    ): PubkyProfileSnapshot = ServiceQueue.PUBKY.background {
-        paykitSdkService.publishPubkyProfile(update, expectedRevision, expectedIdentity)
+    ): PubkyProfileSnapshot = pubkyCall {
+        publishPubkyProfile(requireSessionFor(expectedIdentity), update, expectedRevision)
     }
 
-    suspend fun deletePubkyProfile(
-        expectedRevision: String,
-        expectedIdentity: String,
-        onAcknowledged: () -> Unit = {},
-    ) = ServiceQueue.PUBKY.background {
-        paykitSdkService.deletePubkyProfile(expectedRevision, expectedIdentity, onAcknowledged)
+    suspend fun deletePubkyProfile(expectedRevision: String, expectedIdentity: String) = pubkyCall {
+        coreDeletePubkyProfile(requireSessionFor(expectedIdentity), expectedRevision)
     }
 
     suspend fun uploadPubkyAppAvatar(bytes: ByteArray, contentType: String, expectedIdentity: String): String =
-        ServiceQueue.PUBKY.background { paykitSdkService.uploadPubkyAppAvatar(bytes, contentType, expectedIdentity) }
+        pubkyCall { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
 
-    suspend fun getContacts(publicKey: String): List<String> = cancellablePublicRead {
-        paykitSdkService.fetchPubkyFollows(publicKey)
+    /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
+    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellableCall {
+        val bytes = when (val secret = ownSessionSecret(publicKey)) {
+            null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES)
+            else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES)
+        }
+        bytes?.let { PubkyProfileData.fromBitkitProfileCopy(it) }
     }
 
-    suspend fun contactRecords(): List<ContactRecord> = ServiceQueue.PUBKY.background {
-        paykitSdkService.contactRecords()
-    }
-
-    suspend fun observedContactRecords(expectedIdentity: String): List<ContactRecord> = ServiceQueue.PUBKY.background {
-        paykitSdkService.observeState(expectedIdentity).contacts
-    }
-
-    suspend fun saveContact(
-        publicKey: String,
-        label: String?,
-        restorePrivateConnection: Boolean = false,
-        expectedIdentity: String? = null,
-        isStillCurrent: (() -> Boolean)? = null,
-    ): ContactRecord = ServiceQueue.PUBKY.background {
-        paykitSdkService.saveContact(
-            publicKey,
-            label,
-            restorePrivateConnection,
-            expectedIdentity,
-            isStillCurrent,
-        )
-    }
-
-    suspend fun saveContacts(
-        updates: List<ContactUpdate>,
-        expectedIdentity: String? = null,
-        isStillCurrent: (() -> Boolean)? = null,
-    ): List<ContactRecord> = ServiceQueue.PUBKY.background {
-        paykitSdkService.saveContacts(updates, expectedIdentity, isStillCurrent)
-    }
-
-    suspend fun removeContact(publicKey: String, hasQueuedPrivateList: Boolean = false): ContactRecord? =
-        ServiceQueue.PUBKY.background {
-            paykitSdkService.removeContact(publicKey, hasQueuedPrivateList)
+    /** Writes Bitkit's profile copy, only while [expectedIdentity] is signed in. */
+    suspend fun publishBitkitProfileCopy(data: PubkyProfileData, expectedIdentity: String) =
+        pubkyCall {
+            pubkySessionPut(requireSessionFor(expectedIdentity), BITKIT_PROFILE_COPY_PATH, data.toBitkitProfileCopy())
         }
 
-    suspend fun removeContacts(publicKeys: List<String>): List<ContactRecord> = ServiceQueue.PUBKY.background {
-        paykitSdkService.removeContacts(publicKeys)
+    /** Deletes Bitkit's profile copy, if any, only while [expectedIdentity] is signed in. */
+    suspend fun deleteBitkitProfileCopy(expectedIdentity: String) = pubkyCall {
+        val secret = requireSessionFor(expectedIdentity)
+        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES) ?: return@pubkyCall
+        // Another device may delete it between the two calls; gone is what the delete asked for.
+        runSuspendCatching { pubkySessionDelete(secret, BITKIT_PROFILE_COPY_PATH) }.onFailure {
+            if (!PaykitHomeserver.isMissingFile(it)) throw it
+        }
     }
 
-    suspend fun resolveContactProfile(
-        publicKey: String,
-        allowPubkyProfileFallback: Boolean,
-        lane: PaykitReadLane = PaykitReadLane.Interactive,
-        timeout: Duration? = null,
-    ): ProfileResolution? = cancellablePublicRead {
-        paykitSdkService.resolveContactProfile(publicKey, allowPubkyProfileFallback, lane, timeout)
+    suspend fun getContacts(publicKey: String): List<String> = cancellableCall {
+        fetchPubkyFollows(publicKey, FOLLOWS_MAX_ENTRIES, ownSessionSecret(publicKey))
     }
+
     // endregion
 
-    private suspend fun <T> cancellablePublicRead(block: suspend CoroutineScope.() -> T): T =
-        ServiceQueue.PUBKY.background(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
+    // A fresh sign-in of the same identity revokes the grant it replaces, so none is left live on the homeserver.
+    private suspend fun replaceSession(granted: PubkyGrantSession, secretKeyHex: String) {
+        val replaced = session?.takeIf {
+            it.sessionSecret != granted.sessionSecret && PubkyPublicKeyFormat.matches(it.publicKey, granted.publicKey)
+        }
+        activate(granted, secretKeyHex)
+        replaced?.let {
+            runSuspendCatching { pubkyRevokeGrantSession(it.sessionSecret, clientId) }.onFailure { error ->
+                Logger.warn("Failed to revoke the replaced Pubky session", error, context = TAG)
+            }
+        }
+    }
+
+    private suspend fun activate(granted: PubkyGrantSession, secretKeyHex: String?) {
+        keychain.upsertString(Keychain.Key.PAYKIT_SESSION.name, granted.sessionSecret)
+        when {
+            secretKeyHex == null -> Unit
+            keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) ->
+                keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name)
+
+            else -> keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, secretKeyHex)
+        }
+        session = granted
+        val previousOwner = pubkyStore.data.first().ownerPublicKey
+        if (previousOwner != null && !PubkyPublicKeyFormat.matches(previousOwner, granted.publicKey)) {
+            pubkyStore.reset()
+        }
+    }
+
+    // The flat files under /pub/paykit/v0/ but its state files, and every file of Bitkit's endpoints folder. Each file
+    // is tried, and the first failure is thrown once all were.
+    private suspend fun deleteLegacyPaymentEndpoints(publicKey: String, secret: String) {
+        val flat = listLegacyPaths(publicKey, LEGACY_PAYKIT_PATH).filter {
+            val name = it.removePrefix(LEGACY_PAYKIT_PATH)
+            name.isNotEmpty() && '/' !in name && name !in LEGACY_PAYKIT_STATE_FILES
+        }
+        val bitkit = listLegacyPaths(publicKey, LEGACY_BITKIT_ENDPOINTS_PATH).filterNot { it.endsWith('/') }
+        var failure: Throwable? = null
+        (flat + bitkit).forEach { path ->
+            runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
+                if (PaykitHomeserver.isMissingFile(it)) return@onFailure
+                failure?.addSuppressed(it) ?: run { failure = it }
+            }
+        }
+        failure?.let { throw it }
+    }
+
+    // A missing directory lists as an empty page; a page ending at the cursor is a repeat and ends the listing.
+    private suspend fun listLegacyPaths(publicKey: String, directory: String): List<String> {
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        val uri = "pubky://${rawKey.removePrefix("pubky")}$directory"
+        val paths = mutableListOf<String>()
+        var cursor: String? = null
+        do {
+            val page = listPubkyDirectoryPage(uri, cursor, LEGACY_LIST_PAGE_SIZE)
+            val repeated = page.lastOrNull() == cursor
+            if (!repeated) page.mapTo(paths) { "/" + it.removePrefix("pubky://").substringAfter('/') }
+            cursor = page.lastOrNull()
+        } while (!repeated && page.size >= LEGACY_LIST_PAGE_SIZE.toInt())
+        return paths.filter { it.startsWith(directory) }
+    }
+
+    private fun ownSessionSecret(publicKey: String): String? =
+        session?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }?.sessionSecret
+
+    private fun publicFileUri(publicKey: String): String {
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        return "pubky://${rawKey.removePrefix("pubky")}$BITKIT_PROFILE_COPY_PATH"
+    }
+
+    private fun requireSessionFor(expectedIdentity: String): String =
+        ownSessionSecret(expectedIdentity) ?: throw PubkyProfileIdentityChangedError()
+
+    /** Ends with its caller, where [pubkyCall] runs on: for reads, and for writes a caller may give up on. */
+    private suspend fun <T> cancellableCall(block: suspend CoroutineScope.() -> T): T =
+        pubkyCall(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
+
+    private suspend fun <T> pubkyCall(
+        context: CoroutineContext = ServiceQueue.PUBKY.queueContext,
+        block: suspend CoroutineScope.() -> T,
+    ): T = ServiceQueue.PUBKY.background(context) {
+        initialize()
+        block()
+    }
 }
 
 class PubkyRingAuthTimeoutError : AppError("Ring authorization timed out")
+
+class PubkyFileNotFoundError : AppError("Pubky file not found")
+
+/** The signed-in identity changed before a profile write, so it wrote nothing. */
+class PubkyProfileIdentityChangedError : AppError("Pubky identity changed before the profile write")

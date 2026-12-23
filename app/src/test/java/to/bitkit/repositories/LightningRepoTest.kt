@@ -48,8 +48,12 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.AddressTypeBalance
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BuildException
@@ -105,6 +109,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
+import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
@@ -114,6 +119,7 @@ import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityService
 import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
@@ -134,6 +140,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
+import java.io.File
 import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
@@ -154,6 +161,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
+import org.lightningdevkit.ldknode.Network as LdkNetwork
 
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class LightningRepoTest : BaseUnitTest() {
@@ -179,6 +187,9 @@ class LightningRepoTest : BaseUnitTest() {
 
         /** How long a released VSS call gets to return before its cancelled job is checked. */
         private const val LINGERING_VSS_JOB_SETTLE_MS = 300L
+
+        private const val EXIT_FUNDING_ADDRESS = "bcrt1qexitfunding"
+        private val RELEASE_TXID = "77".repeat(32)
 
         private val VSS_SCHEMA_V1 = VssItem(key = "vss_schema_version", value = byteArrayOf(1, 0), version = 1)
     }
@@ -210,6 +221,11 @@ class LightningRepoTest : BaseUnitTest() {
     private val probeNodeId = "02abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef12"
 
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
+    private var releasesPrepared = 0
+    private var releasesBroadcast = 0
+
+    @get:Rule
+    val exitStorage = TemporaryFolder()
 
     @Before
     fun setUp() = runBlocking {
@@ -394,170 +410,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         startNodeForTesting()
         return requireNotNull(capturedHandler)
-    }
-
-    private suspend fun receiveWalletForSettlementTest(): WalletRepo {
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(coreService.isAddressUsed(any())).thenReturn(false)
-        whenever { cacheStore.update(any()) }.thenReturn(Unit)
-        val hardware = mock<HwWalletRepo>()
-        whenever(hardware.wallets).thenReturn(MutableStateFlow(persistentListOf()))
-        val reservations = mock<PrivatePaykitAddressReservationRepo>()
-        whenever { reservations.nextReusableReceiveAddress() }.thenReturn(Result.success("new-address"))
-        whenever { reservations.isUnavailableForReusableReceive(any()) }.thenReturn(false)
-        return WalletRepo(
-            bgDispatcher = testDispatcher,
-            keychain = keychain,
-            coreService = coreService,
-            settingsStore = settingsStore,
-            lightningRepo = sut,
-            cacheStore = cacheStore,
-            preActivityMetadataRepo = preActivityMetadataRepo,
-            deriveBalanceStateUseCase = mock(),
-            wipeWalletUseCase = mock(),
-            privatePaykitAddressReservationRepo = reservations,
-            transferRepo = mock(),
-            activityRepo = mock(),
-            hwWalletRepo = hardware,
-            connectionRecovery = connectionRecoveryFixture(settingsStore, vssClients = vssClients),
-            wipeCoordinator = { mock() },
-            profileRemovalStore = to.bitkit.data.ProfileRemovalStore.inMemoryForTesting(),
-            sparkRepo = sparkRepo,
-            sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
-            backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
-            vssClients = vssClients,
-            invoiceParser = { null },
-        )
-    }
-
-    @Test
-    fun `caller handler receives events emitted while another start holds the lifecycle lock`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.sync()).thenReturn(Unit)
-        val blocktank = mock<BlocktankService>()
-        whenever(coreService.blocktank).thenReturn(blocktank)
-        whenever(blocktank.info(any())).thenReturn(null)
-        var nodeListener: NodeEventHandler? = null
-        val startGate = CompletableDeferred<Unit>()
-        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
-            @Suppress("UNCHECKED_CAST")
-            nodeListener = it.arguments[1] as NodeEventHandler
-            startGate.await()
-        }
-        val received = mutableListOf<Event>()
-        val serviceHandler: NodeEventHandler = { received.add(it) }
-
-        val foregroundStart = async { sut.start() }
-        testScheduler.runCurrent()
-        val serviceStart = async { sut.start(eventHandler = serviceHandler) }
-        testScheduler.runCurrent()
-        val event = Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)
-        requireNotNull(nodeListener).invoke(event)
-        startGate.complete(Unit)
-        assertTrue(foregroundStart.await().isSuccess)
-        assertTrue(serviceStart.await().isSuccess)
-
-        assertEquals(listOf<Event>(event), received)
-    }
-
-    @Test
-    fun `produced lightning settlement survives a captured unpublished receive cache snapshot`() = test {
-        val eventHandler = startNodeAndCaptureEvents()
-        var cached = AppCacheData(
-            onchainAddress = "cached-address",
-            bolt11 = "cached-invoice",
-            bolt11PaymentHash = "010203",
-            bip21 = "bitcoin:cached-address?lightning=cached-invoice",
-        )
-        val snapshotCaptured = CompletableDeferred<Unit>()
-        val releaseSnapshot = CompletableDeferred<Unit>()
-        var cacheReads = 0
-        whenever(cacheStore.data).thenReturn(
-            flow {
-                val snapshot = cached
-                if (cacheReads++ == 0) {
-                    snapshotCaptured.complete(Unit)
-                    releaseSnapshot.await()
-                }
-                emit(snapshot)
-            }
-        )
-        whenever(cacheStore.invalidateReceiveLightningInvoice("cached-invoice")).doSuspendableAnswer {
-            cached = cached.invalidateReceiveLightningInvoice()
-            true
-        }
-        whenever(coreService.activity).thenReturn(mock())
-        val wallet = receiveWalletForSettlementTest()
-        val actionablePaidUris = mutableListOf<String>()
-        wallet.walletState.onEach {
-            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-invoice")) {
-                actionablePaidUris.add(it.bip21)
-            }
-        }.launchIn(backgroundScope)
-        testScheduler.runCurrent()
-        wallet.loadFromCache()
-        snapshotCaptured.await()
-
-        eventHandler(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
-        eventHandler(Event.PaymentReceived("received", "010203", 1000uL, emptyList()))
-        assertEquals("", cached.bolt11)
-        releaseSnapshot.complete(Unit)
-        testScheduler.runCurrent()
-
-        assertEquals("", wallet.walletState.value.bolt11)
-        assertFalse(wallet.walletState.value.bip21.contains("cached-invoice"))
-        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
-        assertTrue(actionablePaidUris.isEmpty())
-        verify(cacheStore).invalidateReceiveLightningInvoice("cached-invoice")
-    }
-
-    @Test
-    fun `produced address settlement survives a captured unpublished receive cache snapshot`() = test {
-        val eventHandler = startNodeAndCaptureEvents()
-        var cached = AppCacheData(onchainAddress = "cached-address", bip21 = "bitcoin:cached-address")
-        val snapshotCaptured = CompletableDeferred<Unit>()
-        val releaseSnapshot = CompletableDeferred<Unit>()
-        var cacheReads = 0
-        whenever(cacheStore.data).thenReturn(
-            flow {
-                val snapshot = cached
-                if (cacheReads++ == 0) {
-                    snapshotCaptured.complete(Unit)
-                    releaseSnapshot.await()
-                }
-                emit(snapshot)
-            }
-        )
-        whenever(cacheStore.invalidateReceiveOnchainAddress("cached-address")).doSuspendableAnswer {
-            cached = cached.invalidateReceiveOnchainAddress()
-            true
-        }
-        val details = mock<TransactionDetails>()
-        val output = mock<TxOutput>()
-        whenever(output.scriptpubkeyAddress).thenReturn("cached-address")
-        whenever(details.outputs).thenReturn(listOf(output))
-        val wallet = receiveWalletForSettlementTest()
-        val actionablePaidUris = mutableListOf<String>()
-        wallet.walletState.onEach {
-            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-address")) {
-                actionablePaidUris.add(it.bip21)
-            }
-        }.launchIn(backgroundScope)
-        testScheduler.runCurrent()
-        wallet.loadFromCache()
-        snapshotCaptured.await()
-
-        eventHandler(Event.OnchainTransactionReceived("txid", details))
-        assertEquals("", cached.onchainAddress)
-        releaseSnapshot.complete(Unit)
-        testScheduler.runCurrent()
-
-        assertEquals("new-address", wallet.walletState.value.onchainAddress)
-        assertFalse(wallet.walletState.value.bip21.contains("cached-address"))
-        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
-        assertTrue(actionablePaidUris.isEmpty())
-        verify(cacheStore).invalidateReceiveOnchainAddress("cached-address")
     }
 
     private fun lnurlPayData() = LnurlPayData(
@@ -4115,7 +3967,6 @@ class LightningRepoTest : BaseUnitTest() {
             sparkService = sparkService,
             activityRepo = { mock() },
             cacheStore = cacheStore,
-            contactResolver = { mock() },
             pendingPaymentRepo = PendingPaymentRepo(),
             clock = Clock.System,
             coreService = { coreService },
@@ -5782,7 +5633,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request's higher prepared fee keeps its guard until the cancelled review's proof is removed`() = test {
+    fun `a request's cancelled higher fee review leaves no guard, as v0_2 keeps no v0_1 proof`() = test {
         val (repo, store) = feeReviewRepo()
         val requestId = PaykitPaymentRequestId("request", "payer")
         var broadcasts = 0
@@ -5804,17 +5655,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
         assertEquals(0, broadcasts)
         assertTrue(reviewed.single()?.preparationPending == true)
-        // The request's guard outlives the cancelled review, so the same request is not admitted twice.
-        val guard = assertNotNull(store.current())
-        assertEquals(requestId, guard.requestId)
-        assertTrue(guard.preparationPending && guard.candidateTxids.isEmpty() && !guard.initialDispatchAttempted)
-        assertIs<OnchainSendBlockedError>(
-            repo.sendOnChain("address", 1_000uL, requestId = requestId, payerIdentity = "payer-identity")
-                .exceptionOrNull(),
-        )
-
-        // Removing its started proof, as the payment's failure cleanup does, releases the guard.
-        assertTrue(repo.releaseInterruptedShopPreparation { it.attemptId == guard.attemptId })
+        // Never dispatched, and no v0.1 proof waits on it, so nothing blocks the next send.
         assertNull(store.current())
     }
 
@@ -5970,9 +5811,6 @@ class LightningRepoTest : BaseUnitTest() {
         val error = assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
         assertIs<OnchainSendReviewInterruptedError>(error.cause)
         assertEquals(0, broadcasts)
-        val guard = assertNotNull(store.current())
-        assertTrue(guard.preparationPending && guard.candidateTxids.isEmpty() && guard.txid == null)
-        assertTrue(repo.releaseInterruptedShopPreparation { it.attemptId == guard.attemptId })
         assertNull(store.current())
     }
 
@@ -6060,13 +5898,338 @@ class LightningRepoTest : BaseUnitTest() {
             .thenReturn(prepared)
     }
 
+    @Test
+    fun `payment that may still confirm keeps its guard`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet(neverReached = false)
+
+        val result = repo.releaseEndedOnchainSend(attempt) {}
+
+        assertEquals(false, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
+        assertEquals(attempt, store.current())
+        assertEquals(0, releasesPrepared)
+        assertEquals(0, releasesBroadcast)
+    }
+
+    @Test
+    fun `refused Blocktank funding is released`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend().copy(
+            requestId = null,
+            payerIdentity = null,
+            isTransfer = true,
+            orderId = "order-1",
+        )
+        saveSend(attempt)
+        stubReleaseWallet()
+
+        assertTrue(repo.onchainSendHasEnded(attempt))
+
+        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+        assertEquals(1, releasesBroadcast)
+        assertNull(store.current())
+    }
+
+    @Test
+    fun `savings send the Spark exit no longer needs is released`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = exitFundingSend()
+        val cancelled = SparkExitEarlierAddress(
+            EXIT_FUNDING_ADDRESS,
+            "m/0",
+            SparkExitEarlierAddress.Kind.CANCELLED_FUNDING,
+            atMillis = 0L,
+        )
+        val exits = listOf(
+            exitRecord(SparkExitRecord.Phase.Running, fundingTxid = "f1".repeat(32)) to emptyList(),
+            exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32)) to emptyList(),
+            exitRecord(SparkExitRecord.Phase.Failed("cancelled")) to emptyList(),
+            null to listOf(cancelled),
+            // Funded by another wallet while this send's txid stayed behind as the exit's own payment.
+            exitRecord(SparkExitRecord.Phase.Running, fundingTxid = "f1".repeat(32))
+                .copy(fundingPaymentTxid = requireNotNull(attempt.txid)) to emptyList(),
+        )
+        stubReleaseWallet()
+        for ((record, earlier) in exits) {
+            storeExit(record, earlier)
+            saveSend(attempt)
+            releasesBroadcast = 0
+
+            assertTrue(repo.onchainSendHasEnded(attempt))
+            assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+            assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+            assertEquals(1, releasesBroadcast)
+            assertNull(store.current())
+        }
+    }
+
+    @Test
+    fun `savings send to an ended exit a new exit replaced is released`() = test {
+        val (repo, _) = feeReviewRepo()
+        val attempt = exitFundingSend()
+        val ended = exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32))
+        val at = 0L
+        assertNull(SparkExitEarlierAddress.endedExit(ended, null, LdkNetwork.REGTEST, at))
+        assertNull(SparkExitEarlierAddress.endedExit(ended, "bcrt1qordinary", LdkNetwork.REGTEST, at))
+        assertNull(
+            SparkExitEarlierAddress.endedExit(
+                exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)),
+                EXIT_FUNDING_ADDRESS,
+                LdkNetwork.REGTEST,
+                at,
+            ),
+        )
+        val kept = assertNotNull(
+            SparkExitEarlierAddress.endedExit(ended, EXIT_FUNDING_ADDRESS, LdkNetwork.REGTEST, at)
+        )
+        val next = exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(
+            funding = listOf(SparkExitRecord.Funding(index = 1u, address = "bcrt1qnextexit", pubkey = "02")),
+        )
+        storeExit(next, listOf(kept))
+
+        assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+        assertTrue(repo.onchainSendHasEnded(attempt), "Released, not retried to the old address")
+    }
+
+    @Test
+    fun `savings send the Spark exit still needs or adopted is kept`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = exitFundingSend()
+        val sent = requireNotNull(attempt.txid)
+        val topUp = exitRecord(SparkExitRecord.Phase.NeedsFunding(9_000uL), fundingTxid = "f1".repeat(32))
+        val exits = listOf(
+            exitRecord(SparkExitRecord.Phase.Running, fundingTxid = sent),
+            exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(fundingPaymentTxid = sent),
+            exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)),
+            topUp,
+            null,
+        )
+        stubReleaseWallet()
+        saveSend(attempt)
+        for (record in exits) {
+            // The last case is an exit that cannot be read.
+            if (record == null) storeUnreadableExit() else storeExit(record)
+
+            assertFalse(repo.onchainSendHasEnded(attempt))
+            assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+            val result = repo.releaseEndedOnchainSend(attempt) {}
+            assertEquals(true, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
+            assertEquals(attempt, store.current())
+        }
+        storeExit(exitRecord(SparkExitRecord.Phase.Running, fundingTxid = sent))
+        assertFalse(repo.onchainSendHasEnded(attempt.copy(releaseApproved = true)))
+        storeExit(
+            exitRecord(SparkExitRecord.Phase.Failed("cancelled")).copy(
+                leftover = listOf(SparkExitRecord.Leftover(sent, 0u, 5_000uL)),
+            ),
+        )
+        assertFalse(repo.onchainSendHasEnded(attempt.copy(releaseApproved = true)), "It landed as leftover")
+        assertEquals(0, releasesPrepared)
+    }
+
+    @Test
+    fun `approved release of a Spark exit funding stays owned after the exit is gone`() = test {
+        val (repo, _) = feeReviewRepo()
+        val attempt = exitFundingSend().copy(releaseApproved = true)
+        storeExit(null)
+
+        assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending must finish the release, never retry it")
+        assertTrue(repo.onchainSendHasEnded(attempt))
+        val gone = SparkExitFundingRelease.Exit(null, emptyList())
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, gone, emptyList()), "Never paid again")
+    }
+
+    @Test
+    fun `ordinary savings send is never released without a Spark exit`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = exitFundingSend().copy(address = "bcrt1qordinary")
+        saveSend(attempt)
+        storeExit(exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32)))
+        stubReleaseWallet()
+
+        assertTrue(attempt.canBeAbandoned)
+        assertFalse(repo.onchainSendHasEnded(attempt))
+        assertFalse(repo.isSparkExitFunding(attempt))
+        val result = repo.releaseEndedOnchainSend(attempt) {}
+        assertEquals(true, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
+        assertEquals(attempt, store.current())
+    }
+
+    @Test
+    fun `approved release of a request payment finishes`() = test {
+        val (repo, store) = feeReviewRepo()
+        val approved = unconfirmedSend().copy(releaseApproved = true)
+        saveSend(approved)
+        stubReleaseWallet()
+
+        assertTrue(repo.onchainSendHasEnded(approved))
+        assertTrue(repo.releaseEndedOnchainSend(approved) {}.isSuccess)
+        assertNull(store.current())
+    }
+
+    @Test
+    fun `rejected or unknown release keeps the guard until the wallet sees it`() = test {
+        val (repo, store) = feeReviewRepo()
+        val outcomes = listOf<(String) -> OnchainSendOutcome>(
+            { OnchainSendOutcome.Rejected(it, "conflict") },
+            { OnchainSendOutcome.Unknown(it) },
+        )
+        for (outcome in outcomes) {
+            val attempt = unconfirmedSend()
+            saveSend(attempt)
+            stubReleaseWallet(outcome = outcome)
+            whenever(lightningService.walletKnowsTransaction(RELEASE_TXID)).thenReturn(false)
+            releasesPrepared = 0
+
+            assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isFailure)
+            val pending = attempt.copy(releaseApproved = true, releaseTxid = RELEASE_TXID)
+            assertEquals(pending, store.current())
+
+            // Once a sync puts the release in the wallet, a later cancel finishes without another release.
+            whenever(lightningService.walletKnowsTransaction(RELEASE_TXID)).thenReturn(true)
+            assertTrue(repo.releaseEndedOnchainSend(pending) {}.isSuccess)
+            assertEquals(1, releasesPrepared)
+            assertNull(store.current())
+        }
+    }
+
+    @Test
+    fun `a coin already spent elsewhere finishes the cancel without another release`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend().copy(restoredFromBackup = true)
+        saveSend(attempt)
+        stubReleaseWallet(spentElsewhere = true)
+
+        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+        assertEquals(0, releasesPrepared)
+        assertNull(store.current())
+    }
+
+    @Test
+    fun `a cancel cut short on the spent-elsewhere path can still finish`() = test {
+        var crash = true
+        val (repo, store) = feeReviewRepo(
+            beforeDelete = {
+                if (crash) {
+                    crash = false
+                    error("Crashed before the attempt was deleted")
+                }
+            },
+        )
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet(spentElsewhere = true)
+        assertTrue(repo.onchainSendHasEnded(attempt))
+
+        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isFailure)
+        val stored = assertNotNull(store.current())
+        assertTrue(stored.releaseApproved)
+
+        val retry = repo.releaseEndedOnchainSend(stored) {}
+        assertTrue(retry.isSuccess, "The next cancel must finish, but failed with '${retry.exceptionOrNull()}'")
+        assertNull(store.current())
+    }
+
+    private suspend fun saveSend(attempt: OnchainSendAttempt) {
+        keychain.upsertString(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name, Json.encodeToString(attempt), 0)
+    }
+
+    /** A wallet that can release the saved send, counting the releases it prepares and broadcasts. */
+    private suspend fun stubReleaseWallet(
+        neverReached: Boolean = true,
+        spentElsewhere: Boolean = false,
+        outcome: (String) -> OnchainSendOutcome = { OnchainSendOutcome.Accepted(it) },
+    ) {
+        whenever(lightningService.walletKnowsNoCandidate(any())).thenReturn(neverReached)
+        whenever(lightningService.originalCoinSpentElsewhere(any())).thenReturn(spentElsewhere)
+        whenever(lightningService.prepareRelease(any())).doSuspendableAnswer {
+            val attempt = it.getArgument<OnchainSendAttempt>(0)
+            releasesPrepared++
+            PreparedOnchainSend(
+                OnchainPreparedReceipt(
+                    txid = RELEASE_TXID,
+                    inputs = attempt.originalInputs.orEmpty(),
+                    address = "bcrt1qrelease",
+                    amountSats = 500uL,
+                    miningFeeSats = attempt.highestCandidateFee + 1uL,
+                ),
+            ) { beforeDispatch ->
+                beforeDispatch()
+                releasesBroadcast++
+                outcome(RELEASE_TXID)
+            }
+        }
+    }
+
+    /** A savings send that was dispatched and never confirmed; it paid a request unless changed. */
+    private fun unconfirmedSend(txid: String = "ab".repeat(32)) = OnchainSendAttempt(
+        walletId = WalletScope.default,
+        attemptId = "attempt-1",
+        requestId = PaykitPaymentRequestId(
+            paymentRequestId = "550e8400-e29b-41d4-a716-446655440000",
+            counterparty = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+        ),
+        orderId = null,
+        address = "bcrt1qpaymentproof",
+        amountSats = 1_000uL,
+        isMaxAmount = false,
+        feeRateSatsPerVByte = 1uL,
+        isTransfer = false,
+        channelId = null,
+        tags = emptyList(),
+        evidence = OnchainSendEvidence.Unknown,
+        txid = txid,
+        payerIdentity = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+        originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+        candidateTxids = listOf(txid),
+    )
+
+    private fun exitFundingSend() = unconfirmedSend()
+        .copy(requestId = null, payerIdentity = null, address = EXIT_FUNDING_ADDRESS)
+
+    private fun exitRecord(phase: SparkExitRecord.Phase, fundingTxid: String? = null) =
+        SparkExitFixtures.record(phase).copy(
+            funding = listOf(
+                SparkExitRecord.Funding(
+                    index = 0u,
+                    address = EXIT_FUNDING_ADDRESS,
+                    pubkey = "02",
+                    txid = fundingTxid,
+                    vout = fundingTxid?.let { 0u },
+                    valueSats = fundingTxid?.let { 5_000uL },
+                )
+            ),
+            expectedSats = 1_000uL,
+        )
+
+    /** Writes the wallet's exit files; a null [record] leaves none. */
+    private fun storeExit(record: SparkExitRecord?, earlier: List<SparkExitEarlierAddress> = emptyList()) {
+        Env.initAppStoragePath(exitStorage.root.absolutePath)
+        val recordFile = File(Env.sparkExitRecordPath(0))
+        val earlierFile = File(Env.sparkExitEarlierAddressesPath(0))
+        recordFile.delete()
+        earlierFile.delete()
+        record?.let { SparkExitStore(recordFile).save(it) }
+        earlier.forEach { SparkExitEarlierAddressStore(earlierFile).add(it) }
+    }
+
+    private fun storeUnreadableExit() {
+        storeExit(null)
+        File(Env.sparkExitRecordPath(0)).apply { parentFile?.mkdirs() }.writeText("{")
+    }
+
     /** The repository over a real attempt store, so admission, retention, dispatch and release are the app's own. */
-    private suspend fun feeReviewRepo(): Pair<LightningRepo, OnchainSendAttemptStore> {
+    private suspend fun feeReviewRepo(
+        beforeDelete: () -> Unit = {},
+    ): Pair<LightningRepo, OnchainSendAttemptStore> {
         val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
         var saved: String? = null
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer {
+            beforeDelete()
             saved = null
             Unit
         }
@@ -6856,6 +7019,42 @@ class LightningRepoTest : BaseUnitTest() {
             paymentDeadlineAt = anyOrNull()
         )
     }
+
+    @Test
+    fun `an accepted v0_1 request send from before the upgrade finishes on node start and stops blocking sends`() =
+        test {
+            val txid = "ab".repeat(32)
+            var attempt = pendingSendAttempt().copy(
+                requestId = PaykitPaymentRequestId("request", "payee"),
+                payerIdentity = "payer",
+                evidence = OnchainSendEvidence.Accepted,
+                txid = txid,
+            )
+            val activityService = mock<ActivityService>()
+            whenever(coreService.activity).thenReturn(activityService)
+            whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+            whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
+            whenever(onchainSendAttemptStore.current()).doSuspendableAnswer { attempt }
+            whenever(onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex))
+                .doSuspendableAnswer { attempt = attempt.copy(localFollowupComplete = true) }
+            assertTrue(attempt.blocksNextSend)
+
+            startNodeAndCaptureEvents()
+            testScheduler.advanceTimeBy(1_001)
+            runCurrent()
+
+            verify(activityService).createSentOnchainActivityFromSendResult(
+                eq(txid),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                anyOrNull(),
+                any(),
+            )
+            assertFalse(attempt.blocksNextSend)
+        }
 
     @Test
     fun `restartWithElectrumServer should setup with new server`() = test {
@@ -9150,5 +9349,169 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(isOnchainSyncAfter(1_800_000_001uL, 1_800_000_000uL))
         // The requested sync's own success counts even when it finished in the same second.
         assertTrue(isOnchainSyncAfter(1_800_000_000uL, 1_800_000_000uL, requestedSyncSucceeded = true))
+    }
+
+    private suspend fun receiveWalletForSettlementTest(): WalletRepo {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        whenever { cacheStore.update(any()) }.thenReturn(Unit)
+        val hardware = mock<HwWalletRepo>()
+        whenever(hardware.wallets).thenReturn(MutableStateFlow(persistentListOf()))
+        val reservations = mock<PrivatePaykitAddressReservationRepo>()
+        whenever { reservations.nextReusableReceiveAddress() }.thenReturn(Result.success("new-address"))
+        whenever { reservations.isUnavailableForReusableReceive(any()) }.thenReturn(false)
+        return WalletRepo(
+            bgDispatcher = testDispatcher,
+            keychain = keychain,
+            coreService = coreService,
+            settingsStore = settingsStore,
+            lightningRepo = sut,
+            cacheStore = cacheStore,
+            preActivityMetadataRepo = preActivityMetadataRepo,
+            deriveBalanceStateUseCase = mock(),
+            wipeWalletUseCase = mock(),
+            privatePaykitAddressReservationRepo = reservations,
+            transferRepo = mock(),
+            activityRepo = mock(),
+            hwWalletRepo = hardware,
+            connectionRecovery = connectionRecoveryFixture(settingsStore, vssClients = vssClients),
+            wipeCoordinator = { mock() },
+            profileRemovalStore = to.bitkit.data.ProfileRemovalStore.inMemoryForTesting(),
+            sparkRepo = sparkRepo,
+            sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
+            backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
+            vssClients = vssClients,
+            invoiceParser = { null },
+        )
+    }
+
+    @Test
+    fun `caller handler receives events emitted while another start holds the lifecycle lock`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.sync()).thenReturn(Unit)
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        whenever(blocktank.info(any())).thenReturn(null)
+        var nodeListener: NodeEventHandler? = null
+        val startGate = CompletableDeferred<Unit>()
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
+            @Suppress("UNCHECKED_CAST")
+            nodeListener = it.arguments[1] as NodeEventHandler
+            startGate.await()
+        }
+        val received = mutableListOf<Event>()
+        val serviceHandler: NodeEventHandler = { received.add(it) }
+
+        val foregroundStart = async { sut.start() }
+        testScheduler.runCurrent()
+        val serviceStart = async { sut.start(eventHandler = serviceHandler) }
+        testScheduler.runCurrent()
+        val event = Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)
+        requireNotNull(nodeListener).invoke(event)
+        startGate.complete(Unit)
+        assertTrue(foregroundStart.await().isSuccess)
+        assertTrue(serviceStart.await().isSuccess)
+
+        assertEquals(listOf<Event>(event), received)
+    }
+
+    @Test
+    fun `produced lightning settlement survives a captured unpublished receive cache snapshot`() = test {
+        val eventHandler = startNodeAndCaptureEvents()
+        var cached = AppCacheData(
+            onchainAddress = "cached-address",
+            bolt11 = "cached-invoice",
+            bolt11PaymentHash = "010203",
+            bip21 = "bitcoin:cached-address?lightning=cached-invoice",
+        )
+        val snapshotCaptured = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        var cacheReads = 0
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                val snapshot = cached
+                if (cacheReads++ == 0) {
+                    snapshotCaptured.complete(Unit)
+                    releaseSnapshot.await()
+                }
+                emit(snapshot)
+            }
+        )
+        whenever(cacheStore.invalidateReceiveLightningInvoice("cached-invoice")).doSuspendableAnswer {
+            cached = cached.invalidateReceiveLightningInvoice()
+            true
+        }
+        whenever(coreService.activity).thenReturn(mock())
+        val wallet = receiveWalletForSettlementTest()
+        val actionablePaidUris = mutableListOf<String>()
+        wallet.walletState.onEach {
+            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-invoice")) {
+                actionablePaidUris.add(it.bip21)
+            }
+        }.launchIn(backgroundScope)
+        testScheduler.runCurrent()
+        wallet.loadFromCache()
+        snapshotCaptured.await()
+
+        eventHandler(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+        eventHandler(Event.PaymentReceived("received", "010203", 1000uL, emptyList()))
+        assertEquals("", cached.bolt11)
+        releaseSnapshot.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals("", wallet.walletState.value.bolt11)
+        assertFalse(wallet.walletState.value.bip21.contains("cached-invoice"))
+        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
+        assertTrue(actionablePaidUris.isEmpty())
+        verify(cacheStore).invalidateReceiveLightningInvoice("cached-invoice")
+    }
+
+    @Test
+    fun `produced address settlement survives a captured unpublished receive cache snapshot`() = test {
+        val eventHandler = startNodeAndCaptureEvents()
+        var cached = AppCacheData(onchainAddress = "cached-address", bip21 = "bitcoin:cached-address")
+        val snapshotCaptured = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        var cacheReads = 0
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                val snapshot = cached
+                if (cacheReads++ == 0) {
+                    snapshotCaptured.complete(Unit)
+                    releaseSnapshot.await()
+                }
+                emit(snapshot)
+            }
+        )
+        whenever(cacheStore.invalidateReceiveOnchainAddress("cached-address")).doSuspendableAnswer {
+            cached = cached.invalidateReceiveOnchainAddress()
+            true
+        }
+        val details = mock<TransactionDetails>()
+        val output = mock<TxOutput>()
+        whenever(output.scriptpubkeyAddress).thenReturn("cached-address")
+        whenever(details.outputs).thenReturn(listOf(output))
+        val wallet = receiveWalletForSettlementTest()
+        val actionablePaidUris = mutableListOf<String>()
+        wallet.walletState.onEach {
+            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-address")) {
+                actionablePaidUris.add(it.bip21)
+            }
+        }.launchIn(backgroundScope)
+        testScheduler.runCurrent()
+        wallet.loadFromCache()
+        snapshotCaptured.await()
+
+        eventHandler(Event.OnchainTransactionReceived("txid", details))
+        assertEquals("", cached.onchainAddress)
+        releaseSnapshot.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals("new-address", wallet.walletState.value.onchainAddress)
+        assertFalse(wallet.walletState.value.bip21.contains("cached-address"))
+        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
+        assertTrue(actionablePaidUris.isEmpty())
+        verify(cacheStore).invalidateReceiveOnchainAddress("cached-address")
     }
 }
