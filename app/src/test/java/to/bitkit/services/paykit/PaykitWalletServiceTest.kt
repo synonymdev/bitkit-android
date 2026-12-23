@@ -2758,13 +2758,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // What automatic payments go by, which ask Paykit nothing themselves.
         val states = List(6) {
             sut.readFeedOnce(wallet)
-            sut.reconciliation(wallet)
+            sut.isReconciled(wallet)
         }
 
-        val expected = listOf(PaykitReconciliation.OPEN, PaykitReconciliation.OPEN, PaykitReconciliation.NEEDS_USER) +
-            List(3) { PaykitReconciliation.DONE }
-        assertEquals(expected, states)
-        assertEquals(PaykitReconciliation.OPEN, sut.reconciliation(mock()))
+        assertEquals(List(3) { false } + List(3) { true }, states)
+        assertFalse(sut.isReconciled(mock()))
         verifyBlocking(wallet, times(6)) { receive() }
         verifyBlocking(wallet, times(4)) { finishReconciliation() }
     }

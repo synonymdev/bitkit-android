@@ -102,7 +102,7 @@ class PaykitAutomaticPaymentsTest {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
-    private var reconciliation = PaykitReconciliation.DONE
+    private var isReconciled = true
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private val passing by lazy {
@@ -284,7 +284,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `nothing is paid before the feed is read whole and the restore check is done`() = runTest {
-        reconciliation = PaykitReconciliation.OPEN
+        isReconciled = false
         startPaying()
         val request = receive(1)
 
@@ -293,31 +293,13 @@ class PaykitAutomaticPaymentsTest {
         assertAwaited(request)
 
         requests.onReset()
-        reconciliation = PaykitReconciliation.DONE
+        isReconciled = true
         sut.afterReceive()
         assertEquals(emptyList(), paid)
 
         requests.onSynced()
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
-    }
-
-    @Test
-    fun `a restore check that needs the user leaves every request to them`() = runTest {
-        reconciliation = PaykitReconciliation.OPEN
-        startPaying()
-        val request = receive(1)
-        reconciliation = PaykitReconciliation.NEEDS_USER
-
-        sut.afterReceive()
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(request))
-
-        // Seen by the user meanwhile, so it stays theirs.
-        reconciliation = PaykitReconciliation.DONE
-        sut.afterReceive()
-
-        assertEquals(emptyList(), paid)
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(request))
     }
 
     @Test
@@ -1686,7 +1668,7 @@ class PaykitAutomaticPaymentsTest {
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
         enabledAtMs = enabledAtMs,
-        reconciliation = { reconciliation },
+        isReconciled = { isReconciled },
         isAppOnScreen = isAppOnScreen,
         clock = clock,
     )

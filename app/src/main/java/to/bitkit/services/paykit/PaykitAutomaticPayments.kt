@@ -79,7 +79,7 @@ class PaykitAutomaticPayments internal constructor(
     /** When they were last switched on, see `SettingsStore.allowancesEnabledAtMs`. */
     private val enabledAtMs: Flow<Long>,
     /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
-    private val reconciliation: (NativeWallet) -> PaykitReconciliation,
+    private val isReconciled: (NativeWallet) -> Boolean,
     private val isAppOnScreen: Flow<Boolean>,
     private val clock: Clock = Clock.System,
 ) {
@@ -156,7 +156,7 @@ class PaykitAutomaticPayments internal constructor(
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
-        reconciliation = { walletService.get().reconciliation(it) },
+        isReconciled = { walletService.get().isReconciled(it) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
     )
 
@@ -229,8 +229,6 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun awaitEnd(paying: List<PaykitAllowance>) =
         unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
-
-    private fun isReconciled(wallet: NativeWallet) = reconciliation(wallet) == PaykitReconciliation.DONE
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
@@ -322,8 +320,6 @@ class PaykitAutomaticPayments internal constructor(
     /** The Allowances this wallet can pay under, as last read, null while [wallet] pays under none at all. */
     private suspend fun activeAllowances(wallet: NativeWallet): List<PaykitAllowance>? {
         if (!isEnabled.first()) return null
-        // It can't tell what was paid before it opened, so every request asks the user.
-        if (reconciliation(wallet) == PaykitReconciliation.NEEDS_USER) return null
         val now = clock.now()
         return allowances.current().filter {
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
@@ -344,7 +340,7 @@ class PaykitAutomaticPayments internal constructor(
         val covering = coveringAllowances()
         val sinceMs = enabledAtMs.first()
         val covered = incoming.filter { isUnanswered(it, tried, kept, covering, sinceMs) && covering.anyCovers(it) }
-        val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
+        val isPaying = requests().isSynced && wallet()?.let(isReconciled) == true
         val ready = covering.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
             isPaying && !request.isUnread && request.sats?.let(::canPay) == true && ready.anyCovers(request) &&
