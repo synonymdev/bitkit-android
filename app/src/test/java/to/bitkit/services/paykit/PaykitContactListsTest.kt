@@ -823,6 +823,22 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact removed here and added again in another app gets a list without a restart`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        sut.removing(wallet, ALICE) { peers.clear() }
+        read()
+        assertEquals(emptyList(), seen())
+
+        peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        now += 15.minutes
+        read()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
     fun `withdrawing all lists forgets them, also when the time for it runs out`() = test {
         val wallet = wallet()
         close(open(wallet = wallet))
