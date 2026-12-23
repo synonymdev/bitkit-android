@@ -2150,10 +2150,11 @@ class PubkyRepo @Inject constructor(
             return pubkyStore.data.first().deletedContacts[publicKey].orEmpty()
         }
 
-        override suspend fun block(publicKeys: List<String>, takenOver: Set<String>) = contactWriteMutex.withLock {
-            requireContactWritable(signIn)
-            paykitWalletService.importBlocks(publicKeys, takenOver)
-        }
+        override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
+            contactWriteMutex.withLock {
+                requireContactWritable(signIn)
+                paykitWalletService.importBlocks(publicKeys, takenOver())
+            }
 
         override suspend fun add(publicKeys: List<String>) = contactWriteMutex.withLock<Unit> {
             requireContactWritable(signIn)
@@ -3731,6 +3732,8 @@ class PubkyRepo @Inject constructor(
             updateRingContacts(signIn) { current -> current.filter { it.publicKey !in keys } + kept }
             return
         }
+        val added = chosen - _contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+        if (added.isNotEmpty()) paykitLegacyImport.forget(key, added)
         // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
         runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
             requireCurrentAfterFailure(signIn)

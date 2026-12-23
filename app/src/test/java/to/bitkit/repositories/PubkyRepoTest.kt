@@ -4055,7 +4055,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, contacts.publicKey)
         assertEquals("identity_secret", contacts.secretKey())
         assertEquals(setOf(VALID_CONTACT_KEY_B), contacts.deleted())
-        contacts.block(listOf(VALID_CONTACT_KEY_B), takenOver = setOf(VALID_CONTACT_KEY_A))
+        contacts.block(listOf(VALID_CONTACT_KEY_B), takenOver = { setOf(VALID_CONTACT_KEY_A) })
         contacts.add(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
 
         verify(paykitWalletService).importBlocks(listOf(VALID_CONTACT_KEY_B), setOf(VALID_CONTACT_KEY_A))
@@ -4064,7 +4064,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.secretKey() }
-        assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B), emptySet()) }
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B)) { emptySet() } }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }
         assertFalse(sut.importLegacyContacts())
     }
@@ -4212,6 +4212,24 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals(VALID_CONTACT_KEY_A, sut.contacts.value.single().publicKey)
         verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A))
+    }
+
+    @Test
+    fun `whom the user adds is no contact of 3_2 any more before the wallet keeps them`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val added = PubkyProfile.placeholder(VALID_CONTACT_KEY_A)
+
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = added).isSuccess)
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        // One already listed keeps the name it had there.
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = added).isSuccess)
+
+        val calls = inOrder(paykitLegacyImport, paykitWalletService)
+        listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
+            calls.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(it))
+            calls.verify(paykitWalletService).keepContacts(listOf(it))
+        }
+        verify(paykitLegacyImport, times(2)).forget(any(), any())
     }
 
     @Test

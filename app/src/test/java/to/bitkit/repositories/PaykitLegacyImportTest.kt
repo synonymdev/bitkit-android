@@ -73,7 +73,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private lateinit var sut: PaykitLegacyImport
 
     private class Reader : LegacyPaykitReader {
-        var server: () -> LegacyPaykitBackup? = { null }
+        var server: suspend () -> LegacyPaykitBackup? = { null }
         var export: () -> LegacyPaykitBackup = { throw LegacyPaykitBackupException.InvalidBackup() }
         val fetches = mutableListOf<Triple<String, String, ULong>>()
 
@@ -97,7 +97,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var blocked = setOf<String>()
         var deleted = setOf<String>()
         var secretKey: String? = SECRET_KEY
-        var beforeChange: (String) -> Unit = {}
+        var beforeChange: suspend (String) -> Unit = {}
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
@@ -106,8 +106,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         override suspend fun secretKey() = secretKey
         override suspend fun deleted() = deleted
 
-        override suspend fun block(publicKeys: List<String>, takenOver: Set<String>) =
-            peers().missingBlocks(publicKeys, takenOver).forEach {
+        override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
+            peers().missingBlocks(publicKeys, takenOver()).forEach {
                 change("block", it)
                 blocked = blocked + it
             }
@@ -124,7 +124,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         fun peers() = PaykitPeers(contacts - blocked, blocked)
 
-        private fun change(name: String, key: String) {
+        private suspend fun change(name: String, key: String) {
             beforeChange(key)
             changes += "$name $key ${names()}"
         }
@@ -319,6 +319,37 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             assertTrue(sut.areBlocksIn())
             assertFalse(isDone())
         }
+    }
+
+    @Test
+    fun `whom the user adds back is no contact of 3_2 any more, also while an import runs`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+        assertEquals(setOf(SAVED, REMOVED), names().keys)
+
+        reader.server = {
+            // The user deleted Robin and adds Robin back while the homeserver answers.
+            sut.forget(ACCOUNT, setOf(REMOVED))
+            CURRENT
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(setOf(SAVED), names().keys)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `whom the user adds while an import is about to save them isn't counted as taken over`() = test {
+        reader.server = { CURRENT }
+        list.beforeChange = { if (it == BLOCKED) sut.forget(ACCOUNT, setOf(SAVED)) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(emptyMap(), names())
     }
 
     @Test

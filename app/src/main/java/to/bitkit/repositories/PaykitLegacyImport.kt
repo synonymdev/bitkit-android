@@ -1,6 +1,8 @@
 package to.bitkit.repositories
 
 import dagger.Lazy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -59,7 +61,8 @@ class PaykitLegacyImport @Inject constructor(
         /** The contacts the user deleted since, here or on another device. */
         suspend fun deleted(): Set<String>
 
-        suspend fun block(publicKeys: List<String>, takenOver: Set<String>)
+        /** [takenOver] is asked while no contact change of the user can come in between. */
+        suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>)
         suspend fun add(publicKeys: List<String>)
         suspend fun reload()
     }
@@ -90,6 +93,9 @@ class PaykitLegacyImport @Inject constructor(
     private var blockedOpen = 0L
     private var finishedOpen = 0L
 
+    // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
+    private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
+
     /** Whether the people deleted on 3.2 are blocked. Until then a Shop import could bring them back. */
     fun areBlocksIn(): Boolean = blockedOpen != 0L && blockedOpen == wallet.openToken.value
 
@@ -99,6 +105,23 @@ class PaykitLegacyImport @Inject constructor(
     }.onFailure {
         Logger.warn("Failed to read the names from 3.2: '${describe(it)}'", context = TAG)
     }.getOrDefault(emptyMap())
+
+    /**
+     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called before they are saved.
+     */
+    suspend fun forget(publicKey: String, contacts: Set<String>) {
+        addedHere.update { all -> all + contacts.map { publicKey to it } }
+        runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+            walletBackup.update { it.withLegacyNames(identity, emptyMap(), blocked = contacts) }
+        }.onFailure {
+            Logger.warn("Failed to forget contacts of 3.2: '${describe(it)}'", context = TAG)
+        }
+    }
+
+    private fun addedHere(publicKey: String): Set<String> =
+        addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
     /** Runs at most once for each time the wallet opens. False, or an error, when it has to be tried again. */
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
@@ -111,8 +134,7 @@ class PaykitLegacyImport @Inject constructor(
             if (!isOnline()) return@withLock false
             val kept = backupRepo.get().keepPaykitLegacyBackup()
             val source = read(contacts, kept)
-            val names = saved?.legacyNames(identity)
-            val isAllIn = source.isEmpty || takeOver(source, contacts, identity, names, open)
+            val isAllIn = source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
             kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
             if (isAllIn && source.isComplete && kept.isSuccess && saved != null) {
                 walletBackup.update { it.withLegacyImportDone(identity) }
@@ -162,23 +184,26 @@ class PaykitLegacyImport @Inject constructor(
         }
     }
 
-    /** True once everybody is in. [takenOver] is null when the names can't be read, so none are saved either. */
+    /** True once everybody is in. Not [isSaving] the names when the ones saved before can't be read. */
     private suspend fun takeOver(
         source: Source,
         contacts: ContactList,
         identity: ByteArray,
-        takenOver: Map<String, String>?,
         open: Long,
+        isSaving: Boolean,
     ): Boolean {
-        val takenOverKeys = takenOver?.keys.orEmpty()
-        source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, takenOverKeys) }
+        // Read anew each time: the user can add someone meanwhile.
+        fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
+        source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
         if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
-        val wanted = source.contacts - (before.contacts - takenOverKeys) - deleted
-        if (takenOver != null) {
-            walletBackup.update { it.withLegacyNames(identity, wanted, blocked = before.blocked) }
+        val wanted = source.contacts - (before.contacts - takenOver()) - deleted
+        if (isSaving) {
+            walletBackup.update {
+                it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
+            }
         }
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
@@ -187,7 +212,7 @@ class PaykitLegacyImport @Inject constructor(
         }
 
         val after = wallet.peers()
-        return after.missingBlocks(source.blocked, takenOverKeys).isEmpty() &&
+        return after.missingBlocks(source.blocked, takenOver()).isEmpty() &&
             (after.contacts + after.blocked).containsAll(wanted.keys)
     }
 
