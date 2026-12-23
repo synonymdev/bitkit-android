@@ -578,6 +578,20 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval or a disconnect that outlasts its wallet keeps nothing of the app`() = test {
+        signer.onReview = { wallet.close() }
+        sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow()
+
+        val open = PaykitSigningWallet(mock(), SELLER)
+        doReturn(open).whenever(walletService).signingWallet()
+        signer.onEndGrants = { open.close() }
+        assertFalse(sut.disconnect(SHOP.appId).getOrThrow())
+
+        assertEquals(listOf("revoke 07", "end $RECORD_PATH"), signer.disconnects)
+        assertEquals(PubkyStoreData(), stored.value)
+    }
+
+    @Test
     fun `a disconnect that kept nothing leaves the app connected and its grants alone`() = test {
         for (error in listOf(WalletException.RuntimeUnavailable(), WalletException.NotSigner())) {
             signer.listed = listOf(app(SHOP.appId))
@@ -771,8 +785,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         override suspend fun endGrants(path: String) {
             disconnects += "end $path"
+            onEndGrants()
             grantsFailure?.let { throw it }
         }
+        var onEndGrants = {}
         var onReview = {}
 
         override suspend fun reviewApp(link: String): ReviewedApp {

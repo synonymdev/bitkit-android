@@ -119,7 +119,7 @@ class PaykitAppsRepo @Inject constructor(
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.reviewApp(authUrl) }.close()
             requireFreeLabel(wallet, shop)
-            saveName(shop.appId, clientId)
+            saveName(wallet, shop.appId, clientId)
             pubkyService.republishIdentityIfNeeded()
             publicKey
         }
@@ -315,21 +315,25 @@ class PaykitAppsRepo @Inject constructor(
 
     private fun PaykitSigningWallet.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
 
-    // Each step can be repeated, so a disconnect that was cut short starts over.
+    // Each step can be repeated, so a disconnect that was cut short starts over. None is made once the wallet closed.
     private suspend fun endAccess(wallet: PaykitSigningWallet, appId: String): Boolean {
         val revoked = revoke(wallet, appId)
-        runSuspendCatching { withSigner(wallet) { it.endGrants(revoked.appRecordPath) } }.onFailure {
-            logFailure("end the grants of a disconnected app", it)
-            return false
-        }
-        // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
-        if (revoked.standing !is AppStandingView.Removed) return false
+        return runSuspendCatching {
+            withSigner(wallet) { it.endGrants(revoked.appRecordPath) }
+            // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
+            val isRemoved = revoked.standing is AppStandingView.Removed
+            if (isRemoved) saveDisconnected(wallet, appId)
+            isRemoved
+        }.onFailure { logFailure("end the grants of a disconnected app", it) }.getOrDefault(false)
+    }
+
+    // In the open wallet, so that a disconnect which outlasts it keeps nothing after a sign-out or a wipe.
+    private suspend fun saveDisconnected(wallet: PaykitSigningWallet, appId: String) = wallet.run {
         val identity = wallet.identity()
         pubkyStore.update {
             val finished = it.disconnectedApps[identity].orEmpty() + appId
             it.copy(disconnectedApps = it.disconnectedApps + (identity to finished))
         }
-        return true
     }
 
     private suspend fun revoke(wallet: PaykitSigningWallet, appId: String): RevokedApp = runSuspendCatching {
@@ -359,10 +363,12 @@ class PaykitAppsRepo @Inject constructor(
         throw AppLabelTakenError()
     }
 
-    // Without it the app is listed by its App ID alone, so failing to keep it stops nothing.
-    private suspend fun saveName(appId: String, clientId: String) {
-        runSuspendCatching { pubkyStore.update { it.copy(appNames = it.appNames + (appId to clientId)) } }
-            .onFailure { Logger.warn("Failed to save an app's name", it, context = TAG) }
+    // Without it the app is listed by its App ID alone, so failing to keep it stops nothing. It is kept in the open
+    // wallet, as saveDisconnected does.
+    private suspend fun saveName(wallet: PaykitSigningWallet, appId: String, clientId: String) {
+        runSuspendCatching {
+            wallet.run { pubkyStore.update { it.copy(appNames = it.appNames + (appId to clientId)) } }
+        }.onFailure { Logger.warn("Failed to save an app's name", it, context = TAG) }
     }
 
     // The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
