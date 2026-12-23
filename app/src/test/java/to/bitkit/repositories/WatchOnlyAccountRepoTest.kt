@@ -428,7 +428,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         )
         stored.delivered = setOf("earlier", "newer")
 
-        sut.finishEarlierSetup(SHOP, newerLink)
+        sut.finishEarlierSetup(SHOP, setOf(newerLink))
         verify(stored.store).markActive("earlier")
         verify(stored.store, times(1)).markActive(any())
 

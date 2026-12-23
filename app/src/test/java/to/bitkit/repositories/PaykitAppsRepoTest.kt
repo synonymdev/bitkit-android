@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -563,7 +564,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             advanceTimeBy(1.minutes)
             assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
         }
-        verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
+        verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
     }
 
     @Test
@@ -584,7 +585,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             }
 
             // The shop joined by it, and has the account that was shared for it.
-            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
             verifyBlocking(accountRepo, never()) { finishSetup(any()) }
         }
     }
@@ -603,7 +604,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
                 assertTrue(end.isActive, "$earlier")
                 assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.PENDING), sut.outcomes)
             }
-            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
             verifyBlocking(accountRepo, never()) { finishSetup(any()) }
 
             resume(AppApprovalOutcome.DROPPED, AppApprovalOutcome.COMPLETED)
@@ -696,7 +697,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
             assertNull(approveUnsaved(NEWEST_LINK, AppApprovalOutcome.COMPLETED))
 
-            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWEST_LINK) }
+            val waitingLinks = setOfNotNull(NEWEST_LINK, NEWER_LINK.takeIf { newer != null })
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, waitingLinks) }
             verifyBlocking(accountRepo, never()) { finishSetup(any()) }
         }
     }
@@ -712,8 +714,103 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         resume(AppApprovalOutcome.COMPLETED, AppApprovalOutcome.PENDING)
 
-        verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+        verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
         verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+    }
+
+    @Test
+    fun `an earlier approval that ends later finishes no account set up for a newer link that failed`() = test {
+        val pending = listOf(AppApprovalOutcome.PENDING)
+        val completed = listOf(AppApprovalOutcome.COMPLETED)
+        val full = WalletException.Storage(StorageException.Full())
+        // How the newer approval failed and the resume after it, and what the resumes name then.
+        val cases = listOf(
+            Triple(full, full, listOf(completed)),
+            Triple(full, full, listOf(pending, completed)),
+            Triple(full, null, listOf(pending, completed)),
+            Triple(WalletException.ApprovalRefused(), null, listOf(completed)),
+        )
+        for ((failure, resumeFailure, resumes) in cases) {
+            signInAgain()
+            resume()
+            signer.outcome = AppApprovalOutcome.PENDING
+            approve(LINK).getOrThrow()
+            signer.approveFailures += failure
+            resumeFailure?.let { signer.failures += it }
+            signer.resumed = resumedApprovals(*resumes.first().toTypedArray())
+            assertTrue(approve(NEWER_LINK).isFailure)
+            clearInvocations(accountRepo)
+
+            resumes.forEach { resume(*it.toTypedArray()) }
+
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
+            verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+        }
+    }
+
+    @Test
+    fun `an approval that may have been saved finishes its account only once that is sure`() = test {
+        val pending = AppApprovalOutcome.PENDING
+        val completed = AppApprovalOutcome.COMPLETED
+        // The last approval is over, so those named are an earlier one's, and the new one's only if there is one more.
+        val cases = listOf(
+            listOf(listOf(completed)) to false,
+            listOf(listOf(completed, pending)) to false,
+            listOf(listOf(pending, pending), listOf(completed, pending)) to false,
+            listOf(listOf(pending, pending), listOf(completed, pending), listOf(completed)) to true,
+        )
+        for ((resumes, isFinished) in cases) {
+            signInAgain()
+            resume()
+            listOf(LINK to pending, NEWER_LINK to completed).forEach { (link, outcome) ->
+                signer.outcome = outcome
+                approve(link).getOrThrow()
+            }
+            signer.approveFailures += WalletException.Storage(StorageException.Full())
+            signer.failures += WalletException.Storage(StorageException.Full())
+            assertTrue(approve(NEWEST_LINK).isFailure)
+            clearInvocations(accountRepo)
+
+            resumes.forEach { resume(*it.toTypedArray()) }
+
+            verifyBlocking(accountRepo) { finishEarlierSetup(eq(ACCOUNT_SHOP), argThat { NEWEST_LINK in this }) }
+            verifyBlocking(accountRepo, times(if (isFinished) 1 else 0)) { finishSetup(any()) }
+        }
+    }
+
+    @Test
+    fun `an earlier approval that completes finishes no account of a link that is tried again`() = test {
+        val pending = AppApprovalOutcome.PENDING
+        val completed = AppApprovalOutcome.COMPLETED
+        for ((named, expected) in listOf(listOf(completed, pending) to pending, listOf(completed) to null)) {
+            signInAgain()
+            resume()
+            signer.outcome = pending
+            approve(LINK).getOrThrow()
+            approve(NEWER_LINK).getOrThrow()
+            clearInvocations(accountRepo)
+
+            assertEquals(expected, approveUnsaved(NEWER_LINK, *named.toTypedArray()))
+
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK)) }
+            verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+        }
+    }
+
+    @Test
+    fun `the account of a link that failed waits for the approval of the next link`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve(LINK).getOrThrow()
+        signer.approveFailures += WalletException.ApprovalRefused()
+        assertTrue(approve(NEWER_LINK).isFailure)
+        approve(NEWEST_LINK).getOrThrow()
+
+        resume(AppApprovalOutcome.COMPLETED, AppApprovalOutcome.PENDING)
+        verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, setOf(NEWER_LINK, NEWEST_LINK)) }
+        verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+
+        resume(AppApprovalOutcome.COMPLETED)
+        verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
     }
 
     @Test
