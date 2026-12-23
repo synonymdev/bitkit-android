@@ -544,11 +544,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /**
-     * Those of [addresses] that hold money now, as the server tells. That takes a request per address, so it's not for
-     * every sync, but it finds a payment whose event the app lost, which [usedAddresses] doesn't.
+     * Whether each of [addresses] holds money now, as the server tells, without those it can't be asked about. That
+     * takes a request per address, so it's not for every sync, but it finds a payment whose event the app lost, which
+     * [usedAddresses] doesn't. The node also says no when the server doesn't answer.
      */
-    suspend fun fundedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
-        addresses.filterTo(mutableSetOf()) { hasAddressBalance(it) }
+    suspend fun areFunded(addresses: Collection<String>): Map<String, Boolean> = withContext(ioDispatcher) {
+        addresses.mapNotNull { address -> addressBalance(address)?.let { address to (it > 0u) } }.toMap()
     }
 
     /** Those of [addresses] of a type the node no longer watches, which would miss a payment to them. */
@@ -560,12 +561,13 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private suspend fun isReservedAddressUsed(address: String): Boolean {
         if (coreService.isAddressUsed(address)) return true
-        return hasAddressBalance(address)
+        return (addressBalance(address) ?: 0u) > 0u
     }
 
-    private suspend fun hasAddressBalance(address: String): Boolean {
-        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return false
-        return lightningRepo.getAddressBalance(address).getOrDefault(0u) > 0u
+    // Null while the node can't ask the server.
+    private suspend fun addressBalance(address: String): ULong? {
+        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return null
+        return lightningRepo.getAddressBalance(address).getOrNull()
     }
 
     suspend fun clear() = withContext(ioDispatcher) {

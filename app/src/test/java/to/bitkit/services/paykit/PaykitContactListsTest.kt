@@ -106,6 +106,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     /** Those the server says hold money, and each it was asked about. */
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
+    private var canAskServer = true
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
@@ -152,10 +153,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         whenever(addressReservationRepo.usedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
-        whenever(addressReservationRepo.fundedAddresses(any())).thenAnswer {
+        whenever(addressReservationRepo.areFunded(any())).thenAnswer {
             val asked = it.getArgument<Collection<String>>(0)
             askedAddresses += asked
-            asked.filter(fundedAddresses::contains).toSet()
+            if (canAskServer) asked.associateWith(fundedAddresses::contains) else emptyMap()
         }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
@@ -683,6 +684,45 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(BOB to list(3)), seen())
         assertEquals(List(2) { listOf("bcrt1qaddress1", "bcrt1qaddress2") }.flatten(), askedAddresses)
+
+        askedAddresses.clear()
+        now -= 1.days
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertTrue("bcrt1qaddress1" in askedAddresses, "A clock set back doesn't put the next request off")
+    }
+
+    @Test
+    fun `an address the server couldn't be asked about is asked about at the next sync`() = test {
+        open()
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+        canAskServer = false
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(emptyList(), seen())
+        canAskServer = true
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `a payment the server showed once counts also after it was spent`() = test {
+        open()
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+        isInvoiceFailing = true
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        fundedAddresses.clear()
+        isInvoiceFailing = false
+
+        read()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test

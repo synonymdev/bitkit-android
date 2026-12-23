@@ -1035,13 +1035,23 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
                 "bcrt1q3" to Result.failure(IllegalStateException("unreadable")),
             ),
         )
-        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
         settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
 
         assertEquals(setOf("bcrt1q0"), sut.usedAddresses(addresses))
-        assertEquals(setOf("bcrt1q1"), sut.fundedAddresses(addresses))
         assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
         assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+    }
+
+    @Test
+    fun `an address the server can't be asked about isn't taken for an unpaid one`() = test {
+        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
+        whenever(lightningRepo.getAddressBalance("bcrt1q2")).thenReturn(Result.failure(IOException("no node")))
+        val addresses = List(3) { "bcrt1q$it" }
+
+        assertEquals(mapOf("bcrt1q0" to false, "bcrt1q1" to true), sut.areFunded(addresses))
+
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        assertEquals(emptyMap(), sut.areFunded(addresses))
     }
 
     @Test

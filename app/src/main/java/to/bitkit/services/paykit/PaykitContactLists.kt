@@ -134,6 +134,9 @@ class PaykitContactLists internal constructor(
         /** The activities as of the last look for payments to the lists; null while one it found waits for a list. */
         var checkedActivities: Long? = null
 
+        /** The addresses the server showed money on. */
+        val funded = mutableSetOf<String>()
+
         /** When the server last showed no money on an address. */
         val unfundedAtMs = mutableMapOf<String, Long>()
 
@@ -385,13 +388,15 @@ class PaykitContactLists internal constructor(
     // server does, with a request per address, so each is asked about once the wallet opens and then once a day.
     private suspend fun fundedAddresses(open: OpenWallet, addresses: List<String>): Set<String> {
         val nowMs = clock.nowMs()
-        val due = addresses.filter { address ->
-            open.unfundedAtMs[address]?.let { nowMs - it < BALANCE_MAX_AGE.inWholeMilliseconds } != true
+        val due = (addresses - open.funded).filter { address ->
+            open.unfundedAtMs[address]?.let { nowMs - it in 0 until BALANCE_MAX_AGE.inWholeMilliseconds } != true
         }
-        if (due.isEmpty()) return emptySet()
-        val funded = addressReservationRepo.get().fundedAddresses(due)
-        (due - funded).forEach { open.unfundedAtMs[it] = nowMs }
-        return funded
+        if (due.isNotEmpty()) {
+            addressReservationRepo.get().areFunded(due).forEach { (address, isFunded) ->
+                if (isFunded) open.funded += address else open.unfundedAtMs[address] = nowMs
+            }
+        }
+        return open.funded
     }
 
     private suspend fun isPaid(invoice: PaykitListInvoice): Boolean {
