@@ -1983,7 +1983,7 @@ class BackupRepo @Inject constructor(
         check(!keychain.hasPendingWalletRestore()) {
             "Wallet backup restore is incomplete"
         }
-        val legacy = checkNotNull(paykitLegacyBackupStore.load()) { "Paykit v0.1 backup fields not captured yet" }
+        lateinit var legacy: PaykitLegacyBackup
         lateinit var transfers: List<TransferEntity>
         val reservationRepo = privatePaykitAddressReservationRepo.get()
         val reservationVersion = reservationRepo.backupStateVersion.value
@@ -1991,8 +1991,10 @@ class BackupRepo @Inject constructor(
         val watchOnlyAccountSnapshot = watchOnlyAccountStore.backupSnapshot()
         val walletIndex = backupWalletIndex()
         // Follow-up writes its transfer before completing the guarded attempt. Capture the
-        // transfer under that same attempt lock so a backup cannot omit both.
+        // transfer under that same attempt lock so a backup cannot omit both. The same goes for a
+        // request send, which settles its v0.1 proof before it completes.
         val snapshotAttempt = onchainSendAttemptStore.backupSnapshot(walletIndex) {
+            legacy = checkNotNull(paykitLegacyBackupStore.load()) { "Paykit v0.1 backup fields not captured yet" }
             transfers = db.transferDao().getAll()
         }
         // Every unsigned local guard is unrecoverable without its receipt. Defer the entire

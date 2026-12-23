@@ -6532,6 +6532,23 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send that finishes while the wallet is backed up goes up as paid`() = test {
+        val (own, paid) = proofsOfOneRequest()
+        var kept = own
+        whenever(paykitLegacyBackupStore.load()).thenAnswer { kept }
+        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
+            // The upload has begun when the send finishes, and only then reads the send.
+            kept = own.copy(paymentState = PaykitPaymentStateBackup(pendingProofs = listOf(paid)))
+            it.getArgument<suspend () -> Unit>(1)()
+            null
+        }
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        assertEquals(listOf<JsonElement>(paid), uploadedWallet().paykitPaymentState?.pendingProofs)
+    }
+
+    @Test
     fun `wallet backup defers the entire never prepared request payment snapshot`() = test {
         val state = goldenPaymentState()
         val wire = requireNotNull(state.activeOnchainAttempt)
