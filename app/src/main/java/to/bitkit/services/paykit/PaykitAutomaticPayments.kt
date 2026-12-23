@@ -191,7 +191,8 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * The Allowances this wallet pays under now. When one starts to pay, or goes on after a pause, the requests of its
-     * contact that are already there stay the user's: they may have been shown for a decision.
+     * contact that are already there stay the user's: they may have been shown for a decision. While the Allowances
+     * can't be read nothing is noted, or the ones that paid before would count as new after it.
      */
     private suspend fun review(): List<PaykitAllowance> {
         val active = activeAllowances()
@@ -213,7 +214,7 @@ class PaykitAutomaticPayments internal constructor(
         val wallet = wallet()
         if (wallet == null || wallet === unreconciled || !isEnabled.first()) return emptyList()
         val now = clock.now()
-        return (allowances.entries.value ?: allowances.allowances()).filter {
+        return allowances.current().filter {
             it.isAllower && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
         }
     }

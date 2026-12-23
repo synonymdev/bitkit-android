@@ -130,6 +130,9 @@ class PaykitWalletAllowances internal constructor(
     /** The Allowances as last read, null until the first read; none while the wallet is closed. */
     val entries: StateFlow<List<PaykitAllowance>?> = _entries.asStateFlow()
 
+    // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
+    private var readFrom: NativeWallet? = null
+
     private val _automaticPaymentPause = MutableStateFlow<PaykitAllowancePause?>(null)
 
     /** Why automatic payments wait for the user, null when they don't. */
@@ -156,6 +159,11 @@ class PaykitWalletAllowances internal constructor(
 
     /** Reads the Allowances, which [entries] then shows. */
     suspend fun allowances(): List<PaykitAllowance> = withContext(ioDispatcher) { read(openWallet()) }
+
+    /** The Allowances as last read from the open wallet, read now when none were yet. */
+    suspend fun current(): List<PaykitAllowance> = synchronized(lock) {
+        _entries.value.takeIf { readFrom != null && readFrom === wallet() }
+    } ?: allowances()
 
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
@@ -186,6 +194,7 @@ class PaykitWalletAllowances internal constructor(
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return allowances
         _entries.update { allowances }
+        readFrom = from
         val unannounced = kept.unannouncedOffers - announcedOffers
         _offersToAnnounce.update {
             allowances.filter { it.id in unannounced && it.lifecycle == AllowanceStatus.ACCEPTED }
@@ -391,6 +400,7 @@ class PaykitWalletAllowances internal constructor(
         synchronized(lock) {
             if (wallet() == null) {
                 _entries.update { emptyList() }
+                readFrom = null
                 _offersToAnnounce.update { emptyList() }
                 _automaticPaymentPause.update { null }
                 _hasLedgerAlarm.update { false }

@@ -40,6 +40,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -73,8 +74,8 @@ class PaykitAutomaticPaymentsTest {
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
-    private val allowances = mock<PaykitWalletAllowances> {
-        on { this.entries } doReturn entries
+    private var allowances = mock<PaykitWalletAllowances> {
+        onBlocking { current() } doAnswer { entries.value.orEmpty() }
         on { changes } doReturn MutableSharedFlow()
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
@@ -598,6 +599,50 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `requests that came while the wallet was closed are paid once it is open again`() = runTest {
+        whenever(nativeWallet.allowances()).thenReturn(listOf(view()))
+        var open: NativeWallet? = nativeWallet
+        allowances = createAllowances { open }
+        startPaying()
+
+        open = null
+        allowances.reload()
+        requests.onReset()
+        val request = receive(1)
+        open = nativeWallet
+        allowances.reload()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        allowances.refresh()
+        requests.onSynced()
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `requests that came while the app was closed are paid although the first read of the allowances fails`() =
+        runTest {
+            whenever(nativeWallet.allowances()).thenReturn(listOf(view()))
+            allowances = createAllowances { nativeWallet }
+            startPaying()
+
+            val request = receive(1)
+            val unread = WalletException.RetryLater(failure("transport"))
+            whenever(nativeWallet.allowances()).thenThrow(unread)
+            allowances = createAllowances { nativeWallet }
+            allowances.refresh()
+            val restarted = createSut()
+            restarted.afterReceive()
+            assertEquals(emptyList(), paid)
+
+            doReturn(listOf(view())).whenever(nativeWallet).allowances()
+            allowances.refresh()
+            restarted.afterReceive()
+
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
     fun `turning allowances off leaves the requests that are there to the user for good`() = runTest {
         startPaying()
         payingWallet.isReady = false
@@ -823,6 +868,13 @@ class PaykitAutomaticPaymentsTest {
         payload = "lnbcrt1",
         payloadHash = "bb",
         amount = PaykitBitcoin.amount(1_000uL),
+    )
+
+    private fun createAllowances(wallet: () -> NativeWallet?) = PaykitWalletAllowances(
+        wallet = wallet,
+        journal = journal,
+        ioDispatcher = Dispatchers.Unconfined,
+        isEnabled = isEnabled,
     )
 
     private fun createSut(): PaykitAutomaticPayments = PaykitAutomaticPayments(
