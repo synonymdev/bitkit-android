@@ -2689,6 +2689,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that finds a restored app removed leaves it to the app's own open, which enrolls anew`() = test {
+        stubWakeEnrollment()
+        stubEnrollment(PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), isSignerMissing = false))
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.receive()).thenAnswer { throw removal() }
+
+        assertNull(sut.openForWake { wallet })
+
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+        // Paykit refuses every later read as well, so the open finds it removed too.
+        assertEquals(true, wallet.isAppRemoved { _, _ -> })
+    }
+
+    @Test
     fun `a wake while the app holds the wallet or with the store in use opens nothing`() = test {
         stubWakeEnrollment()
         sut.runWallet(mock<NativeWallet>())

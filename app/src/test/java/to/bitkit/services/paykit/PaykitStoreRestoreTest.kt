@@ -7,6 +7,7 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -265,6 +266,39 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure(code)) }
             assertFailsWith<WalletException.Recovery>(code) { wallet.isAppRemoved { _, _ -> } }
         }
+    }
+
+    @Test
+    fun `a restored app that was removed is dropped however its first read went`() = test {
+        val more = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { more } doReturn true
+        }
+        val firstReads = mapOf<String, () -> WalletReceiveReport>(
+            "The removal comes after more pages than it takes" to { more },
+            "It fails" to { throw WalletException.RetryLater(failure("offline")) },
+        )
+        for ((case, firstRead) in firstReads) {
+            val wallet = mock<NativeWallet>()
+            val host = mock<WalletHost>()
+            whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+            val restore = PaykitStoreRestore(
+                steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+                stateStore = stateStore,
+                deleteStore = { markersAtDeletion += stateStore.state },
+                load = { COPY },
+            )
+            whenever(wallet.receive())
+                .thenAnswer { firstRead() }
+                .thenAnswer { throw WalletException.NeedsUser(failure("app_removed")) }
+
+            assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY, isSignerMissing = false))), case)
+            assertEquals(true, stateStore.state?.isRestoredUnread, case)
+
+            assertFalse(restore.isStillInstalled(wallet), case)
+            assertNull(stateStore.state, case)
+        }
+        assertEquals(2, markersAtDeletion.size)
     }
 
     @Test
