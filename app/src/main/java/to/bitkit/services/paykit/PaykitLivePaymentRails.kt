@@ -218,6 +218,8 @@ class PaykitLivePaymentRails @Inject constructor(
         isRequest: Boolean,
     ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
 
+    override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
+
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
         PaykitSpendable(

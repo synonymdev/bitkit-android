@@ -2673,10 +2673,13 @@ class AppViewModel @Inject constructor(
         if (reachable.isEmpty()) return rejectHardwarePaymentTarget()
         val sheet = currentSheet.value
         val payment = ContactPaymentContext(publicKey, destinations = reachable)
+        val route = readPaykitRoute(payment)
+        // Before the send state changes, so a contact left during this wait leaves the current review as it was.
+        awaitRouteBalances(route, walletGeneration)
+        if (currentSheet.value !== sheet) return
         if (!resetSendState(payment = payment, walletGeneration = walletGeneration)) return
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
-        val route = readPaykitRoute(payment)
         requireCurrentPaymentPreparation(walletGeneration)
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
@@ -2828,8 +2831,12 @@ class AppViewModel @Inject constructor(
             }
             return
         }
+        awaitRouteBalances(route, walletGeneration)
+        if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
+        awaitRunningNode(payment, route, walletGeneration)
+        if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         applyPaykitRoute(payment, route)
         val step = contactPaymentStep(payment, sheet, walletGeneration) ?: return
         showContactPaymentStep(sheet, step, walletGeneration)
@@ -2914,15 +2921,45 @@ class AppViewModel @Inject constructor(
         val decoded = lightning?.let { runSuspendCatching { coreService.decode(it.payload) }.getOrNull() }
         val invoice = (decoded as? Scanner.Lightning)?.invoice
         val lnurl = (decoded as? Scanner.LnurlPay)?.let { LnurlParams.LnurlPay(it.data) }
-        // A contact's invoice for one amount is paid that amount.
-        val invoiceSats = invoice?.amountSatoshis?.takeIf { it > 0uL && payment.request == null }
+        // A contact's invoice for one amount is paid that amount, and its LNURL at least its minimum.
+        val contactSats = (invoice?.amountSatoshis ?: lnurl?.data?.minSendableSat())
+            ?.takeIf { it > 0uL && payment.request == null }
         return PaykitRouteUi(
-            lightningSats = invoiceSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
+            lightningSats = contactSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
             onchainSats = destination(PaykitMethodAttempt.Rail.ONCHAIN)?.sats,
             usdtUnits = destination(PaykitMethodAttempt.Rail.USDT)?.usdtUnits,
             invoice = invoice,
             lnurl = lnurl,
         )
+    }
+
+    /**
+     * A request or contact can be opened before the node runs or its channels reconnect, so wait for them before
+     * [route] is weighed against the balances, unless Spark covers it.
+     */
+    private suspend fun awaitRouteBalances(route: PaykitRouteUi, walletGeneration: Long?) {
+        if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
+        val lightning = lightningRepo.lightningState.value
+        val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
+        if (lightning.nodeLifecycleState.isRunning() && !isReconnecting) return
+        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+    }
+
+    /**
+     * With no node start coming, or one that takes longer than [awaitRouteBalances] waits, a request waits for the node
+     * to run: a balance no running node confirmed never tells how it is paid. Spark and USDT need no node.
+     */
+    private suspend fun awaitRunningNode(
+        payment: ContactPaymentContext,
+        route: PaykitRouteUi,
+        walletGeneration: Long?,
+    ) {
+        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
+        if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
+        val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
+        if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
+        lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
+        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
@@ -2972,13 +3009,21 @@ class AppViewModel @Inject constructor(
 
     /** USDT pays first what is asked in dollars or USDT, else only when no bitcoin balance can pay. */
     private suspend fun prefersUsdt(route: PaykitRouteUi, asked: PaykitAsset?): Boolean {
-        val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        if (route.usdtUnits == null || !isUsdtEnabled.value) return false
         if (route.lightningSats == null && route.onchainSats == null) return true
-        val coversUsdt = (usdtRepo.state.value.balance ?: 0uL) >= units
-        if (asked != PaykitAsset.BTC) return coversUsdt
+        if (asked != PaykitAsset.BTC) return paysUsdtFirst(route, asked)
         val canUseSavings = route.onchainSats != null &&
             walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        return coversUsdt && !canUseSavings && !canPayLightning(route)
+        return coversUsdt(route) && !canUseSavings && !canPayLightning(route)
+    }
+
+    /** Whether USDT pays whatever the bitcoin balances are. */
+    private fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
+        asked != PaykitAsset.BTC && coversUsdt(route)
+
+    private fun coversUsdt(route: PaykitRouteUi): Boolean {
+        val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        return (usdtRepo.state.value.balance ?: 0uL) >= units
     }
 
     /**

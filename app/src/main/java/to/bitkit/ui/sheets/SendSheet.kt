@@ -170,9 +170,9 @@ internal fun canSendWithoutWaiting(
 ): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
 
 /**
- * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
- * payment waits for a usable one. With no channels at all there is nothing to sync into, so validation reports the
- * missing capacity instead.
+ * A Lightning payment Spark can pay goes ahead without the node, unless it is made through Paykit, which pays nothing
+ * before the node runs. Otherwise the node must run, and with channels a payment waits for a usable one. With no
+ * channels at all there is nothing to sync into, so validation reports the missing capacity instead.
  */
 internal fun waitsForNode(
     isNodeRunning: Boolean,
@@ -180,6 +180,7 @@ internal fun waitsForNode(
     hasUsableChannels: Boolean,
     sparkCanPay: Boolean,
     destination: NavDestination? = null,
+    isPaykitPayment: Boolean = false,
 ): Boolean {
     if (destination?.hasRoute<SendRoute.Pending>() == true ||
         destination?.hasRoute<SendRoute.Success>() == true ||
@@ -187,10 +188,17 @@ internal fun waitsForNode(
     ) {
         return false
     }
-    if (sparkCanPay) return false
+    if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
 }
+
+/**
+ * A request shows its review while it is prepared, with the swipe loading, unless the node failed to start: the review
+ * then waits for a node that may not come, which only the overlay says.
+ */
+internal fun showsReviewWhilePreparing(isPreparing: Boolean, node: NodeLifecycleState): Boolean =
+    isPreparing && node !is NodeLifecycleState.ErrorStarting
 
 /**
  * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
@@ -372,8 +380,9 @@ fun SendSheet(
     }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
-    val isOverlayExempt = preparingRequest != null || sendUiState.paykitUsesUsdt ||
-        sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)
+    val isOverlayExempt = showsReviewWhilePreparing(preparingRequest != null, lightningState.nodeLifecycleState) ||
+        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null ||
+        isPastSubmission(isPastReview, isSendSwipeRunning)
     val isWaitingForSavingsSync = !isOverlayExempt && waitsForSavingsSync(
         isConfirmStep = isConfirmStep,
         awaitsSavingsSync = awaitsSavingsSync,
@@ -386,6 +395,7 @@ fun SendSheet(
         hasUsableChannels = lightningState.channels.any { it.isUsable },
         sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         destination = entry?.destination,
+        isPaykitPayment = sendUiState.contactPaymentId != null,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
