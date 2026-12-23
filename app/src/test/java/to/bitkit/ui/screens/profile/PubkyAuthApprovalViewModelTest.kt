@@ -65,6 +65,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -98,6 +99,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private val paykitAppsRepo: PaykitAppsRepo = mock {
         on { outcomes } doReturn shopOutcomes
     }
+    private val isUnlocked = MutableStateFlow(true)
     private val isAskingRing = MutableStateFlow(false)
     private val linksApprovedByRing = MutableSharedFlow<String>()
     private val connectShop: ConnectShopUseCase = mock {
@@ -108,7 +110,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever { connectShop.sharesUsdtAfterRing(any()) }.thenReturn(Result.success(null))
-        whenever { connectShop(any(), any()) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever { connectShop(any(), any(), any()) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
         whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed_title))
             .thenReturn("Not confirmed")
         whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed)).thenReturn("Check the service")
@@ -271,7 +273,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(clientId, sut.uiState.value.clientId)
         assertEquals("https://httprelay.pubky.app/inbox/", sut.uiState.value.relayUrl)
         verifyBlocking(pubkyRepo) { approveAuth(authUrl, capabilities, clientId) }
-        verifyBlocking(connectShop, never()) { invoke(any(), any()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
     }
 
     @Test
@@ -304,7 +306,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(ApprovalState.Loading, sut.uiState.value.state)
         assertEquals("This request is for 5jsj...tryo, not this wallet's pubky.", toasts.single().description)
         verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
-        verifyBlocking(connectShop, never()) { invoke(any(), any()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
         verifyBlocking(pubkyRepo, never()) { approveSignupAuth(any()) }
         toastJob.cancel()
     }
@@ -620,7 +622,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop) { invoke(shopRequest(), ShopChoice("paykit server")) }
+        verifyBlocking(connectShop) { invoke(eq(shopRequest()), eq(ShopChoice("paykit server")), any()) }
         verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
     }
 
@@ -663,7 +665,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `a request for another pubky names it when this pubky was unknown at load`() = test {
         whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo"))
             .thenReturn("This request is for 5jsj...tryo, not this wallet's pubky.")
-        whenever(connectShop(any(), any())).thenReturn(
+        whenever(connectShop(any(), any(), any())).thenReturn(
             Result.failure(
                 PubkyAuthRequestError.SignerMismatch("5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"),
             ),
@@ -715,7 +717,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
     }
 
     @Test
@@ -724,7 +726,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
         whenever { pubkyRepo.parseAuthUrl(secondAuthUrl) }
             .thenReturn(Result.success(authRequest(secondAuthUrl, "/pub/second/:rw")))
-        whenever(connectShop(any(), any())).doSuspendableAnswer { outcome.await() }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
         val sut = createSut()
         loadShop(sut)
         sut.approveWatchOnlyConsent(SHOP_LINK)
@@ -749,7 +751,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
         verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
     }
 
@@ -766,7 +768,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
             assertEquals(ApprovalState.Success, sut.uiState.value.state)
             val address = "reviewed-address".takeIf { shares }
-            verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", usdtAddress = address))) }
+            verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", usdtAddress = address)), any()) }
         }
     }
 
@@ -785,7 +787,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server"))) }
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server")), any()) }
         verifyNoInteractions(usdtRepo)
     }
 
@@ -811,7 +813,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = newer.id))) }
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = newer.id)), any()) }
     }
 
     @Test
@@ -867,7 +869,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = null))) }
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = null)), any()) }
     }
 
     @Test
@@ -905,7 +907,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `what the shop may already have can't be changed before a retry or when its link opens again`() = test {
         stubUsdtAddress()
         existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
-        whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
         val sut = createSut()
         loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         sut.approveWatchOnlyConsent(SHOP_LINK)
@@ -951,7 +953,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `unfinished new account after a failed authorization drops the account choice`() = test {
         existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
-        whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
         val sut = createSut()
         loadShop(sut)
         sut.approveWatchOnlyConsent(SHOP_LINK)
@@ -971,7 +973,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `an approval that takes over five seconds says that Bitkit finishes it`() = test {
         val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
-        whenever(connectShop(any(), any())).doSuspendableAnswer { outcome.await() }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
         val sut = createSut()
         loadShop(sut, claim = null)
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
@@ -992,7 +994,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `an approval goes on after the user closed the sheet, and what they have to do is still told`() = test {
         val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
         var isCanceled = false
-        whenever(connectShop(any(), any())).doSuspendableAnswer {
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
             try {
                 outcome.await()
             } catch (e: CancellationException) {
@@ -1022,7 +1024,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a pending approval stays on the sheet, blocks no other request and ends with the resumed outcome`() = test {
-        whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
         val sut = createSut()
         loadShop(sut, claim = null)
         sut.confirmAuthorize(SHOP_LINK)
@@ -1050,7 +1052,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `a sheet that is left and opened again shows its running approval and makes no other one`() = test {
         val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
-        whenever(connectShop(any(), any())).doSuspendableAnswer { outcome.await() }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
         stubOtherLink()
         val sut = createSut()
         loadShop(sut, claim = null)
@@ -1077,7 +1079,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
     }
 
     @Test
@@ -1085,7 +1087,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
         val outcomes = List(3) { CompletableDeferred<Result<AppApprovalOutcome>>() }
         val answers = outcomes.iterator()
-        whenever(connectShop(any(), any())).doSuspendableAnswer { answers.next().await() }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { answers.next().await() }
         stubOtherLink()
         val sut = createSut()
 
@@ -1115,7 +1117,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `a pending approval does not stand for a new link of the same shop`() = test {
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
-        whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
         val sut = createSut()
         loadShop(sut, claim = null)
         sut.confirmAuthorize(SHOP_LINK)
@@ -1135,7 +1137,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `a dropped approval is asked again when its link is opened again, and never made by itself`() = test {
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.DROPPED)
-        whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.DROPPED))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.DROPPED))
         val sut = createSut()
         loadShop(sut, claim = null)
         sut.confirmAuthorize(SHOP_LINK)
@@ -1145,7 +1147,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
     }
 
     @Test
@@ -1155,7 +1157,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             AppApprovalOutcome.DROPPED to ("Authorization failed" to "Sign in again"),
         )
         for ((outcome, texts) in expected) {
-            whenever(connectShop(any(), any())).thenReturn(Result.success(outcome))
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.success(outcome))
             val sut = createSut()
             loadShop(sut, claim = null)
             ToastEventBus.events.test {
@@ -1178,7 +1180,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             PubkyCompanionClaimException.EncryptionFailure("x") to "Sign in again",
         )
         for ((error, text) in expected) {
-            whenever(connectShop(any(), any())).thenReturn(Result.failure(error))
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(error))
             val sut = createSut()
             loadShop(sut, claim = null)
             mockStatic(Log::class.java).use {
@@ -1196,7 +1198,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `an approval another device has to give keeps the sheet open and says so`() = test {
         whenever(context.getString(R.string.pubky_auth__service_other_signer)).thenReturn("Approve it there")
-        whenever(connectShop(any(), any())).thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(WalletException.NotSigner()))
         val sut = createSut()
         loadShop(sut, claim = null)
 
@@ -1210,7 +1212,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `an approval that failed can be tried again`() = test {
-        whenever(connectShop(any(), any())).thenReturn(
+        whenever(connectShop(any(), any(), any())).thenReturn(
             Result.failure(PaykitWalletClosedError()),
             Result.success(AppApprovalOutcome.COMPLETED),
         )
@@ -1223,17 +1225,17 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         }
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
         assertFalse(sut.uiState.value.isFinishing)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
 
         sut.confirmAuthorize(SHOP_LINK)
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(connectShop, times(2)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
     }
 
     @Test
     fun `while ring has the shop's link the sheet can be tried again and tells nothing`() = test {
-        whenever(connectShop(any(), any())).thenReturn(Result.success(null))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
         val sut = createSut()
         loadShop(sut)
         sut.approveWatchOnlyConsent(SHOP_LINK)
@@ -1252,7 +1254,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `once ring approved the shop its open sheet goes on without another tap`() = test {
         existingAccounts.value = listOf(watchOnlyAccount())
-        whenever(connectShop(any(), any())).thenReturn(Result.success(null))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
         val sut = createSut()
         loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
 
@@ -1262,7 +1264,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
 
             whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(false))
-            whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
             linksApprovedByRing.emit(SHOP_LINK)
             advanceUntilIdle()
             expectNoEvents()
@@ -1273,13 +1275,59 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.showsAccountChoice)
         linksApprovedByRing.emit(SHOP_LINK)
         advanceUntilIdle()
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an open sheet waits for the unlock after ring approved the shop, and keeps what the seller chose`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        sut.setShareUsdt(false)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        isUnlocked.value = false
+        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(false))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        linksApprovedByRing.emit(SHOP_LINK)
+        advanceTimeBy(1.minutes)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+
+        isUnlocked.value = true
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an approval on its way to ring waits for the unlock`() = test {
+        val passed = mutableListOf<Boolean>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2).invoke()
+            passed += isUnlocked.value
+            Result.success(null)
+        }
+        isUnlocked.value = false
+        val sut = createSut()
+        startShop(sut)
+        assertTrue(passed.isEmpty())
+
+        isUnlocked.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf(true), passed)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
     }
 
     @Test
     fun `a sheet that opens for a shop ring approved goes on by itself, and a failure can be tried again`() = test {
         whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(true))
-        whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
         val sut = createSut()
 
         loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
@@ -1288,9 +1336,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.isAnswered)
         assertTrue(sut.uiState.value.shareUsdt)
         assertTrue(sut.uiState.value.canAuthorize)
-        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
 
-        whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
         sut.confirmAuthorize(SHOP_LINK)
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
@@ -1308,13 +1356,13 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             }
             assertEquals("Sign in again", awaitItem().description)
         }
-        verifyBlocking(connectShop, never()) { invoke(any(), any()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
     }
 
     @Test
     fun `leaving the sheet stops the wait for ring to approve bitkit, which never says bitkit finishes it`() = test {
         var isCanceled = false
-        whenever(connectShop(any(), any())).doSuspendableAnswer {
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
             isAskingRing.value = true
             try {
                 awaitCancellation()
@@ -1342,7 +1390,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     private suspend fun verifyNothingShared() {
-        verifyBlocking(connectShop, never()) { invoke(any(), any()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
         verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
     }
 
@@ -1394,6 +1442,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.load(SHOP_LINK)
         advanceUntilIdle()
     }
+
+    private fun PubkyAuthApprovalViewModel.load(authUrl: String) = load(authUrl, isUnlocked)
 
     private suspend fun TestScope.startShop(sut: PubkyAuthApprovalViewModel) {
         loadShop(sut, claim = null)

@@ -1278,6 +1278,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.PubkyAuth(shopLink), sut.currentSheet.value)
     }
 
+    @Test
+    fun `a shop's sheet stays open under the lock that comes up on the way to ring`() = test {
+        stubShopSeller()
+        val shopLink = "pubkyauth://signin_grant?secret=a"
+        whenever(pubkyRepo.onRingReturn(any()))
+            .thenReturn(PaykitRingShopAnswer(shopLink, PaykitRingShopEnding.APPROVED))
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.PubkyAuth(shopLink))
+        advanceUntilIdle()
+        val sheet = sut.currentSheet.value
+
+        sut.lockOnBackground()
+        sut.handleDeeplinkIntent(ringReturnIntent())
+        advanceUntilIdle()
+        assertFalse(sut.isAuthenticated.value)
+        assertSame(sheet, sut.currentSheet.value)
+
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+        assertSame(sheet, sut.currentSheet.value)
+        assertEquals(Sheet.PubkyAuth(shopLink), sheet)
+    }
+
     private suspend fun stubShopSeller() {
         enablePaykitUi()
         pubkyPublicKey.value = testPublicKey

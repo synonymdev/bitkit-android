@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -96,6 +97,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val usdtRepo = mock<UsdtRepo>()
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn MutableStateFlow(true) }
     private val ringSignInRepo = mock<RingSignInRepo>()
+    private val isUnlocked = MutableStateFlow(true)
     private val opened = mutableListOf<String>()
     private var openRing = Result.success(Unit)
     private val sharedPubkyClient = mock<SharedPubkyClient> {
@@ -285,7 +287,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID)).thenReturn(Result.failure(WalletException.NotSigner()))
 
             val request = request(PubkyAuthClaim.WatchOnlyAccount, link)
-            assertIs<PaykitRingLinkError>(sut(request, ShopChoice(ACCOUNT_NAME)).exceptionOrNull(), link)
+            assertIs<PaykitRingLinkError>(connect(request, ShopChoice(ACCOUNT_NAME)).exceptionOrNull(), link)
         }
 
         verifyNoInteractions(ringSignInRepo, sharedPubkyClient, accountRepo, pubkyService)
@@ -305,12 +307,12 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Test
     fun `a shop that asks for no account is connected once ring approved it`() = test {
-        assertNull(sut(request(claim = null), ShopChoice(ACCOUNT_NAME)).getOrThrow())
+        assertNull(connect(request(claim = null), ShopChoice(ACCOUNT_NAME)).getOrThrow())
         returned(opened.single().wayBack("x-success"))
 
         assertEquals(
             AppApprovalOutcome.COMPLETED,
-            sut(request(claim = null), ShopChoice(ACCOUNT_NAME)).getOrThrow(),
+            connect(request(claim = null), ShopChoice(ACCOUNT_NAME)).getOrThrow(),
         )
 
         verifyNoInteractions(accountRepo, pubkyService)
@@ -379,8 +381,61 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         assertTrue(saved.isEmpty())
     }
 
-    private suspend fun connect(choice: ShopChoice = ShopChoice(ACCOUNT_NAME), withUsdt: Boolean = false) =
-        sut(request(if (withUsdt) PubkyAuthClaim.WatchOnlyAccountAndUsdt else PubkyAuthClaim.WatchOnlyAccount), choice)
+    @Test
+    fun `ring isn't opened with the shop's link while bitkit is locked`() = test {
+        isUnlocked.value = false
+        val connecting = async { connect() }
+        runCurrent()
+        verifyBlocking(ringSignInRepo) { openPaykitWallet() }
+        assertTrue(opened.isEmpty())
+
+        isUnlocked.value = true
+
+        assertNull(connecting.await().getOrThrow())
+        assertEquals(1, opened.size)
+    }
+
+    @Test
+    fun `nothing is shared while bitkit is locked, and then what the seller chose before`() = test {
+        connect(ShopChoice(ACCOUNT_NAME, accountId = "account", usdtAddress = USDT_ADDRESS), withUsdt = true)
+        isUnlocked.value = false
+        returned(opened.single().wayBack("x-success"))
+
+        val connecting = async { connect(ShopChoice("other"), withUsdt = true) }
+        runCurrent()
+        verifyNoInteractions(accountRepo, pubkyService)
+        isUnlocked.value = true
+
+        assertEquals(AppApprovalOutcome.COMPLETED, connecting.await().getOrThrow())
+        verifyBlocking(accountRepo) {
+            prepareUnsignedClaim(LINK, ACCOUNT_NAME, WatchOnlyAccountShop(SHOP.appId, SELLER), "account")
+        }
+        assertContentEquals(ACCOUNT_MESSAGE + USDT_ADDRESS.removePrefix("0x").fromHex() + SIGNATURE, sent.single())
+        assertEquals(1, opened.size)
+    }
+
+    @Test
+    fun `a lock that outlasts the link's time shares nothing`() = test {
+        connect().getOrThrow()
+        isUnlocked.value = false
+        returned(opened.single().wayBack("x-success"))
+        val connecting = async { connect() }
+
+        advanceTimeBy(6.minutes)
+        isUnlocked.value = true
+
+        assertIs<PaykitRingShopTimedOutError>(connecting.await().exceptionOrNull())
+        assertTrue(sent.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    private suspend fun connect(choice: ShopChoice = ShopChoice(ACCOUNT_NAME), withUsdt: Boolean = false) = connect(
+        request(if (withUsdt) PubkyAuthClaim.WatchOnlyAccountAndUsdt else PubkyAuthClaim.WatchOnlyAccount),
+        choice,
+    )
+
+    private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
+        sut(request, choice) { isUnlocked.first { it } }
 
     private suspend fun returned(link: String) = walletService.ringShop.onReturn(link)
 

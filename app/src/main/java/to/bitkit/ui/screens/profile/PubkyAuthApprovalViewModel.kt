@@ -13,6 +13,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -104,8 +105,12 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     // The link of the sheet the user has open, if any.
     private var openUrl: String? = null
 
-    fun load(authUrl: String) {
+    // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
+    private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
+
+    fun load(authUrl: String, isUnlocked: Flow<Boolean>) {
         openUrl = authUrl
+        this.isUnlocked = isUnlocked
         inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let { authorization ->
             if (_uiState.value.authUrl != authUrl) {
                 authorization.uiState?.let { authorizingState ->
@@ -199,6 +204,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     /** Shares what the seller chose once Ring approved the shop, without asking again: they said yes to it before. */
     private suspend fun goOnAfterRing(authUrl: String) {
+        if (_uiState.value.authUrl != authUrl) return
+        awaitUnlock()
         if (_uiState.value.authUrl != authUrl || !_uiState.value.state.isBeforeAuthorizing) return
         val sharesUsdt = connectShop.sharesUsdtAfterRing(authUrl).getOrElse {
             handleApprovalFailure(it, authUrl)
@@ -214,6 +221,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
         }
         confirmAuthorize(authUrl)
+    }
+
+    private suspend fun awaitUnlock() {
+        isUnlocked.first { it }
     }
 
     fun setShareUsdt(enabled: Boolean) {
@@ -400,7 +411,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             if (!connectShop.isAskingRing.value) showFinishing(authUrl)
         }
         val result = try {
-            connectShop(request, choice)
+            connectShop(request, choice, ::awaitUnlock)
         } finally {
             finishing.cancel()
         }

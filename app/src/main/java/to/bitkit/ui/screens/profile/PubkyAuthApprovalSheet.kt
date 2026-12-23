@@ -97,12 +97,13 @@ fun PubkyAuthApprovalSheet(
     viewModel: PubkyAuthApprovalViewModel,
     onDismiss: () -> Unit,
 ) {
+    val app = appViewModel ?: return
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     DisposableEffect(viewModel, authUrl) {
         onDispose { viewModel.onSheetClosed(authUrl) }
     }
 
-    LaunchedEffect(authUrl) { viewModel.load(authUrl) }
+    LaunchedEffect(authUrl) { viewModel.load(authUrl, app.isAuthenticated) }
 
     Box {
         Content(

@@ -61,7 +61,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
             )
 
         sut.effects.test {
-            sut.load(authUrl)
+            sut.load(authUrl, flowOf(true))
             advanceUntilIdle()
             sut.requestAuthorize(authUrl)
             assertEquals(PubkyAuthApprovalEffect.RequestLocalAuth(authUrl), awaitItem())

@@ -105,24 +105,32 @@ class ConnectShopUseCase @Inject constructor(
 
     /**
      * Connects the shop of [request], or answers null when that is open: Ring has the link now, or the user cancelled
-     * there before it got it.
+     * there before it got it. The trip to Ring can lock the app, so after it nothing goes on before [awaitUnlock].
      */
-    suspend operator fun invoke(request: PubkyAuthRequest, choice: ShopChoice): Result<AppApprovalOutcome?> =
-        runSuspendCatching {
-            val shop = checkNotNull(request.shop) { "Not a shop's link" }
-            walletService.ringShop.approved(request.rawUrl)
-                ?.let { return@runSuspendCatching finishAfterRing(request, shop, it) }
-            val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId).getOrElse {
-                val ringPubky = walletService.ringPubky().takeIf { _ -> it is WalletException.NotSigner } ?: throw it
-                askRing(request, choice, ringPubky)
-                return@runSuspendCatching null
-            }
-            request.bitkitClaim?.let { share(request, it, shop, seller, choice) }
-            paykitAppsRepo.approve(request.rawUrl, shop).getOrThrow()
+    suspend operator fun invoke(
+        request: PubkyAuthRequest,
+        choice: ShopChoice,
+        awaitUnlock: suspend () -> Unit,
+    ): Result<AppApprovalOutcome?> = runSuspendCatching {
+        val shop = checkNotNull(request.shop) { "Not a shop's link" }
+        walletService.ringShop.approved(request.rawUrl)
+            ?.let { return@runSuspendCatching finishAfterRing(request, shop, it, awaitUnlock) }
+        val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId).getOrElse {
+            val ringPubky = walletService.ringPubky().takeIf { _ -> it is WalletException.NotSigner } ?: throw it
+            askRing(request, choice, ringPubky, awaitUnlock)
+            return@runSuspendCatching null
         }
+        request.bitkitClaim?.let { share(request, it, shop, seller, choice) }
+        paykitAppsRepo.approve(request.rawUrl, shop).getOrThrow()
+    }
 
     // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo.
-    private suspend fun askRing(request: PubkyAuthRequest, choice: ShopChoice, pubky: String) {
+    private suspend fun askRing(
+        request: PubkyAuthRequest,
+        choice: ShopChoice,
+        pubky: String,
+        awaitUnlock: suspend () -> Unit,
+    ) {
         val ringShop = walletService.ringShop
         val authUrl = request.rawUrl
         _isAskingRing.update { true }
@@ -136,6 +144,7 @@ class ConnectShopUseCase @Inject constructor(
             )
             // The shop takes the account only from an app of the seller, so Bitkit has to be one first.
             if (!ringSignInRepo.openPaykitWallet().getOrThrow()) return
+            awaitUnlock()
             sharedPubkyClient.openRing(ringShop.ringLink(authUrl))
                 .onFailure { ringShop.finish(authUrl) }
                 .getOrThrow()
@@ -149,16 +158,19 @@ class ConnectShopUseCase @Inject constructor(
         request: PubkyAuthRequest,
         shop: PubkyAuthShop,
         approved: PaykitRingShopState,
+        awaitUnlock: suspend () -> Unit,
     ): AppApprovalOutcome {
         val ringShop = walletService.ringShop
         request.bitkitClaim?.let {
             // The node may have stopped while Ring was in front, and the wallet with it.
             walletService.startIfNodeRunning()
-            withTimeoutOrNull(ringShop.timeLeft(approved)) { walletService.openToken.first { open -> open != 0L } }
-                ?: run {
-                    ringShop.finish(approved.link)
-                    throw PaykitRingShopTimedOutError()
-                }
+            withTimeoutOrNull(ringShop.timeLeft(approved)) {
+                walletService.openToken.first { open -> open != 0L }
+                awaitUnlock()
+            } ?: run {
+                ringShop.finish(approved.link)
+                throw PaykitRingShopTimedOutError()
+            }
             val choice = ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress)
             share(request, it, shop, approved.pubky, choice)
         }
