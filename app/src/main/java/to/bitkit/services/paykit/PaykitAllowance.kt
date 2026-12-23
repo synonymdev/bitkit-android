@@ -210,6 +210,9 @@ data class PaykitAllowanceState(
     fun startOf(allowance: PaykitAllowance): Long? =
         if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
 
+    /** Whether [allowance] started and goes on, see [startOf]. */
+    fun isPaying(allowance: PaykitAllowance): Boolean = startedAtMs[allowance.id] != null
+
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
 }
@@ -234,15 +237,14 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
 
     private val lock = Any()
 
-    /** What is kept, or nothing when the file can't be read. */
-    fun load(): PaykitAllowanceState = read() ?: PaykitAllowanceState()
-
-    /** What is kept, null when the file can't be read. */
-    fun read(): PaykitAllowanceState? = synchronized(lock) {
-        runCatching { file.load() }
-            .onFailure { Logger.warn("Failed to read what is kept of the allowances", it, context = TAG) }
-            .getOrNull()
+    /** What is kept, or nothing when the file can't be read: for what is shown, never for what is paid. */
+    fun load(): PaykitAllowanceState = runCatching { read() }.getOrElse {
+        Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
+        PaykitAllowanceState()
     }
+
+    /** What is kept. Throws when the file can't be read. */
+    fun read(): PaykitAllowanceState = synchronized(lock) { file.load() }
 
     /** Writes only a change, and returns what is kept after it. */
     fun update(change: (PaykitAllowanceState) -> PaykitAllowanceState): PaykitAllowanceState = synchronized(lock) {

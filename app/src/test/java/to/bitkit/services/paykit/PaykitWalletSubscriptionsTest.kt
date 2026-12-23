@@ -69,6 +69,7 @@ import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.PubkyContactError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -136,9 +137,10 @@ class PaykitWalletSubscriptionsTest {
 
     private fun createSut(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
     ) = PaykitWalletRequests(
-        wallet = { wallet },
+        wallet = openWallet,
         orders = orders,
         journal = PaykitMethodJournal(
             PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
@@ -189,7 +191,7 @@ class PaykitWalletSubscriptionsTest {
                 acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
                 iconUri = "pubky://icon",
             ),
-        )
+        ) { true }
 
         val sentDraft = checkNotNull(draft)
         assertEquals(PaykitBitcoin.amount(1_000uL), sentDraft.amount)
@@ -224,7 +226,7 @@ class PaykitWalletSubscriptionsTest {
                 expiresIn = 1.days,
                 acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
             ),
-        )
+        ) { true }
 
         val sentDraft = checkNotNull(draft)
         assertEquals("usd", sentDraft.amount.asset)
@@ -261,10 +263,30 @@ class PaykitWalletSubscriptionsTest {
                     expiresIn = 1.days,
                     acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
                 ),
-            )
+            ) { true }
         }
 
         assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
+    fun `a proposal never goes out from a wallet opened after its sign-in ended`() = runTest {
+        var isCurrent = true
+        val sut = createSut(openWallet = { wallet.also { isCurrent = false } })
+        val draft = PaykitSubscriptionDraft(
+            amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+            name = "Gym",
+            description = "",
+            frequency = SubscriptionFrequency.WEEKLY,
+            expiresIn = 1.days,
+            acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+        )
+
+        val result = runCatching { sut.sendSubscription(PAYER, draft) { isCurrent } }
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(orders.load().isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
     }
 
     @Test
@@ -285,7 +307,7 @@ class PaykitWalletSubscriptionsTest {
         for (refusal in refusals) {
             whenever(wallet.sendRequest(any(), any())).thenAnswer { throw refusal }
 
-            assertFailsWith<PaykitRequestsError.SubscriptionTooLong> { sut.sendSubscription(PAYER, draft) }
+            assertFailsWith<PaykitRequestsError.SubscriptionTooLong> { sut.sendSubscription(PAYER, draft) { true } }
         }
 
         assertTrue(orders.load().isEmpty())
@@ -311,7 +333,7 @@ class PaykitWalletSubscriptionsTest {
                     expiresIn = 1.days,
                     acceptedEndpointIdentifiers = emptyList(),
                 ),
-            )
+            ) { true }
         }
 
         assertEquals(emptyList(), accepted)
@@ -355,31 +377,53 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `an accepted subscription this identity receives is active until it ends, a shop's never here`() = runTest {
+    fun `an accepted subscription this identity created is active until it ends, a shop's never here`() = runTest {
         val accepted = payee(PayeeStatus.ACCEPTED)
         listOf(
             accepted to true,
             accepted.copy(label = "shop") to false,
-            accepted.copy(recurring = false) to false,
             accepted.copy(status = PayeeStatus.REQUESTED) to false,
             accepted.copy(status = PayeeStatus.CANCELLED) to false,
         ).forEach { (record, isActive) ->
+            orders.save(listOf(created()))
             whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+            sut.followOrders(wallet)
 
             assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$record")
         }
     }
 
     @Test
+    fun `a subscription of a blocked payer, which the list leaves out, isn't active`() = runTest {
+        orders.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        assertTrue(sut.sentRequests().isEmpty())
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a subscription canceled here isn't active while the payer's app hasn't answered`() = runTest {
+        orders.save(listOf(created().copy(status = PaykitSentRequest.Status.CANCELLED)))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a record without a subscription to show or end here isn't active`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
     fun `a subscription canceled here stays so until the payer's app answers, one the payer ended reads canceled`() {
-        val order = PaykitSentRequest(
-            id = "id",
-            payer = PAYER,
-            sats = 5uL,
-            note = "Gym",
-            createdAtMs = 0L,
-            frequency = SubscriptionFrequency.DAILY,
-        )
+        val order = created()
         val canceled = order.copy(status = PaykitSentRequest.Status.CANCELLED)
 
         assertEquals(
@@ -547,6 +591,21 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
             assertEquals(listOf(day(3)), scheduled.last())
             verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `a period dismissed as its wallet closes isn't kept for the next wallet`() = runTest {
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val due = sut.duePayments().single()
+            var opened = wallet
+            val switching = createSut(openWallet = { opened.also { opened = mock() } })
+
+            assertFailsWith<PaykitWalletClosedError> { switching.dismiss(due) }
+
+            assertEquals(listOf(day(0)), createSut().duePayments().map { it.period })
         }
     }
 
@@ -939,6 +998,16 @@ class PaykitWalletSubscriptionsTest {
         conversion = null,
         metadataJson = null,
         periods = emptyList(),
+    )
+
+    private fun created() = PaykitSentRequest(
+        id = "id",
+        payer = PAYER,
+        sats = 5uL,
+        note = "Gym",
+        createdAtMs = 0L,
+        requestHash = HASH.toHex(),
+        frequency = SubscriptionFrequency.DAILY,
     )
 
     private fun day(index: Int) = BillingPeriod((index * DAY).toULong(), ((index + 1) * DAY).toULong())

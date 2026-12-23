@@ -134,7 +134,10 @@ class PaymentRequestsViewModel @Inject constructor(
     // Paid from the tap on: neither paid again nor dismissed.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
         if (it.isOpen && it.key in paying) {
-            it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = false)
+            it.copy(
+                status = PaykitIncomingRequest.Status.BEING_PAID,
+                awaitsAutomaticPayment = requests.isPayingAutomatically(it.key),
+            )
         } else {
             it
         }

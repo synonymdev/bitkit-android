@@ -461,6 +461,9 @@ enum class PaykitAutomaticPayResult {
      * earlier payment may have gone out.
      */
     LEFT_TO_USER,
+
+    /** Nothing was paid: right before it, the user, the Allowance or the app no longer let it go out. */
+    STOPPED,
 }
 
 /** What paying came to, with the attempt that paid: Paykit's own answer doesn't always name it. */

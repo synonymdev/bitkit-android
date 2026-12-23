@@ -113,7 +113,7 @@ data class PaymentRequestItem(
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
-                isUnlisted = request.awaitsAutomaticPayment && !request.isOpen,
+                isUnlisted = request.awaitsAutomaticPayment && !request.isOpen && !needsCheck,
             )
         }
 
