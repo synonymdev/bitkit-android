@@ -2924,10 +2924,11 @@ class AppViewModel @Inject constructor(
         val decoded = lightning?.let { runSuspendCatching { coreService.decode(it.payload) }.getOrNull() }
         val invoice = (decoded as? Scanner.Lightning)?.invoice
         val lnurl = (decoded as? Scanner.LnurlPay)?.let { LnurlParams.LnurlPay(it.data) }
-        // A contact's invoice for one amount is paid that amount.
-        val invoiceSats = invoice?.amountSatoshis?.takeIf { it > 0uL && payment.request == null }
+        // A contact's invoice for one amount is paid that amount, and its LNURL at least its minimum.
+        val contactSats = (invoice?.amountSatoshis ?: lnurl?.data?.minSendableSat())
+            ?.takeIf { it > 0uL && payment.request == null }
         return PaykitRouteUi(
-            lightningSats = invoiceSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
+            lightningSats = contactSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
             onchainSats = destination(PaykitMethodAttempt.Rail.ONCHAIN)?.sats,
             usdtUnits = destination(PaykitMethodAttempt.Rail.USDT)?.usdtUnits,
             invoice = invoice,
