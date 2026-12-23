@@ -1290,7 +1290,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `paykit gets the key ring shares to list and to disconnect an app`() = test {
         stubRingIdentity()
-        runningWallet()
         val keys = mutableListOf<String>()
         val host = mock<WalletHost>()
         whenever { host.apps(any()) }.doSuspendableAnswer {
@@ -1301,7 +1300,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             keys += it.getArgument<ByteArray>(0).toHex()
             RevokedApp(AppStandingView.Removed, "/pub/app")
         }
-        sut.walletHost = host
+        ringSigningWallet(host)
 
         sut.withSigner { it.apps() }
         sut.withSigner { it.revokeApp(byteArrayOf(1)) }
