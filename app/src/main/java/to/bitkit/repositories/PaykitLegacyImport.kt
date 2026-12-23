@@ -143,6 +143,7 @@ class PaykitLegacyImport @Inject constructor(
      */
     suspend fun resetForWipe() = saving.withLock {
         addedHere.update { emptySet() }
+        _endedPlans.value = null
     }
 
     // Runs [save] unless the wallet [open] closed: the user signed out, or the app is being wiped.
@@ -185,10 +186,11 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /** Calls [show] for [plans] unless it was before, and saves that with whether the import is done. */
-    suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) {
-        if (!_endedPlans.compareAndSet(plans, null)) return
-        show()
+    suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) = saving.withLock {
+        if (!_endedPlans.compareAndSet(plans, null)) return@withLock
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(plans.publicKey)) { "Invalid Pubky public key" }
+        // The wallet's other phone may have shown it since, which its backup says.
+        if (savedParts()?.isLegacyNoticeShown(identity) != true) show()
         withContext(NonCancellable) {
             walletBackup.update {
                 val told = it.withLegacyNoticeShown(identity)
@@ -216,7 +218,8 @@ class PaykitLegacyImport @Inject constructor(
                 hadAllowance(kept.getOrNull(), contacts.publicKey)
             whileOpen(open) {
                 kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
-                if (hadPlans && saved?.isLegacyNoticeShown(identity) == false) {
+                // Read anew: the user can have closed the notice meanwhile.
+                if (hadPlans && savedParts()?.isLegacyNoticeShown(identity) == false) {
                     _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
                 } else if (isAllIn && saved != null) {
                     walletBackup.update { it.withLegacyImportDone(identity) }

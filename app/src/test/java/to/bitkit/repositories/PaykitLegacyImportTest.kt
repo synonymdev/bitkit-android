@@ -785,6 +785,45 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a notice closed while an import runs isn't due again`() = test {
+        keep(export = true, allowances = allowances(ids = listOf("1")))
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        var shown = 0
+        reader.server = {
+            sut.tellEndedPlans(sut.endedPlans.value!!) { shown++ }
+            CURRENT
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice due is dropped when another phone showed it, and by a wipe`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val plans = sut.endedPlans.value!!
+
+        sut.resetForWipe()
+        assertNull(sut.endedPlans.value)
+        sut.tellEndedPlans(plans) { error("Shown after the wipe") }
+        assertFalse(isDone(), "The next wallet still has its own import")
+
+        openToken.value = 2
+        sut.run(list)
+        walletBackup.update { it.withLegacyNoticeShown(identity) }
+        sut.tellEndedPlans(sut.endedPlans.value!!) { error("Shown twice") }
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `whom USDT transfers went to and came from is known again, for this identity alone`() = test {
         val contact = SAVED.removePrefix("pubky")
         keep(
