@@ -1,5 +1,8 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.LegacyPaykitBackup
+import com.synonym.bitkitcore.LegacyPaykitBackupException
+import com.synonym.bitkitcore.LegacyPaykitContact
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -28,9 +31,6 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.services.paykit.LegacyPaykitBackup
-import to.bitkit.services.paykit.LegacyPaykitBackupException
-import to.bitkit.services.paykit.LegacyPaykitContact
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPeers
@@ -64,7 +64,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             LegacyPaykitContact(key.removePrefix("pubky"), label, displayName)
 
         fun state(contacts: List<LegacyPaykitContact>, vararg blocked: String) =
-            LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") })
+            LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") }, emptyList(), emptyList())
     }
 
     @get:Rule
