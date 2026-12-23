@@ -440,11 +440,19 @@ class PaykitLivePaymentRails @Inject constructor(
         var checks = 0
         var refusal: Throwable? = null
         var sentOver: LightningRail? = null
+        var isPaidBySpark = false
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
             checks++
             sentOver = rail
-            // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
-            if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
+            if (checks < LAST_CHECK) {
+                // A Spark send of the invoice is another payment's. Spark answers with it, so nothing is sent for this
+                // one, and one still in doubt keeps its own retry.
+                val earlier = sparkSendStatus(paymentHash)
+                isPaidBySpark = earlier == SparkPaymentStatus.COMPLETED
+                if (isPaidBySpark || earlier == SparkPaymentStatus.PENDING) {
+                    return@payInvoiceRecheckedAtSubmission false
+                }
+            }
             val ask = { runCatching { beforeSubmit(submission(rail, paymentHash)) }.exceptionOrNull() }
             if (checks >= LAST_CHECK) refusal = ask()
             if (checks == LAST_CHECK && refusal == null) {
@@ -460,7 +468,8 @@ class PaykitLivePaymentRails @Inject constructor(
         if (checks < LAST_CHECK) {
             // The answer is that of an earlier send of the invoice, or says why this one never left.
             Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-            throw PaykitRailNotSent(reason, if (error == null) ALREADY_PAID else PaykitPaymentFailure.of(error))
+            val failure = if (error == null || isPaidBySpark) ALREADY_PAID else PaykitPaymentFailure.of(error)
+            throw PaykitRailNotSent(reason, failure)
         }
         error ?: return
         if (isRefusedByNode(error)) {
@@ -485,10 +494,8 @@ class PaykitLivePaymentRails @Inject constructor(
         throw error
     }
 
-    private suspend fun isSparkSendOpen(paymentHash: String): Boolean {
-        val send = lightningRepo.get().sparkLightningSend(paymentHash)
-        return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
-    }
+    private suspend fun sparkSendStatus(paymentHash: String): SparkPaymentStatus? =
+        (lightningRepo.get().sparkLightningSend(paymentHash) as? SparkLightningSend.Found)?.status
 
     private fun submission(rail: LightningRail, paymentHash: String) = PaykitLightningSubmission(
         rail = rail,
