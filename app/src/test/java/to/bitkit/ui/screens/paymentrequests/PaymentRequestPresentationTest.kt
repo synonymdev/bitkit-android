@@ -130,17 +130,13 @@ class PaymentRequestPresentationTest {
     }
 
     @Test
-    fun `a request that may be paid already, or under a pubky ring identity, is not offered`() {
+    fun `a request that may be paid already is not offered`() {
         val request = incoming(PaykitIncomingRequest.Status.PAYABLE)
 
         val checked = PaymentRequestItem.from(request, needsCheck = true)
         assertEquals(R.string.wallet__payment_request_needs_check, checked.statusRes)
         assertFalse(checked.isActive)
         assertNull(checked.payable)
-
-        val unavailable = PaymentRequestItem.from(request, isUnavailable = true)
-        assertTrue(unavailable.isActive)
-        assertNull(unavailable.payable)
     }
 
     @Test
@@ -185,7 +181,19 @@ class PaymentRequestPresentationTest {
             ms(NOW),
         )
 
-        val paid = item(5_000_000uL)
+        val uncredited = item(5_000_000uL)
+        assertEquals(R.string.wallet__payment_request_pending, uncredited.amountStatusRes)
+        assertNull(uncredited.receivedUsdtUnits)
+        assertNull(uncredited.paidWith)
+
+        val paid = PaymentRequestItem.from(
+            request.copy(
+                status = PaykitSentRequest.Status.PAID,
+                usdtReceived = PaykitUsdtReceived("0xab:1", 5_000_000uL, ms(NOW)),
+                receiptMsgId = "receipt",
+            ),
+            ms(NOW),
+        )
         assertEquals(R.string.wallet__payment_request_payment_verified, paid.amountStatusRes)
         assertEquals(5_000_000uL, paid.receivedUsdtUnits)
         assertEquals(PaykitMethodAttempt.Rail.USDT, paid.paidWith)

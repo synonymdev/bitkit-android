@@ -113,7 +113,7 @@ class ActivityAssignContactViewModel @Inject constructor(
 
     /**
      * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. As on the contacts list,
-     * a Pubky Ring identity shows the contacts Bitkit keeps for it.
+     * a Pubky Ring identity may show the contacts Bitkit keeps for it.
      */
     fun refresh() {
         viewModelScope.launch {

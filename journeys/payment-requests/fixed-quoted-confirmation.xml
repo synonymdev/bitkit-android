@@ -1,5 +1,5 @@
 <journey name="fixed quoted request confirmation">
-  <description>Two test wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. The payer has existing Bitcoin regtest funds; no mainnet payment is needed. Use a dollar request, which carries the BTC/USD rate it was sent at. Reuse the existing confirmation layout and close before paying.</description>
+  <description>Two test wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. The payer has existing Bitcoin regtest funds; no mainnet payment is needed. Use a dollar request, which carries the BTC/USD rate it was sent at. Reuse the existing confirmation layout and close before paying; only the last step pays.</description>
   <actions>
     <action>Disable USDT on the payer. Create a fixed 2.50 USD request accepting Bitcoin, then open it on the payer.</action>
     <action>Verify Preparing changes directly to Confirm without showing a disabled Amount keypad. Verify the exact BTC amount follows the request quote, the fiat equivalent uses the payer wallet rate, and the fee is shown before payment is enabled.</action>
@@ -12,5 +12,6 @@
     <action>Open an LNURL Spending request whose endpoint allows comments. Open Show Details, enter a comment, then hide and reopen details and verify the comment is retained. Verify endpoints without comment support do not offer the field. Close without paying.</action>
     <action>With USDT enabled, open a request accepting Bitcoin only. Verify it still opens directly to Confirm. If both Bitcoin rails are available, switch between Spending and Savings. Verify valid quoted terms stay on Confirm with the new exact BTC amount and refreshed fees, and still require a swipe. Verify a source that can't pay says why and leaves the swipe disabled.</action>
     <action>Use a fixed USDT request and a quote fixture that returns a bridge minimum or maximum with a numeric limit. Verify confirmation shows the formatted dollar limit without a placeholder, keeps the payment swipe disabled and offers Try again. Retry and verify the same formatted error remains, then close without paying.</action>
+    <action>Open an unpaid fixed 2.50 USD request accepting Bitcoin that the payer balance covers, note the exact BTC amount on Confirm and swipe to pay (testTag "GRAB"). Verify the success screen (testTag "SendSuccess") appears, the payer's activity shows that amount and the request reads paid on both sides.</action>
   </actions>
 </journey>

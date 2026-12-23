@@ -20,10 +20,13 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
+import to.bitkit.services.paykit.PaykitRingSigner
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 @HiltAndroidTest
 @Config(application = HiltTestApplication::class, sdk = [34])
@@ -34,6 +37,7 @@ class SharedPubkyProviderTest : BaseUnitTest() {
         private const val UNTRUSTED_UID = 10002
         private const val SECRET_KEY_HEX = "8f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8"
         private const val PUBKY = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val SIGNER_ID = "0102030405060708090a0b0c0d0e0f10"
         private const val OTHER_PUBKY = "1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     }
 
@@ -64,6 +68,7 @@ class SharedPubkyProviderTest : BaseUnitTest() {
 
         assertFalse(provider.isCallerTrusted(UNTRUSTED_UID))
         assertFailsWith<SecurityException> { provider.query(identitiesUri()) }
+        assertFailsWith<SecurityException> { provider.query(uriOf(SharedPubkyContract.PATH_SIGNERS)) }
     }
 
     @Test
@@ -100,6 +105,25 @@ class SharedPubkyProviderTest : BaseUnitTest() {
         val cursor = requireNotNull(provider.query(credentialUri(OTHER_PUBKY)))
 
         assertEquals(0, cursor.count)
+    }
+
+    @Test
+    fun `signers expose bitkit's signer for the pubky it adopted from ring, and nothing without one`() {
+        val ringSigner = mock<PaykitRingSigner>()
+        provider.ringSignerProvider = { ringSigner }
+
+        assertEquals(0, requireNotNull(provider.query(uriOf(SharedPubkyContract.PATH_SIGNERS))).count)
+
+        whenever(ringSigner.load()).thenReturn(PaykitRingSigner.Signer(OTHER_PUBKY, SIGNER_ID))
+        val signers = requireNotNull(provider.query(uriOf(SharedPubkyContract.PATH_SIGNERS)))
+        signers.moveToFirst()
+
+        assertEquals(listOf("pubky", "signer_id"), signers.columnNames.toList())
+        assertEquals(1, signers.count)
+        assertEquals(listOf(OTHER_PUBKY, SIGNER_ID), listOf(signers.getString(0), signers.getString(1)))
+
+        whenever(ringSigner.load()).thenAnswer { throw KeychainError.FailedToLoad("unreadable") }
+        assertNull(provider.query(uriOf(SharedPubkyContract.PATH_SIGNERS)))
     }
 
     private fun identitiesUri(): Uri = uriOf(SharedPubkyContract.PATH_IDENTITIES)

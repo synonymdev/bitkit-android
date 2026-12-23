@@ -127,8 +127,6 @@ class PaykitRequestTargetsRepo internal constructor(
             // A stored profile whose session isn't restored has contacts that can't be checked yet.
             !saved.isSignedIn && !pubkyRepo.hasIdentity() -> none
             !saved.isSignedIn -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
-            // An identity Pubky Ring keeps has no Paykit wallet to send from.
-            pubkyRepo.isRingAdoptedIdentity() -> none
             !saved.areLoaded && saved.isLoading -> none.copy(status = PaykitPaymentRequestTargetsStatus.Loading)
             !saved.areLoaded -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
             else -> null

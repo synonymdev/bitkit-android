@@ -63,7 +63,6 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
-import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
@@ -100,7 +99,7 @@ fun PaymentRequestsSheet(
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val pending = uiState.items.filter { it.payable != null }.toImmutableList()
 
-    val isAnswered = uiState.hasLoaded && uiState.isIdentityChecked && pending.isEmpty()
+    val isAnswered = uiState.hasLoaded && pending.isEmpty()
     LaunchedEffect(isAnswered) { if (isAnswered) onNotNow() }
 
     PaymentRequestsSheetContent(
@@ -234,12 +233,6 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                !uiState.isIdentityChecked -> LoadingState(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = topPadding)
-                )
-
                 uiState.hasLoaded && items.isEmpty() -> EmptyState(
                     modifier = Modifier
                         .weight(1f)
@@ -287,52 +280,28 @@ internal fun PaymentRequestsContent(
             }
         }
 
-        if (uiState.isIdentityChecked) {
-            Footer(
-                isUnavailable = uiState.isUnavailable,
-                onRequestPayment = onRequestPayment,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
-            )
-        }
+        Footer(
+            onRequestPayment = onRequestPayment,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
+        )
     }
 }
 
 @Composable
-private fun Footer(isUnavailable: Boolean, onRequestPayment: () -> Unit, modifier: Modifier = Modifier) {
+private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(16.dp)
     ) {
-        if (isUnavailable) {
-            BodyM(
-                text = stringResource(R.string.contacts__ring_pay_unavailable),
-                color = Colors.White64,
-                modifier = Modifier.testTag("PaymentRequestsUnavailable")
-            )
-        } else {
-            PrimaryButton(
-                text = stringResource(R.string.wallet__payment_request_request_payment),
-                onClick = onRequestPayment,
-                modifier = Modifier.testTag("PaymentRequestCreate")
-            )
-        }
-    }
-}
-
-@Composable
-private fun LoadingState(modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
-            .testTag("PaymentRequestsLoading")
-    ) {
-        GradientCircularProgressIndicator()
+        PrimaryButton(
+            text = stringResource(R.string.wallet__payment_request_request_payment),
+            onClick = onRequestPayment,
+            modifier = Modifier.testTag("PaymentRequestCreate")
+        )
     }
 }
 
@@ -563,7 +532,6 @@ private fun Preview() {
                     ),
                 ),
                 hasLoaded = true,
-                isIdentityChecked = true,
             ),
             contacts = persistentListOf(),
             onBack = {},

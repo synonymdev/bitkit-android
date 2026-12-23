@@ -120,7 +120,6 @@
     <string name="contacts__nav_title">Контакты</string>
     <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Оплата контактам пока недоступна для профиля, связанного через Pubky Ring: он ещё не может подтверждать платежи Bitkit.</string>
     <string name="fee__custom__description">Зависит от комиссии</string>
     <string name="fee__custom__duration">Зависит от комиссии</string>
     <string name="fee__custom__shortDescription">Зависит от комиссии</string>
@@ -1240,7 +1239,6 @@
     <string name="wallet__boost_swipe">Ускорить</string>
     <string name="wallet__boost_title">Ускорить Транзакцию</string>
     <string name="wallet__contact_pay_clock_behind">Часы вашего устройства отстают. Исправьте их и попробуйте снова.</string>
-    <string name="wallet__contact_pay_public_title">Публичный адрес</string>
     <string name="wallet__contact_pay_refused">Этот платёж сейчас невозможен. Ничего не отправлено.</string>
     <string name="wallet__details_transfer_subtitle">Входящий перевод: </string>
     <string name="wallet__drawer__activity">Активность</string>

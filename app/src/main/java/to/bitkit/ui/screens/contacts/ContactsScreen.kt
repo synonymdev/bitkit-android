@@ -78,6 +78,7 @@ fun ContactsScreen(
         onAddContact = onAddContact,
         onScanQr = onScanQr,
         onImportFromPubky = viewModel::importFromPubky,
+        onRetryWallet = viewModel::retryWallet,
         openAddContactSheet = openAddContactSheet,
     )
 }
@@ -92,6 +93,7 @@ private fun Content(
     onAddContact: (String) -> Unit,
     onScanQr: () -> Unit,
     onImportFromPubky: () -> Unit,
+    onRetryWallet: () -> Unit,
     openAddContactSheet: Boolean,
 ) {
     var showAddContactSheet by rememberSaveable { mutableStateOf(openAddContactSheet) }
@@ -133,9 +135,12 @@ private fun Content(
                 canImportFromPubky = uiState.canImportFromPubky,
                 isPreparingImport = uiState.isPreparingImport,
                 isUnread = uiState.isUnread,
+                canRetryWallet = uiState.canRetryWallet,
+                isWalletOpening = uiState.isWalletOpening,
                 onClickMyProfile = onClickMyProfile,
                 onAddContact = { showAddContactSheet = true },
                 onImportFromPubky = onImportFromPubky,
+                onRetryWallet = onRetryWallet,
             )
             else -> ContactsList(
                 contacts = uiState.contacts,
@@ -264,9 +269,12 @@ private fun EmptyState(
     canImportFromPubky: Boolean,
     isPreparingImport: Boolean,
     isUnread: Boolean,
+    canRetryWallet: Boolean,
+    isWalletOpening: Boolean,
     onClickMyProfile: () -> Unit,
     onAddContact: () -> Unit,
     onImportFromPubky: () -> Unit,
+    onRetryWallet: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize()
@@ -316,6 +324,14 @@ private fun EmptyState(
                     modifier = Modifier.testTag("ContactsImportFromPubky")
                 )
             }
+            if (canRetryWallet) {
+                SecondaryButton(
+                    text = stringResource(R.string.profile__retry_load),
+                    onClick = onRetryWallet,
+                    isLoading = isWalletOpening,
+                    modifier = Modifier.testTag("ContactsRetry")
+                )
+            }
         }
     }
 }
@@ -342,6 +358,7 @@ private fun Preview() {
             onAddContact = {},
             onScanQr = {},
             onImportFromPubky = {},
+            onRetryWallet = {},
             openAddContactSheet = false,
         )
     }
