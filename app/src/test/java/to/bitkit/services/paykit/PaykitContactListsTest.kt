@@ -414,6 +414,67 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a list still to be sent stays back once it can't be used any more, until a new one takes its place`() = test {
+        val changes = listOf<Pair<String, () -> Unit>>(
+            "address paid" to { usedAddresses += "bcrt1qaddress$addresses" },
+            "invoice paid" to { paidInvoices += "hash$invoices" },
+            "address type off" to { unwatchedAddresses += "bcrt1qaddress$addresses" },
+            "invoice expired" to { now += 30.days },
+            "channel closed" to { channels = listOf("other") },
+            "usdt on" to { isUsdtEnabled = true },
+        )
+        for ((name, change) in changes) {
+            folder.root.resolve("contact-lists.json").delete()
+            refusals += "transport"
+            val lists = createSut()
+            val job = open(lists)
+            assertEquals(emptyList(), seen(), name)
+            change()
+            activitiesChanged.update { it + 1 }
+            now += 1.minutes
+
+            isInvoiceFailing = true
+            read(lists)
+            assertEquals(emptyList(), seen(), name)
+            isInvoiceFailing = false
+            read(lists)
+
+            assertEquals(ALICE to "bcrt1qaddress$addresses", seen().single().let { it.first to it.second[1].payload })
+            close(job)
+        }
+    }
+
+    @Test
+    fun `a list still to be sent stays back while spark connects only if it can't be used any more`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        canReceive = false
+        refusals += listOf("transport", "transport")
+        open()
+        usedAddresses += "bcrt1qaddress1"
+        activitiesChanged.update { it + 1 }
+        now += 1.minutes
+
+        sparkState.value = SparkState(isSupported = true)
+        read()
+
+        assertEquals(listOf(BOB to listOf(onchain(2))), seen())
+    }
+
+    @Test
+    fun `a list still to be sent that only lacks an invoice goes out when none can be made`() = test {
+        canReceive = false
+        refusals += "transport"
+        open()
+        canReceive = true
+        isInvoiceFailing = true
+        now += 1.minutes
+
+        read()
+
+        assertEquals(listOf(ALICE to listOf(onchain(1))), seen())
+    }
+
+    @Test
     fun `a list that can't be sent is tried less and less often, and other contacts' lists go out`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         refusals += "transport"

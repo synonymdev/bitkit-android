@@ -235,8 +235,10 @@ class PaykitContactLists internal constructor(
         val contacts = allowed.list.contacts()
         val activities = activityRepo.get().activitiesChanged.value
         val due = dueContacts(open, contacts, hasNewActivities = activities != open.checkedActivities)
-        open.checkedActivities = activities.takeIf { makeLists(open, due) }
-        send(open, contacts)
+        val left = makeLists(open, due)
+        open.checkedActivities = activities.takeIf { left.isEmpty() }
+        // A list that can't be used any more doesn't go out. One that only lacks an invoice can be paid as it is.
+        send(open, contacts.filter { it !in left || due[it] == LIGHTNING_READY })
     }
 
     // An app of the identity installed since, as after Pubky Ring removed the one before, has sent nobody a list.
@@ -376,15 +378,16 @@ class PaykitContactLists internal constructor(
         if (requests.get().isUsdtEnabled()) requests.get().usdtEndpoint().payload else null
     }
 
-    // Whether all [due] contacts got one. It ends at the first that fails, as the next would too.
-    private suspend fun makeLists(open: OpenWallet, due: Map<String, String>): Boolean {
-        if (due.isEmpty()) return true
+    // The [due] contacts who got none. It ends at the first that fails, as the next would too.
+    private suspend fun makeLists(open: OpenWallet, due: Map<String, String>): Set<String> {
+        val left = due.keys.toMutableSet()
         // Without Lightning now, a list would need another address as soon as Spark is there.
-        if (!lightningRepo.get().canReceive() && isSparkConnecting()) return false
+        if (left.isEmpty() || (!lightningRepo.get().canReceive() && isSparkConnecting())) return left
         backupRepo.get().awaitReservationImport()
-        return runSuspendCatching { due.map { (contact, reason) -> makeList(open, contact, reason) }.all { it } }
-            .onFailure { warn("Failed to make a contact's payment list", it) }
-            .getOrDefault(false)
+        runSuspendCatching {
+            due.forEach { (contact, reason) -> if (makeList(open, contact, reason)) left -= contact }
+        }.onFailure { warn("Failed to make a contact's payment list", it) }
+        return left
     }
 
     private fun isSparkConnecting() =
