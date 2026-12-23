@@ -612,6 +612,47 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a call that outlasts its sign-in holds up nothing in the next one`() = test {
+        val gate = CompletableDeferred<Unit>()
+        signer.resumeGate = gate
+        sut.resume()
+        runCurrent()
+        signInAgain()
+        signer.resumeGate = null
+        signer.resumed = resumedApprovals(AppApprovalOutcome.DROPPED)
+        sut.resume()
+        runCurrent()
+        val resumed = sut.outcomes
+
+        signer.approveGate = gate
+        launch { approve() }
+        runCurrent()
+        signInAgain()
+        signer.approveGate = null
+        val approval = async { approve() }
+        val list = async { sut.loadApps() }
+        runCurrent()
+        val states = listOf(approval.isCompleted, list.isCompleted)
+        gate.complete(Unit)
+
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.DROPPED), resumed)
+        assertEquals(listOf(true, true), states)
+    }
+
+    @Test
+    fun `a wait that starts after its sign-in ended tells nothing`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve()
+        signInAgain()
+
+        val wait = launch { sut.awaitOutcome(SHOP.appId) }
+        runCurrent()
+
+        assertTrue(wait.isActive)
+        wait.cancel()
+    }
+
+    @Test
     fun `a failed resume leaves the next one free, and approvals are told despite failed periodic work`() = test {
         signer.failures += WalletException.RuntimeUnavailable()
         sut.resumeOnce()

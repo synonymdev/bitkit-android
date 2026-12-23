@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -99,8 +100,9 @@ class PaykitAppsRepo @Inject constructor(
     private val resumeRequests = Channel<Unit>(Channel.CONFLATED)
 
     // Held for a whole approval and a whole resume of the approvals, so that each records what it found before the next
-    // one starts. Any other use of the signer holds it for its call.
-    private val signerTurn = Mutex()
+    // one starts. Any other use of the signer holds it for its call. Each sign-in has its own, because a call can
+    // outlast its sign-in by minutes.
+    private val signerTurns = ConcurrentHashMap<Long, Mutex>()
 
     // Held for the whole disconnect of an app, by its sign-in and App ID, so that the user's own and a resume's don't
     // end the same access at once.
@@ -132,9 +134,13 @@ class PaykitAppsRepo @Inject constructor(
     val listChanges = _listChanges.asSharedFlow()
 
     init {
-        // One resume runs at a time. However often it was asked for meanwhile, one more follows: the wallet can be
-        // another one by then.
-        scope.launch { resumeRequests.receiveAsFlow().collect { scope.launch { resumeOnce() }.join() } }
+        // One resume runs at a time in a sign-in. However often it was asked for meanwhile, one more follows: the
+        // wallet can be another one by then.
+        scope.launch {
+            walletService.signInId.collectLatest {
+                resumeRequests.receiveAsFlow().collect { scope.launch { resumeOnce() }.join() }
+            }
+        }
     }
 
     /**
@@ -203,7 +209,7 @@ class PaykitAppsRepo @Inject constructor(
         wallet: PaykitSigningWallet,
     ): Result<AppApprovalOutcome> = scope.async {
         runSuspendCatching {
-            signerTurn.withLock {
+            signerTurn(wallet).withLock {
                 val outcome = try {
                     approveOnce(wallet, authUrl, shop.appId, clientId)
                 } finally {
@@ -351,7 +357,7 @@ class PaykitAppsRepo @Inject constructor(
         return (before.untold - before.followed.toSet()).mapNotNull { before.outcomes[it] }
     }
 
-    // Only while signerTurn is held, so that nothing overwrites a later outcome.
+    // Only in the signer's turn, so that nothing overwrites a later outcome.
     private suspend fun record(
         wallet: PaykitSigningWallet,
         appId: String,
@@ -388,15 +394,17 @@ class PaykitAppsRepo @Inject constructor(
         else -> Logger.warn("Failed to $name", error, context = TAG)
     }
 
-    private suspend fun finishApprovals(): Boolean = signerTurn.withLock {
+    private suspend fun finishApprovals(): Boolean {
         val wallet = walletService.signingWallet()
-        val resumed = callSigner(wallet) {
-            pubkyService.republishIdentityIfNeeded()
-            it.resumeAppApprovals()
+        return signerTurn(wallet).withLock {
+            val resumed = callSigner(wallet) {
+                pubkyService.republishIdentityIfNeeded()
+                it.resumeAppApprovals()
+            }
+            report(wallet, resumed)
+            recordUnnamed(wallet, resumed)
+            resumed.periodicWorkError == null && resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
         }
-        report(wallet, resumed)
-        recordUnnamed(wallet, resumed)
-        resumed.periodicWorkError == null && resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
     }
 
     // After a restore too, when this device doesn't know which of them it had finished.
@@ -520,7 +528,9 @@ class PaykitAppsRepo @Inject constructor(
         filterValues { it == AppApprovalOutcome.PENDING }.keys
 
     private suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
-        signerTurn.withLock { callSigner(wallet, block) }
+        signerTurn(wallet).withLock { callSigner(wallet, block) }
+
+    private fun signerTurn(wallet: PaykitSigningWallet) = signerTurns.getOrPut(wallet.signInId) { Mutex() }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, and an approval's review can
     // still be used, so the same call is made again for as long as the wallet is open.
