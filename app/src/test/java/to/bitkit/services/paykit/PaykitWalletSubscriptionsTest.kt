@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AcceptOptions
+import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.MessageDelivery
@@ -848,6 +849,105 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    /** Paykit's record of the subscription that [draft] asked [PAYER] for. */
+    private fun recordOf(draft: RequestDraft) = payee(PayeeStatus.REQUESTED).copy(
+        paymentReference = draft.paymentReference,
+        destination = draft.destination,
+        amount = draft.amount,
+        recurrence = draft.recurrence,
+        proposalExpiresAtMs = draft.proposalExpiresAtMs,
+        acceptedEndpointIdentifiers = draft.acceptedEndpointIdentifiers,
+        conversion = draft.conversion,
+        metadataJson = draft.metadataJson,
+    )
+
+    /** Asks [PAYER] for a subscription, and returns its order with what went out. */
+    private suspend fun sendMonthly(
+        amount: PaykitAmount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+        endpoint: String = MethodId.Bolt11.rawValue,
+    ): Pair<PaykitSentRequest, RequestDraft> {
+        var draft: RequestDraft? = null
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            draft = it.getArgument<RequestDraft>(1)
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+        val sent = sut.sendSubscription(
+            PAYER,
+            PaykitSubscriptionDraft(
+                amount = amount,
+                name = "Gym",
+                description = "Every month",
+                frequency = SubscriptionFrequency.MONTHLY,
+                expiresIn = 1.days,
+                acceptedEndpointIdentifiers = listOf(endpoint),
+                iconUri = "pubky://icon",
+            ),
+        )
+        return sent to checkNotNull(draft)
+    }
+
+    @Test
+    fun `a subscription this wallet asked for is listed again after a restore, and never as a one-time request`() =
+        runTest {
+            nowMs = DAY
+            val asked = listOf(
+                PaykitAmount(PaykitAsset.BTC, 1_000uL) to MethodId.Bolt11.rawValue,
+                PaykitAmount(PaykitAsset.USD, 550uL) to MethodId.UsdtArbitrum.rawValue,
+            )
+            for ((amount, endpoint) in asked) {
+                orders.save(emptyList())
+                val (_, draft) = sendMonthly(amount, endpoint)
+                val record = recordOf(draft)
+                    .copy(status = PayeeStatus.ACCEPTED, periods = listOf(periodView(day(1), isCredited = true)))
+                whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+                sut.followOrders(wallet)
+                val before = orders.load().single()
+                assertEquals(PaykitSentRequest.Status.ACCEPTED, before.status)
+
+                // The restored wallet has Paykit's store and no order of its own.
+                orders.save(emptyList())
+                repeat(2) { sut.followOrders(wallet) }
+
+                val restored = orders.load().single()
+                assertEquals(before.toSubscription()?.copy(id = restored.id), restored.toSubscription(), "$amount")
+                assertEquals(emptyMap(), sut.backup(), "It would come back as a one-time request")
+            }
+        }
+
+    @Test
+    fun `a subscription whose send is unclear isn't listed twice`() = runTest {
+        val (sent, draft) = sendMonthly()
+        whenever(wallet.payeeActivity()).thenReturn(listOf(recordOf(draft)))
+        for (status in listOf(PaykitSentRequest.Status.SENDING, PaykitSentRequest.Status.FAILED)) {
+            val unclear = sent.copy(requestHash = null, msgId = null, status = status)
+            orders.save(listOf(unclear))
+
+            sut.followOrders(wallet)
+
+            assertEquals(listOf(unclear), orders.load(), "The record may be the one of this send")
+        }
+    }
+
+    @Test
+    fun `only a subscription Bitkit asked for and can show is listed`() = runTest {
+        val own = recordOf(sendMonthly().second)
+        orders.save(emptyList())
+        val others = listOf(
+            own.copy(label = "shop"),
+            own.copy(recurring = false, recurrence = null),
+            own.copy(recurrence = own.recurrence?.copy(every = 2uL)),
+            own.copy(amount = Amount("doge", "1")),
+            own.copy(requestHash = null),
+        )
+        for (record in others) {
+            whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+
+            sut.followOrders(wallet)
+
+            assertEquals(emptyList(), orders.load(), "$record")
         }
     }
 

@@ -44,8 +44,12 @@ data class PaykitBackedUpRequest(
     val usdtReceived: UsdtReceived? = null,
 ) {
     companion object {
-        /** Null while its send may still turn out to have failed, which takes the request out of the list again. */
+        /**
+         * Null for a subscription, and while its send may still turn out to have failed, which takes the request out of
+         * the list again.
+         */
         fun of(order: PaykitSentRequest): PaykitBackedUpRequest? {
+            if (order.frequency != null) return null
             if (order.requestHash == null && order.status == PaykitSentRequest.Status.SENDING) return null
             return PaykitBackedUpRequest(
                 payer = order.payer,

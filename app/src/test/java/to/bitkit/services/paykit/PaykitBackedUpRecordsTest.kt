@@ -222,7 +222,8 @@ class PaykitBackedUpRecordsTest {
         usdtContacts.set("transfer", "contact")
         receipts.restore(listOf("HASH"))
         val unclear = dollar.copy(id = "unclear", requestHash = null, status = PaykitSentRequest.Status.SENDING)
-        orders.save(listOf(dollar, unclear))
+        val subscription = dollar.copy(id = "subscription", frequency = SubscriptionFrequency.MONTHLY)
+        orders.save(listOf(dollar, unclear, subscription))
 
         val snapshot = json(sut.snapshot())
 

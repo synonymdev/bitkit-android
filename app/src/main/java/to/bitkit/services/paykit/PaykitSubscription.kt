@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
 import com.synonym.paykit.RequestConversion
@@ -16,10 +17,13 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import to.bitkit.env.Env
+import to.bitkit.ext.toHex
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitBillingPeriod
+import to.bitkit.models.PubkyPublicKeyFormat
+import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Instant
 
@@ -254,6 +258,33 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods,
         submittedPeriods = submittedPeriods,
+    )
+}
+
+/**
+ * The subscription this identity asked for as Paykit's [PayeeRequest] has it, for a wallet that lost its own record of
+ * it, as at a restore. Null for one Bitkit doesn't make: another recurrence, or a price it can't show.
+ */
+fun PayeeRequest.toSentSubscription(): PaykitSentRequest? {
+    val hash = requestHash ?: return null
+    val startsAtMs = recurrence?.startsAt?.toLong() ?: return null
+    val frequency = SubscriptionFrequency.entries.firstOrNull { it.recurrence(startsAtMs) == recurrence } ?: return null
+    val price = amount?.let(::subscriptionAmount)?.takeIf { it.asset != PaykitAsset.USDT } ?: return null
+    val metadata = PaykitSubscriptionMetadata.parse(metadataJson?.decodeToString())
+    return PaykitSentRequest(
+        id = UUID.randomUUID().toString(),
+        payer = PubkyPublicKeyFormat.fromBytes(payer) ?: return null,
+        sats = price.atomic.takeIf { price.asset == PaykitAsset.BTC } ?: 0uL,
+        note = payeeNote(metadataJson, label, paymentReference.orEmpty()),
+        createdAtMs = startsAtMs,
+        expiresAtMs = proposalExpiresAtMs?.toLong(),
+        requestHash = hash.toHex(),
+        status = PaykitSentRequest.Status.REQUESTED,
+        usdCents = price.atomic.takeIf { price.asset == PaykitAsset.USD },
+        frequency = frequency,
+        description = metadata.description,
+        iconUri = metadata.iconUri,
+        acceptedEndpointIdentifiers = acceptedEndpointIdentifiers.orEmpty(),
     )
 }
 

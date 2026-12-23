@@ -1358,7 +1358,10 @@ class PaykitWalletRequests internal constructor(
     private fun order(id: String): PaykitSentRequest? =
         synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == id }
 
-    /** The sent requests for the wallet's backup, by ID; throws when they can't be read. */
+    /**
+     * The sent requests for the wallet's backup, by ID; throws when they can't be read. A subscription is left out: it
+     * is listed again from Paykit's own record.
+     */
     fun backup(): Map<String, PaykitBackedUpRequest> = backedUp(synchronized(ordersLock) { orders.load() })
 
     /** Adds a backup's [requests] missing here. The feed finds their records by request hash. */
@@ -1530,10 +1533,14 @@ class PaykitWalletRequests internal constructor(
         closePaidOutside(wallet, current)
     }
 
-    /** Each order takes on the status of its record in [records]; returns whether an order changed. */
+    /**
+     * Each order takes on the status of its record in [records], and a subscription no order is of gets one; returns
+     * whether an order changed.
+     */
     private suspend fun follow(records: List<PayeeRequest>, wallet: NativeWallet): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
-        return mutateOrders(wallet) { orders ->
+        return mutateOrders(wallet) { saved ->
+            val orders = saved + unlistedSubscriptions(records, saved)
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index]
                 val hash = order.requestHash ?: return@fold updated
@@ -1557,6 +1564,17 @@ class PaykitWalletRequests internal constructor(
             }
         }
     }
+
+    // A restore brings back Paykit's records without the orders. An order whose send is unclear may be of a record too.
+    private fun unlistedSubscriptions(
+        records: List<PayeeRequest>,
+        orders: List<PaykitSentRequest>,
+    ): List<PaykitSentRequest> = records.filter { it.recurring }.filter { record ->
+        val hash = record.requestHash?.toHex()
+        orders.none { order ->
+            order.requestHash?.let { it == hash } ?: (recordOf(order, listOf(record), orders) != null)
+        }
+    }.mapNotNull { it.toSentSubscription() }
 
     private fun List<PeriodView>.toBillingPeriods() =
         map { it.billingPeriod.toPaykitBillingPeriod() }.sortedBy { it.startsAt }
