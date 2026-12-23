@@ -92,6 +92,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitAppsRepo
@@ -560,7 +561,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var sends = 0
         whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
             prepare()
-            it.getArgument<() -> Unit>(BEFORE_SUBMIT)()
+            it.getArgument<(PaykitLightningSubmission) -> Unit>(BEFORE_SUBMIT)(
+                PaykitLightningSubmission(LightningRail.Spark),
+            )
             sends++
             throw PaykitRailNotSent("no route")
         }

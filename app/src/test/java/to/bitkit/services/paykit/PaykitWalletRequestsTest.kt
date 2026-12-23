@@ -8,6 +8,7 @@ import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -78,13 +79,17 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.async.appScope
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -1376,6 +1381,32 @@ class PaykitWalletRequestsTest {
 
             assertTrue(checks().all().isEmpty(), reason)
         }
+    }
+
+    @Test
+    fun `a request the node has no record of paying stays pending after a restart, with no second pay`() = runTest {
+        val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+        journal().begin(lightningAttempt().copy(paysFor = key, lightningRail = LightningRail.Ldk))
+        val relaunched = createSut()
+        val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
+        val method = PaykitWalletPaymentMethod(rails, usdt = null, journal = relaunched.journal, scope = scope)
+        whenever(rails.listsSparkPayments(any())).thenReturn(true)
+        whenever(rails.lightningPayment("abcd")).thenReturn(null)
+        // Paykit reads a request as being paid for as long as its method calls the attempt pending.
+        whenever(wallet.requests()).doSuspendableAnswer {
+            val isPending = method.payment("attempt") == MethodOutcome.Pending
+            listOf(request(9, if (isPending) OneTimeRequestStatus.BEING_PAID_HERE else OneTimeRequestStatus.OPEN))
+        }
+
+        val pending = PaymentRequestItem.from(relaunched.incomingRequests().single())
+        assertEquals(R.string.wallet__payment_request_pending, pending.statusRes)
+        assertFalse(pending.isActive)
+        assertNull(pending.payable)
+        assertEquals(setOf(key), relaunched.triedRequests())
+
+        val failed = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L, rail = LightningRail.Ldk)
+        whenever(rails.lightningPayment("abcd")).thenReturn(failed)
+        assertEquals(key, PaymentRequestItem.from(relaunched.incomingRequests().single()).payable?.key)
     }
 
     private fun lightningAttempt() = PaykitMethodAttempt(

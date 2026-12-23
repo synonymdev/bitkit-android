@@ -6614,7 +6614,7 @@ class AppViewModel @Inject constructor(
                 bolt11,
                 amount,
                 paymentDeadlineAt,
-                onBeforeSend = onBeforeSend
+                onBeforeSend = { onBeforeSend() },
             )
         } else {
             lightningRepo.payInvoice(bolt11, amount, paymentDeadlineAt, onBeforeSend)

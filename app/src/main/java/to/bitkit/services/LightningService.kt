@@ -1779,6 +1779,9 @@ class LightningService internal constructor(
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
 
+    /** The node's record of [paymentId] now, without waiting for its other work, for a check on the LDK queue. */
+    fun payment(paymentId: PaymentId): PaymentDetails? = node?.payment(paymentId)
+
     /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
     suspend fun listPayments(): List<PaymentDetails>? {
         val node = this.node ?: return null

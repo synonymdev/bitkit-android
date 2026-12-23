@@ -47,6 +47,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -298,7 +299,7 @@ class PaykitLivePaymentRails @Inject constructor(
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String>,
-        beforeSubmit: () -> Unit,
+        beforeSubmit: (PaykitLightningSubmission) -> Unit,
     ) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
@@ -406,7 +407,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 isFreshInvoice = true,
                 maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
                 onAdmitted = setLabels,
-                beforeSubmit = beforeSubmit,
+                beforeSubmit = { beforeSubmit() },
             )
         }
     }
@@ -420,22 +421,23 @@ class PaykitLivePaymentRails @Inject constructor(
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
         onAdmitted: suspend () -> Unit = {},
-        beforeSubmit: () -> Unit = {},
+        beforeSubmit: (PaykitLightningSubmission) -> Unit = {},
     ) {
         val repo = lightningRepo.get()
         failureWatch.start()
         // Asked once the invoice's earlier sends were checked, and again as the last step before this one leaves.
         var checks = 0
         var refusal: Throwable? = null
-        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
+        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
             checks++
             // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
             if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
-            if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
+            val ask = { runCatching { beforeSubmit(submission(rail, paymentHash)) }.exceptionOrNull() }
+            if (checks >= LAST_CHECK) refusal = ask()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
                 // That took a moment, so it is asked again.
-                refusal = runCatching(beforeSubmit).exceptionOrNull()
+                refusal = ask()
             }
             refusal == null
         }
@@ -454,6 +456,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 PaykitRailPayment.Status.SUCCEEDED
             throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
         }
+        // The node saves its record only after sending, so when it couldn't, the payment may be out.
+        if (error.asNodeException() is NodeException.PersistenceFailed) throw error
         // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
         val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
         if (isUnsent(known, isFreshInvoice) && repo.canListSparkPayments()) {
@@ -467,6 +471,13 @@ class PaykitLivePaymentRails @Inject constructor(
         val send = lightningRepo.get().sparkLightningSend(paymentHash)
         return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
     }
+
+    private fun submission(rail: LightningRail, paymentHash: String) = PaykitLightningSubmission(
+        rail = rail,
+        nodeRecordMs = lightningRepo.get().takeIf { rail == LightningRail.Ldk }?.nodePayment(paymentHash)?.changedAtMs,
+    )
+
+    private val PaymentDetails.changedAtMs: Long get() = latestUpdateTimestamp.toLong() * MS_PER_SECOND
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
         val repo = lightningRepo.get()
@@ -493,8 +504,9 @@ class PaykitLivePaymentRails @Inject constructor(
                         PaymentStatus.FAILED -> PaykitRailPayment.Status.FAILED
                     },
                     preimage = (it.kind as PaymentKind.Bolt11).preimage,
-                    timestampMs = it.latestUpdateTimestamp.toLong() * MS_PER_SECOND,
+                    timestampMs = it.changedAtMs,
                     failure = nodeFailures[paymentHash.lowercase()]?.takeIf { _ -> it.status == PaymentStatus.FAILED },
+                    rail = LightningRail.Ldk,
                 )
             }
         }
@@ -507,6 +519,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 },
                 preimage = send.preimage,
                 timestampMs = send.timestampSeconds?.let { it.toLong() * MS_PER_SECOND },
+                rail = LightningRail.Spark,
             )
 
             SparkLightningSend.NotFound -> null
@@ -514,6 +527,9 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         return combined(node, spark)
     }
+
+    override suspend fun listsSparkPayments(sinceMs: Long): Boolean =
+        !sparkRepo.get().mayLackPayments(madeAt = sinceMs / MS_PER_SECOND)
 
     override suspend fun sendOnchain(
         address: String,

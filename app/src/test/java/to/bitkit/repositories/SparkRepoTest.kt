@@ -440,6 +440,8 @@ class SparkRepoTest : BaseUnitTest() {
         assertNull(store.data.first().sparkHistoryUnseededSince, "spark's own list still seeds the kept hashes")
         assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
         assertTrue(sut.mayLackPayments(), "nor does it show what a pre-restore withdrawal paid")
+        assertTrue(sut.mayLackPayments(madeAt = createdAt))
+        assertFalse(sut.mayLackPayments(madeAt = now.epochSeconds))
         assertFailsWith<SparkError.RestoredInvoiceUnverified> {
             sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
         }
