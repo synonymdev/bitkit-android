@@ -17,6 +17,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.WalletBackupSnapshotChanged
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -187,13 +188,20 @@ class PaykitBackedUpRecords @Inject constructor(
         requests.get().restore(sent, wallet)
     }
 
-    private fun own() = PaykitWalletBackup.of(
-        usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
-        receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
-        sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
-            .mapValues { requestJson.encodeToJsonElement(it.value) },
-        identity = identity(),
-    )
+    // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then
+    // whose requests were read.
+    private fun own(): PaykitWalletBackup {
+        val identity = identity()
+        val own = PaykitWalletBackup.of(
+            usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
+            receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
+            sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
+                .mapValues { requestJson.encodeToJsonElement(it.value) },
+            identity = identity,
+        )
+        if (!identity.contentEquals(identity())) throw WalletBackupSnapshotChanged()
+        return own
+    }
 
     // Whose requests the store holds: they belong to the identity enrolled here, not to the one signed in.
     private fun identity(): ByteArray? =

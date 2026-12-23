@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -24,6 +25,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.WalletBackupSnapshotChanged
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
@@ -224,6 +226,26 @@ class PaykitBackedUpRecordsTest {
             sut.restore(wallet)
             assertEquals(rail, orders.load().single().paidWith)
         }
+    }
+
+    @Test
+    fun `requests read while another identity takes the store over are not filed under it`() = runTest {
+        enroll(IDENTITY)
+        orders.save(sampleOrders())
+        var isReplaced = false
+        val replaced = mock<PaykitWalletRequests>()
+        whenever(replaced.backup()).thenAnswer {
+            requests.backup().also {
+                if (isReplaced) return@also
+                isReplaced = true
+                orders.save(emptyList())
+                runBlocking { enroll(OTHER_IDENTITY) }
+            }
+        }
+        val sut = PaykitBackedUpRecords(saved, { usdtContacts }, { receipts }, { replaced }, keychain, Json)
+
+        assertFailsWith<WalletBackupSnapshotChanged>("The backup is made again") { sut.snapshot() }
+        assertEquals(PaykitWalletBackup(), sut.snapshot())
     }
 
     @Test
