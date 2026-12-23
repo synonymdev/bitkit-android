@@ -18,8 +18,12 @@ import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Rule
@@ -47,6 +51,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletAllowancesTest {
     companion object {
         private val RECORD = ByteArray(8) { 3 }
@@ -74,7 +79,8 @@ class PaykitWalletAllowancesTest {
             ) { PaykitAllowanceState() },
         )
     }
-    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+    private val keychain = memoryKeychain()
+    private val walletBackup = PaykitWalletBackupStore(keychain, Json)
     private var storeChanges = 0
     private val isEnabled = MutableStateFlow(true)
     private var onReceive: suspend () -> Unit = {}
@@ -128,6 +134,28 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.identity()).thenReturn(ByteArray(32) { 6 })
         sut.refresh()
         assertNull(sut.entries.value?.single()?.limits, "They are that identity's")
+    }
+
+    @Test
+    fun `a closing wallet waits until the limits of a proposal are kept`() = runTest {
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val writing = CompletableDeferred<Unit>()
+        val written = CompletableDeferred<Unit>()
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            writing.complete(Unit)
+            written.await()
+        }
+        val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
+        writing.await()
+
+        val closing = async { sut.awaitLimits() }
+        runCurrent()
+        assertFalse(closing.isCompleted, "The wipe would clear the keychain before this write")
+
+        written.complete(Unit)
+        closing.await()
+        assertTrue(proposal.await().isSuccess)
     }
 
     @Test

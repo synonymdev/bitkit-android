@@ -170,6 +170,9 @@ class PaykitWalletAllowances internal constructor(
     // One read at a time, so one that read earlier never shows over one that read later.
     private val readMutex = Mutex()
 
+    // Held while the limits of a proposal are kept, which a closing wallet waits for.
+    private val limitsMutex = Mutex()
+
     /** Reads the Allowances, which [entries] then shows. */
     suspend fun allowances(): List<PaykitAllowance> = withContext(ioDispatcher) { read(openWallet()) }
 
@@ -273,8 +276,11 @@ class PaykitWalletAllowances internal constructor(
             val sent = retrying(wallet) { wallet.proposeExecutableAllowance(peer, terms, true) }
             // The proposal went out, so a failure to keep its limits never fails it.
             runSuspendCatching {
-                val identity = wallet.identity()
-                walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
+                limitsMutex.withLock {
+                    // A closed wallet names no identity, so its limits never reach the next wallet's backup.
+                    val identity = wallet.identity()
+                    walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
+                }
             }.onFailure {
                 val description = PaykitWalletService.describe(it)
                 Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
@@ -289,6 +295,9 @@ class PaykitWalletAllowances internal constructor(
             }
         }
     }
+
+    /** Waits until the limits of a proposal under way are kept; a closed wallet has none kept after that. */
+    suspend fun awaitLimits() = limitsMutex.withLock {}
 
     /** Accepting as the payer lets this wallet pay under it, on the user's yes. */
     suspend fun accept(id: String): Result<Unit> = act { wallet ->

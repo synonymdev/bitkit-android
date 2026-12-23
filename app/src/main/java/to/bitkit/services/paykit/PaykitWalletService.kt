@@ -812,7 +812,8 @@ class PaykitWalletService @Inject constructor(
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
-        // A wipe deletes the store next, so the feed must have stopped using it.
+        // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
+        allowances.get().awaitLimits()
         feed?.join()
     }
 
