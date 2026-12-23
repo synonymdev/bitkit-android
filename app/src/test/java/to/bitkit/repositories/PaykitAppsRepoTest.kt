@@ -68,6 +68,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val CLIENT_ID = "shop.example"
         private const val RECORD_PATH = "/pub/paykit/v0/apps/07"
+        private val SIGNER_ID = ByteArray(16) { 9 }
         private val SHOP = PubkyAuthShop(appId = "07", label = "shop-1", requestHash = "0a")
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
         private val SHOP_SCOPES = scopes(SHOP.label)
@@ -315,6 +316,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a failed save tells how other approvals ended`() = test {
         signer.failures += WalletException.Storage(StorageException.Full())
         signer.resumed = ResumedAppApprovals(
+            SIGNER_ID,
             listOf(ResumedAppApproval("08".fromHex(), AppApprovalOutcome.COMPLETED)),
             periodicWorkError = null,
         )
@@ -365,7 +367,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val ends = mapOf(
             AppApprovalOutcome.COMPLETED to resumedApprovals(AppApprovalOutcome.COMPLETED),
             AppApprovalOutcome.DROPPED to resumedApprovals(AppApprovalOutcome.DROPPED),
-            null to ResumedAppApprovals(emptyList(), null),
+            null to ResumedAppApprovals(SIGNER_ID, emptyList(), null),
         )
         signer.outcome = AppApprovalOutcome.PENDING
         sut.resumedOutcomes.test {
@@ -849,7 +851,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         backgroundScope.launch { sut.followPendingApprovals() }
         sut.approve(LINK, SHOP, SELLER)
 
-        signer.resumed = ResumedAppApprovals(emptyList(), null)
+        signer.resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
         advanceTimeBy(10.minutes)
 
         assertEquals(1, signer.resumes)
@@ -862,7 +864,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     private fun resumedApprovals(outcome: AppApprovalOutcome, periodicWorkError: WalletException? = null) =
-        ResumedAppApprovals(listOf(ResumedAppApproval(SHOP.appId.fromHex(), outcome)), periodicWorkError)
+        ResumedAppApprovals(SIGNER_ID, listOf(ResumedAppApproval(SHOP.appId.fromHex(), outcome)), periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
 
@@ -872,7 +874,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val reviewFailures = ArrayDeque<WalletException>()
         val failures = ArrayDeque<WalletException>()
         var outcome = AppApprovalOutcome.COMPLETED
-        var resumed = ResumedAppApprovals(emptyList(), null)
+        var resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
         var approveGate: CompletableDeferred<Unit>? = null
         var resumeGate: CompletableDeferred<Unit>? = null
         var resumes = 0

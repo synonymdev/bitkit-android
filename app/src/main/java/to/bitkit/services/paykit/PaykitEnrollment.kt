@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.WalletEnrollment
@@ -167,8 +168,8 @@ interface PaykitEnrollmentSteps<W> {
         authSecret: ByteArray,
     ): SelfEnrollmentApproval
 
-    /** Signs again as [signerId], and returns the signer ID this device has from now on. */
-    suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray
+    /** Signs again as [signerId], and returns the signer this device is from now on. */
+    suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner
     suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
     suspend fun complete(reference: ByteArray): W
 
@@ -354,13 +355,13 @@ class PaykitEnrollmentFlow<W>(
         if (!mayRestoreSigner()) throw PaykitSignerRestoreUsed()
         // None of these errors proves that Paykit sent nothing. Repeating the restore is safe all the same: Paykit
         // finishes one that took effect, and answers NotSigner, changing nothing, while another installation signs.
-        val restoredId = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
+        val signer = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
             when (it) {
                 is WalletException.NotSent, is WalletException.RetryLater, is WalletException.NotSigner ->
                     giveBackSignerRestore()
             }
         }.getOrThrow()
-        saveSignerId(publicKey, restoredId)
+        saveSignerId(publicKey, signer.signerId)
     }
 
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =

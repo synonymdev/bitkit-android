@@ -901,7 +901,7 @@ class PaykitWalletRequests internal constructor(
     // error that says what failed paid nothing. One that doesn't, or once the method has begun to pay any other that
     // refuses nothing, as when the wallet closes, may hide a payment: it is pending, never "nothing was sent".
     private fun mayHavePaid(error: WalletException, hasBegun: Boolean) = when (error) {
-        is WalletException.OutcomeUnknown, is WalletException.Storage, is WalletException.RestoreQuestionOpen -> true
+        is WalletException.OutcomeUnknown, is WalletException.Storage -> true
         else -> hasBegun && failure(error) == null
     }
 

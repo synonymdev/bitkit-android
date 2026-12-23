@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
@@ -487,13 +488,13 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             return SelfEnrollmentApproval(ByteArray(32), byteArrayOf(2), capabilities, signerId)
         }
 
-        override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray {
+        override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner {
             restoreAttempts++
             restoreError?.let { throw it }
             onSignerRestore()
             signerRestores += signerId.toHex()
             this.signerId = NEW_SIGNER_ID
-            return NEW_SIGNER_ID
+            return LocalSigner(NEW_SIGNER_ID, cutOff = emptyList(), recordsReplaced = false)
         }
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {

@@ -24,9 +24,7 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
-import com.synonym.paykit.ReconciliationCause
 import com.synonym.paykit.ReconciliationFinish
-import com.synonym.paykit.ReconciliationNeeds
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
@@ -2450,7 +2448,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         whenever { host.resumeAppApprovals(any(), any()) }.doSuspendableAnswer {
             use(it.getArgument(0))
-            ResumedAppApprovals(emptyList(), null)
+            ResumedAppApprovals(ByteArray(16), emptyList(), null)
         }
         ringSigningWallet(host)
 
@@ -2544,12 +2542,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a wallet finishes its reconciliation after each read until paykit says it is done`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { report() }
-        val needs = ReconciliationNeeds(ReconciliationCause.RESTORE_QUESTION, reconciliation(), true, false)
         val answers = ArrayDeque<() -> ReconciliationFinish>(
             listOf(
                 { ReconciliationFinish.Later },
                 { throw WalletException.RetryLater(mock<WalletFailure>()) },
-                { ReconciliationFinish.NeedsUser(needs) },
+                { throw WalletException.Recovery(mock<WalletFailure>()) },
                 { ReconciliationFinish.Done(reconciliation()) },
             ),
         )

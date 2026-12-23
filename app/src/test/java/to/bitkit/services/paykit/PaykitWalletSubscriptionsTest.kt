@@ -771,7 +771,6 @@ class PaykitWalletSubscriptionsTest {
         val errors = listOf(
             WalletException.OutcomeUnknown(failure("outcome_unknown")) to false,
             WalletException.Storage(StorageException.Unknown()) to false,
-            WalletException.RestoreQuestionOpen() to false,
             WalletException.Closed() to true,
         )
         withDays {

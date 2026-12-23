@@ -1390,14 +1390,6 @@ class PaykitWalletRequestsTest {
         assertRequestStaysBeingPaid(WalletException.Storage(StorageException.Unknown()), isThrown = true)
 
     @Test
-    fun `an open restore question Paykit answers keeps the request from being paid again`() =
-        assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = false)
-
-    @Test
-    fun `an open restore question Paykit throws keeps the request from being paid again`() =
-        assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = true)
-
-    @Test
     fun `an error Paykit doesn't know keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(IllegalStateException("the call ended early"), isThrown = true)
 
@@ -1521,7 +1513,6 @@ class PaykitWalletRequestsTest {
         val errors = listOf(
             WalletException.OutcomeUnknown(failure("timeout")),
             WalletException.Storage(StorageException.Unknown()),
-            WalletException.RestoreQuestionOpen(),
         )
         for (error in errors) {
             for (isThrown in listOf(false, true)) {
@@ -2505,7 +2496,7 @@ class PaykitWalletRequestsTest {
             WalletException.RetryLater(failure("transport")),
             WalletException.OutcomeUnknown(failure("transport_no_answer")),
             WalletException.Storage(StorageException.Unavailable()),
-            WalletException.RestoreQuestionOpen(),
+            WalletException.Recovery(failure("paused")),
         )
         for (error in errors) {
             whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }

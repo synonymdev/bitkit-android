@@ -198,6 +198,8 @@ class PaykitWalletService @Inject constructor(
         @Suppress("CyclomaticComplexMethod")
         fun account(event: AccountEvent): Pair<String, Boolean> = when (event) {
             is AccountEvent.Alarm -> "alarm" to false
+            is AccountEvent.AlarmEnded -> "alarm_ended" to true
+            is AccountEvent.RegisteredElsewhere -> "registered_elsewhere" to true
             is AccountEvent.IdentityUpdated -> "identity_updated" to true
             is AccountEvent.RenewalSeen -> "renewal_seen" to true
             is AccountEvent.CertificateTaken -> "certificate_taken" to true
@@ -269,7 +271,7 @@ class PaykitWalletService @Inject constructor(
             is DispatchRefusalKind.RecoveryRequired -> "recovery_required"
             is DispatchRefusalKind.Approval -> "approval"
             is DispatchRefusalKind.NotJoined -> "not_joined"
-            is DispatchRefusalKind.RestoreQuestionOpen -> "restore_question_open"
+            is DispatchRefusalKind.Paused -> "paused"
             is DispatchRefusalKind.BackupNamingKey -> "backup_naming_key"
             is DispatchRefusalKind.NotNow -> "not_now"
             is DispatchRefusalKind.Usage -> "usage"
@@ -291,10 +293,10 @@ class PaykitWalletService @Inject constructor(
                 is WalletException.InvalidInput -> "invalid_input field=${error.field}"
                 is WalletException.NotSigner -> "not_signer"
                 is WalletException.NotJoined -> "not_joined"
-                is WalletException.RestoreQuestionOpen -> "restore_question_open"
                 is WalletException.EnrollmentUnavailable -> "enrollment_unavailable"
                 is WalletException.EnrollmentConflict -> "enrollment_conflict"
                 is WalletException.SignerRestoreRequired -> "signer_restore_required"
+                is WalletException.UpdateRequired -> "update_required"
                 is WalletException.ApprovalRefused -> "approval_refused"
                 is WalletException.RandomUnavailable -> "random_unavailable"
                 is WalletException.Storage -> "storage ${storageName(error.failure)}"
@@ -1477,10 +1479,6 @@ class PaykitWalletService @Inject constructor(
                 }
 
                 is ReconciliationFinish.Later -> lastReconciliation = wallet to PaykitReconciliation.OPEN
-                is ReconciliationFinish.NeedsUser -> {
-                    lastReconciliation = wallet to PaykitReconciliation.NEEDS_USER
-                    Logger.warn("Kept Paykit payments held after a restore: '${finish.needs.cause}'", context = TAG)
-                }
             }
         }.onFailure {
             // A wallet shut down under it has no feed left to read.
