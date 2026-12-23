@@ -489,7 +489,9 @@ class PaykitWalletService @Inject constructor(
             distinctPeers(publicKeys).forEach { peer ->
                 requireStillOpen(wallet)
                 wallet.keepPeer(peer)
-                if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
+                if (denied.none { it.contentEquals(peer) }) return@forEach
+                requireStillOpen(wallet)
+                wallet.unblock(peer)
             }
         }
     }
