@@ -6,15 +6,17 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.bouncycastle.jcajce.provider.digest.Keccak
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitUsdt
+import to.bitkit.models.PubkyPublicKeyFormat
 import kotlin.time.Instant
 
 /**
- * USDT on Arbitrum as Paykit v0.2 names it: the endpoint, the amount in atomic units (6 digits), and Bitkit's proof
- * profile, an EIP-712 signature by the sending account over a binding both sides rebuild from their method calls.
+ * USDT on Arbitrum as Paykit v0.2 names it: the endpoint, the amount in atomic units (6 digits), and the proof, an
+ * EIP-712 signature by the sending account over the payer's and the payee's identity.
  */
 object PaykitUsdtProfile {
     const val ASSET = "usdt"
@@ -24,14 +26,18 @@ object PaykitUsdtProfile {
     const val IDENTIFIER = "usdt-arbitrum-address"
     const val FRACTION_DIGITS = 6
 
-    /** Binding fields no method call carries to both sides, so both sides use these constants. */
-    const val BINDING_PAYER = "paykit"
-    const val BINDING_APP_ID = "bitkit"
-    const val BINDING_REFERENCE = "paykit"
+    /** What a signature names as its app, request and reference, so none made for Paykit v0.1 counts here. */
+    const val BINDING_VERSION = "paykit-v0.2"
 
-    private const val ADDRESS_LENGTH = 42
+    private const val HEX_RADIX = 16
+    private const val CHECKSUM_UPPERCASE = 8
+    private val ADDRESS = Regex("0x[0-9a-fA-F]{40}")
 
-    val endpointSupport get() = EndpointSupport(IDENTIFIER, FRACTION_DIGITS.toUInt())
+    /** The signature of a payment's proof ties the sending account to the payer, so each payment shows who made it. */
+    val endpointSupport get() = EndpointSupport(IDENTIFIER, FRACTION_DIGITS.toUInt(), statesPayer = true)
+
+    /** The Pubky ID that a signature names for [identity], the 32 bytes Paykit hands over; null for anything else. */
+    fun pubkyId(identity: ByteArray): String? = PubkyPublicKeyFormat.fromBytes(identity)?.removePrefix("pubky")
 
     fun amount(units: ULong): Amount = Amount(ASSET, PaykitBitcoin.decimalString(units, FRACTION_DIGITS))
 
@@ -41,18 +47,25 @@ object PaykitUsdtProfile {
     ): ULong? = amount.takeIf { it.asset == ASSET }?.let { PaykitBitcoin.units(it.value, FRACTION_DIGITS) }
 
     /**
-     * The Arbitrum address an endpoint payload names, lowercased; null for a malformed one. Accepts the bare address
-     * and v0.1's `{"chain_id","token","value"}` object.
+     * The Arbitrum address an endpoint payload names, lowercased; null for anything but a bare address, whose letters
+     * are all lower case, all upper case or cased by its checksum (EIP-55).
      */
     fun address(payload: String): String? {
-        val value = payload.trim()
-        if (value.startsWith("{")) return PaykitUsdt.address(value)?.lowercase()
-        val isAddress = value.length == ADDRESS_LENGTH && value.startsWith("0x") &&
-            value.drop(2).all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
-        return value.lowercase().takeIf { isAddress }
+        if (!ADDRESS.matches(payload)) return null
+        val digits = payload.drop(2)
+        val isCased = digits != digits.lowercase() && digits != digits.uppercase()
+        if (isCased && digits != checksummed(digits.lowercase())) return null
+        return payload.lowercase().takeIf { digits.any { it != '0' } }
     }
 
-    /** The proof a USDT payment carries in `paykit.payment_proof`, encoded with sorted keys. */
+    private fun checksummed(digits: String): String {
+        val hash = Keccak.Digest256().digest(digits.encodeToByteArray()).toHex()
+        return digits.mapIndexed { index, digit ->
+            if (hash[index].digitToInt(HEX_RADIX) >= CHECKSUM_UPPERCASE) digit.uppercaseChar() else digit
+        }.joinToString("")
+    }
+
+    /** The proof a USDT payment carries in `paykit.payment_proof`, encoded with sorted keys. It names one transfer. */
     data class Proof(
         val chainId: String,
         val transactionHash: String,
@@ -61,28 +74,27 @@ object PaykitUsdtProfile {
     ) {
         companion object {
             const val TYPE = "erc20-transfer-eip712"
-            private const val HASH_LENGTH = 66
+            private val HASH = Regex("0x[0-9a-f]{64}")
+            private val LOG_INDEX = Regex("0|[1-9][0-9]*")
+            private val SIGNATURE = Regex("0x[0-9a-f]{130}")
 
+            /** Null unless every member is spelled in the one way the profile allows, so one transfer has one name. */
             fun parse(json: ByteArray): Proof? = runCatching {
                 val fields = Json.parseToJsonElement(json.decodeToString()).jsonObject
-                fun field(name: String) = fields[name]?.jsonPrimitive?.contentOrNull
-                if (field("type") != TYPE) return null
-                val proof = Proof(
-                    chainId = field("chain_id") ?: return null,
-                    transactionHash = field("transaction_hash") ?: return null,
-                    receiptLogIndex = field("receipt_log_index") ?: return null,
-                    signature = field("signature") ?: return null,
-                )
-                val hash = proof.transactionHash
-                val isHash = hash.length == HASH_LENGTH && hash.startsWith("0x") &&
-                    hash.drop(2).all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
-                proof.takeIf {
-                    it.chainId == PaykitUsdt.CHAIN_ID && isHash && it.logIndex != null && it.signature.isNotEmpty()
+                fun field(name: String) = fields.getValue(name).jsonPrimitive.also { require(it.isString) }.content
+                require(field("type") == TYPE)
+                Proof(
+                    chainId = field("chain_id"),
+                    transactionHash = field("transaction_hash"),
+                    receiptLogIndex = field("receipt_log_index"),
+                    signature = field("signature"),
+                ).takeIf {
+                    it.chainId == PaykitUsdt.CHAIN_ID && HASH.matches(it.transactionHash) &&
+                        LOG_INDEX.matches(it.receiptLogIndex) && it.receiptLogIndex.toUIntOrNull() != null &&
+                        SIGNATURE.matches(it.signature)
                 }
             }.getOrNull()
         }
-
-        private val logIndex: ULong? get() = receiptLogIndex.takeIf { s -> s.all { it in '0'..'9' } }?.toULongOrNull()
 
         val json: ByteArray
             get() = JsonObject(
@@ -90,17 +102,16 @@ object PaykitUsdtProfile {
                     "chain_id" to JsonPrimitive(chainId),
                     "receipt_log_index" to JsonPrimitive(receiptLogIndex),
                     "signature" to JsonPrimitive(signature),
-                    "transaction_hash" to JsonPrimitive(transactionHash.lowercase()),
+                    "transaction_hash" to JsonPrimitive(transactionHash),
                     "type" to JsonPrimitive(TYPE),
                 ),
             ).toString().encodeToByteArray()
 
         /**
          * The transfer's log in its receipt, as core names a verified payment: UTF-8 of
-         * `42161:0x<lowercase hash>:<decimal log index>`. One log is one settlement, whoever's attempt reports it.
+         * `42161:0x<hash>:<log index>`. One log is one settlement, whoever's attempt reports it.
          */
-        val settlementId: ByteArray?
-            get() = logIndex?.let { "$chainId:${transactionHash.lowercase()}:$it".encodeToByteArray() }
+        val settlementId: ByteArray get() = "$chainId:$transactionHash:$receiptLogIndex".encodeToByteArray()
     }
 }
 
@@ -159,11 +170,12 @@ interface PaykitUsdtRail {
     /** The transfer stored under [id], after checking its execution; null when the wallet never stored it. */
     suspend fun transfer(id: String): PaykitUsdtTransfer?
 
-    suspend fun proof(transferId: String, payee: String, attemptId: String): PaykitUsdtProfile.Proof?
+    /** The proof that [payer] made the transfer to [payee], both Pubky IDs; null until the transfer is on the chain. */
+    suspend fun proof(transferId: String, payer: String, payee: String): PaykitUsdtProfile.Proof?
 
     /**
-     * The transfer [proof] names, signed for this payment; null for a wrong proof or a transfer not on the chain yet.
-     * Throws when the chain can't tell.
+     * The transfer [proof] names, signed by its sender as [payer]'s to [payee], both Pubky IDs; null for a wrong proof
+     * or a transfer not on the chain yet. Throws when the chain can't tell.
      */
-    suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof): PaykitUsdtVerified?
+    suspend fun verify(payer: String, payee: String, proof: PaykitUsdtProfile.Proof): PaykitUsdtVerified?
 }

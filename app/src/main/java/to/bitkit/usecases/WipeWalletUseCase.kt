@@ -50,6 +50,7 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 @Singleton
@@ -107,9 +108,15 @@ class WipeWalletUseCase @Inject constructor(
                 lightningRepo.setWiping(true)
                 hwWalletRepo.setWiping(true)
                 wipeAdmitted = true
+                // While the Paykit wallet is open and the backup's client there. Its entry stays, for a later restore.
+                remoteStep("back up the Paykit store", PAYKIT_BACKUP_TIMEOUT) {
+                    backupRepo.finishPaykitStoreBackup().getOrThrow()
+                }
                 // Before the admission below, which ends a session restore this still needs. A contact still on Paykit
                 // v0.1 would pay these after the wipe.
                 remoteStep("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
+                // While the wallet is open, which the node's stop closes: that alone leaves the lists payable.
+                remoteStep("withdraw payment lists") { paykitWalletService.withdrawContactLists() }
                 // Drain identity work first: backup reset must follow it and still precede VSS client suspension.
                 pubkyRepo.withWalletWipeAdmission {
                     connectionRecovery.withIdentityChange(
@@ -186,6 +193,8 @@ class WipeWalletUseCase @Inject constructor(
         // Before the keychain goes: with the Paykit wallet stopped no send starts a swap claim, and no request check
         // under way saves the shown requests back after it.
         paykitWalletService.shutdown()
+        // Read from the keychain too, to end its wait and revoke what Ring granted.
+        step("end Ring sign-in") { paykitWalletService.ringSignIn.cancel() }
         pubkySwapsRouteRepo.resetForWipe()
         paymentRequestPresenter.get().resetForWipe()
         paykitLegacyImport.get().resetForWipe()
@@ -232,12 +241,16 @@ class WipeWalletUseCase @Inject constructor(
             .onFailure { Logger.warn("Failed wipe step '$name'", it, context = TAG) }
             .isSuccess
 
-    private suspend fun remoteStep(name: String, block: suspend () -> Any?): Boolean = step(name) {
+    private suspend fun remoteStep(
+        name: String,
+        timeout: Duration = REMOTE_STEP_TIMEOUT,
+        block: suspend () -> Any?,
+    ): Boolean = step(name) {
         // Detached, as an SDK call in flight does not end on cancellation, so the bound ends the wait instead. It keeps
         // the caller's context, as Paykit admits only the wipe's own operations while the wipe runs.
         val call = remoteScope.async(currentCoroutineContext().minusKey(Job)) { block() ?: Unit }
         try {
-            val result = runCatching { withTimeoutOrNull(REMOTE_STEP_TIMEOUT) { call.await() } }.getOrElse {
+            val result = runCatching { withTimeoutOrNull(timeout) { call.await() } }.getOrElse {
                 // A call cancelled on its own while the wipe goes on is a failed step like any other
                 if (it is CancellationException) currentCoroutineContext().ensureActive()
                 throw RemoteStepFailed(it)
@@ -256,6 +269,9 @@ class WipeWalletUseCase @Inject constructor(
 
         /** Bounds each network cleanup step, so an unreachable server cannot hold up the wipe. */
         private val REMOTE_STEP_TIMEOUT = 15.seconds
+
+        /** How long the last backup of the Paykit store may hold up the wipe. */
+        private val PAYKIT_BACKUP_TIMEOUT = 5.seconds
 
         /** Kept through the bulk keychain wipe and deleted only once everything else is gone. */
         private val RETAINED_KEYS = setOf(Keychain.Key.PIN, Keychain.Key.PIN_ATTEMPTS_REMAINING)

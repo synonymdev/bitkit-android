@@ -793,6 +793,55 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Paykit payment stays pending and says why the network refused it, until another answer comes`() = test {
+        val refused = pendingOriginal().copy(
+            evidence = OnchainSendEvidence.Rejected,
+            refusalReason = "min relay fee not met",
+        )
+        var stored = refused
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { stored }
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+
+        sut.initOnchain(refused.txid, amount)
+        runCurrent()
+        val afterRefusal = sut.uiState.value
+        stored = refused.copy(evidence = OnchainSendEvidence.Unknown, refusalReason = null)
+        attemptUpdates.value++
+        runCurrent()
+        val afterNextAnswer = sut.uiState.value
+        // Seen on the network, which leaves the stored reason in place.
+        stored = refused.copy(evidence = OnchainSendEvidence.Observed)
+        attemptUpdates.value++
+        runCurrent()
+        val afterSighting = sut.uiState.value
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
+        sut.viewModelScope.cancel()
+
+        assertEquals("min relay fee not met", afterRefusal.refusalReason)
+        assertEquals(refused, afterRefusal.recoveryAttempt)
+        assertFalse(afterRefusal.canRetry)
+        assertNull(afterNextAnswer.refusalReason)
+        assertEquals(refused, afterNextAnswer.recoveryAttempt)
+        assertNull(afterNextAnswer.recoveredTxid)
+        assertNull(afterSighting.refusalReason)
+    }
+
+    @Test
+    fun `a Paykit payment doesn't show why the network refused another one`() = test {
+        val refused = pendingOriginal().copy(
+            evidence = OnchainSendEvidence.Rejected,
+            refusalReason = "min relay fee not met",
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(refused)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+
+        sut.initOnchain("cd".repeat(32), amount)
+        runCurrent()
+
+        assertNull(sut.uiState.value.refusalReason)
+    }
+
+    @Test
     fun `canceling a Paykit payment keeps its release for Paykit`() = test {
         val original = pendingOriginal()
         val released = original.copy(releaseTxid = "ef".repeat(32))

@@ -78,7 +78,6 @@ data class PaymentRequestItem(
         fun from(
             request: PaykitIncomingRequest,
             needsCheck: Boolean = false,
-            isUnavailable: Boolean = false,
             isBusy: Boolean = false,
         ): PaymentRequestItem {
             // A payment that may already have gone out is never offered again.
@@ -99,7 +98,7 @@ data class PaymentRequestItem(
                 isActive = isPayable,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
-                payable = request.takeIf { isPayable && !isUnavailable },
+                payable = request.takeIf { isPayable },
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
@@ -146,6 +145,9 @@ data class PaymentRequestItem(
             isIncoming -> "-"
             else -> "+"
         }
+
+    /** Whether it says that a payment of it may already have been made. */
+    val needsCheck: Boolean get() = statusRes == R.string.wallet__payment_request_needs_check
 
     val railColor: Color
         get() = when (paidWith) {

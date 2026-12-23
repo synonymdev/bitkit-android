@@ -66,14 +66,6 @@ internal fun SendContactSelectContent(
         )
 
         when {
-            uiState.isUnavailable -> BodyM(
-                text = stringResource(R.string.contacts__ring_pay_unavailable),
-                color = Colors.White64,
-                modifier = Modifier
-                    .padding(16.dp)
-                    .testTag("SendContactUnavailable"),
-            )
-
             !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,

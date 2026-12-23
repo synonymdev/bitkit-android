@@ -7,6 +7,7 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.AddressType
+import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
@@ -79,6 +81,7 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -288,7 +291,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1)),
         )
-        assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)
+        assertTrue(reservations.newContactAddress(contact).isFailure)
         assertFalse(storage.data.first().receiptSourceReadable)
         whenever { paykitWalletService.wipe() }.doSuspendableAnswer {
             assertTrue(storage.data.first().receiptSourceReadable)
@@ -316,6 +319,20 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         // The watch is still unpaired while its link keys exist.
         inOrder(watchLinkRepo, keychain) {
             verify(watchLinkRepo).forget()
+            verify(keychain).wipe(retainedKeys)
+        }
+    }
+
+    @Test
+    fun `a sign-in waiting for Ring ends while the keychain still holds it`() = test {
+        val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
+        whenever(paykitWalletService.ringSignIn).thenReturn(ringSignIn)
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        inOrder(paykitWalletService, ringSignIn, keychain) {
+            verify(paykitWalletService).shutdown()
+            verify(ringSignIn).cancel()
             verify(keychain).wipe(retainedKeys)
         }
     }
@@ -490,6 +507,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
         inOrder.verify(pubkyRepo).removeLegacyPaymentEndpoints()
+        inOrder.verify(paykitWalletService).withdrawContactLists()
         inOrder.verify(pubkyRepo).withWalletWipeAdmission<Unit>(any())
         inOrder.verify(backupRepo).reset()
         inOrder.verify(paykitWalletService).tearingDown<Any?>(any())
@@ -1008,6 +1026,32 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         verify(backupRepo).setWiping(true)
         verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a reset backs up a change of the paykit store first and leaves its backup in place`() = runTest {
+        sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        val order = inOrder(backupRepo, paykitWalletService, keychain)
+        order.verify(backupRepo).setWiping(true)
+        order.verify(backupRepo).finishPaykitStoreBackup()
+        order.verify(keychain).wipe(retainedKeys)
+        order.verify(paykitWalletService).wipe()
+        verify(paykitWalletService, never()).signOut()
+    }
+
+    @Test
+    fun `a reset goes on when the last backup of the paykit store fails or takes too long`() = runTest {
+        whenever { backupRepo.finishPaykitStoreBackup() }.thenReturn(Result.failure(IOException("offline")))
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        whenever { backupRepo.finishPaykitStoreBackup() }.doSuspendableAnswer {
+            delay(REMOTE_CALL_DURATION)
+            Result.success(Unit)
+        }
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        assertTrue(testScheduler.currentTime <= 5_000, "waited '${testScheduler.currentTime}' ms")
+        verify(backupRepo, times(2)).finishPaykitStoreBackup()
     }
 
     @Test

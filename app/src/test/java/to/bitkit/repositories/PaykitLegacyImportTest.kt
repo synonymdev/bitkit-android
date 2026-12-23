@@ -12,8 +12,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -201,8 +199,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         whenever { wallet.peers() }.thenAnswer { list.peers() }
         whenever(wallet.blockedPeers).thenAnswer { list.blocked }
         keep(export = false)
-        val serializer = MapSerializer(String.serializer(), String.serializer())
-        usdtContacts = PaykitUsdtContacts(PaykitJsonFile(folder.root.resolve("usdt.json"), serializer) { emptyMap() })
+        val usdtFile = PaykitJsonFile(folder.root.resolve("usdt.json"), PaykitUsdtContacts.serializer) { emptyMap() }
+        usdtContacts = PaykitUsdtContacts(usdtFile, identity = { ACCOUNT })
         sut = createSut()
     }
 
@@ -1072,7 +1070,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertTrue(sut.run(list))
 
-        assertEquals(mapOf("here" to BLOCKED, "Quote" to SAVED, "0xab:1" to REMOVED), usdtContacts.backup())
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val contacts = mapOf("here" to BLOCKED, "Quote" to SAVED, "0xab:1" to REMOVED)
+        assertEquals(mapOf(identity to contacts), usdtContacts.backup())
     }
 
     @Test

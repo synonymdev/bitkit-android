@@ -51,6 +51,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -78,6 +79,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo> { on { nodeEvents } doReturn nodeEvents }
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private lateinit var sut: PubkySwapsRouteRepo
 
     @Before
@@ -87,14 +89,17 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
-        sut = PubkySwapsRouteRepo(
-            ioDispatcher = testDispatcher,
-            keychain = keychain,
-            pubkyRepo = pubkyRepo,
-            lightningRepo = lightningRepo,
-            cacheStore = cacheStore,
-        )
+        sut = createSut(addressReservationRepo)
     }
+
+    private fun createSut(reservations: PrivatePaykitAddressReservationRepo) = PubkySwapsRouteRepo(
+        ioDispatcher = testDispatcher,
+        keychain = keychain,
+        pubkyRepo = pubkyRepo,
+        lightningRepo = lightningRepo,
+        cacheStore = cacheStore,
+        addressReservationRepo = reservations,
+    )
 
     @Test
     fun `awaitClaim finishes once the claim is broadcast`() = test {
@@ -397,7 +402,19 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         }
 
         assertEquals(6, asked.size)
-        verify(lightningRepo, times(1)).newAddress()
+        verify(addressReservationRepo, times(1)).nextSavingsAddress()
+    }
+
+    @Test
+    fun `a restored swap never pays out to an address a contact holds`() = test {
+        val given = GivenAddressFixture(testDispatcher, lightningRepo).apply { stubLightningRepo() }
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val payouts = mutableListOf<String>()
+        restoring(mutableListOf(), report(restored = listOf("swap-a")), payouts = payouts) {
+            createSut(given.reservations).restoredSwaps().first()
+        }
+
+        assertEquals(listOf(GivenAddressFixture.PAST_GIVEN), payouts)
     }
 
     @Test
@@ -752,9 +769,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         sparkSends: List<SparkSentLightning>? = emptyList(),
         sentPayments: MutableList<PubkySwapSentPayment> = mutableListOf(),
         failingCalls: Set<Int> = emptySet(),
+        payouts: MutableList<String> = mutableListOf(),
         block: suspend () -> T,
     ): T {
-        whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qpayout"))
+        whenever(addressReservationRepo.nextSavingsAddress()).thenReturn(Result.success("bcrt1qpayout"))
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
         whenever(lightningRepo.sparkLightningSends()).thenReturn(sparkSends)
         return mockStatic(CORE).use { core ->
@@ -768,6 +786,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
                 asked += it.arguments[0] as List<String>
                 @Suppress("UNCHECKED_CAST")
                 sentPayments += it.arguments[1] as List<PubkySwapSentPayment>
+                payouts += it.arguments[3] as String
                 if (call in failingCalls) {
                     call++
                     error("restore failed")

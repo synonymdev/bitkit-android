@@ -22,6 +22,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -347,7 +348,7 @@ class PaykitLegacyImport @Inject constructor(
             .mapNotNull { (_, transfer, contact) ->
                 PubkyPublicKeyFormat.canonicalized(contact)?.let { transfer to it }
             }
-        usdtContacts.restore(contacts.toMap())
+        PubkyPublicKeyFormat.toBytes(publicKey)?.let { usdtContacts.restore(mapOf(it.toHex() to contacts.toMap())) }
     }
 
     // One that can't be decoded is left out.

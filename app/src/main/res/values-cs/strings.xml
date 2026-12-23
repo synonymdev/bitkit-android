@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Kontakty</string>
     <string name="contacts__not_saved">Tento kontakt už není uložen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Placení kontaktům zatím není dostupné pro profil propojený z Pubky Ring, který zatím nemůže schvalovat platby Bitkit.</string>
     <string name="fee__custom__description">Odvíjí se od poplatku</string>
     <string name="fee__custom__duration">Odvíjí se od poplatku</string>
     <string name="fee__custom__shortDescription">Odvíjí se od poplatku</string>
@@ -613,6 +612,7 @@
     <string name="other__shop__intro__description">Zařiď si život podle Bitcoin standardu. Utrácej své Bitcoiny za digitální dárkové karty, eSIMky, dobíjení kreditu a mnohem víc.</string>
     <string name="other__shop__intro__title">Nakoupit</string>
     <string name="other__swipe">Přejetím potvrďte</string>
+    <string name="other__try_again">Zkuste to prosím znovu.</string>
     <string name="other__update_button">Aktualizace</string>
     <string name="other__update_critical_button">Aktualizovat Bitkit</string>
     <string name="other__update_critical_nav_title">Kritická aktualizace</string>
@@ -1227,7 +1227,6 @@
     <string name="wallet__boost_swipe">Přejetím posilte</string>
     <string name="wallet__boost_title">Posílit transakci</string>
     <string name="wallet__contact_pay_clock_behind">Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.</string>
-    <string name="wallet__contact_pay_public_title">Veřejná adresa</string>
     <string name="wallet__contact_pay_refused">Tuto platbu teď nelze provést. Nic nebylo odesláno.</string>
     <string name="wallet__details_transfer_subtitle">Příchozí transakce: </string>
     <string name="wallet__drawer__activity">Aktivita</string>
@@ -1682,7 +1681,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Požadovaná oprávnění</string>
     <string name="profile__auth_approval_service">Služba žádá o oprávnění k přístupu k vašim datům &lt;accent&gt;%1$s&lt;/accent&gt; a k jejich úpravám.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; žádá o oprávnění požadovat platby vaším jménem. Nemůže utrácet vaše prostředky.</string>
+    <string name="profile__auth_approval_service_finishing">Trvá to o něco déle. Bitkit to dokončí sám.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; žádá o oprávnění k přístupu k vašim datům &lt;accent&gt;%2$s&lt;/accent&gt; a k jejich úpravám.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Číst vaše kontakty</string>
+    <string name="profile__auth_approval_service_permission_received">Zaznamenávat přijaté platby</string>
+    <string name="profile__auth_approval_service_permission_request">Požadovat platby</string>
+    <string name="profile__auth_approval_service_sign_in_again">Přihlaste se prosím ze služby znovu.</string>
+    <string name="profile__auth_approval_service_success">Autorizovali jste pomocí pubky &lt;accent&gt;%1$s&lt;/accent&gt; a dali jste &lt;accent&gt;%2$s&lt;/accent&gt; oprávnění požadovat platby vaším jménem.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Zkontrolujte službu. Pokud nejste připojeni, přihlaste se z ní znovu.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorizace nepotvrzena</string>
     <string name="profile__auth_approval_service_unknown">Neznámá služba</string>
     <string name="profile__auth_approval_services_separator">" a "</string>
     <string name="profile__auth_approval_share_usdt">Sdílet mou adresu USDT</string>
@@ -1765,6 +1773,7 @@
     <string name="pubky_auth__loading_identity_desc">Váš požadavek na přihlášení se otevře, až bude profil připraven.</string>
     <string name="pubky_auth__no_identity">Je vyžadována identita Pubky</string>
     <string name="pubky_auth__no_identity_desc">Pro schvalování požadavků na ověření si ve svém profilu vytvořte identitu Pubky.</string>
+    <string name="pubky_auth__service_other_signer">Tento pubky spravuje jiná aplikace nebo zařízení. Schvalte požadavek tam.</string>
     <string name="pubky_auth__signup_description">Vytvořte si na tomto homeserveru novou identitu Pubky. Pokračujte, jen pokud mu důvěřujete.</string>
     <string name="pubky_auth__use_ring">Použít Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit nemůže z Pubky Ring načíst klíč pro tento pubky. Pro schválení tohoto požadavku otevřete Pubky Ring.</string>

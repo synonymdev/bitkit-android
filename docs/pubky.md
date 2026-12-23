@@ -21,6 +21,12 @@ An adopted Ring identity keeps its secret in Pubky Ring: Bitkit stores only the 
 secret just-in-time for signing. Bitkit still acts as an authenticator for incoming `pubkyauth://`
 requests, which are approved from the Pubky auth approval sheet.
 
+Bitkit sets the identity's Paykit wallet up with that shared key. When Paykit answers that another
+installation signs for the identity, Ring manages it: `RingSignInRepo` signs it out again, opens Ring
+with a request to approve Bitkit, and signs in once Ring did. The request survives Back and a restart.
+A return link from Ring only wakes the waiting sign-in; its content is never trusted. Bitkit never
+takes signing over from Ring by itself.
+
 ## Service Layer (`PubkyService`)
 
 Delegates Pubky operations to `PaykitSdkService`, which uses:
@@ -49,6 +55,27 @@ current contact endpoints or unverified payment proofs. Bitkit validates the net
 known transaction output or the received Lightning payment hash, and leaves ambiguous matches
 unlabelled. A successful shared-state refresh backfills only incoming activity with no contact;
 existing labels and notes remain unchanged. Snapshots are scoped to the active Pubky identity.
+
+### Approving a Shop
+
+A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the shop's server asks to join the identity as an app. `PubkyRepo.parseAuthUrl()` hands every link with an `x-pubky-dispatch-` parameter to Paykit's `readAppRequest`, so a request Paykit can't read is an invalid link and never an ordinary sign-in. While `PaykitFeatureFlags.arePaymentsAvailable` is off every such link is an invalid one, as the Paykit wallet never opens. `PubkyAuthShop` accepts exactly the rights a shop needs: `paykit_request:<label>`, `paykit_settlements` and `paykit_contacts`, one of each.
+
+A shop joins a pubky linked from Pubky Ring the same way. Everything signed as the identity uses the key the wallet opened with, Bitkit's own or the one Ring shares, which is read at each use and never stored. Without it nothing is approved or sent. When Ring manages the pubky, Bitkit approves nothing and the sheet says to approve the request there.
+
+An approval belongs to the pubky the sheet showed and to one opening of the wallet, `PaykitSigningWallet`. If another pubky has signed in since, it is refused. Closing the wallet lets no signer call start and waits for the ones that run, for three seconds at most. A call that takes longer loses its `PaykitWalletStoreHandle`: it writes neither to a store the wipe deleted nor to the next wallet's, and Paykit signs nothing new for it, because it saves each step before it takes it. A sign-out waits for this close and for the network, for five seconds together at most, and a wallet that opens later waits for the rest.
+
+`PaykitAppsRepo.approve()` opens the Paykit wallet, republishes the homeserver record and lets Paykit approve the link. One tap on Authorize is one approval on a review of its own, never repeated by Bitkit: when it could not be saved, a resume tells whether Paykit kept it and how it ended, and with nothing kept the sheet offers Authorize again. Opening the link of a running or pending approval again shows that approval. `PaykitGrantApprover` makes the homeserver grant for Paykit. It reports `NotSent` only when nothing can have reached the homeserver, because Paykit repeats a grant only then, and gives a grant up after 30 seconds as unknown. A link whose relay isn't public HTTPS on port 443 is refused by Paykit and shown as an invalid link. The approval ends in one of four ways:
+
+| Outcome | Meaning | Shown |
+| --- | --- | --- |
+| `COMPLETED` | The shop has joined | The success screen, or a toast once the sheet is closed |
+| `PENDING` | Saved, and finished later without the user | The sheet says that Bitkit finishes it |
+| `UNCONFIRMED` | The grant may have been made | A toast asks to check the service. An open sheet says the same when Paykit no longer names its pending approval |
+| `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
+
+`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. While one is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. A sheet that shows a pending approval waits in `PaykitAppsRepo.awaitOutcome()` and tells its end once: on the sheet while that is open, by a toast after. How any other approval ended comes from `resumedOutcomes`, as a toast.
+
+All of this belongs to one sign-in, which `PaykitWalletService.signInId` numbers: a sign-out, a switch to another identity and a wipe start a new one, a wallet that closes and opens again with the node doesn't. The outcomes, the time of the last resume and the sheets of shops are gone with it, and an approval that outlasts it changes and tells nothing in the next one, even when the same pubky signs in again. If its approval is still open then, Paykit names it at the next resume.
 
 ## Repository Layer (`PubkyRepo`)
 
@@ -205,7 +232,8 @@ bodies can still be buffered by the Pubky client before Paykit regains control.
 |---|---|
 | `services/PubkyService.kt` | FFI wrapper |
 | `repositories/PubkyRepo.kt` | Session management and identity adoption |
-| `data/sharedpubky/SharedPubkyClient.kt` | Reads Pubky Ring's shared pubky provider |
+| `repositories/RingSignInRepo.kt` | Signs in with a pubky from Pubky Ring, with Ring's approval when Ring manages it |
+| `data/sharedpubky/SharedPubkyClient.kt` | Reads Pubky Ring's shared pubky provider and opens Ring |
 | `data/PubkyImageFetcher.kt` | Coil fetcher for pubky:// URIs, with its cache of failed fetches |
 | `data/PubkyImageCacheEpoch.kt` | Clear counter that keeps in-flight fetches out of a cleared disk cache and resets the failed fetches |
 | `di/ImageModule.kt` | Hilt module providing ImageLoader |

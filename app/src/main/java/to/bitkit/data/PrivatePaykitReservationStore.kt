@@ -20,7 +20,11 @@ private val Context.privatePaykitReservationDataStore: DataStore<PrivatePaykitRe
     serializer = PrivatePaykitReservationSerializer,
 )
 
-/** Receive addresses Paykit v0.1 gave to contacts and public endpoints, which Receive must never hand out again. */
+/**
+ * Receive addresses another person holds, which Receive must never hand out again: those given to contacts in payment
+ * lists and requests, and those published as public endpoints. Which contact got which address is kept for good, so a
+ * payment to it is still theirs after they were deleted or the user signed out; only a wallet wipe clears it.
+ */
 @Singleton
 class PrivatePaykitReservationStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -42,8 +46,10 @@ class PrivatePaykitReservationStore @Inject constructor(
 data class PrivatePaykitReservationData(
     val version: Int = 1,
     val reservedReceiveIndexesByAddressType: Map<String, Set<Int>> = emptyMap(),
-    val contactAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
-    val contactAssignmentHistory: Map<String, List<PrivatePaykitStoredAssignmentData>> = emptyMap(),
+    /** Every address each contact got, by the contact's normalized public key. */
+    val contactAssignmentHistory: Map<String, List<PaykitGivenAddress>> = emptyMap(),
+    /** Those of payment lists that never started to go out, so no contact knows them yet. */
+    val unsentAddresses: Set<String> = emptySet(),
     val publicAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
     val quarantinedPublicAddresses: Set<String> = emptySet(),
     val restoredReservedReceiveIndexCeilingsByAddressType: Map<String, Int> = emptyMap(),
@@ -58,6 +64,19 @@ data class PrivatePaykitStoredAssignmentData(
     val receiveIndex: Int,
     val address: String = "",
 )
+
+/** An address this wallet gave one contact, as both apps keep it. */
+@Serializable
+data class PaykitGivenAddress(
+    val addressType: String,
+    val receiveIndex: Int,
+    /** Null while only its index is known, until the node has worked it out. */
+    val address: String? = null,
+)
+
+/** The highest index given of each address type. */
+internal fun Map<String, List<PaykitGivenAddress>>.highestIndexes(): Map<String, Int> =
+    values.flatten().groupBy({ it.addressType }, { it.receiveIndex }).mapValues { (_, indexes) -> indexes.max() }
 
 internal object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitReservationData> {
     private const val TAG = "PrivatePaykitReservationSerializer"

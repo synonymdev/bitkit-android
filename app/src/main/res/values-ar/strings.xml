@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">جهات الاتصال</string>
     <string name="contacts__not_saved">لم تعد جهة الاتصال هذه محفوظة</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">الدفع لجهات الاتصال غير متاح بعد لملف شخصي مرتبط من Pubky Ring، إذ لا يمكنه الموافقة على مدفوعات Bitkit بعد.</string>
     <string name="fee__custom__description">يعتمد على الرسوم</string>
     <string name="fee__custom__duration">يعتمد على الرسوم</string>
     <string name="fee__custom__shortDescription">يعتمد على الرسوم</string>
@@ -611,6 +610,7 @@
     <string name="other__shop__intro__description">اجعل حياتك على معيار Bitcoin. أنفق Bitcoin على بطاقات الهدايا الرقمية وشرائح eSIM وشحن الهاتف والمزيد.</string>
     <string name="other__shop__intro__title">تسوّق</string>
     <string name="other__swipe">اسحب للتأكيد</string>
+    <string name="other__try_again">يرجى المحاولة مرة أخرى.</string>
     <string name="other__update_button">تحديث</string>
     <string name="other__update_critical_button">تحديث Bitkit</string>
     <string name="other__update_critical_nav_title">تحديث حرج</string>
@@ -1207,7 +1207,6 @@
     <string name="wallet__boost_swipe">اسحب للتعزيز</string>
     <string name="wallet__boost_title">تعزيز المعاملة</string>
     <string name="wallet__contact_pay_clock_behind">ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.</string>
-    <string name="wallet__contact_pay_public_title">عنوان عام</string>
     <string name="wallet__contact_pay_refused">لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__details_transfer_subtitle">تحويل وارد: </string>
     <string name="wallet__drawer__activity">النشاط</string>
@@ -1665,7 +1664,16 @@
     <string name="profile__auth_approval_before_continue">قبل المتابعة</string>
     <string name="profile__auth_approval_permissions">الأذونات المطلوبة</string>
     <string name="profile__auth_approval_service">تطلب خدمة إذنًا للوصول إلى بيانات &lt;accent&gt;%1$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
+    <string name="profile__auth_approval_service_description">يطلب &lt;accent&gt;%1$s&lt;/accent&gt; الإذن لطلب المدفوعات نيابةً عنك. لا يمكنه إنفاق أموالك.</string>
+    <string name="profile__auth_approval_service_finishing">يستغرق هذا وقتًا أطول قليلًا. سيُكمله Bitkit تلقائيًا.</string>
     <string name="profile__auth_approval_service_named">يطلب &lt;accent&gt;%1$s&lt;/accent&gt; إذنًا للوصول إلى بيانات &lt;accent&gt;%2$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
+    <string name="profile__auth_approval_service_permission_contacts">قراءة جهات اتصالك</string>
+    <string name="profile__auth_approval_service_permission_received">تسجيل المدفوعات المستلمة</string>
+    <string name="profile__auth_approval_service_permission_request">طلب المدفوعات</string>
+    <string name="profile__auth_approval_service_sign_in_again">يرجى تسجيل الدخول من الخدمة مرة أخرى.</string>
+    <string name="profile__auth_approval_service_success">لقد فوّضت باستخدام pubky &lt;accent&gt;%1$s&lt;/accent&gt; ومنحت &lt;accent&gt;%2$s&lt;/accent&gt; الإذن لطلب المدفوعات نيابةً عنك.</string>
+    <string name="profile__auth_approval_service_unconfirmed">تحقق من الخدمة. إذا لم تكن متصلًا، فسجّل الدخول منها مرة أخرى.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">لم يتم تأكيد التفويض</string>
     <string name="profile__auth_approval_service_unknown">خدمة غير معروفة</string>
     <string name="profile__auth_approval_services_separator">" و "</string>
     <string name="profile__auth_approval_share_usdt">مشاركة عنوان USDT الخاص بي</string>
@@ -1758,6 +1766,7 @@
     <string name="pubky_auth__loading_identity_desc">سيُفتح طلب تسجيل الدخول عندما يصبح ملفك الشخصي جاهزًا.</string>
     <string name="pubky_auth__no_identity">مطلوب هوية Pubky</string>
     <string name="pubky_auth__no_identity_desc">أنشئ هوية Pubky في ملفك الشخصي للموافقة على طلبات المصادقة.</string>
+    <string name="pubky_auth__service_other_signer">يدير تطبيق أو جهاز آخر هذا الـ pubky. وافق على الطلب هناك.</string>
     <string name="pubky_auth__signup_description">أنشئ هوية Pubky جديدة على هذا الخادم الرئيسي. تابع فقط إذا كنت تثق به.</string>
     <string name="pubky_auth__use_ring">استخدام Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">لا يستطيع Bitkit قراءة مفتاح هذا الـ pubky من Pubky Ring. افتح Pubky Ring للموافقة على هذا الطلب.</string>

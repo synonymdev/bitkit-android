@@ -8,6 +8,7 @@ import org.mockito.kotlin.mock
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
+import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
@@ -57,6 +58,16 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
+    fun `a request being prepared shows its review unless the node failed to start`() {
+        val failed = NodeLifecycleState.ErrorStarting(AppError("unreachable"))
+
+        assertTrue(showsReviewWhilePreparing(isPreparing = true, node = NodeLifecycleState.Starting))
+        assertTrue(showsReviewWhilePreparing(isPreparing = true, node = NodeLifecycleState.Running))
+        assertFalse(showsReviewWhilePreparing(isPreparing = true, node = failed))
+        assertFalse(showsReviewWhilePreparing(isPreparing = false, node = NodeLifecycleState.Running))
+    }
+
+    @Test
     fun `savings confirm shows the overlay until the first sync, unless another source can be picked there`() {
         fun waits(
             isConfirmStep: Boolean = true,
@@ -70,6 +81,20 @@ class SendSheetSyncOverlayTest {
         assertFalse(waits(isConfirmStep = false))
         assertFalse(waits(isContactPayment = true))
         assertFalse(waits(canSwitchFundingSource = true))
+    }
+
+    @Test
+    fun `a paykit payment spark can pay waits for the node, but for no channel`() {
+        fun waits(isNodeRunning: Boolean) = waitsForNode(
+            isNodeRunning = isNodeRunning,
+            hasAnyChannels = true,
+            hasUsableChannels = false,
+            sparkCanPay = true,
+            isPaykitPayment = true,
+        )
+
+        assertTrue(waits(isNodeRunning = false))
+        assertFalse(waits(isNodeRunning = true))
     }
 
     @Test

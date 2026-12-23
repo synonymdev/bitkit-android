@@ -129,7 +129,6 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
 
     private suspend fun createSut(): ContactDetailViewModel {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
         whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(signIn))
         return ContactDetailViewModel(

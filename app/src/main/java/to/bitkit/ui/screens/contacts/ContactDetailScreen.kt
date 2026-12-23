@@ -322,7 +322,6 @@ private fun Content(
                 profile = currentProfile,
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
-                canPayOrRequest = uiState.canPayOrRequest,
                 isPayLoading = uiState.isPayLoading,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
@@ -362,7 +361,6 @@ private fun ContactBody(
     profile: PubkyProfile,
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
-    canPayOrRequest: Boolean,
     isPayLoading: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
@@ -405,14 +403,14 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (canPayOrRequest && PaykitFeatureFlags.canPayWithoutRequest) {
+            if (PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_coins,
                     isLoading = isPayLoading,
                     modifier = Modifier.testTag("ContactPay")
                 )
-            } else if (canPayOrRequest) {
+            } else {
                 val requestDescription = stringResource(R.string.wallet__payment_request_request)
                 ActionButton(
                     onClick = onClickRequest,
@@ -553,7 +551,6 @@ private fun Preview() {
                     status = null,
                 ),
                 tags = persistentListOf("CEO", "Bitcoin"),
-                canPayOrRequest = true,
             ),
             onBackClick = {},
             onClickEdit = {},

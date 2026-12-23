@@ -2,7 +2,10 @@ package to.bitkit.ui.utils
 
 import android.content.Context
 import com.synonym.bitkitcore.PubkyException
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import org.junit.Test
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
@@ -29,10 +32,18 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
 
     @Test
     fun `wrapped known errors retain their localized descriptions`() {
+        val stopped = mock<WalletFailure> { on { code() } doReturn "stopped" }
         val cases = listOf(
             PubkyRingAuthTimeoutError() to R.string.profile__auth_error_timeout,
             PubkyAuthRequestError.InvalidUrl(AppError("Untrusted URL")) to R.string.profile__auth_error_invalid_url,
             WatchOnlyAccountError.InvalidAccountName() to R.string.watch_only_accounts__error_invalid_name,
+            WalletException.InvalidInput("sign-in link") to R.string.profile__auth_error_invalid_url,
+            WalletException.InvalidInput("sign-in link relay") to R.string.profile__auth_error_invalid_url,
+            WalletException.InvalidInput("identity secret") to R.string.pubky_auth__identity_unavailable_desc,
+            WalletException.ApprovalRefused() to R.string.profile__auth_approval_service_sign_in_again,
+            WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
+            WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,
+            WalletException.Recovery(stopped) to R.string.pubky_auth__identity_unavailable_desc,
         )
         cases.forEach { (error, resource) ->
             val localizedMessage = "Localized message for $resource"

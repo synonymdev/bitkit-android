@@ -27,6 +27,7 @@ import to.bitkit.ext.amountOnClose
 import to.bitkit.models.Toast
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
@@ -47,6 +48,7 @@ class TransferViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val transferRepo: TransferRepo,
     private val sparkRepo: SparkRepo,
+    private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val clock: Clock,
 ) : ViewModel() {
 
@@ -132,7 +134,7 @@ class TransferViewModel @Inject constructor(
     /** One Savings address for Spark's withdrawal, priced on the confirm screen and then paid to. */
     private suspend fun sparkWithdrawAddress(): String? {
         sparkAddress?.let { return it }
-        return lightningRepo.newAddress()
+        return addressReservationRepo.nextSavingsAddress()
             .onFailure { Logger.error("Failed to get address for Spark withdrawal", it, context = TAG) }
             .getOrNull()
             ?.also { sparkAddress = it }

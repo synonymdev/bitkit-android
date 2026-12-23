@@ -30,6 +30,12 @@ data class ContactPaymentContext(
     /** Whether it goes to the contact's public details, which anyone can see and pay. */
     val isPublic: Boolean get() = destinations.any { it.isPublic }
 
+    fun reviewedWay(state: SendUiState): PaykitReviewedWay {
+        val way = destinations.firstOrNull { it.rail == state.paykitRail }
+        val spending = state.spendingOnchain
+        return PaykitReviewedWay(way?.endpoint, way?.payload, spending?.feeSats, spending?.swapProvider)
+    }
+
     /**
      * The way the reviewed payment in [state] goes, which costs what the review shows. Null while the picked balance
      * has no such way.
@@ -45,9 +51,10 @@ data class ContactPaymentContext(
     fun previewed(ways: List<PaykitDestination>, state: SendUiState): ContactPaymentContext =
         copy(destinations = ways + destinations.filter { it.isUsdt != state.paykitUsesUsdt })
 
-    /** Whether [other] can be paid at the same endpoints, whatever they cost. */
+    /** Whether [other] is paid at the same endpoints, whatever they cost: the first one of each rail, as shown. */
     fun hasSameEndpoints(other: ContactPaymentContext): Boolean {
-        fun ContactPaymentContext.endpoints() = destinations.map { it.endpoint to it.payload }.toSet()
+        fun ContactPaymentContext.endpoints() =
+            destinations.distinctBy { it.rail }.map { it.endpoint to it.payload }.toSet()
         return endpoints() == other.endpoints()
     }
 
@@ -67,6 +74,14 @@ internal val SendUiState.enteredAmount: Amount?
     } else {
         amount.takeIf { it > 0uL }?.let(PaykitBitcoin::amount)
     }
+
+/** The endpoint a contact is paid at, and what Spending takes to reach an on-chain one, as the review shows them. */
+data class PaykitReviewedWay(
+    val endpoint: String?,
+    val payload: String?,
+    val spendingFeeSats: ULong?,
+    val swapProvider: String?,
+)
 
 /** What the payee takes, as the review shows it, and how Spending reaches it. */
 @Stable
@@ -200,7 +215,7 @@ internal enum class PaykitRefusal(
 
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
-            "waiting_for_list", "records_unlisted", "records_not_listed", "record_read_owed", "read_again",
+            "waiting_for_list", "records_unlisted", "records_not_listed", "read_again",
             "call_again", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
 

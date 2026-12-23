@@ -64,7 +64,6 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever { pubkyRepo.hasIdentity() }.thenReturn(true)
         whenever(pubkyRepo.contactSave(any())).thenAnswer { call ->
             contactSave.takeIf { contacts.value.any { it.publicKey == call.getArgument<String>(0) } }
@@ -161,16 +160,13 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `offers nobody without Paykit payments, without an identity or under a Pubky Ring identity`() = test {
+    fun `offers nobody without Paykit payments or without an identity`() = test {
         save(ANNA)
         assertEquals(NONE, settled(createSut(arePaymentsAvailable = false)))
 
         isPaykitSwitchOn.value = false
         assertEquals(NONE, settled(createSut()))
         isPaykitSwitchOn.value = true
-
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        assertEquals(NONE, settled(createSut()))
 
         whenever(pubkyRepo.hasIdentity()).thenReturn(false)
         publicKey.update { null }
