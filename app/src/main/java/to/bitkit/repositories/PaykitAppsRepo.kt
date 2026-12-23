@@ -371,7 +371,8 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun endAccess(wallet: PaykitSigningWallet, appId: String): Boolean {
         val revoked = revoke(wallet, appId)
         return runSuspendCatching {
-            withSigner(wallet) { it.endGrants(revoked.appRecordPath) }
+            // Not a use of Paykit's signer but of the homeserver, which can take minutes. So nothing waits for it.
+            walletService.withSigner(wallet) { it.endGrants(revoked.appRecordPath) }
             // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
             val isRemoved = revoked.standing is AppStandingView.Removed
             if (isRemoved) saveDisconnected(wallet, appId)
