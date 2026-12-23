@@ -1021,7 +1021,7 @@ class PaykitWalletService @Inject constructor(
         // reached yet.
         if (isListed && !report.more && !report.stopped) requests.get().onSynced()
         // Paykit pays nothing before its records are listed, as after an enrollment.
-        if (isListed) automaticPayments.get().onReceived()
+        if (isListed) automaticPayments.get().onReceived(isAtEnd = isRead)
         val flush = runSuspendCatching { wallet.flush() }
         // Last, since each of its steps can wait for the network, but also after a flush that failed: a withdrawal may
         // be owed.

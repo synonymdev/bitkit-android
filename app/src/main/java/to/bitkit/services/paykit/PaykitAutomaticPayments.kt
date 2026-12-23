@@ -150,7 +150,7 @@ class PaykitAutomaticPayments internal constructor(
     // Held only while the Allowances are looked at, by the feed and by a pass before it pays.
     private val reviewMutex = Mutex()
 
-    // The feed was read, so [follow] pays what it brought.
+    // The feed was read to its end, so [follow] pays what it brought.
     private val reads = Channel<Unit>(Channel.CONFLATED)
 
     // The wallet whose payments from before it opened are all accounted for.
@@ -162,8 +162,8 @@ class PaykitAutomaticPayments internal constructor(
     private var unreconciled: NativeWallet? = null
 
     /**
-     * Pays whenever the feed was read, an Allowance changed, the node can pay, Allowances were turned on or off, or the
-     * app is back on screen. It runs beside the feed for as long as the wallet is open.
+     * Pays whenever the feed was read to its end, an Allowance changed, the node can pay, Allowances were turned on or
+     * off, or the app is back on screen. It runs beside the feed for as long as the wallet is open.
      */
     suspend fun follow() = merge(
         reads.receiveAsFlow(),
@@ -185,8 +185,9 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * After each `receive`: Paykit first settles what a restore left open, which can take several, then [follow] pays.
      * Which Allowances pay is noted here, so a request that comes while an earlier payment runs is covered as well.
+     * Nothing is paid before the feed was read to its end, as the payee can cancel a request further on in it.
      */
-    suspend fun onReceived() {
+    suspend fun onReceived(isAtEnd: Boolean) {
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
@@ -195,7 +196,7 @@ class PaykitAutomaticPayments internal constructor(
                 }
             }
         }
-        reads.trySend(Unit)
+        if (isAtEnd) reads.trySend(Unit)
     }
 
     private suspend fun finishReconciliation() {

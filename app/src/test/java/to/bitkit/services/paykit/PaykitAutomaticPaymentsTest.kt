@@ -879,13 +879,13 @@ class PaykitAutomaticPaymentsTest {
 
     /** A read of the feed, which must not wait for a payment. */
     private fun TestScope.readOn() {
-        val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.onReceived() }
+        val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.onReceived(isAtEnd = true) }
         assertTrue(reading.isCompleted, "The feed waits")
     }
 
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
-        onReceived()
+        onReceived(isAtEnd = true)
         pay()
     }
 

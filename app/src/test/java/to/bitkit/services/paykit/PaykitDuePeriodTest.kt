@@ -10,11 +10,14 @@ import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,10 +35,12 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
@@ -46,7 +51,7 @@ import to.bitkit.test.BaseUnitTest
 import java.io.File
 import kotlin.test.assertEquals
 
-/** What reading the feed does with a subscription period that is due, on the wallet's own parts. */
+/** What reading the feed pays by itself, and does with a subscription period that is due, on the wallet's own parts. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitDuePeriodTest : BaseUnitTest() {
     companion object {
@@ -66,6 +71,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     private val startsAt = (nowMillis() - HOUR).toULong()
     private val dueNow = BillingPeriod(startsAt, startsAt + DAY)
     private val wallet = mock<NativeWallet>()
+    private val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
     private val allowanceJournal by lazy {
         PaykitAllowanceJournal(
             PaykitJsonFile(file("allowances"), PaykitAllowanceState.serializer()) { PaykitAllowanceState() },
@@ -87,17 +93,8 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     fun `an active allowance never pays a due subscription period, and its reminders come as before`() = withDays {
         test {
             val running = subscription()
-            val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
-            whenever(wallet.receive()).thenReturn(report)
-            whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
-            whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
-            whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-            whenever(wallet.payments()).thenReturn(emptyList())
-            whenever(wallet.requests()).thenReturn(emptyList())
-            whenever(wallet.notices()).thenReturn(emptyList())
+            stubWallet()
             whenever(wallet.recurringRequests()).thenReturn(listOf(running))
-            whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
-            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
             val requests = requests()
             val allowances = allowances()
             val automaticPayments = automaticPayments(requests, allowances)
@@ -122,6 +119,68 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             )
         }
     }
+
+    @Test
+    fun `a request is paid automatically once the feed is read to its end, unless it was cancelled further on`() =
+        test {
+            stubWallet()
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+                .thenAnswer { throw WalletException.NotSent(mock()) }
+            val requests = requests()
+            val allowances = allowances()
+            val automaticPayments = automaticPayments(requests, allowances)
+            val service = service(requests, allowances, automaticPayments)
+            backgroundScope.launch { automaticPayments.follow() }
+            service.readFeedOnce(wallet)
+
+            whenever(report.more).thenReturn(true)
+            whenever(wallet.requests()).thenReturn(listOf(request(3), request(4)))
+            service.readFeedOnce(wallet)
+            verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+            whenever(report.more).thenReturn(false)
+            whenever(wallet.requests()).thenReturn(listOf(request(3, OneTimeRequestStatus.CANCELLED), request(4)))
+            service.readFeedOnce(wallet)
+
+            val paid = argumentCaptor<RequestId>()
+            verify(wallet).payUnderAllowance(paid.capture(), any(), anyOrNull())
+            assertEquals(request(4).id, paid.firstValue)
+        }
+
+    private suspend fun stubWallet() {
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(emptyList())
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+        whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
+    }
+
+    private fun request(seed: Int, status: OneTimeRequestStatus = OneTimeRequestStatus.OPEN) = OneTimeRequest(
+        id = RequestId(PAYEE, ByteArray(32) { seed.toByte() }),
+        record = ByteArray(8),
+        amount = PaykitBitcoin.amount(1_000uL),
+        paymentReference = "note",
+        label = null,
+        proposalExpiresAtMs = null,
+        createdAtMs = startsAt,
+        paymentDeadlineMs = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        status = status,
+        stopReason = null,
+        held = null,
+        manualOnly = false,
+        divergent = false,
+        receipt = null,
+        allowance = null,
+    )
 
     private fun subscription() = RecurringRequest(
         id = RequestId(PAYEE, ByteArray(32) { 2 }),
