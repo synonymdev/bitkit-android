@@ -1,0 +1,10 @@
+<journey name="paykit amount layout">
+  <description>Use an onboarded wallet built with PaykitFeatureFlags.arePaymentsAvailable set to true, with USDT enabled, an existing test contact and a current BTC/USD rate. Verify the request amount layout without sending a request. On Paykit v0.2 a request is denominated in BTC or USDT; the denomination toggle shows only while USDT is enabled.</description>
+  <actions>
+    <action>Open the test contact and tap Request (testTag "ContactRequest") to open Amount (testTag "PaymentRequestAmount")</action>
+    <action>Use the denomination toggle (testTag "PaymentRequestDenominationToggle") to select USDT and enter 1.50. Verify the layout matches the Send amount screen: the amount is leading-aligned near the header, spare space sits below it, and the trailing-aligned denomination toggle, the divider, the keypad and Continue sit at the same height and position as on Send.</action>
+    <action>Use the denomination toggle to switch between BTC and USDT several times. Verify the Bitcoin unit control (testTag "PaymentRequestAmountUnit") is shown only in BTC. Verify the amount controls, divider (testTag "PaymentRequestAmountDivider") and keypad (testTag "PaymentRequestNumberPad") stay at the same vertical positions, including when the Bitcoin unit button wraps below the denomination toggle at enlarged text sizes.</action>
+    <action>Verify every keypad key remains legible and tappable on a short screen at enlarged text sizes, including zero, the decimal or 000 key and Delete. Scroll as needed to reach all keys and Continue. In USDT, enter 1.50, continue to details and verify the amount (testTag "PaymentRequestEditAmount") remains 1.50 USDT. Cancel without sending.</action>
+    <action>Repeat the amount checks at a compact screen width and enlarged system text. Verify every control remains readable and reachable; controls may stack or wrap and the screen may scroll.</action>
+  </actions>
+</journey>

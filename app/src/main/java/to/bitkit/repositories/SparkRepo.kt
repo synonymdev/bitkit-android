@@ -76,6 +76,8 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
+import to.bitkit.services.withRequestNote
+import to.bitkit.services.withSwapHold
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.wearlink.LinkGuards
@@ -110,6 +112,7 @@ class SparkRepo @Inject constructor(
     private val clock: Clock,
     private val coreService: Provider<CoreService>,
     private val settingsStore: SettingsStore,
+    private val contactResolver: Provider<PrivatePaykitContactResolver>,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
     private val nodeServiceFgState: NodeServiceFgState,
@@ -1392,6 +1395,14 @@ class SparkRepo @Inject constructor(
         }
     }
 
+    /** The fee [withdraw] pays now for [amountSats] to [address] at medium speed, broadcast fee included. */
+    suspend fun withdrawalFeeSats(address: String, amountSats: ULong): Result<ULong> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val speed = sparkService.prepareSend(address, amountSats).withdrawalQuote().speedMedium
+            speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()
+        }
+    }
+
     private suspend fun prepareWithdrawAll(address: String): PreparedWithdrawal {
         // A held quote is reused, as asking for a second one took minutes on regtest.
         val balanceSats = sparkService.getInfo().balanceSats
@@ -2362,6 +2373,36 @@ class SparkRepo @Inject constructor(
         !sparkService.isSupported || (sparkService.isConnected && _state.value.hasSynced)
 
     /**
+     * Spark's listed Lightning sends that may have paid, the deciding attempt per invoice; empty where Spark is
+     * unsupported and null while it can't list its payments.
+     */
+    suspend fun lightningSends(): List<SparkSentLightning>? = withContext(bgDispatcher) {
+        if (!sparkService.isSupported) return@withContext emptyList()
+        if (!canListPayments()) return@withContext null
+        val uncertain = uncertainSendHashes()
+        val payments = runSuspendCatching { listPayments() }
+            .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
+            .getOrElse { return@withContext null }
+        payments
+            .mapNotNull { payment ->
+                (payment.details as? PaymentDetails.Lightning)
+                    ?.takeIf { payment.paymentType == SparkPaymentType.SEND }
+                    ?.htlcDetails?.paymentHash
+            }
+            .distinct()
+            .mapNotNull { hash ->
+                val send = requireNotNull(payments.latestSend(hash))
+                val isUncertain = hash.lowercase() in uncertain
+                if (send.status == PaymentStatus.FAILED && !isUncertain) return@mapNotNull null
+                SparkSentLightning(
+                    paymentHash = hash,
+                    sats = send.amount.toLong().toULong(),
+                    settled = send.status == PaymentStatus.COMPLETED,
+                )
+            }
+    }
+
+    /**
      * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
      * null while it can't list its payments, so a send it may hold is never read as one it never made.
      */
@@ -2441,7 +2482,13 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
             .getOrElse { return@withContext SparkLightningSend.Unavailable }
         payments.latestSend(paymentHash)
-            ?.let { SparkLightningSend.Found(it.status, (it.details as PaymentDetails.Lightning).htlcDetails.preimage) }
+            ?.let {
+                SparkLightningSend.Found(
+                    status = it.status,
+                    preimage = (it.details as PaymentDetails.Lightning).htlcDetails.preimage,
+                    timestampSeconds = it.timestamp,
+                )
+            }
             ?: SparkLightningSend.NotFound
     }
 
@@ -2618,10 +2665,20 @@ class SparkRepo @Inject constructor(
         it.paymentType != SparkPaymentType.SEND || hash == null || latestSend(hash)?.id == it.id
     }
 
-    /** Payment hashes of the Lightning payments Spark received. */
-    suspend fun receivedLightningPaymentHashes(): Set<String> =
-        lightningPaymentHashes { it.paymentType == SparkPaymentType.RECEIVE && it.status == PaymentStatus.COMPLETED }
+    /** The sats of each Lightning payment Spark received, by lowercase payment hash. */
+    suspend fun receivedLightning(): Map<String, SparkReceivedLightning> = withContext(bgDispatcher) {
+        if (!sparkService.isConnected) return@withContext emptyMap()
+        runSuspendCatching { listPayments() }
+            .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
+            .getOrNull()
+            ?.filter { it.paymentType == SparkPaymentType.RECEIVE && it.status == PaymentStatus.COMPLETED }
+            ?.mapNotNull { payment ->
+                (payment.details as? PaymentDetails.Lightning)?.htlcDetails?.paymentHash?.lowercase()
+                    ?.let { it to SparkReceivedLightning(payment.amount.toLong().toULong(), payment.timestamp) }
+            }
+            ?.toMap()
             .orEmpty()
+    }
 
     /**
      * Payment hashes of the Lightning payments Spark sent or is sending, or null while Spark runs here but can't list
@@ -2651,16 +2708,6 @@ class SparkRepo @Inject constructor(
                 ?.groupBy({ it.first }, { it.second })
                 ?.mapValues { it.value.toSet() }
         }
-
-    private suspend fun lightningPaymentHashes(filter: (Payment) -> Boolean): Set<String>? = withContext(bgDispatcher) {
-        if (!sparkService.isConnected) return@withContext null
-        runSuspendCatching { listPayments() }
-            .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
-            .getOrNull()
-            ?.filter(filter)
-            ?.mapNotNull { (it.details as? PaymentDetails.Lightning)?.htlcDetails?.paymentHash?.lowercase() }
-            ?.toSet()
-    }
 
     /**
      * Seeds the restored send hashes from Spark's list once it has synced. An older invoice Spark hasn't listed is
@@ -2961,9 +3008,10 @@ class SparkRepo @Inject constructor(
             // A note stored on the activity, such as an LNURL comment, outlives the invoice's description.
             message = existing?.message?.takeIf { it.isNotEmpty() } ?: lightning.description.orEmpty(),
             preimage = lightning.htlcDetails.preimage,
-            contact = existing?.contact,
+            contact = existing?.contact ?: paykitContact(payment, id),
             seenAt = existing?.seenAt,
-        )
+        ).withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
+            .withRequestNote(cacheStore.data.first().paykitRequestNotes[id.lowercase()])
         val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
         if (!saved) {
@@ -3011,8 +3059,11 @@ class SparkRepo @Inject constructor(
             return false
         }
         val existing = (stored as? Activity.Onchain)?.v1?.takeIf { it.txType == PaymentType.SENT }
-        val journal = cacheStore.data.first().pendingSparkWithdrawal?.takeIf { it.matches(payment) }
+        val cache = cacheStore.data.first()
+        val journal = cache.pendingSparkWithdrawal?.takeIf { it.matches(payment) }
         if (existing == null && journal == null) return true
+        // A Paykit payment's withdrawal carries no contact: its payee is kept once Paykit reports it.
+        val payee = cache.paidContact(txid).takeUnless { cache.isContactDetached(txid, WalletScope.default) }
         val activity = OnchainActivity.create(
             id = txid,
             txType = PaymentType.SENT,
@@ -3024,7 +3075,7 @@ class SparkRepo @Inject constructor(
             // Spark completes a withdrawal before its payout is mined, so only the chain confirms it.
             confirmed = existing?.confirmed == true,
             doesExist = payment.status != PaymentStatus.FAILED,
-            contact = existing?.contact ?: journal?.contact,
+            contact = existing?.contact ?: journal?.contact ?: payee,
             seenAt = existing?.seenAt,
         )
         // The journal stays until the activity is saved, so a failed save is retried from Spark's list and on refresh.
@@ -3054,6 +3105,17 @@ class SparkRepo @Inject constructor(
             }
         }
         return true
+    }
+
+    private suspend fun paykitContact(payment: Payment, paymentHash: String): String? {
+        val cache = cacheStore.data.first()
+        if (payment.status == PaymentStatus.FAILED || cache.isContactDetached(paymentHash, WalletScope.default)) {
+            return null
+        }
+        if (payment.paymentType == SparkPaymentType.SEND) return cache.paidContact(paymentHash)
+        return runSuspendCatching { contactResolver.get().contactPublicKeyForPrivateInvoicePaymentHash(paymentHash) }
+            .onFailure { Logger.warn("Failed to resolve contact of Spark receive '$paymentHash'", it, context = TAG) }
+            .getOrNull()
     }
 
     private fun Payment.toNodeEvent(): Event? {
@@ -3258,8 +3320,19 @@ sealed interface SparkLightningSend {
 
     data object NotFound : SparkLightningSend
 
-    data class Found(val status: PaymentStatus, val preimage: String?) : SparkLightningSend
+    /** [timestampSeconds] is when Spark listed the payment; a send it holds back has none yet. */
+    data class Found(
+        val status: PaymentStatus,
+        val preimage: String?,
+        val timestampSeconds: ULong? = null,
+    ) : SparkLightningSend
 }
+
+/** A Lightning payment Spark sent or is sending, by its invoice's hash and the amount paid to the payee. */
+data class SparkSentLightning(val paymentHash: String, val sats: ULong, val settled: Boolean)
+
+/** A Lightning payment Spark received: its amount, and when Spark listed it, in epoch seconds. */
+data class SparkReceivedLightning(val sats: ULong, val timestampSeconds: ULong)
 
 /** A Transfer to Savings out of Spark, with what Spark kept for it. */
 data class SparkWithdrawal(

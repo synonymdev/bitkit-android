@@ -29,6 +29,8 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CancellationException
@@ -197,10 +199,12 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
@@ -293,6 +297,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val walletState = MutableStateFlow(WalletState())
     private val nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>()
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
+    private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
+    private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val requestChanges = MutableSharedFlow<Unit>()
+    private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
+        on { changes } doReturn requestChanges
+        on { payableCount } doReturn MutableStateFlow(0)
+    }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val surfacedPaykitPaymentRequestIds = mutableSetOf<PaykitPaymentRequestId>()
@@ -692,6 +703,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
+        whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
+        whenever(pubkyRepo.backupStateVersion).thenReturn(pubkyBackupStateVersion)
+        whenever(pubkyRepo.identityRefreshVersion).thenReturn(MutableStateFlow(0L))
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { pubkyPublicKey.value?.let { PubkySignIn(it, 0L) } }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
@@ -810,6 +825,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         pubkyRepo = pubkyRepo,
         sparkExitRepo = sparkExitRepo,
+        paymentRequestPresenter = paymentRequestPresenter,
     )
 
     private suspend fun emitNodeEvent(
@@ -2506,6 +2522,56 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(bolt11, sut.sendUiState.value.addressInput)
         verify(pubkyRepo, never()).hasSecretKey()
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `received payments get their payers each time the payment requests change`() = test {
+        advanceUntilIdle()
+        verify(activityRepo, never()).backfillPaykitContacts()
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        verify(activityRepo).backfillPaykitContacts()
+    }
+
+    @Test
+    fun `payment request prompts reset on a sign-out and a new sign-in, not on the session restored at launch`() =
+        test {
+            pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, never()).reset()
+
+            // The same key signed in again, as a Ring adoption does, with no sign-out between.
+            pubkySignIn.value = PubkySignIn(testPublicKey, 2L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, times(1)).reset()
+
+            pubkySignIn.value = null
+            advanceUntilIdle()
+            pubkySignIn.value = PubkySignIn(testPublicKey, 3L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, times(2)).reset()
+        }
+
+    @Test
+    fun `ring identity is checked again once a sign-out teardown ends`() = test {
+        var isRing = true
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenAnswer { isRing }
+        // Kept current with nothing collecting it, as Home may be away.
+        pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
+        advanceUntilIdle()
+        assertEquals(true, sut.isRingIdentity.value)
+
+        // The sign-in ends before the Ring keys go, so that check still sees them.
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        assertEquals(true, sut.isRingIdentity.value)
+
+        isRing = false
+        pubkyBackupStateVersion.value = 1L
+        advanceUntilIdle()
+        assertEquals(false, sut.isRingIdentity.value)
     }
 
     @Test
@@ -4762,7 +4828,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).sendOnChain(
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
             anyOrNull(), any(), any(), any(), any(), anyOrNull(),
-            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any(),
         )
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
     }
@@ -9426,6 +9492,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment request sheet visible under the lock is marked shown only once unlocked`() = test {
+        val request = PaykitIncomingRequest(
+            id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
+            payee = "pubky",
+            amount = Amount("btc", "0.0001"),
+            note = "",
+            expiresAtMs = null,
+            status = PaykitIncomingRequest.Status.PAYABLE,
+            manualOnly = false,
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.PaymentRequest(request))
+        advanceUntilIdle()
+        val sheet = sut.currentSheet.value
+        assertIs<Sheet.PaymentRequest>(sheet)
+
+        sut.setIsAuthenticated(false)
+        sut.onSheetVisible(sheet)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter, never()) { markShown(any()) }
+
+        sut.setIsAuthenticated(true)
+        sut.onSheetVisible(sheet)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter) { markShown(request) }
+    }
+
+    @Test
     fun `idle sheet host only retries an unseen undecided USDT intro`() = test {
         sut.setIsAuthenticated(true)
         advanceUntilIdle()
@@ -10442,6 +10536,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -11012,6 +11107,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             )
         }.doSuspendableAnswer { invocation ->
             runSuspendCatching {
@@ -11058,6 +11154,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -11093,6 +11190,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -11126,6 +11224,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             )
         }.doSuspendableAnswer { invocation ->
             kotlin.check(invocation.getArgument<String>(0) == address)
@@ -11888,6 +11987,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             ),
         ).thenReturn(Result.success(OnchainSendOutcome.Accepted("ab".repeat(32))))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -12030,6 +12130,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 },
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             ),
         ).thenReturn(Result.failure(AppError("Stopped before sending")))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)

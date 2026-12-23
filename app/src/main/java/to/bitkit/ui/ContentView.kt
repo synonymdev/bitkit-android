@@ -111,6 +111,8 @@ import to.bitkit.ui.screens.contacts.ContactsViewModel
 import to.bitkit.ui.screens.contacts.EditContactScreen
 import to.bitkit.ui.screens.contacts.EditContactViewModel
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -167,7 +169,9 @@ import to.bitkit.ui.screens.wallets.activity.ActivityExploreScreen
 import to.bitkit.ui.screens.wallets.activity.AllActivityScreen
 import to.bitkit.ui.screens.wallets.activity.DateRangeSelectorSheet
 import to.bitkit.ui.screens.wallets.activity.TagSelectorSheet
+import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
+import to.bitkit.ui.screens.wallets.send.ContactPaymentSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
 import to.bitkit.ui.screens.wallets.usdt.UsdtDepositsScreen
@@ -216,6 +220,8 @@ import to.bitkit.ui.settings.support.ReportIssueScreen
 import to.bitkit.ui.settings.support.SupportScreen
 import to.bitkit.ui.settings.transactionSpeed.CustomFeeSettingsScreen
 import to.bitkit.ui.settings.transactionSpeed.TransactionSpeedSettingsScreen
+import to.bitkit.ui.shared.util.presentationViewModelStores
+import to.bitkit.ui.shared.util.rememberViewModelStoreOwner
 import to.bitkit.ui.sheets.BTCPayConnectionSheet
 import to.bitkit.ui.sheets.BackupRoute
 import to.bitkit.ui.sheets.BackupSheet
@@ -233,6 +239,7 @@ import to.bitkit.ui.sheets.SendSheet
 import to.bitkit.ui.sheets.TransferUnavailableSheet
 import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
+import to.bitkit.ui.sheets.WIDGETS_STORE_KEY_PREFIX
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
 import to.bitkit.ui.sheets.hardware.HwQrOverlay
@@ -323,6 +330,7 @@ fun ContentView(
                     }
 
                     appViewModel.consumePaymentReceivedInBackground()
+                    appViewModel.presentIncomingPaymentRequest()
 
                     appWidgetRefreshScheduler.runInBackground {
                         ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
@@ -568,12 +576,19 @@ fun ContentView(
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-        val isUsdtIntro = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT
+        // A sheet that counts as seen once visible: the USDT intro, and a payment request, never shown again after.
+        val isSeenWhenUncovered = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT ||
+            currentSheet is Sheet.PaymentRequest
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
+        // A payment request or contact payment that pays, declines or checks the user locks its sheet, as Send does.
+        var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
+        // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
+        val presentationStores = presentationViewModelStores()
+        LaunchedEffect(currentSheet) { presentationStores.retain { keepsPresentationStore(currentSheet, it) } }
         val sendState by appViewModel.sendUiState.collectAsStateWithLifecycle()
         val usesFlatSheetStyle = when (val sheet = currentSheet) {
             is Sheet.TimedSheet -> sheet.type == TimedSheetType.USDT
@@ -582,7 +597,8 @@ fun ContentView(
             is Sheet.PubkyAuth -> true
             else -> false
         }
-        val canDismissSheet = !receiveBlocking && (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
+        val canDismissSheet = !receiveBlocking && !isPaymentSheetLocked &&
+            (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
         var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
@@ -608,9 +624,9 @@ fun ContentView(
             SheetHost(
                 shouldExpand = currentSheet != null,
                 onDismiss = { appViewModel.hideSheet() },
-                visibilityKey = if (isUsdtIntro) currentSheet to isIntroUncovered else currentSheet,
+                visibilityKey = if (isSeenWhenUncovered) currentSheet to isIntroUncovered else currentSheet,
                 onVisible = {
-                    if (!isUsdtIntro || isIntroUncovered) appViewModel.onSheetVisible(currentSheet)
+                    if (!isSeenWhenUncovered || isIntroUncovered) appViewModel.onSheetVisible(currentSheet)
                 },
                 dismissEnabled = !isSendConfirmLocked && canDismissSheet,
                 sheetDragHandle = { SheetDragHandle(topPadding = if (usesFlatSheetStyle) 8.dp else 12.dp) },
@@ -633,6 +649,7 @@ fun ContentView(
                                     startDestination = sheet.route,
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     hwSendViewModel = hwSendViewModel,
+                                    canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitEnabled),
                                     onConfirmLockChange = { isSendConfirmLocked = it },
                                 )
                             }
@@ -653,8 +670,32 @@ fun ContentView(
                                     walletState = walletState,
                                     isOffline = connectivityState != ConnectivityState.CONNECTED,
                                     presentationId = receiveSheetPresentationKey(sheet),
+                                    onLockChange = { isPaymentSheetLocked = it },
+                                    requestViewModelStoreOwner = rememberViewModelStoreOwner(receiveStoreKey(sheet)),
                                 )
                             }
+                        }
+
+                        // Each presentation gets ViewModels of its own, cleared once its sheet is gone.
+                        is Sheet.PaymentRequest -> {
+                            val owner = rememberViewModelStoreOwner(paymentRequestStoreKey(sheet))
+                            PaymentRequestSheet(
+                                request = sheet.request,
+                                onClose = { appViewModel.hideSheet() },
+                                onLockChange = { isPaymentSheetLocked = it },
+                                viewModel = hiltViewModel(viewModelStoreOwner = owner),
+                            )
+                        }
+
+                        is Sheet.ContactPayment -> {
+                            val owner = rememberViewModelStoreOwner(contactPaymentStoreKey(sheet))
+                            ContactPaymentSheet(
+                                publicKey = sheet.publicKey,
+                                onClose = { appViewModel.hideSheet() },
+                                onLockChange = { isPaymentSheetLocked = it },
+                                viewModel = hiltViewModel(viewModelStoreOwner = owner),
+                                amountInputViewModel = hiltViewModel(viewModelStoreOwner = owner),
+                            )
                         }
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
@@ -885,6 +926,11 @@ fun ContentView(
             )
 
             BottomSheetOverlayHost(state = bottomSheetOverlayState)
+
+            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen
+            LaunchedEffect(hasOverlaySheet) {
+                appViewModel.setPaymentRequestOverlayVisible(hasOverlaySheet)
+            }
         }
     }
 }
@@ -1575,6 +1621,22 @@ private fun NavGraphBuilder.contacts(
                     navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
                 },
                 onEditContact = { navController.navigateTo(Routes.EditContact(it)) },
+                onRequestPayment = {
+                    appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestAmount(it)))
+                },
+                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
+            )
+        }
+    }
+    composableWithDefaultTransitions<Routes.PaymentRequests> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            PaymentRequestsScreen(
+                viewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                onRequestPayment = {
+                    appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
+                },
             )
         }
     }
@@ -1599,6 +1661,7 @@ private fun NavGraphBuilder.contacts(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
                 onContactSaved = { publicKey -> navController.navigateToSavedContact(publicKey) },
+                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
             )
         }
     }
@@ -2307,6 +2370,21 @@ internal fun shouldDismissSheetForScreenLink(handled: Boolean, currentSheet: She
 
 internal fun receiveSheetPresentationKey(sheet: Sheet.Receive): String = sheet.presentationId
 
+internal fun paymentRequestStoreKey(sheet: Sheet.PaymentRequest) = "payreq:${sheet.presentationId}"
+
+internal fun contactPaymentStoreKey(sheet: Sheet.ContactPayment) = "contactpay:${sheet.presentationId}"
+
+internal fun receiveStoreKey(sheet: Sheet.Receive) = "receive:${sheet.presentationId}"
+
+/** Whether [sheet], the one on screen, still shows the presentation of the ViewModel store [key]. */
+internal fun keepsPresentationStore(sheet: Sheet?, key: String): Boolean = when (sheet) {
+    is Sheet.PaymentRequest -> key == paymentRequestStoreKey(sheet)
+    is Sheet.ContactPayment -> key == contactPaymentStoreKey(sheet)
+    is Sheet.Receive -> key == receiveStoreKey(sheet)
+    is Sheet.Widgets -> key.startsWith(WIDGETS_STORE_KEY_PREFIX)
+    else -> false
+}
+
 fun NavController.navigateToTransferFunding() = navigateTo(Routes.Funding)
 
 fun NavController.navigateToTransferIntro() = navigateTo(Routes.TransferIntro)
@@ -2640,6 +2718,9 @@ sealed interface Routes {
 
     @Serializable
     data class ContactActivity(val publicKey: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object PaymentRequests : Routes.InternalOnly
 
     @Serializable
     data object PayContacts : Routes.DeepLinkable

@@ -131,6 +131,7 @@ journey PR, which is what made this file conflict on every merge.
 | A private inbound Lightning channel, receipt and amountless invoice from local LND | The pinned local-regtest [Send2 fixture](amount-limits/README.md#spending-immediately-after-a-lightning-receipt) starts Bitcoin, Electrum and LND and funds the Android wallet over that channel. |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker` over the Bridge transport, with the USB attach intent injected by `adb`; USB enumeration, permission grants, the OS picker and BLE are not simulated — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
+| An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with `PaykitFeatureFlags.arePaymentsAvailable` set to true — [payment-requests](payment-requests/README.md) |
 | A Pubky identity and a Paykit Server watch-only setup | the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, with the app started by `just run docker`, which builds with `E2E=true` and forwards its ports over `adb reverse`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint — [lnurl](lnurl) |
 | Spark connected (App Status Spark row, spending through Spark) | a dev build, which connects Spark to its hosted regtest with no key (the transfer also needs `ESPLORA_URL` from `scripts/spark-regtest-esplora.py`), or bitkit-docker's local `./spark` stack, built and forwarded as [spark-regtest](../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
@@ -149,7 +150,6 @@ that drive them are removed here and come back with the PR that brings their flo
 
 | Journeys | Back with |
 | --- | --- |
-| `contacts/contact-pay-font-scale-recreation.xml`, `contacts/contact-pay-private-link-pending.xml`, `contacts/save-during-endpoint-discovery.xml`, `payment-requests/` (`README.md`, `automatic-presentation`, `confirmation-controls`, `contact-request-or-pay`, `contact-request-or-pay-compact`, `delete-and-readd-contact`, `minimum-onchain-amount`, `public-node-lightning-endpoint`, `request-note-too-long`, `request-summary`, `review-refresh`, `success-dismissal`), `paykit-amount-layout.xml`, `paykit-spark-route.xml`, `paykit-swap-route.xml`, `paykit-swap-restore.xml` | synonymdev/bitkit-android#2385 |
 | `allowances/`, `subscriptions/`, `payment-requests/delete-contact-with-active-subscription.xml` | the allowances and subscriptions PR |
 | `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
 | `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
@@ -174,10 +174,14 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `hardware-wallet/scan-onchain-amount-over-spendable.xml` | ported with synonymdev/bitkit-ios#1228 — iOS opens Confirm and switches to the hardware wallet there, then shows Insufficient Savings and closes the sheet when its fee preview fails |
 | `home/tablet-layout.xml` | not ported — the iOS app is iPhone-only (`TARGETED_DEVICE_FAMILY = 1`), so iPadOS shows it at iPhone size and nothing stretches; checked on an iPad Pro 13-inch simulator, iPadOS 26.5 |
 | `activity/date-range-rapid-month-taps.xml` | not ported — iOS has no activity journey suite, and the rapid month tap behaviour was not checked there |
+| `contacts/contact-pay-font-scale-recreation.xml` | not ported — iOS has no activity recreation; a Dynamic Type change keeps Contact Detail and its pending Pay |
 | `coin-selection/manual-coin-selection.xml` | not ported — iOS has the screen (`SendUtxoSelectionView`) but no accessibility identifiers on it yet |
 | `coin-selection/manual-wallet-switch.xml` | same file, journey name and actions; iOS can open the picker on the wallet switch, Android on the next swipe. The iOS picker has no accessibility identifiers, so assert its visible "Coin Selection" title. |
+| `payment-requests/request-summary.xml` | same file and journey name; Android additionally checks the open Sent card's live status after payment. iOS keeps a static note/date receipt without that status, so those checks are not ported. |
 | `usdt-receive-amount-and-units.xml` | same file and journey name; the Edit slide step (Amount slides in from the right, Back slides it out over the QR) waits on synonymdev/bitkit-ios#1018, since iOS still swaps the USDT receive pages without a transition. Port the step with that fix. |
 | `usdt-payment-restoration.xml` | same file, journey name and actions; Android restores an unpaid amount draft after process death, while iOS may return to the wallet. A submitted payment must return to the wallet without reopening the paid draft on either platform. |
+| `payment-requests/success-dismissal.xml` | same file and journey name; both platforms close successful and unpaid requests without a send error or duplicate payment. Android pays from the Payment Request sheet, which closes by itself after Pay. |
+| `payment-requests/minimum-onchain-amount.xml` | same file and journey name; on Paykit v0.2 Android checks the requester side, where Savings is offered only from the 546-sat dust limit. |
 | No matching intermediate return route | `amount-limits/custom-fee-wallet-switch.xml` is iOS-only: Custom returns through the fee picker before confirmation. Android's `setTransactionSpeed` returns directly to confirmation. |
 | `amount-limits/send-spending-after-receive.xml` | Android-only regression for stale outbound channel capacity immediately after a receipt. The shared Send2 E2E case already checks over-limit rejection on iOS. |
 | `node-lifecycle/connections-during-restart.xml` | not ported — iOS shows Lightning Connections without a node-running gate and has no syncing row |
@@ -270,6 +274,7 @@ and Settings (`Tab-general`, `Tab-security`, `Tab-advanced`, `NavigationBack`, `
 | Widgets intro screen container | — | `WidgetsOnboarding` |
 | Home suggestion cards | `Suggestion-<id>` | — *(cards expose no identifier)* |
 | Receive QR copy button | `ReceiveCopyQR` | `ReceiveCopyQR` *(absent from `snapshot-ui` targets; see below)* |
+| Payment Request row | `PaymentRequestRow-<requestHash>` *(Paykit v0.2)* | `PaymentRequestRow-<id>-<period>` *(`-one-time` for a one-off)* |
 | Hardware wallet receive tab | `Tab-hardware` | `Tab-trezor` for a Trezor wallet, `Tab-jade` for a Jade |
 | Pubky Ring choice row | `PubkyChoiceIdentity` *(shared by every row; tell rows apart by their key caption)* | `PubkyChoiceRing_<pubky>` |
 | Pubky Ring choice row lookup spinner | `PubkyChoiceIdentityLookup` *(shared by every row; tell rows apart by their key caption)* | `PubkyChoiceRingLookup_<pubky>` |

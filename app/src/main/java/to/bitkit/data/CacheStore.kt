@@ -162,6 +162,23 @@ class CacheStore internal constructor(
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages + (paymentHash to message)) }
     }
 
+    /** Keeps a Pubky Swap's hold payment, so its Lightning row shows what the swap paid on-chain. */
+    suspend fun addPaykitSwapHold(paymentHash: String, hold: PaykitSwapHold) {
+        store.updateData { it.copy(paykitSwapHolds = it.paykitSwapHolds + (paymentHash.lowercase() to hold)) }
+    }
+
+    /** Keeps the note of a payment request whose invoice carries no description, for the payment that pays it. */
+    suspend fun addPaykitRequestNote(paymentHash: String, note: String) {
+        store.updateData { it.copy(paykitRequestNotes = it.paykitRequestNotes + (paymentHash.lowercase() to note)) }
+    }
+
+    /** Keeps the contact a Paykit payment went to until its activity is recorded, which then takes it. */
+    suspend fun addPaykitPaymentContact(paymentId: String, publicKey: String) {
+        store.updateData {
+            it.copy(paykitPaymentContacts = it.paykitPaymentContacts + (paymentId.lowercase() to publicKey))
+        }
+    }
+
     suspend fun removePendingLightningMessage(paymentHash: String) {
         if (paymentHash !in store.data.first().pendingLightningMessages) return
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages - paymentHash) }
@@ -436,6 +453,12 @@ data class AppCacheData(
     val quickPayLedger: QuickPayLedger? = null,
     /** LNURL-pay comments by payment hash, kept until the sent payment's activity stores them. */
     val pendingLightningMessages: Map<String, String> = mapOf(),
+    /** Pubky Swap hold payments a Paykit payment made, by lowercase payment hash. */
+    val paykitSwapHolds: Map<String, PaykitSwapHold> = mapOf(),
+    /** Notes of payment requests, sent or paid, whose invoice has no description, by lowercase payment hash. */
+    val paykitRequestNotes: Map<String, String> = mapOf(),
+    /** Contacts of Paykit payments whose activity was not recorded yet, by lowercase payment hash or txid. */
+    val paykitPaymentContacts: Map<String, String> = mapOf(),
     /**
      * When a Spark leaf optimization last ran or was cut short, in epoch milliseconds; cleared once it completed or
      * an exit quote waited out the counter-swap grace. Kept across processes, since a swap the app's close cut short
@@ -524,6 +547,9 @@ data class AppCacheData(
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
 
+    /** The contact paid by a Paykit payment, a payment hash or txid, whose activity was not recorded yet. */
+    fun paidContact(paymentId: String): String? = paykitPaymentContacts[paymentId.lowercase()]
+
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
@@ -562,6 +588,13 @@ data class AppCacheData(
  */
 @Serializable
 data class SparkSendAttempt(val attempt: Int, val expiresAt: Long, val amountSats: ULong? = null)
+
+/**
+ * A Lightning payment that funded a Pubky Swap paying a Paykit payment on-chain: the swap delivered [deliveredSats],
+ * the rest of the payment was the swap's fee, and [note] is the payment's own note, empty for none.
+ */
+@Serializable
+data class PaykitSwapHold(val deliveredSats: ULong, val note: String = "")
 
 @Serializable
 data class CachedUsdtBalance(

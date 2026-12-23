@@ -39,6 +39,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.App
 import to.bitkit.CurrentActivity
+import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
@@ -58,6 +59,8 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.RestoredPubkySwaps
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
@@ -97,6 +100,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val backupRepo = mock<BackupRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val migrationService = mock<MigrationService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wipeCoordinator = mock<WipeCoordinator>()
@@ -159,6 +163,7 @@ class WalletViewModelTest : BaseUnitTest() {
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         wipeCoordinator = wipeCoordinator,
         paykitWalletStarter = paykitWalletStarter,
         nodeServiceFgState = nodeServiceFgState,
@@ -428,6 +433,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -500,6 +506,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -561,6 +568,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -604,6 +612,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -644,6 +653,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -724,6 +734,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
             nodeServiceFgState = nodeServiceFgState,
@@ -755,6 +766,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             wipeCoordinator = wipeCoordinator,
             paykitWalletStarter = paykitWalletStarter,
             nodeServiceFgState = nodeServiceFgState,
@@ -952,6 +964,72 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(settingsData.value.pendingRestoreActivitySeen)
+    }
+
+    @Test
+    fun `restores swap routes once a wallet restore completes`() = test {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
+        whenever(pubkySwapsRouteRepo.restoredSwaps())
+            .thenReturn(flowOf(RestoredPubkySwaps(listOf("swap"), emptyList())))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq("swap"), any(), anyOrNull())).thenReturn(Result.success("txid"))
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
+        whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
+            Result.success(emptySet())
+        )
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+
+        ToastEventBus.events.test {
+            sut.restoreWallet("mnemonic", "passphrase")
+            walletState.value = walletState.value.copy(walletExists = true)
+            advanceUntilIdle()
+
+            val toast = awaitItem()
+            assertFalse(toast.autoHide)
+            assertFalse(toast.interruptible)
+        }
+        assertEquals(RestoreState.Completed(emptySet()), sut.restoreState.value)
+        verify(pubkySwapsRouteRepo).restoredSwaps()
+        verify(pubkySwapsRouteRepo).awaitClaim(eq("swap"), any(), anyOrNull())
+        verify(context).getString(R.string.wallet__swap_route_restored_title)
+    }
+
+    @Test
+    fun `drives known swap routes after a restore without the Savings notice`() = test {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
+        whenever(pubkySwapsRouteRepo.restoredSwaps())
+            .thenReturn(flowOf(RestoredPubkySwaps(emptyList(), listOf("swap"))))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq("swap"), any(), anyOrNull())).thenReturn(Result.success("txid"))
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
+        whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
+            Result.success(emptySet())
+        )
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+
+        sut.restoreWallet("mnemonic", "passphrase")
+        walletState.value = walletState.value.copy(walletExists = true)
+        advanceUntilIdle()
+
+        verify(pubkySwapsRouteRepo).awaitClaim(eq("swap"), any(), anyOrNull())
+        verify(context, never()).getString(R.string.wallet__swap_route_restored_title)
+    }
+
+    @Test
+    fun `leaves swap routes alone after a restore while they are off`() = test {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(false)
+        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
+        whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
+            Result.success(emptySet())
+        )
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+
+        sut.restoreWallet("mnemonic", "passphrase")
+        walletState.value = walletState.value.copy(walletExists = true)
+        advanceUntilIdle()
+
+        assertEquals(RestoreState.Completed(emptySet()), sut.restoreState.value)
+        verify(pubkySwapsRouteRepo, never()).restoredSwaps()
     }
 
     @Test
@@ -2758,6 +2836,7 @@ class WalletViewModelTest : BaseUnitTest() {
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         wipeCoordinator = wipeCoordinator,
         paykitWalletStarter = paykitWalletStarter,
         nodeServiceFgState = nodeServiceFgState,

@@ -67,6 +67,13 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | ContactsScreen.kt | Contacts › My contacts list |
 | EditContactScreen.kt | Contacts › Contact Edit |
 
+## ui/screens/paymentrequests
+
+| Android | Figma |
+| - | - |
+| CreatePaymentRequestScreen.kt | Payment Request (from Receive > Contacts OR Contact profile OR Payment Requests) › Request payment enter amount / Payment Request (from Edit invoice) › Request payment details |
+| PaymentRequestsScreen.kt | Payment Requests › Payment Requests |
+
 ## ui/screens/profile
 
 | Android | Figma |
@@ -186,6 +193,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | SendAmountScreen.kt | Send (Paste) (On-chain) › Set amount |
 | SendCoinSelectionScreen.kt | Send (Paste) (On-chain) › Coin selection |
 | SendConfirmScreen.kt | Send (Paste) (On-chain) › Confirm Send Onchain |
+| SendContactSelectScreen.kt | Send (Contact) (Lightning) › Send to contact |
 | SendErrorScreen.kt | Send (Paste) (On-chain) › Transaction failed |
 | SendFeeCustomScreen.kt | Send (Paste) (On-chain) › Set custom fee |
 | SendFeeRateScreen.kt | Send (Paste) (On-chain) › Speed |

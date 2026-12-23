@@ -1,0 +1,102 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import androidx.annotation.StringRes
+import com.synonym.paykit.Amount
+import to.bitkit.R
+import to.bitkit.ext.nowMillis
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitUsdtProfile
+
+/** A Paykit amount as the app shows it: bitcoin in sats (a fraction rounded up), USDT in atomic units. */
+internal fun Amount.toPaykitAmount(): PaykitAmount? {
+    PaykitUsdtProfile.units(this)?.let { return PaykitAmount(PaykitAsset.USDT, it) }
+    return PaykitBitcoin.satsRoundedUp(this)?.let { PaykitAmount(PaykitAsset.BTC, it) }
+}
+
+internal val PaykitSentRequest.paykitAmount: PaykitAmount
+    get() = usdtUnits?.let { PaykitAmount(PaykitAsset.USDT, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
+
+internal fun List<PubkyProfile>.contactFor(publicKey: String): PubkyProfile =
+    firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) } ?: PubkyProfile.placeholder(publicKey)
+
+internal object PaymentRequestDisplay {
+    private const val IDENTITY_UNCONFIRMED = "identity_unconfirmed"
+
+    /** The text for a payment Paykit refused with [code]; [otherwise] is for a refusal without a text of its own. */
+    @StringRes
+    fun refusalRes(code: String, @StringRes otherwise: Int): Int =
+        if (code == IDENTITY_UNCONFIRMED) R.string.wallet__payment_request_identity_unconfirmed else otherwise
+
+    @StringRes
+    fun statusRes(status: PaykitIncomingRequest.Status): Int = when (status) {
+        PaykitIncomingRequest.Status.PAYABLE,
+        PaykitIncomingRequest.Status.HELD,
+        -> R.string.wallet__payment_request_waiting
+
+        PaykitIncomingRequest.Status.BEING_PAID,
+        PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
+        -> R.string.wallet__payment_request_status_pending
+
+        PaykitIncomingRequest.Status.MAY_BE_PAID -> R.string.wallet__payment_request_needs_check
+        PaykitIncomingRequest.Status.PAID -> R.string.wallet__payment_request_status_paid
+        PaykitIncomingRequest.Status.DECLINED -> R.string.wallet__payment_request_status_rejected
+        PaykitIncomingRequest.Status.CANCELLED -> R.string.wallet__payment_request_status_canceled
+        PaykitIncomingRequest.Status.EXPIRED -> R.string.wallet__payment_request_status_expired
+        PaykitIncomingRequest.Status.UNAVAILABLE -> R.string.wallet__payment_request_status_unavailable
+    }
+
+    @StringRes
+    fun statusRes(status: PaykitSentRequest.Status): Int = when (status) {
+        PaykitSentRequest.Status.SENDING -> R.string.wallet__payment_request_sending
+        PaykitSentRequest.Status.REQUESTED -> R.string.wallet__payment_request_waiting
+        PaykitSentRequest.Status.ACCEPTED -> R.string.wallet__payment_request_status_accepted
+        PaykitSentRequest.Status.DECLINED -> R.string.wallet__payment_request_status_rejected
+        PaykitSentRequest.Status.CANCELLED -> R.string.wallet__payment_request_status_canceled
+        PaykitSentRequest.Status.PROOF_RECEIVED -> R.string.wallet__payment_request_status_proof_submitted
+        PaykitSentRequest.Status.PAID -> R.string.wallet__payment_request_status_paid
+        PaykitSentRequest.Status.FAILED -> R.string.wallet__payment_request_status_unavailable
+    }
+
+    /**
+     * A sent request the payer never accepted shows as expired once past its expiry. It is shown only, never stored,
+     * and an accepted request never expires.
+     */
+    fun isExpired(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
+        (request.status == PaykitSentRequest.Status.SENDING || request.status == PaykitSentRequest.Status.REQUESTED) &&
+            request.expiresAtMs?.let { it <= nowMs } == true
+
+    @StringRes
+    fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int =
+        if (isExpired(request, nowMs)) R.string.wallet__payment_request_status_expired else statusRes(request.status)
+
+    fun isActive(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
+        !isExpired(request, nowMs) && isActive(request.status)
+
+    /** Whether a request still waits on someone: the user to pay an incoming one, the payer to pay a sent one. */
+    fun isActive(status: PaykitIncomingRequest.Status): Boolean = when (status) {
+        PaykitIncomingRequest.Status.PAYABLE,
+        PaykitIncomingRequest.Status.MAY_BE_PAID,
+        PaykitIncomingRequest.Status.BEING_PAID,
+        PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
+        PaykitIncomingRequest.Status.HELD,
+        -> true
+
+        else -> false
+    }
+
+    fun isActive(status: PaykitSentRequest.Status): Boolean = when (status) {
+        PaykitSentRequest.Status.SENDING,
+        PaykitSentRequest.Status.REQUESTED,
+        PaykitSentRequest.Status.ACCEPTED,
+        PaykitSentRequest.Status.PROOF_RECEIVED,
+        -> true
+
+        else -> false
+    }
+}

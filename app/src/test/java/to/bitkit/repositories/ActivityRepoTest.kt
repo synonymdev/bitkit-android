@@ -27,6 +27,7 @@ import org.lightningdevkit.ldknode.PaymentDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -40,6 +41,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
@@ -320,6 +322,23 @@ class ActivityRepoTest : BaseUnitTest() {
         mockPaymentImport()
         whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
         whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
+    }
+
+    @Test
+    fun `Paykit backfill notifies activity observers only after a changed row`() = test {
+        whenever(coreService.activity.backfillPaykitContacts()).thenReturn(false, true)
+
+        sut.backfillPaykitContacts().getOrThrow()
+        assertEquals(0L, sut.activitiesChanged.value)
+        sut.backfillPaykitContacts().getOrThrow()
+        assertTrue(sut.activitiesChanged.value > 0L)
+        assertEquals(0L, sut.activityTagsChanged.value)
+    }
+
+    @Test
+    fun `Paykit backfill preserves cancellation`() = test {
+        whenever(coreService.activity.backfillPaykitContacts()).thenThrow(CancellationException("canceled"))
+        assertFailsWith<CancellationException> { sut.backfillPaykitContacts() }
     }
 
     @Test
@@ -924,6 +943,62 @@ class ActivityRepoTest : BaseUnitTest() {
         verify(
             coreService.activity
         ).update(eq("replacement"), argThat { this is Activity.Onchain && v1.contact == contact })
+    }
+
+    @Test
+    fun `a paykit payment recorded already is linked to its contact and nothing is kept`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val activity = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(null)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(activity.v1)
+        val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        sut.setPaymentContact(contact, "txid").getOrThrow()
+
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity).update(eq("ldk-payment-id"), updated.capture())
+        assertEquals(contact, (updated.firstValue as Activity.Onchain).v1.contact)
+        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+    }
+
+    @Test
+    fun `a paykit outcome handled again leaves the contact the user set or removed`() = test {
+        val activity = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(null)
+
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default))
+            .thenReturn(activity.v1.copy(contact = "other-contact"))
+        sut.setPaymentContact("contact", "txid").getOrThrow()
+
+        setupSyncActivitiesMocks(
+            AppCacheData(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "ldk-payment-id")))
+        )
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(activity.v1)
+        sut.setPaymentContact("contact", "txid").getOrThrow()
+
+        verify(coreService.activity, never()).update(any(), any())
+        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+    }
+
+    @Test
+    fun `a paykit payment recorded later keeps its contact for then`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenReturn(null)
+
+        sut.setPaymentContact("contact", "hash").getOrThrow()
+
+        verify(cacheStore).addPaykitPaymentContact("hash", "contact")
+    }
+
+    @Test
+    fun `a paid request's note is kept and shown on the payment recorded already`() = test {
+        whenever(coreService.activity.setStoredNoteIfEmpty("hash", WalletScope.default, "Dinner")).thenReturn(true)
+
+        sut.setRequestNote("hash", "Dinner").getOrThrow()
+
+        verify(cacheStore).addPaykitRequestNote("hash", "Dinner")
+        assertTrue(sut.activitiesChanged.value > 0L)
     }
 
     @Test

@@ -83,6 +83,7 @@ import to.bitkit.data.CachedUsdtBalance
 import to.bitkit.data.HwWalletData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.ProfileRemovalStore
@@ -552,6 +553,7 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         pubkyStore = mock(),
+        pubkySwapsRouteRepo = mock(),
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         paykitWalletService = paykitWalletService,
         firebaseMessaging = mock(),
@@ -562,6 +564,7 @@ class BackupRepoTest : BaseUnitTest() {
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
+        paymentRequestPresenter = Provider { mock() },
     )
 
     @Test
@@ -5862,6 +5865,9 @@ class BackupRepoTest : BaseUnitTest() {
             deletedActivities = listOf(id),
             detachedActivityContacts = setOf(id),
             pendingLightningMessages = mapOf(id to id),
+            paykitSwapHolds = mapOf(id to PaykitSwapHold(deliveredSats = 1uL, note = id)),
+            paykitRequestNotes = mapOf(id to id),
+            paykitPaymentContacts = mapOf(id to id),
             unfinishedPubkySwaps = listOf(id),
             pubkySwapHoldHashes = mapOf(id to id),
             sparkSendHashes = listOf(id),

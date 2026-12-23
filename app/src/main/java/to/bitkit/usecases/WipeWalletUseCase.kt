@@ -33,6 +33,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -40,6 +41,7 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
@@ -67,6 +69,7 @@ class WipeWalletUseCase @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
     private val pubkyStore: PubkyStore,
+    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
@@ -77,6 +80,7 @@ class WipeWalletUseCase @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
+    private val paymentRequestPresenter: Provider<PaymentRequestPresenter>,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -177,6 +181,11 @@ class WipeWalletUseCase @Inject constructor(
         // The paired watch is told to unpair while the link keys exist, on a resumed wipe too, which skips the remote
         // cleanup. It keeps its own wallet: it is never erased because the phone's wallet went.
         step("unpair watch") { watchLinkRepo.get().forget() }
+        // Before the keychain goes: with the Paykit wallet stopped no send starts a swap claim, and no request check
+        // under way saves the shown requests back after it.
+        paykitWalletService.shutdown()
+        pubkySwapsRouteRepo.resetForWipe()
+        paymentRequestPresenter.get().resetForWipe()
         onCredentialWipe()
         requiredStep(WipeStep.KEYCHAIN) {
             usdtRepo.wipe { keychain.wipe(retaining = RETAINED_KEYS) }

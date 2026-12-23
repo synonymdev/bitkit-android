@@ -23,12 +23,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.ui.components.ActionButton
@@ -59,6 +62,8 @@ fun ContactDetailScreen(
     showDeleteAction: Boolean = false,
     onContactDeleted: () -> Unit = {},
     onEditContact: (String) -> Unit = {},
+    onRequestPayment: (String) -> Unit = {},
+    onPay: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -85,6 +90,8 @@ fun ContactDetailScreen(
         onSaveTag = { viewModel.addTag(it) },
         onDismissDeleteDialog = { viewModel.dismissDeleteConfirmation() },
         onConfirmDelete = { viewModel.deleteContact() },
+        onClickRequest = { uiState.profile?.publicKey?.let(onRequestPayment) },
+        onClickPay = { uiState.profile?.publicKey?.let(onPay) },
     )
 }
 
@@ -105,6 +112,8 @@ private fun Content(
     onSaveTag: (String) -> Unit,
     onDismissDeleteDialog: () -> Unit,
     onConfirmDelete: () -> Unit,
+    onClickRequest: () -> Unit,
+    onClickPay: () -> Unit,
 ) {
     val currentProfile = uiState.profile
 
@@ -121,6 +130,7 @@ private fun Content(
                 profile = currentProfile,
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
+                canPayOrRequest = uiState.canPayOrRequest,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
@@ -128,6 +138,8 @@ private fun Content(
                 onClickShare = onClickShare,
                 onAddTag = onAddTag,
                 onRemoveTag = onRemoveTag,
+                onClickRequest = onClickRequest,
+                onClickPay = onClickPay,
             )
             else -> EmptyState(onClickRetry = onClickRetry)
         }
@@ -157,6 +169,7 @@ private fun ContactBody(
     profile: PubkyProfile,
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
+    canPayOrRequest: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
@@ -164,6 +177,8 @@ private fun ContactBody(
     onClickShare: () -> Unit,
     onAddTag: () -> Unit,
     onRemoveTag: (String) -> Unit,
+    onClickRequest: () -> Unit,
+    onClickPay: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -196,6 +211,23 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
+            if (canPayOrRequest && PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest) {
+                ActionButton(
+                    onClick = onClickPay,
+                    iconRes = R.drawable.ic_sent,
+                    modifier = Modifier.testTag("ContactPay")
+                )
+            }
+            if (canPayOrRequest) {
+                val requestDescription = stringResource(R.string.wallet__payment_request_request)
+                ActionButton(
+                    onClick = onClickRequest,
+                    iconRes = R.drawable.ic_coins,
+                    modifier = Modifier
+                        .semantics { contentDescription = requestDescription }
+                        .testTag("ContactRequest")
+                )
+            }
             ActionButton(
                 onClick = onClickActivity,
                 iconRes = R.drawable.ic_activity,
@@ -327,6 +359,7 @@ private fun Preview() {
                     status = null,
                 ),
                 tags = persistentListOf("CEO", "Bitcoin"),
+                canPayOrRequest = true,
             ),
             onBackClick = {},
             onClickEdit = {},
@@ -342,6 +375,8 @@ private fun Preview() {
             onSaveTag = {},
             onDismissDeleteDialog = {},
             onConfirmDelete = {},
+            onClickRequest = {},
+            onClickPay = {},
         )
     }
 }
