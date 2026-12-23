@@ -265,7 +265,8 @@ class ConnectShopAccountsTest : BaseUnitTest() {
             shop = SHOP,
         ),
         choice,
-    ) { error("Waited for an unlock without Ring") }
+        NoSheet,
+    )
 
     private fun account(id: String, accountIndex: Int, shop: WatchOnlyAccountShop) = WatchOnlyAccountRecord(
         id = id,

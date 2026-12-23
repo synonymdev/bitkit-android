@@ -48,6 +48,8 @@ import to.bitkit.ui.utils.showToast
 import to.bitkit.usecases.ConnectShopUseCase
 import to.bitkit.usecases.ShopAnswerGoneError
 import to.bitkit.usecases.ShopChoice
+import to.bitkit.usecases.ShopSheet
+import to.bitkit.usecases.ShopSheetClosedError
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -262,6 +264,12 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         isUnlocked.first { it }
     }
 
+    private inner class OpenSheet(private val authUrl: String) : ShopSheet {
+        override val isOpen get() = openUrl == authUrl
+
+        override suspend fun awaitUnlock() = this@PubkyAuthApprovalViewModel.awaitUnlock()
+    }
+
     fun setShareUsdt(enabled: Boolean) {
         if (_uiState.value.state !in listOf(ApprovalState.WatchOnlyConsent, ApprovalState.Authorize) ||
             !_uiState.value.isUsdtEnabled || _uiState.value.isAnswered
@@ -470,14 +478,20 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             if (!connectShop.isAskingRing.value) showFinishing(authUrl)
         }
         val result = try {
-            connectShop(request, choice, ::awaitUnlock)
+            connectShop(request, choice, OpenSheet(authUrl))
         } finally {
             finishing.cancel()
         }
         showAnswer(request)
         val outcome = result.getOrElse {
-            // Without a toast: the sheet asks what the user hasn't been asked yet.
-            if (it is ShopAnswerGoneError) showAuthorize(authUrl) else handleApprovalFailure(it, authUrl, isShop = true)
+            val isUntold = when (it) {
+                // The sheet asks what the user hasn't been asked yet.
+                is ShopAnswerGoneError -> true
+                // Whoever was told that Bitkit finishes it by itself has to hear that it doesn't.
+                is ShopSheetClosedError -> inFlightAuthorization.get()?.uiState?.isFinishing != true
+                else -> false
+            }
+            if (isUntold) showAuthorize(authUrl) else handleApprovalFailure(it, authUrl, isShop = true)
             if (it.isRefusedAppLink()) {
                 dismiss(authUrl)
                 return

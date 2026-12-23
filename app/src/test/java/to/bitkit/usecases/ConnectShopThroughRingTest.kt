@@ -107,6 +107,14 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn MutableStateFlow(true) }
     private val ringSignInRepo = mock<RingSignInRepo>()
     private val isUnlocked = MutableStateFlow(true)
+    private var isSheetOpen = true
+    private val sheet = object : ShopSheet {
+        override val isOpen get() = isSheetOpen
+
+        override suspend fun awaitUnlock() {
+            isUnlocked.first { it }
+        }
+    }
     private val opened = mutableListOf<String>()
     private var openRing = Result.success(Unit)
     private val sharedPubkyClient = mock<SharedPubkyClient> {
@@ -198,6 +206,20 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         assertFalse(sut.isAskingRing.value)
         assertTrue(saved.isEmpty())
         assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun `ring isn't asked to approve bitkit for a shop whose sheet was closed`() = test {
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).doSuspendableAnswer {
+            isSheetOpen = false
+            Result.failure(WalletException.NotSigner())
+        }
+
+        assertIs<ShopSheetClosedError>(connect().exceptionOrNull())
+
+        verifyBlocking(ringSignInRepo, never()) { openPaykitWallet() }
+        assertTrue(opened.isEmpty())
+        assertTrue(saved.isEmpty())
     }
 
     @Test
@@ -526,7 +548,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     )
 
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
-        sut(request, choice.copy(seller = SELLER)) { isUnlocked.first { it } }
+        sut(request, choice.copy(seller = SELLER), sheet)
 
     // Android ends Bitkit while Ring still has to approve it, so nothing of the call cleans up.
     private suspend fun TestScope.restartWhileSigningIn(choice: ShopChoice) {

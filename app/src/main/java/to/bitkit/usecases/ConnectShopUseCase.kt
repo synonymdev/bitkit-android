@@ -57,8 +57,20 @@ data class ShopChoice(
     val isAsked: Boolean = true,
 )
 
+/** The sheet in which the seller connects a shop. */
+interface ShopSheet {
+    /** Whether the seller still has it open. Without them Ring isn't asked to approve Bitkit. */
+    val isOpen: Boolean
+
+    /** Returns once the app is unlocked. The trip to Ring can lock it, and the sheet stays behind the lock. */
+    suspend fun awaitUnlock()
+}
+
 /** The answer a shop's link had is gone, and the seller wasn't asked what to share instead. */
 class ShopAnswerGoneError : AppError()
+
+/** Ring has to approve Bitkit first, and the seller left the sheet before it was asked. */
+class ShopSheetClosedError : AppError()
 
 /**
  * Connects the shop whose sign-in link the seller accepted: shares the account the shop watches and, if the seller
@@ -120,18 +132,18 @@ class ConnectShopUseCase @Inject constructor(
 
     /**
      * Connects the shop of [request], or answers null when that is open: Ring has the link now, or the user cancelled
-     * there before it got it. The trip to Ring can lock the app, so after it nothing goes on before [awaitUnlock].
+     * there before it got it. After the trip to Ring nothing goes on before the unlock.
      */
     suspend operator fun invoke(
         request: PubkyAuthRequest,
         choice: ShopChoice,
-        awaitUnlock: suspend () -> Unit,
+        sheet: ShopSheet,
     ): Result<AppApprovalOutcome?> = runSuspendCatching {
         val shop = checkNotNull(request.shop) { "Not a shop's link" }
         walletService.ringShop.ready(request.rawUrl)?.let { kept ->
-            if (kept.isApproved) return@runSuspendCatching finishAfterRing(request, shop, kept, awaitUnlock)
+            if (kept.isApproved) return@runSuspendCatching finishAfterRing(request, shop, kept, sheet)
             askRing(kept.link) {
-                awaitWallet(kept, awaitUnlock)
+                awaitWallet(kept, sheet)
                 true
             }
             return@runSuspendCatching null
@@ -141,11 +153,12 @@ class ConnectShopUseCase @Inject constructor(
             val ringPubky = walletService.ringPubky()?.takeIf { pubky ->
                 it is WalletException.NotSigner && PubkyPublicKeyFormat.matches(pubky, choice.seller)
             } ?: throw it
+            if (!sheet.isOpen) throw ShopSheetClosedError()
             if (!choice.isAsked) throw ShopAnswerGoneError()
             askRing(request.rawUrl) {
                 begin(request, choice, ringPubky)
                 // The shop takes the account only from an app of the seller, so Bitkit has to be one first.
-                ringSignInRepo.openPaykitWallet().getOrThrow().also { if (it) awaitUnlock() }
+                ringSignInRepo.openPaykitWallet().getOrThrow().also { if (it) sheet.awaitUnlock() }
             }
             return@runSuspendCatching null
         }
@@ -179,12 +192,12 @@ class ConnectShopUseCase @Inject constructor(
     }
 
     // The node may have stopped while Ring was in front, and the wallet with it.
-    private suspend fun awaitWallet(kept: PaykitRingShopState, awaitUnlock: suspend () -> Unit) {
+    private suspend fun awaitWallet(kept: PaykitRingShopState, sheet: ShopSheet) {
         val ringShop = walletService.ringShop
         walletService.startIfNodeRunning()
         withTimeoutOrNull(ringShop.timeLeft(kept)) {
             walletService.openToken.first { it != 0L }
-            awaitUnlock()
+            sheet.awaitUnlock()
         } ?: run {
             ringShop.finish(kept.link)
             throw PaykitRingShopTimedOutError()
@@ -195,11 +208,11 @@ class ConnectShopUseCase @Inject constructor(
         request: PubkyAuthRequest,
         shop: PubkyAuthShop,
         approved: PaykitRingShopState,
-        awaitUnlock: suspend () -> Unit,
+        sheet: ShopSheet,
     ): AppApprovalOutcome {
         val ringShop = walletService.ringShop
         request.bitkitClaim?.let {
-            awaitWallet(approved, awaitUnlock)
+            awaitWallet(approved, sheet)
             val wallet = walletService.signingWallet()
             if (!PubkyPublicKeyFormat.matches(wallet.publicKey, approved.pubky)) throw PaykitWalletClosedError()
             share(request, it, shop, wallet, ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress))

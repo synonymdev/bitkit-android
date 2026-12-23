@@ -554,7 +554,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     // Only a trip to Ring can lock the app on the way.
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
-        sut(request, choice) { error("Waited for an unlock without Ring") }
+        sut(request, choice, NoSheet)
 
     private fun wallet(publicKey: String = SELLER) =
         PaykitSigningWallet(mock(), publicKey, 0) {}.also { it.app = app }
@@ -604,4 +604,11 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
             isTrackingEnabled = false,
             setupState = setupState,
         )
+}
+
+/** Without Ring nothing asks for the sheet. */
+object NoSheet : ShopSheet {
+    override val isOpen: Boolean get() = error("Asked for the sheet without Ring")
+
+    override suspend fun awaitUnlock() = error("Waited for an unlock without Ring")
 }

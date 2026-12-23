@@ -64,6 +64,8 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.ConnectShopUseCase
 import to.bitkit.usecases.ShopAnswerGoneError
 import to.bitkit.usecases.ShopChoice
+import to.bitkit.usecases.ShopSheet
+import to.bitkit.usecases.ShopSheetClosedError
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -1665,7 +1667,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `an approval on its way to ring waits for the unlock`() = test {
         val passed = mutableListOf<Boolean>()
         whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
-            it.getArgument<suspend () -> Unit>(2).invoke()
+            it.getArgument<ShopSheet>(2).awaitUnlock()
             passed += isUnlocked.value
             Result.success(null)
         }
@@ -1764,6 +1766,37 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertTrue(isCanceled)
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
         assertFalse(sut.uiState.value.isFinishing)
+    }
+
+    @Test
+    fun `an approval that needs ring once its sheet was closed is told to have failed if it was to go on`() = test {
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
+        for (isSlow in listOf(false, true)) {
+            val opening = CompletableDeferred<Unit>()
+            val wasOpen = mutableListOf<Boolean>()
+            whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+                val sheet = it.getArgument<ShopSheet>(2)
+                wasOpen += sheet.isOpen
+                opening.await()
+                wasOpen += sheet.isOpen
+                Result.failure(ShopSheetClosedError())
+            }
+            val sut = createSut()
+
+            ToastEventBus.events.test {
+                startShop(sut)
+                if (isSlow) advanceTimeBy(6.seconds)
+                sut.onSheetClosed(SHOP_LINK)
+                opening.complete(Unit)
+                advanceUntilIdle()
+
+                if (isSlow) assertEquals("Try again", awaitItem().description)
+                expectNoEvents()
+            }
+            assertEquals(listOf(true, false), wasOpen)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+            assertFalse(sut.uiState.value.isFinishing)
+        }
     }
 
     private suspend fun verifyNothingShared() {

@@ -84,7 +84,7 @@ The user is told once how an approval ended. While its sheet follows it in `Payk
 Bitkit can't approve the shop then, so Ring does, and Bitkit shares the receiving details afterwards. The seller chooses them and taps Authorize as always; Paykit answers `NotSigner`, and `ConnectShopUseCase` turns to Ring:
 
 1. `PaykitRingShopApproval` keeps the link and the choice in the keychain. The shop waits five minutes for its link, so the request is good for that long.
-2. `RingSignInRepo.openPaykitWallet()` has Ring approve Bitkit first if it hasn't yet, because a shop takes the account only from an app of the seller. If the node stopped meanwhile, the wallet waits up to 20 seconds for it. Leaving the sheet stops either wait.
+2. `RingSignInRepo.openPaykitWallet()` has Ring approve Bitkit first if it hasn't yet, because a shop takes the account only from an app of the seller. If the node stopped meanwhile, the wallet waits up to 20 seconds for it. Leaving the sheet stops either wait. Once the sheet was left Ring isn't asked at all. If it had said that Bitkit finishes the approval by itself, a toast asks to try again.
 3. Ring opens with the shop's own link, the pubky and the links to return with. A link that already carries one of those (`x-source`, `x-success`, `x-cancel` or `x-error`) or a fragment is refused in step 1, because Ring wouldn't return to Bitkit. The sheet goes back to Authorize and nothing has been shared or set up.
 4. Ring's return with an approval goes on in the open sheet, or opens the sheet and goes on there, without another tap. Bitkit waits for its wallet to open, sends the receiving details and finishes the account's setup. The shop accepts Ring's approval and Bitkit's message in either order.
 
