@@ -81,6 +81,7 @@ class PaykitAutomaticPaymentsTest {
     }
     private val payingWallet = FakePayingWallet()
     private val isEnabled = MutableStateFlow(true)
+    private val isAppOnScreen = MutableStateFlow(true)
     private var ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     private var nowMs = 1L
     private val clock = object : Clock {
@@ -708,6 +709,39 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request that comes while the app is off screen is paid once it is back`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        isAppOnScreen.value = false
+        val request = receive(1)
+
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+
+        isAppOnScreen.value = true
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `an app that leaves the screen during a payment starts no other until it is back`() = runTest {
+        startPaying()
+        val first = receive(1)
+        val second = receive(2)
+        pay = {
+            isAppOnScreen.value = false
+            paidResult(it)
+        }
+
+        sut.afterReceive()
+        assertEquals(listOf(first), paid.map { it.first })
+
+        isAppOnScreen.value = true
+        sut.afterReceive()
+        assertEquals(listOf(first, second), paid.map { it.first })
+    }
+
+    @Test
     fun `only the allowance's contact, bitcoin and requests Paykit lets pay automatically are covered`() = runTest {
         startPaying()
         receive(1, payee = OTHER_PAYEE_BYTES)
@@ -916,6 +950,7 @@ class PaykitAutomaticPaymentsTest {
         lightning = payingWallet,
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
+        isAppOnScreen = isAppOnScreen,
         clock = clock,
     )
 

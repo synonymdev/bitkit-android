@@ -224,6 +224,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
+            isAppOnScreen = flowOf(true),
         )
 
     private fun allowances() = PaykitWalletAllowances(

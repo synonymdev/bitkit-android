@@ -16,12 +16,14 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
@@ -55,10 +57,11 @@ data class PaykitCoveredRequests(
 
 /**
  * Pays the one-time requests an Allowance covers without asking, over Lightning only, and says which ones it does.
- * A subscription's periods are always paid by hand. A request waits for the payee's payment details, the node, the
- * balance and an Allowance that Paykit doesn't pay under yet. One that was refused is the user's until the app restarts
- * or the Allowances change; one that failed, is above the limits or whose payee's details changed is the user's for
- * good, and one that may have gone out is never tried again. Paykit checks the limits and that nothing is paid twice.
+ * A subscription's periods are always paid by hand. A payment starts only while the app is on screen. A request also
+ * waits for the payee's payment details, the node, the balance and an Allowance that Paykit doesn't pay under yet. One
+ * that was refused is the user's until the app restarts or the Allowances change; one that failed, is above the limits
+ * or whose payee's details changed is the user's for good, and one that may have gone out is never tried again. Paykit
+ * checks the limits and that nothing is paid twice.
  */
 @Singleton
 class PaykitAutomaticPayments internal constructor(
@@ -70,6 +73,7 @@ class PaykitAutomaticPayments internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
+    private val isAppOnScreen: Flow<Boolean>,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -129,6 +133,7 @@ class PaykitAutomaticPayments internal constructor(
         lightning = LightningPayingWallet(lightningRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
+        isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
     )
 
     private val _events = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 16)
@@ -145,9 +150,16 @@ class PaykitAutomaticPayments internal constructor(
     @Volatile
     private var unreconciled: NativeWallet? = null
 
-    /** Pays again whenever an Allowance changed, the node can pay, or Allowances were turned on or off. */
-    suspend fun follow() =
-        merge(allowances.changes, lightning.becameReady, isEnabled.distinctUntilChanged()).conflate().collect { pay() }
+    /**
+     * Pays again whenever an Allowance changed, the node can pay, Allowances were turned on or off, or the app is back
+     * on screen.
+     */
+    suspend fun follow() = merge(
+        allowances.changes,
+        lightning.becameReady,
+        isEnabled.distinctUntilChanged(),
+        isAppOnScreen.filter { it },
+    ).conflate().collect { pay() }
 
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()
@@ -277,6 +289,8 @@ class PaykitAutomaticPayments internal constructor(
                 fitting.isEmpty() -> onLimitReached(request, sats)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
+                // Off screen the node may stop, or the process end, in the middle of it.
+                !isAppOnScreen.first() -> Unit
                 pay(request, sats, fitting, active) -> hasStarted = true
             }
         }
