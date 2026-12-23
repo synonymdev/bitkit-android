@@ -4,8 +4,6 @@
     Subscribe sheet by itself once, surfaces under PROPOSALS, and the payer swipes to accept. When the
     first period is due on acceptance it opens next on its confirmation in Send, where the payer swipes
     to pay; otherwise the Subscribed confirmation opens and ends on Close.
-    Bitkit pays a period only once Paykit can show where the money would go. Until Paykit has that
-    preview, opening a due period says that it can't be paid and nothing is sent.
     Run this on the payer instance immediately after the creator sends the proposal.
 
     The swipe knob is USDT teal when USDT is the only accepted payment method, otherwise brand orange.
@@ -20,7 +18,7 @@
     <action>Verify the Review and Subscribe sheet appears with 5,000 sats and the subscription card showing its name and cadence</action>
     <action>Verify the swipe control reads "Swipe To Subscribe", whether or not the first period is due on acceptance</action>
     <action>Swipe the confirm control to the end</action>
-    <action>If the first period was due on acceptance: verify its confirmation (id "PaymentRequestConfirm") opens with 5,000 sats, swipe to pay (id "GRAB"), complete any PIN check, and verify Send shows how the payment ended. On a Paykit release without the preview, verify instead that the toast "PaymentRequestUnavailableToast" shows, nothing was sent and the period stays under Payments</action>
+    <action>If the first period was due on acceptance: verify its confirmation (id "PaymentRequestConfirm") opens with 5,000 sats, swipe to pay (id "GRAB"), complete any PIN check, and verify Send shows how the payment ended.</action>
     <action>If no payment was due: verify the Subscribed confirmation appears directly and tap Close</action>
     <action>If a payment was made: verify its billing period is no longer offered with Pay or Dismiss, no confirmation opens for it, and the home payment-request bell is absent when no other requests are pending</action>
     <action>Verify "Journey Sub" moved from PROPOSALS into the ACTIVE section</action>
