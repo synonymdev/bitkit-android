@@ -2,8 +2,9 @@
   <description>
     Killing the payer while an automatic payment is in flight must never lead to a second payment
     after relaunch. The app records the attempt before it hands the payment to the node, so on
-    relaunch it either sees the node finish the first attempt or hands the request back to the payer
-    as an ordinary Payment Request; it never starts a new automatic attempt. The kill has to land
+    relaunch it either sees how the node ended the first attempt or, when nothing was sent, hands the
+    request back to the payer as an ordinary Payment Request; it never starts a new automatic attempt.
+    While it can't tell, the request stays pending and can't be paid again. The kill has to land
     within about two seconds of the request arriving, which the app log marks with "Paying bolt11".
   </description>
   <actions>
@@ -15,6 +16,7 @@
     <action>Verify no "Payment Executed" notification is posted for a second attempt after the relaunch</action>
     <action>Open the drawer menu, tap Subscriptions and tap the Payments tab; verify "Devlog3" is listed exactly once</action>
     <action>On the payee instance, verify at most one $2.00 payment arrives for "Devlog3"</action>
-    <action>If the kill landed before the node took the payment: on the payer, verify "Devlog3" comes back as an ordinary Payment Request in the bell (testTag "PaymentRequestsBell") rather than being paid automatically, and dismiss it</action>
+    <action>If the payment failed, such as when the kill closed the channel: once its activity on the payer reads failed, verify "Devlog3" can be paid or dismissed again, and dismiss it</action>
+    <action>If the kill landed before the payment was sent: on the payer, verify "Devlog3" comes back as an ordinary Payment Request in the bell (testTag "PaymentRequestsBell") rather than being paid automatically, and dismiss it</action>
   </actions>
 </journey>

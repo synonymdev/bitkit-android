@@ -323,6 +323,21 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what the user hears while nothing listens waits, and is told once`() = runTest {
+        startPaying()
+        receive(1, sats = PER_PAYMENT + 1uL)
+        sut.afterReceive()
+        sut.onPaid(PAYEE, 1_000uL)
+
+        val expected = listOf(
+            PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL),
+            PaykitAllowanceEvent.PaidAutomatically(PAYEE, 1_000uL),
+        )
+        assertEquals(expected, events())
+        assertEquals(emptyList(), events())
+    }
+
+    @Test
     fun `over the monthly limit a request stays manual for good and tells the user once`() = runTest {
         val events = events()
         startPaying()
