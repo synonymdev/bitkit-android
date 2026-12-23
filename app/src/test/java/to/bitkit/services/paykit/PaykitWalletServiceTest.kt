@@ -767,6 +767,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out sends the withdrawn lists before it closes the wallet, in the same few seconds`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { delay(2.seconds) }
+        service.runWallet(wallet)
+        runCurrent()
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        clearInvocations(wallet)
+        val start = testScheduler.currentTime
+
+        service.signOut()
+
+        assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        val order = inOrder(contactLists, wallet)
+        order.verify(contactLists).withdrawAll(wallet)
+        order.verify(wallet).flush()
+        order.verify(wallet).shutdown()
+    }
+
+    @Test
     fun `a sign-out gives a running approval and the withdrawals the same seconds, then takes the store`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
@@ -1683,6 +1705,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(requests).afterReceive(wallet, hasEvents = false)
         order.verify(requests).onSynced()
         order.verify(contactLists).afterReceive()
+    }
+
+    @Test
+    fun `what waits to be sent ends the wait for the feed, unless the outbox went out since`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report(), report())))
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(contactLists.afterReceive()).thenAnswer { service.wakeFeed() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        try {
+            advanceTimeBy(5.minutes)
+            verifyBlocking(wallet, times(1)) { flush() }
+
+            service.wakeFeed()
+            advanceTimeBy(5.minutes)
+
+            verifyBlocking(wallet, times(2)) { receive() }
+            verifyBlocking(wallet, times(2)) { flush() }
+        } finally {
+            service.shutdown()
+        }
     }
 
     @Test

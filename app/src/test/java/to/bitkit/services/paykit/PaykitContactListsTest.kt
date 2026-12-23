@@ -136,6 +136,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var addresses = 0
     private var invoices = 0
 
+    // How often Paykit was asked to send what waits.
+    private var queued = 0
+
     private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val activityRepo = mock<ActivityRepo>()
@@ -213,6 +216,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         requests = Lazy { requests },
         parseInvoice = ::invoice,
         isOpen = { openWallet == null || it === openWallet },
+        onQueued = { queued++ },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
         },
@@ -1228,6 +1232,39 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to list(2)), seen())
         assertEquals(setOf("hash1", "hash2"), sut.contactsByPaymentHash().keys)
+    }
+
+    @Test
+    fun `only a pass that gave paykit lists or withdrawals to send asks for them to go out, once for all`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(2, seen().size)
+        assertEquals(1, queued)
+
+        read()
+        assertEquals(1, queued, "Nothing was due")
+
+        peers += AllowedPeer(CAROL_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        runCurrent()
+        val carol = seen().single().first
+        assertEquals(checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES)), carol)
+        assertEquals(2, queued, "A new contact's list")
+
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, carol) { peers.removeAt(2) }
+        read()
+        assertEquals(2, queued, "The withdrawal waits for its next try")
+        now += 1.minutes
+        read()
+        assertEquals(3, queued)
+
+        waiting[ALICE] = ListWaitReason.USED
+        refusals += "transport"
+        read()
+        assertEquals(emptyList(), seen())
+        assertEquals(3, queued, "Paykit took nothing")
     }
 
     @Test

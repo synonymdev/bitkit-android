@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -407,6 +409,8 @@ class PaykitWalletService @Inject constructor(
     // The open wallet once its payments resumed with the node running, which their lookups need.
     @Volatile
     private var lookedUpWallet: NativeWallet? = null
+
+    private val feedWakes = Channel<Unit>(Channel.CONFLATED)
 
     // Doubles while the records stay unlisted, up to the usual retry delay.
     private var listingDelay = LISTING_DELAY
@@ -1258,11 +1262,14 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun withdrawLists(wallet: NativeWallet) {
-        runSuspendCatching { withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) { contactLists.get().withdrawAll(wallet) } }
-            .onSuccess { if (it == null) Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG) }
-            .onFailure {
-                Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG)
-            }
+        runSuspendCatching {
+            withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) {
+                val hasLists = contactLists.get().hasListsToWithdraw
+                contactLists.get().withdrawAll(wallet)
+                // Paykit only keeps the withdrawals until it is told to send, and no feed read follows.
+                if (hasLists) wallet.flush()
+            } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
+        }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
@@ -1744,6 +1751,8 @@ class PaykitWalletService @Inject constructor(
         }
         // Paykit pays nothing before its records are listed, as after an enrollment.
         if (isListed) automaticPayments.get().onReceived(isAtEnd)
+        // What asked for it until now goes out with it.
+        feedWakes.tryReceive()
         val flush = runSuspendCatching { wallet.flush() }
         // Last, since each of its steps can wait for the network, but also after a flush that failed: a withdrawal may
         // be owed.
@@ -1761,10 +1770,24 @@ class PaykitWalletService @Inject constructor(
             return false
         }
         listingDelay = LISTING_DELAY
-        return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
+        return when (awaitNews(wallet)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
         }
+    }
+
+    // A wait that ends early leaves the feed where it was.
+    private suspend fun awaitNews(wallet: NativeWallet): FeedWake = coroutineScope {
+        val wait = async { wallet.feedWait(FEED_WAIT_SECONDS) }
+        select {
+            wait.onAwait { it }
+            feedWakes.onReceive { FeedWake.READ_NOW }
+        }.also { wait.cancel() }
+    }
+
+    /** Ends the wait for the feed, so that what Paykit keeps to send goes out now with the next read. */
+    fun wakeFeed() {
+        feedWakes.trySend(Unit)
     }
 
     private val WalletEvent.isRegisteredElsewhere: Boolean
