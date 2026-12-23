@@ -147,7 +147,19 @@ class PaymentRequestPresentationTest {
             ms(NOW),
         )
 
-        val paid = item(5_000_000uL)
+        val uncredited = item(5_000_000uL)
+        assertEquals(R.string.wallet__payment_request_pending, uncredited.amountStatusRes)
+        assertNull(uncredited.receivedUsdtUnits)
+        assertNull(uncredited.paidWith)
+
+        val paid = PaymentRequestItem.from(
+            request.copy(
+                status = PaykitSentRequest.Status.PAID,
+                usdtReceived = PaykitUsdtReceived("0xab:1", 5_000_000uL, ms(NOW)),
+                receiptMsgId = "receipt",
+            ),
+            ms(NOW),
+        )
         assertEquals(R.string.wallet__payment_request_payment_verified, paid.amountStatusRes)
         assertEquals(5_000_000uL, paid.receivedUsdtUnits)
         assertEquals(PaykitMethodAttempt.Rail.USDT, paid.paidWith)
