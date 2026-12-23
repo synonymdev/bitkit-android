@@ -8,6 +8,7 @@ import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 import to.bitkit.data.dto.ReleaseInfoDTO
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.AppError
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,12 +18,15 @@ class AppUpdaterService @Inject constructor(
     private val client: HttpClient,
 ) {
 
+    // The shared feed also carries iOS policy, which Android never evaluates.
+    private val json = Json { ignoreUnknownKeys = true }
+
     suspend fun getReleaseInfo(): ReleaseInfoDTO {
         val response: HttpResponse = client.get(Env.RELEASE_URL)
         return when (response.status.isSuccess()) {
             true -> {
-                val responseBody = runCatching {
-                    Json.decodeFromString<ReleaseInfoDTO>(response.bodyAsText())
+                val responseBody = runSuspendCatching {
+                    json.decodeFromString<ReleaseInfoDTO>(response.bodyAsText())
                 }.getOrElse {
                     throw AppUpdaterError.InvalidResponse(it.message.orEmpty())
                 }

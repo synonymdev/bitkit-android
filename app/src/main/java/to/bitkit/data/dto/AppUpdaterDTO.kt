@@ -1,11 +1,9 @@
 package to.bitkit.data.dto
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
-/**
- * Represents the root of the JSON object.
- */
 @Serializable
 data class ReleaseInfoDTO(
     val platforms: Platforms,
@@ -14,25 +12,27 @@ data class ReleaseInfoDTO(
 @Serializable
 data class Platforms(
     val android: PlatformDetails,
-    val ios: PlatformDetails? = null,
 )
 
-/**
- * Holds the specific version information for a single platform.
- */
 @Serializable
 data class PlatformDetails(
     val version: String,
+    val buildNumber: JsonPrimitive,
+    val minimumSupportedBuild: JsonPrimitive,
+) {
+    // The default Int serializer also accepts quoted numbers. Only numeric fields can gate startup.
+    private fun JsonPrimitive.build(): Int? = if (isString) null else intOrNull
 
-    val buildNumber: Int,
+    fun updateFor(currentBuild: Int): AppUpdate? {
+        val latest = buildNumber.build() ?: return null
+        val minimum = minimumSupportedBuild.build() ?: return null
+        return when {
+            currentBuild <= 0 || version.isBlank() || minimum !in 1..latest -> null
+            currentBuild < minimum -> AppUpdate.REQUIRED
+            currentBuild < latest -> AppUpdate.OPTIONAL
+            else -> null
+        }
+    }
+}
 
-    val notes: String,
-
-    @SerialName("pub_date")
-    val pubDate: String,
-
-    val url: String,
-
-    @SerialName("critical")
-    val isCritical: Boolean,
-)
+enum class AppUpdate { REQUIRED, OPTIONAL }

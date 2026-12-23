@@ -3,7 +3,9 @@ package to.bitkit.utils.timedsheets.sheets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import to.bitkit.BuildConfig
+import to.bitkit.data.dto.AppUpdate
 import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.utils.Logger
@@ -18,18 +20,12 @@ class AppUpdateTimedSheet @Inject constructor(
     override val priority = 5
 
     override suspend fun shouldShow(): Boolean = withContext(bgDispatcher) {
-        runCatching {
-            val androidReleaseInfo = appUpdaterService.getReleaseInfo().platforms.android
-            val currentBuildNumber = BuildConfig.VERSION_CODE
-
-            if (androidReleaseInfo.buildNumber <= currentBuildNumber) return@withContext false
-            if (androidReleaseInfo.isCritical) return@withContext false
+        runSuspendCatching {
+            val policy = appUpdaterService.getReleaseInfo().platforms.android
+            policy.updateFor(BuildConfig.VERSION_CODE) == AppUpdate.OPTIONAL
         }.onFailure {
             Logger.warn("Failure fetching new releases", e = it, context = TAG)
-        }.fold(
-            onSuccess = { true },
-            onFailure = { false },
-        )
+        }.getOrDefault(false)
     }
 
     override suspend fun onShown() {

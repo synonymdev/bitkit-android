@@ -110,6 +110,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
@@ -11690,7 +11691,8 @@ class AppViewModel @Inject constructor(
         runSuspendCatching {
             appUpdaterService.getReleaseInfo().platforms.android
         }.onSuccess {
-            if (it.isCritical && it.buildNumber > BuildConfig.VERSION_CODE) {
+            currentCoroutineContext().ensureActive()
+            if (it.updateFor(BuildConfig.VERSION_CODE) == AppUpdate.REQUIRED) {
                 _isCriticalUpdateRequired.update { true }
                 hideNewTransactionSheet()
             }
