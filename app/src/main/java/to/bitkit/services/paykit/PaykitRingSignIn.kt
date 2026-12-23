@@ -138,7 +138,7 @@ class PaykitRingSignIn<W>(
     private val mutex = Mutex()
     private val wait = MutableStateFlow<Wait?>(null)
 
-    // Counts the calls of [cancel], so a request still being made at one is not saved after it.
+    // Counts the calls of [cancel] and the requests begun, so one still being made at the next is not saved after it.
     private var cancels = 0
 
     @Volatile
@@ -152,8 +152,7 @@ class PaykitRingSignIn<W>(
     suspend fun begin(identity: String, dispatchOrigin: String): String? {
         requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
-        val cancelled = mutex.withLock { cancels }
-        endSaved {}
+        val cancelled = endSaved()
         val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
         val info = unlessCancelled(cancelled) { paykit { steps(null).begin(reference) } } ?: return null
         val grant = relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
@@ -185,8 +184,8 @@ class PaykitRingSignIn<W>(
         }
     }
 
-    // Null when [cancel] was called since [cancelled] was read. Whole once started, so a caller that stops never leaves
-    // [block] writing after a wipe.
+    // Null when [cancel] was called or another request begun since [cancelled] was read. Whole once started, so a
+    // caller that stops never leaves [block] writing after a wipe.
     private suspend fun <T> unlessCancelled(cancelled: Int, block: suspend () -> T): T? = mutex.withLock {
         if (cancels == cancelled) withContext(NonCancellable) { block() } else null
     }
@@ -230,16 +229,16 @@ class PaykitRingSignIn<W>(
 
     /** Ends the open sign-in, as when the user leaves it, and revokes what Ring granted for it. */
     suspend fun cancel() {
-        endSaved { cancels++ }
+        endSaved()
     }
 
-    // [onLocked] and the end are one step, so nothing is saved between them.
-    private suspend fun endSaved(onLocked: () -> Unit) {
-        val ended = mutex.withLock {
-            onLocked()
-            signInStore.load()?.also { forget(it, PaykitRingSignInResult.Cancelled) }
+    // The new count of [cancels] and the end are one step, so nothing is saved between them.
+    private suspend fun endSaved(): Int {
+        val (cancelled, ended) = mutex.withLock {
+            ++cancels to signInStore.load()?.also { forget(it, PaykitRingSignInResult.Cancelled) }
         }
         ended?.let { release(it) }
+        return cancelled
     }
 
     /** The identity of the sign-in that is saved, open or approved. */

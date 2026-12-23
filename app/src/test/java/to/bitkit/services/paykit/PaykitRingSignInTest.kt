@@ -416,6 +416,24 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an older sign-in still being made never replaces a newer one`() = test {
+        relay.afterGrant = {
+            relay.afterGrant = {}
+            delay(1.minutes)
+        }
+        val older = async { sut.begin(IDENTITY, ORIGIN) }
+
+        assertNotNull(sut.begin(OTHER_IDENTITY, ORIGIN))
+        relay.approve(OTHER_IDENTITY)
+        assertIs<PaykitRingSignInResult.Approved>(sut.await())
+
+        assertNull(older.await())
+        assertTrue(sut.isApprovedFor(OTHER_IDENTITY))
+        assertEquals(1, steps.prepared)
+        assertTrue(relay.revoked.isEmpty())
+    }
+
+    @Test
     fun `a sign-out while the sign-in before ends stops the new one`() = test {
         sut.begin(IDENTITY, ORIGIN)
         signInStore.beforeDelete = {
@@ -799,12 +817,12 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray?,
         ): PubkyGrantAuthRequest {
             beforeGrant()
-            requests++
-            val secret = authSecret ?: ByteArray(32) { requests.toByte() }
-            listening += "request-$requests"
+            val request = ++requests
+            val secret = authSecret ?: ByteArray(32) { request.toByte() }
+            listening += "request-$request"
             afterGrant()
             return PubkyGrantAuthRequest(
-                requestId = "request-$requests",
+                requestId = "request-$request",
                 authUrl = "pubkyauth://signin_grant?caps=$capabilities&secret=${secret.toHex()}",
                 clientId = clientId,
                 clientKey = ByteArray(32) { 3 },
