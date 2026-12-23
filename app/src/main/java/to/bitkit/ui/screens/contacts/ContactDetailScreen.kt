@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.contacts
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +24,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -82,9 +87,24 @@ fun ContactDetailScreen(
     onEditContact: (String) -> Unit = {},
     onRequestPayment: (String) -> Unit = {},
     onPay: (String) -> Unit = {},
+    isOpeningPayment: Boolean = false,
+    onCancelPay: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    // An activity recreation keeps a payment that is still opening; leaving the screen drops it.
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.dismissRequestOrPaySheet() }
+    }
+
+    // The sheet shows the progress of the payment picked on it, and closes once that opened or failed.
+    var wasOpeningPayment by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isOpeningPayment) {
+        if (wasOpeningPayment && !isOpeningPayment) viewModel.dismissRequestOrPaySheet()
+        wasOpeningPayment = isOpeningPayment
+    }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect {
@@ -96,7 +116,7 @@ fun ContactDetailScreen(
     }
 
     Content(
-        uiState = uiState,
+        uiState = uiState.copy(isPayLoading = uiState.isPayLoading || isOpeningPayment),
         onBackClick = onBackClick,
         onClickEdit = { uiState.profile?.publicKey?.let(onEditContact) },
         showDeleteAction = showDeleteAction,
@@ -119,11 +139,12 @@ fun ContactDetailScreen(
     if (uiState.showRequestOrPaySheet && contact != null) {
         RequestOrPaySheet(
             contact = contact,
-            onDismiss = { viewModel.dismissRequestOrPaySheet() },
-            onPay = {
+            isPayLoading = isOpeningPayment,
+            onDismiss = {
                 viewModel.dismissRequestOrPaySheet()
-                onPay(contact.publicKey)
+                onCancelPay()
             },
+            onPay = { onPay(contact.publicKey) },
             onRequest = {
                 viewModel.dismissRequestOrPaySheet()
                 onRequestPayment(contact.publicKey)
@@ -139,6 +160,7 @@ private val MIN_ILLUSTRATION_HEIGHT = 72.dp
 @OptIn(ExperimentalMaterial3Api::class)
 private fun RequestOrPaySheet(
     contact: PubkyProfile,
+    isPayLoading: Boolean,
     onDismiss: () -> Unit,
     onPay: () -> Unit,
     onRequest: () -> Unit,
@@ -146,6 +168,7 @@ private fun RequestOrPaySheet(
     BottomSheet(onDismissRequest = onDismiss) {
         RequestOrPaySheetContent(
             contact = contact,
+            isPayLoading = isPayLoading,
             onPay = onPay,
             onRequest = onRequest,
             modifier = Modifier.sheetHeight(SheetSize.MEDIUM, isModal = true)
@@ -156,6 +179,7 @@ private fun RequestOrPaySheet(
 @Composable
 internal fun RequestOrPaySheetContent(
     contact: PubkyProfile,
+    isPayLoading: Boolean,
     onPay: () -> Unit,
     onRequest: () -> Unit,
     modifier: Modifier = Modifier,
@@ -231,6 +255,7 @@ internal fun RequestOrPaySheetContent(
                 SecondaryButton(
                     text = payLabel,
                     onClick = onPay,
+                    isLoading = isPayLoading,
                     icon = {
                         Icon(
                             painter = painterResource(R.drawable.ic_sent),
@@ -244,6 +269,7 @@ internal fun RequestOrPaySheetContent(
                 PrimaryButton(
                     text = requestLabel,
                     onClick = onRequest,
+                    enabled = !isPayLoading,
                     icon = {
                         Icon(
                             painter = painterResource(R.drawable.ic_received),

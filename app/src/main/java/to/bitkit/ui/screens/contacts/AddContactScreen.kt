@@ -237,6 +237,7 @@ fun AddContactScreen(
     onBackClick: () -> Unit,
     onContactSaved: (String) -> Unit,
     onPay: (String) -> Unit = {},
+    isOpeningPayment: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -254,6 +255,7 @@ fun AddContactScreen(
         onSave = { viewModel.saveContact() },
         onRetry = { viewModel.fetchProfile(uiState.publicKeyInput) },
         onPay = { uiState.fetchedProfile?.publicKey?.let(onPay) },
+        isPayLoading = isOpeningPayment,
     )
 }
 
@@ -264,6 +266,7 @@ private fun Content(
     onSave: () -> Unit,
     onRetry: () -> Unit,
     onPay: () -> Unit = {},
+    isPayLoading: Boolean = false,
 ) {
     ScreenColumn {
         AppTopBar(
@@ -286,6 +289,7 @@ private fun Content(
                 hasPayableEndpoint = uiState.hasPayableEndpoint,
                 onSave = onSave,
                 onPay = onPay,
+                isPayLoading = isPayLoading,
             )
         }
     }
@@ -460,6 +464,7 @@ private fun LoadedContent(
     onSave: () -> Unit,
     hasPayableEndpoint: Boolean = false,
     onPay: () -> Unit = {},
+    isPayLoading: Boolean = false,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -489,6 +494,7 @@ private fun LoadedContent(
                 SecondaryButton(
                     text = stringResource(R.string.wallet__payment_request_pay),
                     onClick = onPay,
+                    isLoading = isPayLoading,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("AddContactPay")

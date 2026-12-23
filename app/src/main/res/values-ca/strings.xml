@@ -1012,7 +1012,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Restablir widgets?</string>
     <string name="settings__widgets__section_display">Pantalla</string>
     <string name="settings__widgets__section_reset">Restablir valors predeterminats</string>
-    <string name="slashtags__error_pay_not_opened_msg">No hi ha cap punt de pagament compatible disponible.</string>
+    <string name="slashtags__error_pay_empty_msg">El contacte a qui intentes enviar no ha activat els pagaments.</string>
+    <string name="slashtags__error_pay_waiting_msg">Esperant que el contacte actualitzi les seves dades de pagament. Torna-ho a provar d\'aquí a poc.</string>
     <string name="slashtags__error_pay_title">No s\'ha pogut pagar el contacte.</string>
     <string name="usdt__address">Adreça del destinatari</string>
     <string name="usdt__amount">Import</string>
@@ -1221,7 +1222,6 @@
     <string name="wallet__boost_swipe">Llisca per impulsar</string>
     <string name="wallet__boost_title">Impulsar transacció</string>
     <string name="wallet__contact_pay_clock_behind">El rellotge del teu dispositiu va endarrerit. Corregeix-lo i torna-ho a provar.</string>
-    <string name="wallet__contact_pay_public_description">Ara mateix no es pot pagar a {name} de manera privada. Pots pagar a una de les seves adreces públiques, que tothom pot veure.</string>
     <string name="wallet__contact_pay_public_title">Adreça pública</string>
     <string name="wallet__contact_pay_refused">Ara mateix no es pot fer aquest pagament. No s\'ha enviat res.</string>
     <string name="wallet__details_transfer_subtitle">Transferència entrant: </string>
@@ -1267,7 +1267,6 @@
     <string name="wallet__payment_request_dismiss">Descartar</string>
     <string name="wallet__payment_request_enter_pubky">Introdueix un pubky</string>
     <string name="wallet__payment_request_expires">Caduca en</string>
-    <string name="wallet__payment_request_expires_at">Caduca</string>
     <string name="wallet__payment_request_expiry_day">1 dia</string>
     <string name="wallet__payment_request_expiry_hour">1 hora</string>
     <string name="wallet__payment_request_expiry_month">1 mes</string>
@@ -1278,13 +1277,11 @@
     <string name="wallet__payment_request_needs_check">Pot ser que aquest pagament ja s\'hagi fet.</string>
     <string name="wallet__payment_request_note">Nota</string>
     <string name="wallet__payment_request_note_placeholder">Per a què és aquest pagament?</string>
-    <string name="wallet__payment_request_on_its_way">El teu pagament és en camí.</string>
     <string name="wallet__payment_request_or_pay">Sol·licitar o pagar</string>
     <string name="wallet__payment_request_or_pay_description">Paga a %1$s o sol·licita un pagament.</string>
     <string name="wallet__payment_request_or_pay_headline">Sol·licita\n&lt;accent&gt;o paga ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
-    <string name="wallet__payment_request_pay_from">Paga des de</string>
     <string name="wallet__payment_request_payment_verified">Pagament verificat</string>
     <string name="wallet__payment_request_pending">pendent</string>
     <string name="wallet__payment_request_queued_description">La teva sol·licitud de pagament està a la cua i s\'enviarà automàticament</string>
@@ -1302,7 +1299,6 @@
     <string name="wallet__payment_request_sent_description">Has enviat una sol·licitud de pagament</string>
     <string name="wallet__payment_request_sent_headline">Pagament &lt;accent&gt;sol·licitat&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviat</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Comissió si es paga en cadena</string>
     <string name="wallet__payment_request_status_canceled">Cancel·lada</string>
     <string name="wallet__payment_request_status_expired">Caducada</string>
     <string name="wallet__payment_request_status_paid">Pagada</string>
@@ -1313,6 +1309,7 @@
     <string name="wallet__payment_request_unavailable">La sol·licitud de pagament ja no està disponible.</string>
     <string name="wallet__payment_request_underpaid">Rebut · Pagament insuficient</string>
     <string name="wallet__payment_request_waiting">Esperant el pagament</string>
+    <string name="wallet__payment_request_waiting_for_details">Esperant les dades de pagament privades actualitzades. Bitkit ho tornarà a provar automàticament.</string>
     <string name="wallet__payment_requests">Sol·licituds de pagament</string>
     <string name="wallet__payment_requests_earlier">Anteriors</string>
     <string name="wallet__payment_requests_empty_description">Encara no has fet cap pagament a proveïdors ni tens cap sol·licitud de pagament.</string>
@@ -1367,6 +1364,7 @@
     <string name="wallet__send_clipboard_empty_title">Porta-retalls buit</string>
     <string name="wallet__send_confirming_in">Confirmant en</string>
     <string name="wallet__send_contact_empty">Encara no tens cap contacte.</string>
+    <string name="wallet__send_contact_title">Selecciona Contacte</string>
     <string name="wallet__send_details">Detalls</string>
     <string name="wallet__send_dialog1">Sembla que estàs enviant més de 100 $. Vols continuar?</string>
     <string name="wallet__send_dialog2">Sembla que estàs enviant més del 50% del teu saldo total. Vols continuar?</string>
@@ -1390,6 +1388,9 @@
     <string name="wallet__send_invoice_expiration">Caducitat de la factura</string>
     <string name="wallet__send_max_spending__description">L\'import màxim gastable és una mica inferior a causa d\'un saldo de reserva requerit.</string>
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
+    <string name="wallet__send_paykit_no_route__description">Aquest contacte no té cap mètode de pagament que Bitkit pugui fer servir ara.</string>
+    <string name="wallet__send_paykit_no_route__title">No es pot pagar aquest contacte</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Una retirada anterior del teu saldo de despesa encara s\'està liquidant. Torna-ho a provar quan es completi.</string>
     <string name="wallet__send_pending__abandon">Cancel·la el pagament caducat</string>
     <string name="wallet__send_pending__abandon_checking">S\'està comprovant la xarxa. Això pot trigar fins a 30 segons.</string>
     <string name="wallet__send_pending__abandon_done">S\'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.</string>
@@ -1807,6 +1808,7 @@
     <string name="wallet__payment_request">Sol·licitud de pagament</string>
     <string name="wallet__payment_request_expired">La sol·licitud de pagament ha caducat.</string>
     <string name="wallet__payment_request_for">Concepte</string>
+    <string name="wallet__payment_request_mismatch">Les dades del pagament no coincidien amb la sol·licitud. Pagament cancel·lat.</string>
     <string name="wallet__payment_request_not_specified">No especificat</string>
     <string name="wallet__payment_request_paste">Enganxar</string>
     <string name="wallet__payment_request_rate_unavailable">Els tipus de canvi del pagament no estan disponibles o han caducat. Torna-ho a provar quan tinguis connexió.</string>

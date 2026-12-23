@@ -21,7 +21,9 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,10 +36,11 @@ import javax.inject.Singleton
 class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
-    private val notify: suspend (Notice, PaykitPaymentFailure?) -> Unit,
+    private val notify: suspend (Notice, PaykitMethodAttempt?) -> Unit,
     private val swapHoldHash: (attemptId: String) -> String? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
+    private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -63,9 +66,11 @@ class PaykitAppOutcomeEffects internal constructor(
         @ApplicationContext context: Context,
         activityRepo: ActivityRepo,
         checks: PaykitPaymentChecks,
+        formatMoneyValue: FormatMoneyValue,
         usdtContacts: PaykitUsdtContacts,
         rails: Lazy<PaykitLivePaymentRails>,
         requests: Lazy<PaykitWalletRequests>,
+        pendingPaymentRepo: PendingPaymentRepo,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
@@ -74,57 +79,63 @@ class PaykitAppOutcomeEffects internal constructor(
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
-        notify = { notice, failure ->
+        notify = { notice, attempt ->
             val (type, description, testTag) = when (notice) {
                 Notice.PAID -> Triple(
                     Toast.ToastType.SUCCESS,
-                    R.string.wallet__payment_request_paid,
+                    context.getString(R.string.wallet__payment_request_paid),
                     "PaymentRequestPaidToast",
                 )
 
                 Notice.FAILED -> Triple(
                     Toast.ToastType.ERROR,
-                    R.string.wallet__payment_request_failed,
+                    PaykitPaymentFailure.message(attempt, context, formatMoneyValue::invoke),
                     "PaymentRequestFailedToast",
                 )
 
                 Notice.NEEDS_CHECK -> Triple(
                     Toast.ToastType.WARNING,
-                    R.string.wallet__payment_request_needs_check,
+                    context.getString(R.string.wallet__payment_request_needs_check),
                     "PaymentRequestNeedsCheckToast",
                 )
             }
             ToastEventBus.send(
                 type = type,
                 title = context.getString(R.string.wallet__payment_request),
-                description = failure?.message(context) ?: context.getString(description),
+                description = description,
                 testTag = testTag,
             )
         },
         swapHoldHash = { rails.get().swapHoldHash(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
+        isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
     )
 
-    override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+    override suspend fun apply(
+        outcome: PaymentOutcome,
+        payment: PaymentEntry?,
+        attempt: PaykitMethodAttempt?,
+        isShown: Boolean,
+    ) {
         val attemptId = PaykitOutcomeRank.attemptId(outcome)
         when (PaykitOutcomeRank.of(outcome)) {
             PaykitOutcomeRank.PAID -> {
                 checks.clear(attemptId)
                 link(payment, attempt)
                 addNote(payment, attempt)
-                notify(Notice.PAID, null)
+                if (!isShown && !isToldByApp(attemptId, true)) notify(Notice.PAID, null)
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                notify(Notice.FAILED, attempt?.failure)
+                if (!isShown && !isToldByApp(attemptId, false)) notify(Notice.FAILED, attempt)
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
                 checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
-                notify(Notice.NEEDS_CHECK, null)
+                if (!isShown) notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit

@@ -5,18 +5,18 @@
   <actions>
     <action>On the payer, leave Bitkit unlocked and in the foreground on Home</action>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "First request"</action>
-    <action>On the payer, without leaving Home, verify the Payment Request sheet (testTag "PaymentRequestSheet") appears with From (testTag "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (testTag "PaymentRequestFor") showing "First request"</action>
-    <action>Close the sheet with Back without paying</action>
+    <action>On the payer, without leaving Home, verify the Payment Request confirmation (testTag "PaymentRequestConfirm") appears with From (testTag "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (testTag "PaymentRequestFor") showing "First request"</action>
+    <action>Verify its payment swipe control (testTag "GRAB") is enabled, or becomes so on the same sheet once preparation finishes, then close the confirmation with Back without paying</action>
     <action>Background and reopen the payer app; verify the request does not open again by itself</action>
     <action>Tap the Payment Requests bell (testTag "PaymentRequestsBell"), verify "First request" is listed on the Payment Requests sheet (testTag "PaymentRequestsSheet"), and tap its Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
-    <action>Verify the same Payment Request sheet opens with the same sender, amount and note, then close it without paying</action>
+    <action>Verify the same confirmation opens with the same sender, amount and note, then close it without paying</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
-    <action>On the payer, verify Receive stays open and no Payment Request sheet replaces it</action>
-    <action>Close Receive; verify the Payment Request sheet appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
+    <action>On the payer, verify Receive stays open and no Payment Request confirmation covers it</action>
+    <action>Close Receive; verify the Payment Request confirmation appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
     <action>Open the bell and verify "First request" and "Second request" each appear once with their original amounts and remain unpaid</action>
-    <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
-    <action>On the payer, when its sheet appears, verify it cannot be paid: Pay (testTag "PaymentRequestConfirmPay") is disabled, or tapping it shows an error toast; record which, and verify no payment was made</action>
+    <action>On the payer, open the Home menu (testTag "HeaderMenu"); on the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"; verify nothing covers the open drawer</action>
+    <action>Close the drawer; verify the request opens by itself, one toast says the balance is too low, and its payment swipe control stays disabled, or the amount screen shows with Continue disabled when Spending is the source; close it and verify no payment was made</action>
     <action>Force-stop and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>
   </actions>
 </journey>

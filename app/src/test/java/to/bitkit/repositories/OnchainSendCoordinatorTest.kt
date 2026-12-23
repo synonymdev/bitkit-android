@@ -421,6 +421,44 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry refused right before its broadcast drops only its unsent transaction`() = test {
+        val f = Fixture()
+        val attempt = f.store.recordOutcome(
+            f.unresolved().attemptId,
+            OnchainSendOutcome.Rejected(firstTxid, "mempool min fee not met"),
+            0,
+        )
+        val sender = object : OnchainPreparedSender {
+            override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error(
+                "not requested",
+            )
+            override suspend fun prepareRecovery(
+                attempt: OnchainSendAttempt,
+                feeRateSatsPerVByte: ULong,
+                paymentDeadlineAt: Instant?,
+            ) = PreparedOnchainSend(f.receipt(nextTxid)) {
+                it()
+                error("a refused transaction must not go out")
+            }
+        }
+        val steps = mutableListOf<String>()
+
+        val result = OnchainSendCoordinator(f.store, sender, testDispatcher).retryOriginal(
+            attempt.attemptId,
+            attempt.walletId,
+            2uL,
+            recheckBeforeSubmission = {
+                steps += "recheck"
+                throw OnchainSendBlockedError(attempt)
+            },
+        ) { steps += "authorize" }
+
+        assertTrue(result.exceptionOrNull()?.cause is OnchainSendBlockedError)
+        assertEquals(listOf("authorize", "recheck"), steps)
+        assertEquals(attempt, f.store.current())
+    }
+
+    @Test
     fun `payer switch during suspended preparation denies dispatch and retains candidate guard`() = test {
         val f = Fixture()
         val original = f.unresolved()

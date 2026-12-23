@@ -9,16 +9,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.synonym.bitkitcore.LnurlPayData
-import com.synonym.bitkitcore.PaykitEndpoint
-import com.synonym.bitkitcore.ServiceRouteLeg
-import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
-import to.bitkit.ext.paykitSats
+import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.LnurlParams
@@ -53,24 +50,19 @@ class SendConfirmLnurlOnchainTest {
 
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     @Test
-    fun `a spark leg to a contact with an lnurl confirms to the leg's onchain address`() {
-        val endpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = ADDRESS)
-        val leg = ServiceRouteLeg(
-            service = "spark",
-            endpoint = endpoint,
-            delivered = paykitSats(2_000uL),
-            debit = paykitSats(2_300uL),
-            atomicity = "trusted",
-            validUntilUnix = 0uL,
-        )
+    fun `a withdrawal from spending to a contact with an lnurl confirms to its onchain address`() {
         render(
             SendUiState(
                 amount = 2_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.LIGHTNING,
-                lnurl = LnurlParams.LnurlPay(LNURL),
                 lightningFeeSats = 300,
-                paykitRoute = PaykitRouteUi(persistentListOf(endpoint), offersSparkLeg = true, serviceLeg = leg),
+                address = ADDRESS,
+                paykitRoute = PaykitRouteUi(
+                    lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
+                    onchainSats = 2_000u,
+                    spendingOnchain = PaykitRouteUi.SpendingOnchain(feeSats = 300u),
+                ),
             ),
         )
 
@@ -80,24 +72,19 @@ class SendConfirmLnurlOnchainTest {
 
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     @Test
-    fun `a spark leg to a contact with an lnurl shows tags and no lnurl comment`() {
-        val endpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = ADDRESS)
-        val leg = ServiceRouteLeg(
-            service = "spark",
-            endpoint = endpoint,
-            delivered = paykitSats(2_000uL),
-            debit = paykitSats(2_300uL),
-            atomicity = "trusted",
-            validUntilUnix = 0uL,
-        )
+    fun `a withdrawal from spending to a contact with an lnurl shows tags and no lnurl comment`() {
         render(
             SendUiState(
                 amount = 2_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.LIGHTNING,
-                lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
                 lightningFeeSats = 300,
-                paykitRoute = PaykitRouteUi(persistentListOf(endpoint), offersSparkLeg = true, serviceLeg = leg),
+                address = ADDRESS,
+                paykitRoute = PaykitRouteUi(
+                    lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
+                    onchainSats = 2_000u,
+                    spendingOnchain = PaykitRouteUi.SpendingOnchain(feeSats = 300u),
+                ),
             ),
         )
 
@@ -105,6 +92,37 @@ class SendConfirmLnurlOnchainTest {
         composeRule.onNodeWithTag("CommentInput").assertDoesNotExist()
         composeRule.onNodeWithTag("TagsAddSend").assertExists()
     }
+
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `a swap shows its provider's contact name`() {
+        renderSwap(providerName = "Swapper")
+
+        composeRule.onNodeWithTag("ReviewSwapRoute").assertTextEquals("Pubky Swaps · Swapper")
+    }
+
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `a swap of a provider without a name shows its shortened key`() {
+        renderSwap(providerName = " ")
+
+        composeRule.onNodeWithTag("ReviewSwapRoute")
+            .assertTextEquals("Pubky Swaps · ${PROVIDER.ellipsisMiddle(PROVIDER_LENGTH)}")
+    }
+
+    private fun renderSwap(providerName: String?) = render(
+        SendUiState(
+            amount = 2_000u,
+            isAmountInputValid = true,
+            payMethod = SendMethod.LIGHTNING,
+            lightningFeeSats = 300,
+            address = ADDRESS,
+            paykitRoute = PaykitRouteUi(
+                onchainSats = 2_000u,
+                spendingOnchain = PaykitRouteUi.SpendingOnchain(300u, PROVIDER, providerName),
+            ),
+        ),
+    )
 
     private fun render(uiState: SendUiState) {
         composeRule.setContent {
@@ -125,6 +143,8 @@ class SendConfirmLnurlOnchainTest {
 
     private companion object {
         const val ADDRESS = "bcrt1qkgfgyxyqhvkdqh04sklnzxphmcds6vft6y7h0r"
+        const val PROVIDER = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        const val PROVIDER_LENGTH = 12
         val LNURL = LnurlPayData(
             uri = "lnurl1mixedcontact",
             callback = "https://example.com/pay",

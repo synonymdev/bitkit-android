@@ -1,0 +1,231 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
+import kotlinx.serialization.builtins.ListSerializer
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.models.WalletScope
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.test.BaseUnitTest
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+class PaykitSavingsRetryTest : BaseUnitTest() {
+    companion object {
+        private const val ATTEMPT = "attempt"
+        private const val NOW_MS = 1_000_000L
+        private val FIRST = "ab".repeat(32)
+        private val SECOND = "cd".repeat(32)
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val lightningRepo = mock<LightningRepo>()
+    private val rails = mock<PaykitLivePaymentRails>()
+    private val clock = object : Clock {
+        override fun now() = Instant.fromEpochMilliseconds(nowMs)
+    }
+    private var nowMs = NOW_MS
+    private lateinit var journal: PaykitMethodJournal
+    private lateinit var requests: PaykitWalletRequests
+    private lateinit var sut: PaykitSavingsRetry
+
+    @Before
+    fun setUp() {
+        journal = PaykitMethodJournal(
+            PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                emptyList()
+            },
+        )
+        requests = mock()
+        whenever(requests.journal).thenReturn(journal)
+        whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
+        whenever(requests.review(any())).thenAnswer {
+            val request = it.getArgument<PaykitIncomingRequest>(0)
+            PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
+        }
+        whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenReturn(true)
+        journal.begin(payment(paysFor = request().key))
+        sut = PaykitSavingsRetry(requests, rails, lightningRepo, clock)
+    }
+
+    @Test
+    fun `a refused payment may go out again, an unanswered one only once a sync shows it never arrived`() = test {
+        assertTrue(sut.isOffered(send(OnchainSendEvidence.Rejected)))
+        assertTrue(sut.isOffered(send(OnchainSendEvidence.Unknown)))
+
+        whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenReturn(false)
+        assertFalse(sut.isOffered(send(OnchainSendEvidence.Unknown)))
+        whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenAnswer { error("no sync") }
+        assertFalse(sut.isOffered(send(OnchainSendEvidence.Unknown)))
+        assertFalse(sut.isOffered(send(OnchainSendEvidence.Accepted)))
+    }
+
+    @Test
+    fun `a request's payment goes out again only while the request can still be paid`() = test {
+        val sent = send(OnchainSendEvidence.Rejected, txids = listOf(FIRST, SECOND))
+        val open = listOf(
+            PaykitIncomingRequest.Status.PAYABLE,
+            PaykitIncomingRequest.Status.HELD,
+            PaykitIncomingRequest.Status.BEING_PAID,
+            PaykitIncomingRequest.Status.MAY_BE_PAID,
+        )
+        for (status in PaykitIncomingRequest.Status.entries) {
+            whenever { requests.incomingRequests() }.thenReturn(listOf(request(status)))
+
+            assertEquals(status in open, sut.isOffered(sent), "$status")
+            assertEquals(status in open, runCatching { sut.authorize(sent) }.isSuccess, "$status")
+        }
+        val ended = listOf(emptyList(), listOf(request(PaykitIncomingRequest.Status.MAY_BE_PAID, expiresAtMs = NOW_MS)))
+        for (incoming in ended) {
+            whenever { requests.incomingRequests() }.thenReturn(incoming)
+
+            assertFalse(sut.isOffered(sent))
+            assertFailsWith<OnchainSendBlockedError> { sut.authorize(sent) }
+        }
+    }
+
+    @Test
+    fun `a request that expires while its transaction waits for the node stops the retry`() = test {
+        val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
+
+        nowMs = NOW_MS + 1
+        recheck()
+        nowMs = NOW_MS + 2
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a request that is canceled while its transaction waits for the node stops the retry`() = test {
+        val reviewed = PaykitReviewedRequest(request().key, null)
+        whenever(requests.review(any())).thenReturn(reviewed)
+        val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
+
+        recheck()
+        reviewed.close()
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a payment whose request can't be read does not go out again`() = test {
+        whenever { requests.incomingRequests() }.thenReturn(emptyList())
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(send(OnchainSendEvidence.Rejected)) }
+
+        val unknown = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "unknown")
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(unknown) }
+    }
+
+    @Test
+    fun `every transaction of a payment is kept before it goes out again`() = test {
+        sut.authorize(send(OnchainSendEvidence.Rejected, txids = listOf(FIRST, SECOND)))
+
+        verify(rails).noteSavingsRetried(ATTEMPT, listOf(FIRST, SECOND))
+    }
+
+    @Test
+    fun `a payment that ended or is being canceled never goes out again`() = test {
+        val canceled = send(OnchainSendEvidence.Rejected).copy(releaseApproved = true)
+        assertFalse(sut.isOffered(canceled))
+        assertFailsWith<OnchainSendBlockedError> { sut.authorize(canceled) }
+
+        for (state in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.FAILED)) {
+            journal.update(ATTEMPT) { it.copy(state = state) }
+            assertFalse(sut.isOffered(send(OnchainSendEvidence.Rejected)), "$state")
+            assertFailsWith<OnchainSendBlockedError> { sut.authorize(send(OnchainSendEvidence.Rejected)) }
+        }
+        verify(rails, never()).noteSavingsRetried(any(), any())
+    }
+
+    @Test
+    fun `a payment to a contact without a request may go out again`() = test {
+        journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
+        val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
+        whenever { requests.incomingRequests() }.thenReturn(emptyList())
+
+        assertTrue(sut.isOffered(send))
+        sut.submissionCheck(send).invoke()
+    }
+
+    @Test
+    fun `a canceled payment keeps which coins it was to spend`() = test {
+        val canceled = send(OnchainSendEvidence.Rejected)
+
+        sut.noteReleased(canceled)
+
+        verify(rails).noteSavingsReleased(ATTEMPT, null, checkNotNull(canceled.originalInputs))
+    }
+
+    @Test
+    fun `an ordinary send is none of Paykit's`() = test {
+        val ordinary = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = null)
+
+        assertFalse(sut.isPaykitSend(ordinary))
+        sut.authorize(ordinary)
+        sut.submissionCheck(ordinary).invoke()
+        sut.noteReleased(ordinary)
+
+        verify(rails, never()).noteSavingsRetried(any(), any())
+        verify(rails, never()).noteSavingsReleased(any(), anyOrNull(), any())
+    }
+
+    private fun payment(paysFor: String?) = PaykitMethodAttempt(
+        attemptId = ATTEMPT,
+        endpoint = "endpoint",
+        payload = "payload",
+        amountValue = "0.00001",
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        createdAtMs = 0L,
+        paysFor = paysFor,
+    )
+
+    private fun request(
+        status: PaykitIncomingRequest.Status = PaykitIncomingRequest.Status.MAY_BE_PAID,
+        expiresAtMs: Long? = NOW_MS + 1,
+    ) = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32)),
+        payee = "pubky",
+        amount = Amount("btc", "0.00001"),
+        note = "",
+        expiresAtMs = expiresAtMs,
+        status = status,
+        manualOnly = false,
+    )
+
+    private fun send(evidence: OnchainSendEvidence, txids: List<String> = listOf(FIRST)) = OnchainSendAttempt(
+        walletId = WalletScope.default,
+        attemptId = "send",
+        requestId = null,
+        orderId = null,
+        address = "address",
+        amountSats = 1_000uL,
+        isMaxAmount = false,
+        feeRateSatsPerVByte = 1uL,
+        isTransfer = false,
+        channelId = null,
+        tags = emptyList(),
+        evidence = evidence,
+        txid = txids.last(),
+        originalInputs = listOf(OnchainSendInput("ee".repeat(32), 0u)),
+        candidateTxids = txids,
+        paykitAttemptId = ATTEMPT,
+    )
+}

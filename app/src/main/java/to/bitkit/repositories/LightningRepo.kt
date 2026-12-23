@@ -2664,6 +2664,7 @@ class LightningRepo @Inject constructor(
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
         onPrepared: suspend (Txid) -> Unit = {},
+        paykitAttemptId: String? = null,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -2722,6 +2723,7 @@ class LightningRepo @Inject constructor(
                 beforeSendAttempt = beforeSendAttempt,
                 payerIdentity = payerIdentity,
                 contactPublicKey = contactPublicKey,
+                paykitAttemptId = paykitAttemptId,
             )
         }.getOrElse {
             val error = if (it is OnchainSendBlockedError || it is OnchainSendAttemptUnreadableError) {
@@ -2977,7 +2979,7 @@ class LightningRepo @Inject constructor(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
-        paymentDeadlineAt: Instant? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("retryOriginalOnchainSend") {
@@ -2986,7 +2988,7 @@ class LightningRepo @Inject constructor(
             attemptId,
             walletId,
             feeRateSatsPerVByte,
-            paymentDeadlineAt,
+            recheckBeforeSubmission,
             approvePrepared,
             authorizeOriginal,
         )
@@ -3213,17 +3215,22 @@ class LightningRepo @Inject constructor(
 
     /**
      * Releases [attempt] once the order or Spark exit it pays has ended and none of its transactions reached the
-     * network: it sends its coins back to the wallet, after [approveRelease] approves the release receipt.
+     * network: it sends its coins back to the wallet, after [approveRelease] approves the release receipt. A Paykit
+     * payment may be canceled at any time, and [notePaykitRelease] keeps that right before the wallet lets go of it;
+     * it is null for any other send.
      */
     suspend fun releaseEndedOnchainSend(
         attempt: OnchainSendAttempt,
         approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
+        notePaykitRelease: ((OnchainSendAttempt) -> Unit)? = null,
     ): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
-            if (!SparkExitFundingRelease.hasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
+            if (!(notePaykitRelease != null && attempt.canBeAbandoned) && !SparkExitFundingRelease.hasEnded(attempt)) {
+                throw OnchainSendAbandonRefusedError(requestOpen = true)
+            }
             val pendingRelease = attempt.releaseTxid
             if (pendingRelease != null && walletKnowsTransaction(pendingRelease)) {
-                return@runSuspendCatching finishRelease(attempt)
+                return@runSuspendCatching finishRelease(attempt, notePaykitRelease)
             }
             if (!onchainCandidatesNeverReachedNetwork(attempt)) {
                 throw OnchainSendAbandonRefusedError(requestOpen = false)
@@ -3232,14 +3239,16 @@ class LightningRepo @Inject constructor(
             val approved = if (attempt.releaseApproved) attempt else approveOnchainRelease(attempt)
             approved ?: throw OnchainSendBlockedError(attempt)
             // A coin is already spent: an earlier release or another transaction made the original unconfirmable.
-            if (originalCoinSpentElsewhere(approved)) return@runSuspendCatching finishRelease(approved)
+            if (originalCoinSpentElsewhere(approved)) {
+                return@runSuspendCatching finishRelease(approved, notePaykitRelease)
+            }
             val prepared = prepareRelease(approved)
             check(releaseOutbids(prepared.receipt, approved))
             approveRelease(prepared.receipt)
             val recorded = recordOnchainRelease(approved, prepared.receipt.txid)
                 ?: throw OnchainSendBlockedError(attempt)
             when (prepared.broadcast()) {
-                is OnchainSendOutcome.Accepted -> finishRelease(recorded)
+                is OnchainSendOutcome.Accepted -> finishRelease(recorded, notePaykitRelease)
                 // A conflicting candidate may be in a mempool; keep the guard until a sync resolves it.
                 is OnchainSendOutcome.Rejected -> throw OnchainSendAbandonRefusedError(requestOpen = false)
                 is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
@@ -3247,8 +3256,12 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun finishRelease(attempt: OnchainSendAttempt) {
-        if (!abandonUnbroadcastOnchainSend(attempt) { true }) throw OnchainSendBlockedError(attempt)
+    private suspend fun finishRelease(attempt: OnchainSendAttempt, notePaykitRelease: ((OnchainSendAttempt) -> Unit)?) {
+        val isReleased = abandonUnbroadcastOnchainSend(attempt) {
+            notePaykitRelease?.invoke(it)
+            true
+        }
+        if (!isReleased) throw OnchainSendBlockedError(attempt)
         Logger.info("Released on-chain payment '${attempt.txid}' through '${attempt.releaseTxid}'", context = TAG)
     }
 
@@ -3823,23 +3836,17 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
-     * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
-     * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
-     * Says nothing about funds: [canSend] does.
+     * Whether a payment can reach [nodeId] without route hints. While the node has no ready channel, Spark pays, and
+     * it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph lets the node
+     * route to it. A node without a channel syncs no graph, so its graph says nothing about the payee, and neither does
+     * a node that isn't running. Says nothing about funds: [canSend] does.
      */
-    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
+    fun canRouteWithoutHints(nodeId: String): Boolean {
         val state = _lightningState.value
-        val canNodeSend = state.nodeLifecycleState.isRunning() && state.channels.any { it.isChannelReady }
-        if (!canNodeSend && sparkRepo.state.value.isUsable) return true
-        return hasPublicChannels(nodeId).getOrDefault(false)
+        if (!state.nodeLifecycleState.isRunning()) return true
+        if (state.channels.none { it.isChannelReady } && sparkRepo.state.value.isUsable) return true
+        return runCatching { lightningService.hasPublicChannels(nodeId) }.getOrDefault(false)
     }
-
-    /** Whether [nodeId] has a channel in the synced network graph, so a payment can route to it without hints. */
-    suspend fun hasPublicChannels(nodeId: String): Result<Boolean> =
-        executeWhenNodeRunning("hasPublicChannels") {
-            runCatching { lightningService.hasPublicChannels(nodeId) }
-        }
 
     // region debug
     fun getNetworkGraphInfo() = lightningService.getNetworkGraphInfo()

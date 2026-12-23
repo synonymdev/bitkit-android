@@ -130,6 +130,7 @@ internal fun UsdtPaymentContent(
     isScannedAmount: Boolean = false,
     isPaymentRequest: Boolean = false,
     paymentRequestNote: String? = null,
+    isRequestHeldAfterRestore: Boolean = false,
     isMerchantRequest: Boolean = false,
     contact: PubkyProfile? = null,
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
@@ -254,6 +255,7 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
+                isRequestHeldAfterRestore = isRequestHeldAfterRestore,
                 contact = contact,
                 onConfirm = onConfirm,
                 completed = completed,
@@ -267,6 +269,7 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
+                isRequestHeldAfterRestore = isRequestHeldAfterRestore,
                 contact = contact,
                 onConfirm = onConfirm,
                 completed = completed,
@@ -620,6 +623,7 @@ private fun UsdtConfirmation(
     state: UsdtSendState,
     isPaymentRequest: Boolean,
     paymentRequestNote: String?,
+    isRequestHeldAfterRestore: Boolean,
     contact: PubkyProfile?,
     onConfirm: () -> Unit,
     completed: Boolean,
@@ -649,6 +653,13 @@ private fun UsdtConfirmation(
                     details = details,
                 ) {
                     if (!state.busy && !completed) onEditAmount()
+                }
+                if (isRequestHeldAfterRestore && !showDetails) {
+                    BodyM(
+                        text = stringResource(R.string.wallet__payment_request_held_after_restore),
+                        color = Colors.White64,
+                        modifier = Modifier.testTag("PaymentRequestHeldAfterRestore")
+                    )
                 }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (!showDetails) {

@@ -307,6 +307,7 @@ class ActivityRepo @Inject constructor(
             // Only a deletion can drop tags, via the cascade. A plain upsert leaves the tag set untouched,
             // so it must not trigger a rewrite of the backups that carry tags.
             notifyActivitiesChanged(tagsChanged = snapshot.removedActivities)
+            linkPaidContacts(snapshot.activities)
             snapshot.activities
         }.onFailure {
             Logger.error("Failed to persist hardware activities for '$walletId'", it, context = TAG)
@@ -728,11 +729,34 @@ class ActivityRepo @Inject constructor(
     suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             // Kept before the link, so a row recorded between the two has its contact either way.
-            when (val activity = getActivityByPaymentId(paymentId)) {
+            val activity = getActivityByPaymentId(paymentId) ?: getHardwareActivityByPaymentId(paymentId)
+            when (activity) {
                 null -> cacheStore.addPaykitPaymentContact(paymentId, publicKey)
                 else -> if (activity.contact() != null || isContactDetached(activity)) return@runSuspendCatching
             }
-            setContact(publicKey, forPaymentId = paymentId).getOrThrow()
+            val walletId = activity?.walletId() ?: WalletScope.default
+            setContact(
+                publicKey,
+                forPaymentId = paymentId,
+                syncLdkPayments = walletId == WalletScope.default,
+                walletId = walletId,
+            ).getOrThrow()
+        }
+    }
+
+    private suspend fun getHardwareActivityByPaymentId(paymentId: String): Activity? =
+        (coreService.activity.getWalletIds() - WalletScope.default)
+            .firstNotNullOfOrNull { getActivityByPaymentId(paymentId, walletId = it) }
+
+    /** Sets the contacts kept for payments a hardware wallet shows only now, after Paykit reported them paid. */
+    private suspend fun linkPaidContacts(activities: List<Activity>) {
+        val contacts = cacheStore.data.first().paykitPaymentContacts.ifEmpty { return }
+        val payments = activities.filterIsInstance<Activity.Onchain>()
+            .filter { it.v1.txType == PaymentType.SENT && it.v1.contact == null }
+        for (payment in payments) {
+            val publicKey = contacts[payment.v1.txId.lowercase()]
+            if (publicKey == null || isContactDetached(payment)) continue
+            setContact(publicKey, payment.v1.txId, syncLdkPayments = false, walletId = payment.v1.walletId)
         }
     }
 

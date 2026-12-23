@@ -1397,13 +1397,23 @@ class SparkRepoTest : BaseUnitTest() {
             it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qearlier", 5_000uL, "earlier-contact"))
         }
 
-        val pending = assertIs<SparkError.WithdrawalPending>(
-            sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).exceptionOrNull(),
-        )
-        // The app tells a withdrawal to this endpoint from one to another contact by the journal's address and contact.
-        assertEquals("bcrt1qearlier", pending.address)
-        assertEquals("earlier-contact", pending.contact)
+        assertIs<SparkError.WithdrawalPending>(sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).exceptionOrNull())
         verify(sparkService, never()).prepareSend(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `an earlier withdrawal settles for its address and its contact only`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        assertFalse(sut.isWithdrawalSettling("bcrt1qearlier", "earlier-contact"))
+
+        cacheData.update {
+            it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qearlier", 5_000uL, "earlier-contact"))
+        }
+
+        assertTrue(sut.isWithdrawalSettling("bcrt1qearlier", "other-contact"))
+        assertTrue(sut.isWithdrawalSettling("bcrt1qother", "earlier-contact"))
+        assertFalse(sut.isWithdrawalSettling("bcrt1qother", "other-contact"))
+        assertFalse(sut.isWithdrawalSettling("bcrt1qother", null))
     }
 
     @Test

@@ -1013,8 +1013,9 @@
     <string name="settings__rgs__button_connect">Conectar</string>
     <string name="settings__rgs__update_success_description">Bitkit se ha conectado correctamente al servidor Rapid-Gossip-Sync especificado.</string>
     <string name="settings__rgs__update_success_title">Servidor Rapid-Gossip-Sync Actualizado</string>
-    <string name="slashtags__error_pay_not_opened_msg">No hay ningún punto de pago compatible disponible.</string>
+    <string name="slashtags__error_pay_empty_msg">El contacto al que intenta enviar no ha habilitado los pagos.</string>
     <string name="slashtags__error_pay_title">No se puede pagar al contacto</string>
+    <string name="slashtags__error_pay_waiting_msg">Esperando a que el contacto actualice sus datos de pago. Inténtelo de nuevo en breve.</string>
     <string name="usdt__address">Dirección de destino</string>
     <string name="usdt__amount">Cantidad</string>
     <string name="usdt__bridge_attention">El puente requiere atención</string>
@@ -1140,7 +1141,6 @@
     <string name="wallet__activity_contact">Contacto</string>
     <string name="wallet__activity_detach">Separar</string>
     <string name="wallet__contact_pay_clock_behind">El reloj de tu dispositivo va atrasado. Corrígelo e inténtalo de nuevo.</string>
-    <string name="wallet__contact_pay_public_description">Ahora mismo no se puede pagar a {name} de forma privada. Puedes pagar en una de sus direcciones públicas, que cualquiera puede ver.</string>
     <string name="wallet__contact_pay_public_title">Dirección pública</string>
     <string name="wallet__contact_pay_refused">Este pago no se puede hacer ahora mismo. No se ha enviado nada.</string>
     <string name="wallet__drawer__activity">Actividad</string>
@@ -1161,7 +1161,6 @@
     <string name="wallet__payment_request_dismiss">Descartar</string>
     <string name="wallet__payment_request_enter_pubky">Introducir pubky</string>
     <string name="wallet__payment_request_expires">Caduca en</string>
-    <string name="wallet__payment_request_expires_at">Caduca</string>
     <string name="wallet__payment_request_expiry_day">1 día</string>
     <string name="wallet__payment_request_expiry_hour">1 hora</string>
     <string name="wallet__payment_request_expiry_month">1 mes</string>
@@ -1172,13 +1171,11 @@
     <string name="wallet__payment_request_needs_check">Es posible que este pago ya se haya realizado.</string>
     <string name="wallet__payment_request_note">Nota</string>
     <string name="wallet__payment_request_note_placeholder">¿Para qué es este pago?</string>
-    <string name="wallet__payment_request_on_its_way">Tu pago está en camino.</string>
     <string name="wallet__payment_request_or_pay">Solicitar o pagar</string>
     <string name="wallet__payment_request_or_pay_description">Pague a %1$s o solicite un pago.</string>
     <string name="wallet__payment_request_or_pay_headline">Solicitar\n&lt;accent&gt;o pagar ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Tu pago se ha completado.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
-    <string name="wallet__payment_request_pay_from">Pagar desde</string>
     <string name="wallet__payment_request_payment_verified">Pago verificado</string>
     <string name="wallet__payment_request_pending">pendiente</string>
     <string name="wallet__payment_request_queued_description">Su solicitud de pago está en cola y se enviará automáticamente</string>
@@ -1196,7 +1193,6 @@
     <string name="wallet__payment_request_sent_description">Ha enviado una solicitud de pago a</string>
     <string name="wallet__payment_request_sent_headline">Pago &lt;accent&gt;solicitado&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Comisión si se paga on-chain</string>
     <string name="wallet__payment_request_status_canceled">Cancelada</string>
     <string name="wallet__payment_request_status_expired">Caducada</string>
     <string name="wallet__payment_request_status_paid">Pagada</string>
@@ -1207,6 +1203,7 @@
     <string name="wallet__payment_request_unavailable">La solicitud de pago ya no está disponible.</string>
     <string name="wallet__payment_request_underpaid">Recibido · Pago insuficiente</string>
     <string name="wallet__payment_request_waiting">Esperando el pago</string>
+    <string name="wallet__payment_request_waiting_for_details">Esperando datos de pago privados actualizados. Bitkit lo reintentará automáticamente.</string>
     <string name="wallet__payment_requests">Solicitudes de pago</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>
     <string name="wallet__payment_requests_empty_description">Aún no ha realizado ningún pago a proveedores ni tiene solicitudes de pago.</string>
@@ -1233,7 +1230,11 @@
     <string name="wallet__receive">Recibir</string>
     <string name="wallet__details_transfer_subtitle">Transferencia Entrante: </string>
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>
+    <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
+    <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo de gasto aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
     <string name="wallet__send_contact_empty">Aún no tiene ningún contacto.</string>
+    <string name="wallet__send_contact_title">Seleccionar contacto</string>
     <string name="wallet__send_pending__abandon">Cancelar pago caducado</string>
     <string name="wallet__send_pending__abandon_checking">Comprobando la red. Esto puede tardar hasta 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas han vuelto a tu billetera.</string>
@@ -1806,6 +1807,7 @@
     <string name="wallet__payment_request">Solicitud de pago</string>
     <string name="wallet__payment_request_expired">La solicitud de pago ha caducado.</string>
     <string name="wallet__payment_request_for">Concepto</string>
+    <string name="wallet__payment_request_mismatch">Los datos del pago no coinciden con la solicitud. Pago cancelado.</string>
     <string name="wallet__payment_request_not_specified">Sin especificar</string>
     <string name="wallet__payment_request_paste">Pegar</string>
     <string name="wallet__payment_request_rate_unavailable">Los tipos de cambio no están disponibles o han caducado. Inténtelo de nuevo cuando tenga conexión.</string>

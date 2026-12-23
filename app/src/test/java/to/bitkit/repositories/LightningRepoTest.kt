@@ -4506,18 +4506,21 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `hasPublicChannels should fail when node is not running`() = test {
-        val result = sut.hasPublicChannels("payee")
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `hasPublicChannels should report the graph lookup when node is running`() = test {
+    fun `a hint-less payee with a public channel is routable from the node`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
         startNodeForTesting()
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(true)
 
-        val result = sut.hasPublicChannels("payee")
-        assertEquals(true, result.getOrNull())
+        assertTrue(sut.canRouteWithoutHints("payee"))
+    }
+
+    @Test
+    fun `a node that isn't running says nothing about a hint-less payee`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService, never()).hasPublicChannels(any())
     }
 
     @Test
@@ -5301,6 +5304,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         }
             .thenReturn(attempt)
@@ -5971,7 +5975,7 @@ class LightningRepoTest : BaseUnitTest() {
         saveSend(attempt)
         stubReleaseWallet(neverReached = false)
 
-        val result = repo.releaseEndedOnchainSend(attempt) {}
+        val result = repo.releaseEndedOnchainSend(attempt, approveRelease = {})
 
         assertEquals(false, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
         assertEquals(attempt, store.current())
@@ -5993,7 +5997,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertTrue(repo.onchainSendHasEnded(attempt))
 
-        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+        assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = {}).isSuccess)
         assertEquals(1, releasesBroadcast)
         assertNull(store.current())
     }
@@ -6025,7 +6029,7 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertTrue(repo.onchainSendHasEnded(attempt))
             assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
-            assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+            assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = {}).isSuccess)
             assertEquals(1, releasesBroadcast)
             assertNull(store.current())
         }
@@ -6080,7 +6084,7 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertFalse(repo.onchainSendHasEnded(attempt))
             assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
-            val result = repo.releaseEndedOnchainSend(attempt) {}
+            val result = repo.releaseEndedOnchainSend(attempt, approveRelease = {})
             assertEquals(true, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
             assertEquals(attempt, store.current())
         }
@@ -6118,7 +6122,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(attempt.canBeAbandoned)
         assertFalse(repo.onchainSendHasEnded(attempt))
         assertFalse(repo.isSparkExitFunding(attempt))
-        val result = repo.releaseEndedOnchainSend(attempt) {}
+        val result = repo.releaseEndedOnchainSend(attempt, approveRelease = {})
         assertEquals(true, assertIs<OnchainSendAbandonRefusedError>(result.exceptionOrNull()).requestOpen)
         assertEquals(attempt, store.current())
     }
@@ -6131,7 +6135,7 @@ class LightningRepoTest : BaseUnitTest() {
         stubReleaseWallet()
 
         assertTrue(repo.onchainSendHasEnded(approved))
-        assertTrue(repo.releaseEndedOnchainSend(approved) {}.isSuccess)
+        assertTrue(repo.releaseEndedOnchainSend(approved, approveRelease = {}).isSuccess)
         assertNull(store.current())
     }
 
@@ -6149,13 +6153,13 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(lightningService.walletKnowsTransaction(RELEASE_TXID)).thenReturn(false)
             releasesPrepared = 0
 
-            assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isFailure)
+            assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = {}).isFailure)
             val pending = attempt.copy(releaseApproved = true, releaseTxid = RELEASE_TXID)
             assertEquals(pending, store.current())
 
             // Once a sync puts the release in the wallet, a later cancel finishes without another release.
             whenever(lightningService.walletKnowsTransaction(RELEASE_TXID)).thenReturn(true)
-            assertTrue(repo.releaseEndedOnchainSend(pending) {}.isSuccess)
+            assertTrue(repo.releaseEndedOnchainSend(pending, approveRelease = {}).isSuccess)
             assertEquals(1, releasesPrepared)
             assertNull(store.current())
         }
@@ -6168,7 +6172,7 @@ class LightningRepoTest : BaseUnitTest() {
         saveSend(attempt)
         stubReleaseWallet(spentElsewhere = true)
 
-        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isSuccess)
+        assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = {}).isSuccess)
         assertEquals(0, releasesPrepared)
         assertNull(store.current())
     }
@@ -6189,11 +6193,11 @@ class LightningRepoTest : BaseUnitTest() {
         stubReleaseWallet(spentElsewhere = true)
         assertTrue(repo.onchainSendHasEnded(attempt))
 
-        assertTrue(repo.releaseEndedOnchainSend(attempt) {}.isFailure)
+        assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = {}).isFailure)
         val stored = assertNotNull(store.current())
         assertTrue(stored.releaseApproved)
 
-        val retry = repo.releaseEndedOnchainSend(stored) {}
+        val retry = repo.releaseEndedOnchainSend(stored, approveRelease = {})
         assertTrue(retry.isSuccess, "The next cancel must finish, but failed with '${retry.exceptionOrNull()}'")
         assertNull(store.current())
     }
@@ -6388,6 +6392,7 @@ class LightningRepoTest : BaseUnitTest() {
             any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
             anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -6406,6 +6411,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         ).thenReturn(attempt)
         startNodeForTesting()
@@ -7018,6 +7024,7 @@ class LightningRepoTest : BaseUnitTest() {
                     any(), isNull(), eq("order-1"), any(), any(), any(), any(), eq(true), anyOrNull(), any(),
                     eq(context), any(), anyOrNull(),
                     contactPublicKey = anyOrNull(),
+                    paykitAttemptId = anyOrNull(),
                 )
                 preparedOutcome(OnchainSendOutcome.Unknown("ab".repeat(32)))
             }
@@ -8561,6 +8568,7 @@ class LightningRepoTest : BaseUnitTest() {
             beforeSendAttempt = any(),
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -8650,6 +8658,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         ).thenReturn(attempt)
         whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
@@ -8663,6 +8672,7 @@ class LightningRepoTest : BaseUnitTest() {
             feeRates = feeRates,
             utxosToSpend = utxosToSpend,
             isMaxAmount = true,
+            paykitAttemptId = "attempt",
         )
     }
 
@@ -8682,6 +8692,7 @@ class LightningRepoTest : BaseUnitTest() {
             beforeSendAttempt = any(),
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = eq("attempt"),
         )
         verify(lightningService).prepareOnchainSend(
             address = eq("bcrt1qtest"),

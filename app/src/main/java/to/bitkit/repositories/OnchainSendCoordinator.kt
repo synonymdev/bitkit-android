@@ -158,7 +158,7 @@ class OnchainSendCoordinator(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
-        paymentDeadlineAt: Instant? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
@@ -177,7 +177,7 @@ class OnchainSendCoordinator(
                     throw OnchainSendBlockedError(attempt)
                 }
                 require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
-                val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
+                val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte)
                 approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
                 val retained = store.retainPreparedReceipt(
                     attempt.attemptId,
@@ -191,7 +191,7 @@ class OnchainSendCoordinator(
                     store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
                     throw error
                 }
-                submit(retained, prepared, recoveryOriginal = attempt)
+                submit(retained, prepared, attempt, recheckBeforeSubmission)
             }
         }
         if (result.isFailure) {
@@ -213,6 +213,7 @@ class OnchainSendCoordinator(
         attempt: OnchainSendAttempt,
         prepared: PreparedOnchainSend,
         recoveryOriginal: OnchainSendAttempt? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
     ): OnchainSendOutcome {
         var nativeDispatchEntered = false
         val outcome = runSuspendCatching {
@@ -223,6 +224,8 @@ class OnchainSendCoordinator(
             ) { beforeDispatch ->
                 prepared.broadcast {
                     beforeDispatch()
+                    // Saving and the wait for the node's queue suspend, so the caller is asked once more, last.
+                    recheckBeforeSubmission()
                     nativeDispatchEntered = true
                 }
             }

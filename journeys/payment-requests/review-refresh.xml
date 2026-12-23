@@ -1,24 +1,25 @@
 <journey name="Payment Review Refresh Deferral">
   <description>
-    Verifies that a Bitcoin Payment Request stays usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving. Requires two disposable regtest wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments.
+    Verifies that a Bitcoin Payment Request remains usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving. Requires two disposable regtest wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments.
   </description>
   <actions>
     <action>On the requester, send the payer an on-chain-only Bitcoin Payment Request for 1,000 sats</action>
-    <action>On the payer, verify the Payment Request sheet (testTag "PaymentRequestSheet") shows 1,000 sats and Savings is selected (testTag "PaymentRequestPayFrom-savings")</action>
-    <action>Leave the sheet open for 30 seconds and verify the amount stays 1,000 sats</action>
+    <action>On the payer, verify the Payment Request confirmation screen (id "PaymentRequestConfirm") shows 1,000 sats and Savings is selected</action>
+    <action>Leave the confirmation open for 30 seconds</action>
+    <action>Verify the amount remains 1,000 sats and payment authorization has not started</action>
     <action>On the requester, send the payer a second on-chain-only Bitcoin Payment Request for 2,000 sats</action>
-    <action>Verify the open sheet still shows 1,000 sats and is not replaced by the second request</action>
-    <action>Tap Pay (testTag "PaymentRequestConfirmPay") and wait on PIN entry for 30 seconds without authorizing</action>
-    <action>Cancel PIN entry, then close the sheet without paying</action>
+    <action>Verify the first confirmation still shows 1,000 sats and is not replaced by the second request</action>
+    <action>Swipe to pay using the control with id "GRAB", complete any sending-warning confirmation, and wait on PIN entry for 30 seconds without authorizing</action>
+    <action>Cancel PIN entry, then close the send sheet without paying</action>
     <action>Verify Activity contains no outgoing payment for this request</action>
-    <action>Verify the second request's sheet opens by itself with 2,000 sats once the first has closed, then close it without paying</action>
-    <action>Background and reopen the payer; verify neither request opens again</action>
-    <action>Reopen the first request from the bell (testTag "PaymentRequestsBell") with its Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
-    <action>Verify the sheet still shows the original 1,000 sats and its fee</action>
-    <action>Tap Pay and complete PIN authorization</action>
-    <action>Verify the sheet closes and the toast "Your payment went through." (testTag "PaymentRequestPaidToast") or "Your payment is on its way." appears</action>
-    <action>Verify Activity contains exactly one outgoing payment for the original request</action>
-    <action>Mine one regtest block with ./lsp POST /regtest/chain/mine '{"count":1}' from the Android checkout and wait for both wallets to sync</action>
-    <action>On the requester, verify Activity contains one incoming payment of 1,000 sats and none of 2,000 sats</action>
+    <action>Verify the second request's confirmation opens by itself with 2,000 sats once the first has closed</action>
+    <action>Close the second request without paying, then reopen the first request from the bell (id "PaymentRequestsBell") with its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the confirmation still shows the original 1,000 sats</action>
+    <action>Background the app, reopen it, and verify the original request remains available for review and the second does not open again</action>
+    <action>Open the original request if necessary, verify 1,000 sats and the fee, then swipe to pay and complete PIN authorization</action>
+    <action>Verify the success screen (id "SendSuccess") is visible</action>
+    <action>Close success and verify Activity contains exactly one outgoing payment for the original request</action>
+    <action>Mine one regtest block with ./lsp POST /regtest/chain/mine '{"count":1}' from the Android checkout, wait for both wallets to sync, and verify the requester records the completed payment for the original request and no other</action>
+    <action>Verify the second request remains unpaid</action>
   </actions>
 </journey>

@@ -1029,7 +1029,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Сбросить виджеты?</string>
     <string name="settings__widgets__section_display">Отображение</string>
     <string name="settings__widgets__section_reset">Сбросить к настройкам по умолчанию</string>
-    <string name="slashtags__error_pay_not_opened_msg">Нет доступного совместимого платёжного адреса.</string>
+    <string name="slashtags__error_pay_empty_msg">Контакт, которому вы пытаетесь отправить платёж, не включил платежи.</string>
+    <string name="slashtags__error_pay_waiting_msg">Ожидаем, пока контакт обновит свои платёжные данные. Пожалуйста, попробуйте чуть позже.</string>
     <string name="slashtags__error_pay_title">Невозможно Заплатить Контакту</string>
     <string name="usdt__address">Адрес получателя</string>
     <string name="usdt__amount">Сумма</string>
@@ -1238,7 +1239,6 @@
     <string name="wallet__boost_swipe">Ускорить</string>
     <string name="wallet__boost_title">Ускорить Транзакцию</string>
     <string name="wallet__contact_pay_clock_behind">Часы вашего устройства отстают. Исправьте их и попробуйте снова.</string>
-    <string name="wallet__contact_pay_public_description">Сейчас нельзя оплатить {name} приватно. Вместо этого можно оплатить на один из публичных адресов, которые видны всем.</string>
     <string name="wallet__contact_pay_public_title">Публичный адрес</string>
     <string name="wallet__contact_pay_refused">Этот платёж сейчас невозможен. Ничего не отправлено.</string>
     <string name="wallet__details_transfer_subtitle">Входящий перевод: </string>
@@ -1284,7 +1284,6 @@
     <string name="wallet__payment_request_dismiss">Отклонить</string>
     <string name="wallet__payment_request_enter_pubky">Введите pubky</string>
     <string name="wallet__payment_request_expires">Истекает через</string>
-    <string name="wallet__payment_request_expires_at">Истекает</string>
     <string name="wallet__payment_request_expiry_day">1 день</string>
     <string name="wallet__payment_request_expiry_hour">1 час</string>
     <string name="wallet__payment_request_expiry_month">1 месяц</string>
@@ -1295,13 +1294,11 @@
     <string name="wallet__payment_request_needs_check">Возможно, этот платёж уже оплачен.</string>
     <string name="wallet__payment_request_note">Заметка</string>
     <string name="wallet__payment_request_note_placeholder">За что этот платёж?</string>
-    <string name="wallet__payment_request_on_its_way">Ваш платёж в пути.</string>
     <string name="wallet__payment_request_or_pay">Запросить или Оплатить</string>
     <string name="wallet__payment_request_or_pay_description">Заплатите %1$s или запросите платёж.</string>
     <string name="wallet__payment_request_or_pay_headline">Запросить\n&lt;accent&gt;или Оплатить ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Ваш платёж прошёл.</string>
     <string name="wallet__payment_request_pay">Оплатить</string>
-    <string name="wallet__payment_request_pay_from">Оплатить с</string>
     <string name="wallet__payment_request_payment_verified">Платёж подтверждён</string>
     <string name="wallet__payment_request_pending">в ожидании</string>
     <string name="wallet__payment_request_queued_description">Ваш запрос на оплату в очереди и будет отправлен автоматически</string>
@@ -1319,7 +1316,6 @@
     <string name="wallet__payment_request_sent_description">Вы отправили запрос на оплату</string>
     <string name="wallet__payment_request_sent_headline">Платёж &lt;accent&gt;Запрошен&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Исходящие</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Комиссия при оплате в блокчейне</string>
     <string name="wallet__payment_request_status_canceled">Отменён</string>
     <string name="wallet__payment_request_status_expired">Истёк</string>
     <string name="wallet__payment_request_status_paid">Оплачен</string>
@@ -1330,6 +1326,7 @@
     <string name="wallet__payment_request_unavailable">Запрос на оплату больше недоступен.</string>
     <string name="wallet__payment_request_underpaid">Получено · Недоплата</string>
     <string name="wallet__payment_request_waiting">Ожидание платежа</string>
+    <string name="wallet__payment_request_waiting_for_details">Ожидание обновлённых приватных платёжных данных. Bitkit повторит попытку автоматически.</string>
     <string name="wallet__payment_requests">Запросы на Оплату</string>
     <string name="wallet__payment_requests_earlier">Ранее</string>
     <string name="wallet__payment_requests_empty_description">Вы ещё не совершали платежей поставщикам, и у вас пока нет запросов на оплату.</string>
@@ -1385,6 +1382,7 @@
     <string name="wallet__send_clipboard_empty_title">Буфер обмена пуст</string>
     <string name="wallet__send_confirming_in">Подтверждение через</string>
     <string name="wallet__send_contact_empty">У вас пока нет контактов.</string>
+    <string name="wallet__send_contact_title">Выбрать Контакт</string>
     <string name="wallet__send_details">Подробности</string>
     <string name="wallet__send_dialog1">Похоже, вы отправляете более 100$. Вы хотите продолжать?</string>
     <string name="wallet__send_dialog2">Похоже, вы отправляете более 50% от общего баланса. Вы хотите продолжать?</string>
@@ -1408,6 +1406,9 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
+    <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
     <string name="wallet__send_pending__abandon">Отменить просроченный платёж</string>
     <string name="wallet__send_pending__abandon_checking">Проверка сети. Это может занять до 30 секунд.</string>
     <string name="wallet__send_pending__abandon_done">Платёж отменён. Монеты вернулись в ваш кошелёк.</string>
@@ -1824,6 +1825,7 @@
     <string name="wallet__payment_request">Запрос на оплату</string>
     <string name="wallet__payment_request_expired">Срок действия запроса на оплату истёк.</string>
     <string name="wallet__payment_request_for">За что</string>
+    <string name="wallet__payment_request_mismatch">Платёжные данные не совпали с запросом. Платёж отменён.</string>
     <string name="wallet__payment_request_not_specified">Не указано</string>
     <string name="wallet__payment_request_paste">Вставить</string>
     <string name="wallet__payment_request_rate_unavailable">Курсы для оплаты недоступны или устарели. Попробуйте ещё раз, когда будете онлайн.</string>

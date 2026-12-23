@@ -1101,6 +1101,64 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `detached Paykit handler cannot fall back to raw send after authentication`() = test {
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { error("Detached handler must not run") }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.confirm().join()
+        viewModel.sendPayment = null
+        viewModel.authenticationVerified()
+        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
+        assertFalse(viewModel.state.value.submitted)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `detached Paykit handler cannot fall back while payment settings load`() = test {
+        val viewModel = createViewModel()
+        val delayed = MutableSharedFlow<SettingsData>()
+        whenever(settingsStore.data).thenReturn(delayed)
+        viewModel.sendPayment = { error("Detached handler must not run") }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        val confirmation = viewModel.confirm()
+        viewModel.sendPayment = null
+        delayed.emit(SettingsData(isPinEnabled = false))
+        confirmation.join()
+        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a paykit payment warns like any other before it is handed over`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel(walletState = UsdtWalletState(balance = 1_500_000u))
+        val paid = mutableListOf<UsdtQuote>()
+        viewModel.sendPayment = { paid += it }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+        assertEquals(SanityWarning.OVER_HALF_USDT_BALANCE, viewModel.state.value.warning)
+        assertTrue(paid.isEmpty())
+
+        viewModel.acceptWarning()
+        advanceUntilIdle()
+        assertEquals(listOf(quote), paid)
+    }
+
+    @Test
+    fun `paykit payments never offer spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.sendPayment = {}
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        verify(sparkRepo, never()).usdtRoute(any(), any())
+    }
+
+    @Test
     fun `spending warnings follow the regular spending send`() {
         val base = spendingQuote.copy(
             usdtAmount = 10_000_000uL,

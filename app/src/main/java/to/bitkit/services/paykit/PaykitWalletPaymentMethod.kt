@@ -44,31 +44,44 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
+    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    fun began(attemptId: String)
+
     /** Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
     fun isPreviewing(): Boolean
 
     /** About what [amount] in another currency is in sats at this wallet's own rate; null when unknown. Never paid. */
     fun estimatedSats(amount: Amount): ULong?
 
-    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
-    fun began(attemptId: String)
-
     /** The payment hash of a BOLT11 invoice, lowercase hex, read locally; null for a malformed one. */
     fun paymentHash(bolt11: String): String?
 
-    /** The invoice an LNURL-pay endpoint gives for [amountMsats], after checking the amount fits its limits. */
-    suspend fun invoice(lnurl: String, amountMsats: ULong): String
+    /**
+     * Why this wallet can't pay [amountMsats] to a BOLT11 invoice, as far as it can tell without asking anyone; null
+     * when it can. Without an amount only the rest is checked.
+     */
+    fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure?
+
+    /** Why an LNURL-pay endpoint can't be paid [amountMsats]; null also when [invoice] hasn't asked it since launch. */
+    fun lnurlRefusal(lnurl: String, amountMsats: ULong): PaykitPaymentFailure?
 
     /**
-     * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null.
-     * [beforeSubmit] runs right before this send leaves, never for an invoice an earlier send paid or may still pay,
-     * and when it throws nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing of
-     * this send went out.
+     * The invoice an LNURL-pay endpoint gives for [amountMsats]. An amount outside its limits asks for none. [comment]
+     * goes along as far as the endpoint takes one, and shows on the payment.
+     */
+    suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String? = null): String
+
+    /**
+     * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null, and
+     * sets [tags] on its activity. [beforeSubmit] runs right before this send leaves, never for an invoice an earlier
+     * send paid or may still pay, and when it throws nothing is sent and this throws the same. Throws
+     * [PaykitRailNotSent] only when nothing of this send went out.
      */
     suspend fun payLightning(
         bolt11: String,
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
+        tags: List<String> = emptyList(),
         beforeSubmit: () -> Unit,
     )
 
@@ -77,10 +90,11 @@ interface PaykitPaymentRails {
 
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
-     * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
-     * [maxFeeSats] in fees. [note] is the payment's note, empty for none. [beforeSubmit] runs right before money
-     * leaves, and when it throws nothing is sent. [onTxid] runs with the txid as soon as it is known. Throws
-     * [PaykitRailNotSent] only when nothing went out.
+     * with [viaSpending] from the spending balance (a Pubky Swap of [swapProvider], or a Spark withdrawal without one)
+     * for at most [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for
+     * none, and [payee] whom it pays, never by two ways at once.
+     * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
+     * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun sendOnchain(
@@ -92,6 +106,8 @@ interface PaykitPaymentRails {
         attemptId: String,
         note: String,
         savings: PaykitSavingsChoice = PaykitSavingsChoice(),
+        payee: String? = null,
+        swapProvider: String? = null,
         beforeSubmit: () -> Unit = {},
         onTxid: suspend (String) -> Unit,
     ): String
@@ -135,7 +151,12 @@ interface PaykitPaymentRails {
     suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived?
 }
 
-data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
+data class PaykitSpendable(
+    val lightning: ULong,
+    val onchain: ULong,
+    /** What spending can pay to an address, fees included: a Spark withdrawal may take its whole balance. */
+    val spendingOnchain: ULong = lightning,
+)
 
 /** The payments to an address that together reached an amount. */
 data class PaykitOnchainReceived(
@@ -167,7 +188,26 @@ sealed interface PaykitRailOnchainStatus {
 }
 
 /** Nothing went out, and nothing will for this call. [reason] is for the log, [failure] what the user is told. */
-class PaykitRailNotSent(val reason: String, val failure: PaykitPaymentFailure? = null) : AppError(reason)
+class PaykitRailNotSent(
+    val reason: String,
+    val failure: PaykitPaymentFailure? = null,
+    /** The least amount the endpoint takes, when the payment was below it. */
+    val minimumSats: ULong? = null,
+) : AppError(reason)
+
+/** The amounts an LNURL-pay endpoint takes; a [maxMsats] of zero for one that takes none. */
+class PaykitLnurlLimits(private val minMsats: ULong, private val maxMsats: ULong) {
+    /** The least it takes, in whole sats. */
+    val minimumSats: ULong get() = PaykitBitcoin.satsRoundedUp(minMsats.coerceAtLeast(1uL))
+
+    /** Why it doesn't take exactly [amountMsats], checked in millisats so no rounding widens its limits. */
+    fun refusal(amountMsats: ULong): PaykitPaymentFailure? = when {
+        maxMsats == 0uL -> PaykitPaymentFailure.ENDPOINT_UNUSABLE
+        amountMsats < minMsats.coerceAtLeast(1uL) -> PaykitPaymentFailure.BELOW_MINIMUM
+        amountMsats > maxMsats -> PaykitPaymentFailure.ABOVE_MAXIMUM
+        else -> null
+    }
+}
 
 /**
  * The request, or the billing period of one, a payment is for. Preparing a payment takes time, so each rail asks once
@@ -232,6 +272,8 @@ data class PaykitPaymentPlan(
     val viaSpending: Boolean = false,
     /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
     val spendingFeeCapSats: ULong? = null,
+    /** The provider of the swap the user reviewed; null when Spark carries an on-chain payment from spending. */
+    val swapProvider: String? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
     /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
@@ -244,14 +286,18 @@ data class PaykitPaymentPlan(
     val coins: List<OutPoint>? = null,
     /** For a payment from savings of everything in it. Never for a request, whose amount is fixed. */
     val sendMax: Boolean = false,
-    /** For a payment from savings, the tags its activity gets. */
+    /** The tags the payment's activity gets. A hardware wallet's own send sets them itself. */
     val tags: List<String> = emptyList(),
+    /** What the user wrote to the payee of an LNURL-pay endpoint. */
+    val comment: String? = null,
     /** The quote the user reviewed, the only one sent; null to quote the transfer as it is paid. */
     val usdtQuoteId: String? = null,
     /** The payment as the user's hardware wallet signed it: paying only broadcasts it. */
     val signedTransaction: PaykitSignedTransaction? = null,
     /** What the payment is for; null when nobody asked for it. */
     val request: PaykitReviewedRequest? = null,
+    /** The public key of whom it pays. */
+    val payee: String? = null,
 ) {
     companion object {
         /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
@@ -371,6 +417,8 @@ class PaykitWalletPaymentMethod(
         val payable = mutableListOf<Pair<UInt, Int>>()
         val failures = mutableListOf<EndpointFailure>()
         for (candidate in candidates) {
+            // Named in neither list, so Paykit asks the payee for newer endpoints when no other can be paid.
+            if (lightningRefusal(candidate.identifier, candidate.payload, amount) != null) continue
             val rail = rail(candidate.identifier)
             val failure = when {
                 rail == null -> "unsupported endpoint"
@@ -419,10 +467,23 @@ class PaykitWalletPaymentMethod(
             else -> true
         }
         return takesAmount && when (rail) {
-            PaykitMethodAttempt.Rail.LIGHTNING -> true
+            PaykitMethodAttempt.Rail.LIGHTNING ->
+                lightningRefusal(candidate.identifier, candidate.payload, amount) == null
+
             PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
             PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
             null -> false
+        }
+    }
+
+    // Why a Lightning endpoint can't be paid, as far as the wallet knows without asking anyone. What depends on the
+    // amount counts only once that is in bitcoin: Paykit prices any other and then asks [transfer].
+    private fun lightningRefusal(identifier: String, payload: String, amount: Amount?): PaykitPaymentFailure? {
+        val msats = amount?.let(PaykitBitcoin::msats)
+        return when (identifier) {
+            PaykitBitcoin.LIGHTNING_BOLT11 -> rails.invoiceRefusal(payload, msats)
+            PaykitBitcoin.LIGHTNING_LNURL -> msats?.let { rails.lnurlRefusal(payload, it) }
+            else -> null
         }
     }
 
@@ -443,7 +504,11 @@ class PaykitWalletPaymentMethod(
         val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan.viaSpending
         val fee = plan.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
         val needed = sats.safe() + fee.safe()
-        val available = if (isSpending) balances.lightning else balances.onchain
+        val available = when {
+            !isSpending -> balances.onchain
+            rail == PaykitMethodAttempt.Rail.ONCHAIN -> balances.spendingOnchain
+            else -> balances.lightning
+        }
         return if (needed < ULong.MAX_VALUE && available >= needed) null else "balance too low"
     }
 
@@ -466,6 +531,8 @@ class PaykitWalletPaymentMethod(
             else -> PaykitBitcoin.msats(amount) != null
         }
         if (!isSupported) throw MethodException.NotSubmitted("unsupported amount")
+        // Paykit then takes the next endpoint.
+        lightningRefusal(endpoint, payload, amount)?.let { throw MethodException.NotSubmitted(it.name) }
         return MethodTransfer(amount)
     }
 
@@ -495,11 +562,13 @@ class PaykitWalletPaymentMethod(
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
+            swapProvider = plan?.swapProvider,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
             lightningFeeCapMsats = plan?.lightningFeeCapMsats,
             coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
             sendMax = plan?.sendMax == true,
             tags = plan?.tags.orEmpty(),
+            comment = plan?.comment,
             signedTransaction = plan?.signedTransaction,
         )
         if (plan != null) rails.began(payment.attemptId)
@@ -516,7 +585,7 @@ class PaykitWalletPaymentMethod(
                     attempt = attempt,
                     msats = msats,
                     note = PaykitPaymentReference.note(payment.paymentReference.orEmpty()),
-                    request = plan.request,
+                    plan = plan,
                 )
             }
         }
@@ -573,15 +642,17 @@ class PaykitWalletPaymentMethod(
         request: PaykitReviewedRequest?,
     ): MethodOutcome {
         val bolt11 = if (attempt.endpoint == PaykitBitcoin.LIGHTNING_LNURL) {
-            runSuspendCatching { rails.invoice(attempt.payload, msats) }.getOrElse {
-                return markFailed(attempt, "invoice unavailable", PaykitPaymentFailure.of(it))
+            runSuspendCatching { rails.invoice(attempt.payload, msats, attempt.comment) }.getOrElse {
+                val minimumSats = (it as? PaykitRailNotSent)?.minimumSats
+                return markFailed(attempt, "invoice unavailable", PaykitPaymentFailure.of(it), minimumSats)
             }
         } else {
             attempt.payload
         }
-        val paymentHash = rails.paymentHash(bolt11) ?: return markFailed(attempt, "invalid invoice")
+        val paymentHash = rails.paymentHash(bolt11)
+            ?: return markFailed(attempt, "invalid invoice", PaykitPaymentFailure.ENDPOINT_UNUSABLE)
         runSuspendCatching {
-            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) {
+            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags) {
                 ensurePayable(request)
                 claimInvoice(attempt.attemptId, bolt11, paymentHash)
             }
@@ -607,7 +678,7 @@ class PaykitWalletPaymentMethod(
         attempt: PaykitMethodAttempt,
         msats: ULong,
         note: String,
-        request: PaykitReviewedRequest?,
+        plan: PaykitPaymentPlan,
     ): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
@@ -629,7 +700,7 @@ class PaykitWalletPaymentMethod(
         val txid = runSuspendCatching {
             if (signed != null) {
                 return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId) {
-                    ensurePayable(request)
+                    ensurePayable(plan.request)
                 }
             }
             rails.sendOnchain(
@@ -641,7 +712,9 @@ class PaykitWalletPaymentMethod(
                 attemptId = attempt.attemptId,
                 note = note,
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
-                beforeSubmit = { ensurePayable(request) },
+                payee = plan.payee,
+                swapProvider = attempt.swapProvider,
+                beforeSubmit = { ensurePayable(plan.request) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
@@ -668,7 +741,7 @@ class PaykitWalletPaymentMethod(
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
         )
-        if (plan?.usdtUnits == units) rails.began(payment.attemptId)
+        if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
     }
 
@@ -907,11 +980,12 @@ class PaykitWalletPaymentMethod(
         attempt: PaykitMethodAttempt,
         reason: String,
         failure: PaykitPaymentFailure? = null,
+        minimumSats: ULong? = null,
     ): MethodOutcome {
         // Only from submitting, so an attempt that ended meanwhile keeps how it ended.
         val saved = save(attempt.attemptId) {
             if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@save it
-            it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure)
+            it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure, minimumSats = minimumSats)
         }
         if (saved?.state == PaykitMethodAttempt.State.PAID) return paidOutcome(saved)
         Logger.info("Failed Paykit method attempt before sending: '$reason'", context = TAG)

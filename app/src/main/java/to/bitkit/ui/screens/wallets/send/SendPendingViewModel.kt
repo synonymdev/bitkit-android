@@ -29,6 +29,7 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.SanityWarning
 import javax.inject.Inject
@@ -39,11 +40,13 @@ class SendPendingViewModel @Inject constructor(
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val activityRepo: ActivityRepo,
     private val lightningRepo: LightningRepo,
+    private val paykitRetry: PaykitSavingsRetry,
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "SendPendingViewModel"
         private val ABANDON_CHECK_INTERVAL = 30.seconds
+        private val RETRY_CHECK_INTERVAL = 30.seconds
     }
 
     private val _uiState = MutableStateFlow(SendPendingUiState())
@@ -81,11 +84,13 @@ class SendPendingViewModel @Inject constructor(
                 val hasOriginalReceipt = !attempt?.originalInputs.isNullOrEmpty() &&
                     attempt.candidateTxids.any { it.equals(txid, true) }
                 if (matchesOriginalWallet && hasOriginalReceipt) {
-                    val isExitFunding = lightningRepo.isSparkExitFunding(attempt)
-                    _uiState.update { it.copy(isSparkExitFunding = isExitFunding) }
+                    val isPaykitSend = paykitRetry.isPaykitSend(attempt)
+                    val isExitFunding = !isPaykitSend && lightningRepo.isSparkExitFunding(attempt)
+                    _uiState.update { it.copy(isPaykitSend = isPaykitSend, isSparkExitFunding = isExitFunding) }
                     if (attempt.isUnresolved) _uiState.update { it.copy(recoveryAttempt = attempt) }
                     observeOriginalCompletion(attempt)
                     offerAbandonIfRequestEnded(attempt)
+                    if (isPaykitSend) offerPaykitRetry(attempt)
                 }
             }
         }
@@ -170,7 +175,22 @@ class SendPendingViewModel @Inject constructor(
                     }
                 }
             } finally {
-                _uiState.update { it.copy(isRecovering = false) }
+                // The transaction may be out now, so a Paykit payment's retry waits for the next check.
+                _uiState.update { it.copy(isRecovering = false, isPaykitRetryOffered = false) }
+            }
+        }
+    }
+
+    // The request can end, or the network drop the payment, while Payment Pending stays open.
+    private fun offerPaykitRetry(attempt: OnchainSendAttempt) {
+        viewModelScope.launch {
+            while (_uiState.value.recoveryAttempt?.attemptId == attempt.attemptId) {
+                if (!_uiState.value.isRecovering) {
+                    val current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+                    val isOffered = current?.attemptId == attempt.attemptId && paykitRetry.isOffered(current)
+                    _uiState.update { it.copy(isPaykitRetryOffered = isOffered && !it.isRecovering) }
+                }
+                delay(RETRY_CHECK_INTERVAL)
             }
         }
     }
@@ -178,8 +198,9 @@ class SendPendingViewModel @Inject constructor(
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
         if (!attempt.canBeAbandoned) return
-        // Only a Spark exit's funding is released among ordinary sends.
-        if (attempt.mayFundSparkExit && !_uiState.value.isSparkExitFunding) return
+        // Only a Spark exit's funding is released among ordinary sends; a Paykit payment may be canceled at any time.
+        val isPaykitSend = _uiState.value.isPaykitSend
+        if (attempt.mayFundSparkExit && !isPaykitSend && !_uiState.value.isSparkExitFunding) return
         viewModelScope.launch {
             // Transfers do not come back once unavailable, so one check decides a Blocktank funding.
             if (attempt.isBlocktankFunding) {
@@ -194,8 +215,10 @@ class SendPendingViewModel @Inject constructor(
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
-                val hasEnded = current.canBeAbandoned &&
-                    runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
+                val hasEnded = current.canBeAbandoned && (
+                    isPaykitSend ||
+                        runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
+                    )
                 if (hasEnded) {
                     _uiState.update { it.copy(abandonableAttempt = current) }
                     return@launch
@@ -222,14 +245,11 @@ class SendPendingViewModel @Inject constructor(
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
-        lightningRepo.releaseEndedOnchainSend(attempt) { receipt ->
-            withContext(Dispatchers.Main.immediate) {
-                requestRecoveryApproval(RecoveryApproval.Release(receipt))
-                if (requiresPin) {
-                    requestRecoveryApproval(if (useBiometrics) RecoveryApproval.Biometrics else RecoveryApproval.Pin)
-                }
-            }
-        }.onSuccess {
+        lightningRepo.releaseEndedOnchainSend(
+            attempt = attempt,
+            approveRelease = { approveRelease(it, requiresPin, useBiometrics) },
+            notePaykitRelease = paykitRetry::noteReleased.takeIf { _uiState.value.isPaykitSend },
+        ).onSuccess {
             _uiState.update {
                 it.copy(isAbandoning = false, abandoned = true, abandonableAttempt = null, recoveryAttempt = null)
             }
@@ -248,6 +268,14 @@ class SendPendingViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun approveRelease(receipt: OnchainPreparedReceipt, requiresPin: Boolean, useBiometrics: Boolean) =
+        withContext(Dispatchers.Main.immediate) {
+            requestRecoveryApproval(RecoveryApproval.Release(receipt))
+            if (requiresPin) {
+                requestRecoveryApproval(if (useBiometrics) RecoveryApproval.Biometrics else RecoveryApproval.Pin)
+            }
+        }
 
     suspend fun approveRecoveryFee(
         receipt: OnchainPreparedReceipt,
@@ -352,10 +380,14 @@ data class SendPendingUiState(
     val abandonError: AbandonError? = null,
     /** The attempt pays a Spark exit's funding: paid again while the exit asks, released once it no longer does. */
     val isSparkExitFunding: Boolean = false,
+    /** The attempt pays a request or contact through Paykit, which is sent again only once that was checked. */
+    val isPaykitSend: Boolean = false,
+    val isPaykitRetryOffered: Boolean = false,
 ) {
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
+            if (isPaykitSend) return isPaykitRetryOffered
             // A v0.1 request's send cannot be paid again; it resolves or is released instead.
             if (attempt.requestId != null) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))

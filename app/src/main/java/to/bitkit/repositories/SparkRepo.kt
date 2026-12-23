@@ -1429,9 +1429,7 @@ class SparkRepo @Inject constructor(
     suspend fun withdrawalRouteLeg(endpoint: PaykitEndpoint, amountSats: ULong): Result<ServiceRouteLeg?> =
         withContext(bgDispatcher) {
             runSuspendCatching {
-                cacheStore.data.first().pendingSparkWithdrawal?.let {
-                    throw SparkError.WithdrawalPending(address = it.address, contact = it.contact)
-                }
+                if (cacheStore.data.first().pendingSparkWithdrawal != null) throw SparkError.WithdrawalPending()
                 if (!canWithdraw(amountSats)) return@runSuspendCatching null
                 val method = sparkService.prepareSend(endpoint.value, amountSats).paymentMethod
                 val quote = (method as SendPaymentMethod.BitcoinAddress).feeQuote
@@ -1450,6 +1448,16 @@ class SparkRepo @Inject constructor(
                 )
             }
         }
+
+    /**
+     * Whether an earlier withdrawal to [address] or to [contact] may still arrive, so paying them another way could pay
+     * them twice. One that is only starting may be to either.
+     */
+    suspend fun isWithdrawalSettling(address: String, contact: String?): Boolean = withContext(bgDispatcher) {
+        val pending = cacheStore.data.first().pendingSparkWithdrawal
+            ?: return@withContext isClaimingWithdrawal.get()
+        pending.address == address || contact != null && pending.contact == contact
+    }
 
     /**
      * Txids of the withdrawals Spark lists or the app recorded as sent to [address], so a new attempt to it can tell

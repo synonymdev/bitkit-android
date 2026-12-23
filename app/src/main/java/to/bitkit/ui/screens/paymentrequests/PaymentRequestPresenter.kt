@@ -19,6 +19,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
@@ -50,11 +51,11 @@ class PaymentRequestPresenter internal constructor(
         private const val TAG = "PaymentRequestPresenter"
 
         /**
-         * The first request nothing has paid yet that wasn't shown before. A request that may already be paid waits in
-         * the list, where the user opens it on purpose.
+         * The requests nothing has paid yet that weren't shown before. A request that may already be paid waits in the
+         * list, where the user opens it on purpose.
          */
-        fun next(requests: List<PaykitIncomingRequest>, presented: Set<String>): PaykitIncomingRequest? =
-            requests.firstOrNull { it.status == PaykitIncomingRequest.Status.PAYABLE && it.key !in presented }
+        fun unshown(requests: List<PaykitIncomingRequest>, presented: Set<String>): List<PaykitIncomingRequest> =
+            requests.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.key !in presented }
     }
 
     private val lock = Any()
@@ -85,9 +86,13 @@ class PaymentRequestPresenter internal constructor(
 
     /**
      * Reads the requests and, once the wallet has read its feed and when [canPresent] still holds, presents the next
-     * one never shown; one whose sheet was visible, whether paid, declined or dismissed after, never opens again.
+     * one never shown that Paykit can pay now, with its ways. One it can't pay yet stays for a later check; one whose
+     * sheet was visible, whether paid, declined or dismissed after, never opens again.
      */
-    suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
+    suspend fun presentNext(
+        canPresent: suspend () -> Boolean,
+        present: (PaykitIncomingRequest, List<PaykitDestination>) -> Unit,
+    ) {
         checkMutex.withLock {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(lock) { generation }
@@ -112,9 +117,16 @@ class PaymentRequestPresenter internal constructor(
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
             val stillListed = shownBefore intersect listed
             if (stillListed != shownBefore) saveShown(identity, started, stillListed)
-            val request = next(incoming, stillListed) ?: return
-            if (!canPresent()) return
-            if (synchronized(lock) { generation == started }) present(request)
+            for (request in unshown(incoming, stillListed)) {
+                if (!canPresent()) return
+                val destinations = runSuspendCatching { requests.destinations(request.id) }.getOrElse {
+                    Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
+                    continue
+                }
+                if (!canPresent()) return
+                if (synchronized(lock) { generation == started }) present(request, destinations)
+                return
+            }
         }
     }
 

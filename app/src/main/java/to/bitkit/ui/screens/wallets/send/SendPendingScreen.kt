@@ -125,7 +125,7 @@ fun SendPendingScreen(
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,
-        note = uiState.abandonableAttempt.abandonNote(),
+        note = uiState.abandonNote(),
         showConfirmation = showAbandonConfirmation,
         onConfirm = { requiresPin, useBiometrics ->
             showAbandonConfirmation = false
@@ -209,9 +209,9 @@ private fun AbandonExpiredPayment(
 }
 
 @StringRes
-private fun OnchainSendAttempt?.abandonNote(): Int = when {
-    this?.isBlocktankFunding == true -> R.string.wallet__send_pending__abandon_transfer_note
-    this?.mayFundSparkExit == true -> R.string.wallet__send_pending__abandon_exit_note
+private fun SendPendingUiState.abandonNote(): Int = when {
+    abandonableAttempt?.isBlocktankFunding == true -> R.string.wallet__send_pending__abandon_transfer_note
+    abandonableAttempt?.mayFundSparkExit == true && !isPaykitSend -> R.string.wallet__send_pending__abandon_exit_note
     else -> R.string.wallet__send_pending__abandon_note
 }
 

@@ -118,13 +118,15 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     val isEnabled: Boolean get() = PaykitFeatureFlags.arePaymentsAvailable && Env.isPubkySwapsRouteEnabled
 
+    /** Asks every known provider for a quote, or only [provider] when the user already reviewed its swap. */
     suspend fun route(
         amountSats: ULong,
         endpoints: List<PaykitEndpoint>,
         lightningSpendableSats: ULong,
         onchainSpendableSats: ULong,
+        provider: String? = null,
     ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase ->
-        val candidates = candidates()
+        val candidates = provider?.let(::listOf) ?: candidates()
         Logger.debug("Routing Paykit payment via '${candidates.map(PubkyPublicKeyFormat::redacted)}'", context = TAG)
         pubkySwapsRoutePaykitPayment(
             request = PaykitRouteRequest(
