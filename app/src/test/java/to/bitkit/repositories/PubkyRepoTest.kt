@@ -2838,6 +2838,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe retried after a restart removes the paykit v0_1 endpoints with the saved session`() = test {
+        val attempt = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { profileRemovalStore.begin(attempt) }
+        stubSavedSessionRestore().answer = { VALID_SELF_KEY }
+        sut.initialize()
+        assertFalse(sut.restoreSessionIfNeeded())
+        assertNull(sut.publicKey.value)
+
+        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
+
+        verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+    }
+
+    @Test
     fun `removing paykit v0_1 endpoints during a Ring adoption leaves them`() = test {
         val identity = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
