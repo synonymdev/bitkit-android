@@ -662,6 +662,18 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a grant that is being saved as the time runs out signs in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        signInStore.beforeSave = { if (it.sessionSecret != null) delay(2.hours) }
+
+        assertEquals("session-1", assertIs<PaykitRingSignInResult.Approved>(sut.await()).sessionSecret)
+
+        assertTrue(sut.isApprovedFor(IDENTITY))
+        assertTrue(relay.revoked.isEmpty())
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }

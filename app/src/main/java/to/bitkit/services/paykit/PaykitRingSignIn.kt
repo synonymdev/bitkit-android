@@ -204,6 +204,9 @@ class PaykitRingSignIn<W>(
         val result = merge(ending(state.nonce), flow { emit(receive(state)) }).first()
         if (result !is PaykitRingSignInResult.Approved) {
             end(state.nonce, result)
+            // Ring's grant may have been saved just as the time ran out.
+            signInStore.load()?.takeIf { it.nonce == state.nonce }?.sessionSecret
+                ?.let { return PaykitRingSignInResult.Approved(it) }
         }
         return result
     }
