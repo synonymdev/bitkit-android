@@ -1569,7 +1569,7 @@ class PaykitWalletRequests internal constructor(
         isSynced = false
         lastRead = null
         incomingExpiry.schedule(emptyList(), nowMs = 0)
-        dueExpiry.schedule(emptyList(), nowMs = 0)
+        dueChange.schedule(emptyList(), nowMs = 0)
         sentExpiry.schedule(emptyList(), nowMs = 0)
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
