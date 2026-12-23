@@ -1885,29 +1885,6 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a record read owed is retried after a receive, and gives up after three tries`() = runTest {
-        var calls = 0
-        var receives = 0
-        val sent = PaykitRecordReadOwed.retrying(receive = { receives++ }) {
-            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            "sent"
-        }
-        assertEquals("sent", sent)
-        assertEquals(1, receives)
-
-        calls = 0
-        val error = assertFailsWith<WalletException.RetryLater> {
-            PaykitRecordReadOwed.retrying(receive = {}) {
-                calls++
-                throw WalletException.RetryLater(failure("record_read_owed"))
-            }
-        }
-        assertEquals(3, calls)
-        assertTrue(PaykitRecordReadOwed.isRecordReadOwed(error))
-        assertFalse(PaykitRecordReadOwed.isRecordReadOwed(WalletException.RetryLater(failure("not_now"))))
-    }
-
-    @Test
     fun `following orders that nothing changed writes nothing`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
 

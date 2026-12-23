@@ -1024,7 +1024,7 @@ class PaykitWalletService @Inject constructor(
         nativeWallet?.let { return publicEndpoints.get().withdraw(it) }
         val wallet = openForWithdrawal() ?: return publicEndpoints.get().forgetOffer()
         try {
-            publicEndpoints.get().withdraw(wallet, isRunning = false)
+            publicEndpoints.get().withdraw(wallet)
         } finally {
             withContext(NonCancellable) {
                 runSuspendCatching { wallet.shutdown() }.onFailure {

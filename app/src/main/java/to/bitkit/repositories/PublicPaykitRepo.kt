@@ -31,10 +31,8 @@ import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.CoreService
 import to.bitkit.services.paykit.PaykitBitcoin
-import to.bitkit.services.paykit.PaykitRecordReadOwed
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
-import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -63,7 +61,6 @@ class PublicPaykitRepo @Inject constructor(
     private val pubkyStore: PubkyStore,
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val backupRepo: Lazy<BackupRepo>,
-    private val walletRequests: Lazy<PaykitWalletRequests>,
     private val clock: Clock,
 ) {
     companion object {
@@ -300,25 +297,22 @@ class PublicPaykitRepo @Inject constructor(
             }
     }
 
-    /**
-     * Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. A [wallet] that
-     * isn't [isRunning] was opened for this alone: what its feed brings is left to the next one that runs.
-     */
-    internal suspend fun withdraw(wallet: NativeWallet, isRunning: Boolean = true) = withContext(ioDispatcher) {
+    /** Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. */
+    internal suspend fun withdraw(wallet: NativeWallet) = withContext(ioDispatcher) {
         // Marked before the pass ends, so none publishes anything back even when this gives up waiting.
         isWithdrawn = true
         isWithdrawalOwed = true
         pass?.cancel()
         try {
-            mutex.withLock { withdrawLocked(wallet, isRunning) }
+            mutex.withLock { withdrawLocked(wallet) }
         } finally {
             // Dropped even when the withdrawal fails or runs out of time, so no invoice outlives the profile.
             forgetOffer()
         }
     }
 
-    private suspend fun withdrawLocked(wallet: NativeWallet, isRunning: Boolean = true) {
-        if (publish(wallet, emptyList(), isRunning)) isWithdrawalOwed = false
+    private suspend fun withdrawLocked(wallet: NativeWallet) {
+        if (publish(wallet, emptyList())) isWithdrawalOwed = false
     }
 
     /** A teardown with no wallet to withdraw through still drops the stored invoice. */
@@ -337,7 +331,8 @@ class PublicPaykitRepo @Inject constructor(
     /**
      * A change of the public endpoints saved unsigned before a restart wasn't published (host guide, "Publish a
      * public endpoint"): each withdrawn endpoint is withdrawn again, the next pass offers what the settings share,
-     * and the notice is acknowledged. Returns false for another notice.
+     * and the notice is acknowledged. One that fails leaves the notice for the next read. Returns false for another
+     * notice.
      */
     internal suspend fun handleNotice(wallet: NativeWallet, notice: WalletNotice): Boolean {
         if (notice.kind != WalletNoticeKind.PUBLIC_ENDPOINT_CHANGE_NOT_PUBLISHED) return false
@@ -345,7 +340,7 @@ class PublicPaykitRepo @Inject constructor(
             mutex.withLock {
                 // The change held unsigned is the one not published: the next pass offers it again.
                 pendingOffer = null
-                notice.endpointsWithdrawn.forEach { edit(wallet) { wallet.removePublicEndpoint(it) } }
+                notice.endpointsWithdrawn.forEach { wallet.removePublicEndpoint(it) }
             }
             Logger.info(
                 "Handled an unpublished public endpoint change: withdrawn '${notice.endpointsWithdrawn}', " +
@@ -396,18 +391,15 @@ class PublicPaykitRepo @Inject constructor(
 
     /**
      * Whether the homeserver holds [desired], which goes out if it doesn't. An unchanged offer goes to Paykit as well:
-     * it signs an edit before the homeserver takes it, and only Paykit knows, also after a restart, whether it did.
+     * it signs an edit before the homeserver takes it, and only Paykit knows, also after a restart, whether it did. One
+     * it refuses, as while it hasn't read the feed to its end, stays owed until after a later receive.
      */
-    private suspend fun publish(
-        wallet: NativeWallet,
-        desired: List<PublicEndpoint>,
-        isRunning: Boolean = true,
-    ): Boolean {
+    private suspend fun publish(wallet: NativeWallet, desired: List<PublicEndpoint>): Boolean {
         val wanted = desired.toSet()
         if (wanted == pendingOffer && wallet.ownPublicEndpoints().toSet() != wanted) return false
         val state = runSuspendCatching {
             // No deadline: a cutoff would withdraw the on-chain and USDT endpoints with the invoice.
-            edit(wallet, isRunning) { wallet.setPublicEndpoints(desired, null) }
+            wallet.setPublicEndpoints(desired, null)
         }.getOrElse {
             if (!isChangePending(it)) throw it
             pendingOffer = wanted
@@ -418,15 +410,6 @@ class PublicPaykitRepo @Inject constructor(
         Logger.info("Set '${desired.size}' public endpoints: '${publicationName(state)}'", context = TAG)
         return state == PublicationState.Published
     }
-
-    private suspend fun edit(
-        wallet: NativeWallet,
-        isRunning: Boolean = true,
-        change: suspend () -> PublicationState,
-    ): PublicationState = PaykitRecordReadOwed.retrying(
-        receive = { if (isRunning) walletRequests.get().readFeed(wallet) else wallet.receive() },
-        call = change,
-    )
 
     // Each payment option fails on its own, so a paid invoice or an option switched off goes down whatever the others
     // do; the next pass tries a failed one again.
