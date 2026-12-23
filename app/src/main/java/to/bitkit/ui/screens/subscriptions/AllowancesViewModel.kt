@@ -157,8 +157,12 @@ class AllowancesViewModel @Inject constructor(
         runAction(onSuccess) { walletAllowances.end(entryId) }
     }
 
-    fun resumeAutomaticPayments() = authorizeThen(isGated = true) {
-        runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments() }
+    fun resumeAutomaticPayments() {
+        // What the user sees now is what they confirm, whatever is read while they do.
+        val paused = walletAllowances.paused
+        authorizeThen(isGated = true) {
+            runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(paused) }
+        }
     }
 
     fun onAuthorized() {

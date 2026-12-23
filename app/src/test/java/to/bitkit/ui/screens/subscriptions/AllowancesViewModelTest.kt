@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowanceLimits
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -310,16 +311,21 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `resuming automatic payments asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.resumeAutomaticPayments()).thenReturn(Result.success(Unit))
+        whenever(walletAllowances.resumeAutomaticPayments(any())).thenReturn(Result.success(Unit))
+
+        val shown = listOf(mock<PaykitPausedAllowance>())
+        whenever(walletAllowances.paused).thenReturn(shown)
 
         sut.resumeAutomaticPayments()
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
-        verify(walletAllowances, never()).resumeAutomaticPayments()
+        verify(walletAllowances, never()).resumeAutomaticPayments(any())
+        // Read while the user confirms what they saw before.
+        whenever(walletAllowances.paused).thenReturn(listOf(mock<PaykitPausedAllowance>()))
 
         sut.onAuthorized()
 
-        verify(walletAllowances).resumeAutomaticPayments()
+        verify(walletAllowances).resumeAutomaticPayments(shown)
         assertNull(loadedState().authorization)
     }
 
