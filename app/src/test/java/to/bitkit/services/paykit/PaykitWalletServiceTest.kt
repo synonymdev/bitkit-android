@@ -819,6 +819,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact kept as the wallet stops is not unblocked`() = test {
+        val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.keepPeer(ALICE_BYTES)).doSuspendableAnswer { sut.shutdown() }
+        }
+
+        assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
+
+        verify(wallet, never()).unblock(any())
+    }
+
+    @Test
     fun `deleting a contact drops both reasons it was admitted and blocks no one`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
