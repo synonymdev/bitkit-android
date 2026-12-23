@@ -23,6 +23,7 @@ import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
+import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
@@ -81,6 +82,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -1270,8 +1272,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a statement is not signed while the wallet is closed`() = test {
-        assertFailsWith<PaykitWalletClosedError> { sut.signStatement("label", listOf(byteArrayOf(1))) }
+    fun `a statement is signed only by the open wallet of its pubky`() = test {
+        val fields = listOf(byteArrayOf(1))
+        assertFailsWith<PaykitWalletClosedError> { sut.signStatement(ALICE, "label", fields) }
+
+        val signed = SignedStatement(byteArrayOf(2), byteArrayOf(3))
+        runningWallet { whenever(it.signStatement("label", fields)).thenReturn(signed) }
+        sut.openSigningWallet = PaykitSigningWallet(mock(), ALICE)
+        assertSame(signed, sut.signStatement(ALICE.removePrefix("pubky"), "label", fields))
+        assertFailsWith<PaykitWalletClosedError> { sut.signStatement(BOB, "label", fields) }
+
+        sut.shutdown()
+        assertFailsWith<PaykitWalletClosedError> { sut.signStatement(ALICE, "label", fields) }
     }
 
     @Test

@@ -547,9 +547,15 @@ class PaykitWalletService @Inject constructor(
         }
     }.await()
 
-    /** Signs a statement of Bitkit's own protocol with this app's key, whichever app holds the identity's. */
-    suspend fun signStatement(label: String, fields: List<ByteArray>): SignedStatement =
-        (nativeWallet ?: throw PaykitWalletClosedError()).signStatement(label, fields)
+    /**
+     * Signs a statement of Bitkit's own protocol with this app's key, whichever app holds the identity's. Fails with
+     * [PaykitWalletClosedError] while the wallet of [publicKey] is closed, even if another pubky's is open.
+     */
+    suspend fun signStatement(publicKey: String, label: String, fields: List<ByteArray>): SignedStatement {
+        val wallet = signingWallet()
+        if (!PubkyPublicKeyFormat.matches(wallet.publicKey, publicKey)) throw PaykitWalletClosedError()
+        return wallet.run { (nativeWallet ?: throw PaykitWalletClosedError()).signStatement(label, fields) }
+    }
 
     // Signed out, wiped or switched meanwhile, the key is gone: the app would join an identity the user has left.
     @VisibleForTesting
