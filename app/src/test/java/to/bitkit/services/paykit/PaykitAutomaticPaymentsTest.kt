@@ -627,6 +627,39 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `requests that came while the allowance couldn't be read are paid once it can, also after a restart`() =
+        runTest {
+            startPaying()
+            entries.value = emptyList()
+            val request = receive(1)
+            sut.afterReceive()
+            assertLeftToUser(request)
+            val restarted = createSut()
+            restarted.afterReceive()
+            assertEquals(emptyList(), paid)
+
+            entries.value = listOf(allowance())
+            restarted.afterReceive()
+
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
+    fun `a request that is the user's stays theirs when it couldn't be read for a while`() = runTest {
+        val request = receive(1)
+        startPaying()
+        val unread = received.toList()
+        received.clear()
+        sut.afterReceive()
+
+        received += unread
+        sut.afterReceive()
+
+        assertLeftToUser(request)
+        assertEquals(emptyList(), paid)
+    }
+
+    @Test
     fun `requests that came while the wallet was closed are paid once it is open again`() = runTest {
         whenever(nativeWallet.allowances()).thenReturn(listOf(view()))
         var open: NativeWallet? = nativeWallet
