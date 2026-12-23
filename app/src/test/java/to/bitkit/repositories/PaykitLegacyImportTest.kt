@@ -1085,6 +1085,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             """{"attempts":1,"receipts":[$received]}""" to mapOf("0xab:1" to REMOVED),
             "[]" to emptyMap(),
         )
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
         cases.forEachIndexed { index, (usdt, expected) ->
             walletBackup.update { PaykitWalletBackup() }
             folder.root.resolve("usdt.json").delete()
@@ -1094,7 +1095,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
             assertTrue(sut.run(list), usdt)
 
-            assertEquals(expected, usdtContacts.backup(), usdt)
+            assertEquals(expected, usdtContacts.backup()[identity].orEmpty(), usdt)
             assertTrue(isDone(), usdt)
         }
     }
