@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -8975,6 +8976,98 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a type the node doesn't take now stops no other type and is tried again`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = mutableListOf(AddressType.P2WPKH)
+        val asked = mutableListOf<AddressType>()
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            val type = it.getArgument<AddressType>(0)
+            asked += type
+            if (type == AddressType.P2TR && asked.count { a -> a == type } == 1) throw AppError("node busy")
+            watched += type
+            Unit
+        }
+
+        assertTrue(sut.watchMonitoredTypes().isSuccess)
+
+        assertEquals(listOf(AddressType.P2TR, AddressType.P2PKH, AddressType.P2TR), asked)
+    }
+
+    @Test
+    fun `a type the node never takes is told as a failure and stays in the settings for its next start`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer { throw AppError("node refused") }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a wipe that begins between two types keeps the node from taking the next`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer { sut.setWiping(true) }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        verifyBlocking(lightningService, never()) { addAddressTypeToMonitor(AddressType.P2PKH) }
+    }
+
+    @Test
+    fun `a change of one watched type keeps those that came meanwhile, whether it succeeds or fails`() = test {
+        startNodeForTesting()
+        for (isFailing in listOf(false, true)) {
+            val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+            // A merge or a restore adds its types right after this change read the settings, and one more during it.
+            whenever(settingsStore.data).thenReturn(
+                flow {
+                    val read = settings.value
+                    if (read.addressTypesToMonitor.size == 1) {
+                        settings.update { it.copy(addressTypesToMonitor = listOf("nativeSegwit", "legacy")) }
+                    }
+                    emit(read)
+                }
+            )
+            whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
+                settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "nestedSegwit") }
+                if (isFailing) throw AppError("node refused")
+            }
+
+            assertEquals(isFailing, sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+
+            val kept = settings.value.addressTypesToMonitor
+            assertTrue(kept.containsAll(listOf("nativeSegwit", "legacy", "nestedSegwit")), "$isFailing: $kept")
+        }
+    }
+
+    @Test
+    fun `a cancelled change of a watched type ends as cancelled and writes nothing more`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        whenever(lightningService.addAddressTypeToMonitor(any()))
+            .thenAnswer { throw CancellationException("cancelled") }
+
+        assertFailsWith<CancellationException> { sut.setMonitoring(AddressType.P2TR, enabled = true) }
+
+        verifyBlocking(settingsStore, times(1)) { update(any()) }
+    }
+
+    private fun stubSettings(settings: SettingsData): MutableStateFlow<SettingsData> {
+        val stored = MutableStateFlow(settings)
+        whenever(settingsStore.data).thenReturn(stored)
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            stored.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        return stored
+    }
+
+    @Test
     fun `setMonitoring should succeed when disabling when allowed`() = test {
         startNodeForTesting()
         whenever(
@@ -9077,46 +9170,80 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(60_000uL, result)
     }
 
+    private fun MutableStateFlow<SettingsData>.stopWatching(types: Set<String>) =
+        update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor - types) }
+
+    /** The types the node watches, all of them empty, which follow what it is told. */
+    private suspend fun stubEmptyNodeTypes(vararg types: AddressType): MutableSet<AddressType> {
+        val watched = mutableSetOf(*types)
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            watched.add(it.getArgument(0))
+            Unit
+        }
+        whenever(lightningService.removeAddressTypeFromMonitor(any())).thenAnswer {
+            watched.remove(it.getArgument(0))
+            Unit
+        }
+        whenever(lightningService.getBalanceForAddressType(any()))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        return watched
+    }
+
     @Test
     fun `pruneEmptyAddressTypesAfterRestore should remove empty non-selected types`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(
-            flowOf(
-                SettingsData(
-                    selectedAddressType = "nativeSegwit",
-                    addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")
-                )
-            )
-        )
-        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
-            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
-        whenever(lightningService.getBalanceForAddressType(AddressType.P2PKH))
-            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
-        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
 
-        assertTrue(result.isSuccess)
-        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2TR)
-        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
-        // Selected type (nativeSegwit/P2WPKH) must not be removed
-        verify(lightningService, times(0)).removeAddressTypeFromMonitor(AddressType.P2WPKH)
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(setOf(AddressType.P2WPKH), watched)
     }
 
     @Test
     fun `pruneEmptyAddressTypesAfterRestore keeps an empty type someone holds an address of`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(
-            flowOf(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
-        )
-        whenever(lightningService.getBalanceForAddressType(any()))
-            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
-        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
 
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore(setOf("taproot")).isSuccess)
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it - "taproot") }.isSuccess)
 
-        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2TR), watched)
         verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2TR)
+    }
+
+    @Test
+    fun `a type a merge adds while the balances are checked after a restore stays on`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR)
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR)).thenAnswer {
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "legacy") }
+            AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL)
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
+
+        assertEquals(listOf("nativeSegwit", "legacy"), settings.value.addressTypesToMonitor)
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2PKH), watched)
+    }
+
+    @Test
+    fun `the node keeps or takes back a type a merge turns on again while empty ones are removed`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
+        whenever(lightningService.removeAddressTypeFromMonitor(AddressType.P2TR)).thenAnswer {
+            watched.remove(AddressType.P2TR)
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + listOf("taproot", "legacy")) }
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
+
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH), watched)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2PKH)
     }
 
     @Test
@@ -9149,7 +9276,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
             .thenReturn(AddressTypeBalance(totalSats = 5_000uL, spendableSats = 5_000uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9169,7 +9296,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2WPKH))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9187,7 +9314,7 @@ class LightningRepoTest : BaseUnitTest() {
             )
         )
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, never()).removeAddressTypeFromMonitor(any())
@@ -9212,7 +9339,7 @@ class LightningRepoTest : BaseUnitTest() {
         scope.async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())

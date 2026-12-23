@@ -230,13 +230,15 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             (!isBackedUp && given.receiveIndex <= ceiling)
     }
 
-    // One the other device reserved too is never sent to the contact here, so it is the other device's alone. Whose it
-    // is from then on, only that device's copies say.
-    private fun PrivatePaykitReservationData.withoutUnsentUpTo(
+    // One the other device reserved or showed in public too is never sent to the contact here, so it is the other
+    // device's alone. Whose it is from then on, only that device's copies say.
+    private fun PrivatePaykitReservationData.withoutUnsentTakenElsewhere(
         ceilings: Map<String, Int>,
+        publicAddresses: Set<String>,
     ): PrivatePaykitReservationData {
         val reservedElsewhere = contactAssignmentHistory.values.flatten()
-            .filter { it.address in unsentAddresses && it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
+            .filter { it.address in unsentAddresses }
+            .filter { it.address in publicAddresses || it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
             .toSet()
         return copy(
             contactAssignmentHistory = contactAssignmentHistory
@@ -254,7 +256,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     /**
      * Raises the reserved index ceilings to another device's and adds its public address exclusions and the addresses
      * it gave contacts, keeping every reservation of this device, but not whose an address is that it reserved too and
-     * that never went out here. Returns whether anything changed.
+     * that never went out here. Every type with a raised ceiling is watched from then on, which a node already running
+     * needs [LightningRepo.watchMonitoredTypes] for. Returns whether anything changed.
      */
     suspend fun mergeBackup(
         highestReservedReceiveIndexByAddressType: Map<String, Int>,
@@ -270,13 +273,19 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     val raised = highestReservedReceiveIndexByAddressType.filter { (type, index) ->
                         index > (ceilings[type] ?: -1)
                     }
-                    val own = current.withoutUnsentUpTo(highestReservedReceiveIndexByAddressType)
+                    val publicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses
+                    val own = current.withoutUnsentTakenElsewhere(
+                        highestReservedReceiveIndexByAddressType,
+                        publicAddresses,
+                    )
                     val next = own.copy(
                         contactAssignmentHistory = own.contactAssignmentHistory.joinedWith(givenAddresses),
                         restoredReservedReceiveIndexCeilingsByAddressType =
                         current.restoredReservedReceiveIndexCeilingsByAddressType + raised,
-                        quarantinedPublicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses,
+                        quarantinedPublicAddresses = publicAddresses,
                     )
+                    // Before the ceilings, so a merge cut short leaves no addresses of a type unwatched for good.
+                    if (raised.isNotEmpty()) monitorAddressTypes(raised.keys)
                     if (next != current) {
                         persist(next)
                         ledger = next
@@ -461,12 +470,30 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /** After a restore, watches every type someone holds an address of, whatever the backed up settings say. */
-    suspend fun monitorReservedAddressTypes() = monitorAddressTypes(reservedAddressTypes())
+    suspend fun monitorReservedAddressTypes() = withContext(ioDispatcher) {
+        monitorAddressTypes(reservedAddressTypes())
+    }
 
-    /** Keeps [types] as watched, which a node already running needs [LightningRepo.watchMonitoredTypes] for. */
-    suspend fun monitorAddressTypes(types: Set<String>) = withContext(ioDispatcher) {
+    private suspend fun monitorAddressTypes(types: Set<String>) {
         val known = types.filter { it.toAddressType() != null }
         settingsStore.update { it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + known).distinct()) }
+    }
+
+    /**
+     * Stops watching those of [types] nobody else holds an address of. A merge turns on the types it brings under the
+     * same lock, so neither comes between the steps of the other.
+     */
+    suspend fun stopWatching(types: Set<String>) = withContext(ioDispatcher) {
+        requireReadableLedger()
+        locked { current ->
+            val unused = types - reservationCeilings(current).keys
+            settingsStore.update { settings ->
+                val left = settings.addressTypesToMonitor.filter {
+                    it !in unused || it == settings.selectedAddressType
+                }
+                settings.copy(addressTypesToMonitor = left)
+            }
+        }
     }
 
     /**

@@ -962,8 +962,8 @@ class WalletRepo @Inject constructor(
 
     /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = runSuspendCatching {
-        val reservedTypes = privatePaykitAddressReservationRepo.reservedAddressTypes()
-        lightningRepo.pruneEmptyAddressTypesAfterRestore(reservedTypes).getOrThrow()
+        lightningRepo.pruneEmptyAddressTypesAfterRestore { privatePaykitAddressReservationRepo.stopWatching(it) }
+            .getOrThrow()
     }.onFailure {
         Logger.warn("Failed to prune empty address types", it, context = TAG)
     }

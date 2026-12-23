@@ -822,7 +822,6 @@ class PaykitWalletService @Inject constructor(
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
-        requireStillOpen(wallet)
         contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }

@@ -18,6 +18,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -41,6 +42,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -58,6 +60,8 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -130,6 +134,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val requests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn suspend { this@PaykitContactListsTest.isUsdtEnabled }
     }
+
+    /** The wallet open now, when a test says so. */
+    private var openWallet: NativeWallet? = null
+
     private val sut by lazy { createSut() }
 
     @Before
@@ -184,6 +192,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         backupRepo = Lazy { backupRepo },
         requests = Lazy { requests },
         parseInvoice = ::invoice,
+        isOpen = { openWallet == null || it === openWallet },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
         },
@@ -807,6 +816,30 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(ALICE), seen().map { it.first })
         // A late payment to the withdrawn list still names them.
         assertEquals(BOB, sut.contactsByPaymentHash()["hash2"])
+    }
+
+    @Test
+    fun `a removal the wallet closed before its turn leaves the next wallet's list alone`() = test {
+        val closed = wallet()
+        openWallet = closed
+        val following = open(wallet = closed)
+        assertEquals(listOf(ALICE to list(1)), seen())
+        val other = CompletableDeferred<Unit>()
+        launch { sut.removing(closed, BOB) { other.await() } }
+        val stale = async { runCatching { sut.removing(closed, ALICE) { steps += "remove" } } }
+        runCurrent()
+
+        close(following)
+        val next = wallet()
+        openWallet = next
+        other.complete(Unit)
+
+        assertIs<PaykitWalletClosedError>(stale.await().exceptionOrNull())
+        assertFalse("remove" in steps)
+        verify(closed, never()).withdrawListFrom(ALICE_BYTES)
+        // The next wallet still knows the list, so the contact gets no other.
+        open(wallet = next)
+        assertEquals(emptyList(), seen())
     }
 
     @Test
