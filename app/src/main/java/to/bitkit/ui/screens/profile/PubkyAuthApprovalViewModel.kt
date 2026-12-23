@@ -86,6 +86,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 if (newlyEnabled) loadUsdtAddress(_uiState.value.authUrl)
             }
         }
+        viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
     }
 
     private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
@@ -96,6 +97,21 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     // The link of the sheet the user has open, if any.
     private var openUrl: String? = null
+
+    // A shop joins the pubky its sheet shows. Once that signed out, neither the sheet nor how its approval ends is for
+    // whoever is here next.
+    private suspend fun dropShops() {
+        pendingApproval?.cancel()
+        pendingSheet = null
+        inFlightAuthorization.get()?.takeIf { it.uiState?.isShop == true }?.let {
+            it.job?.cancel()
+            inFlightAuthorization.compareAndSet(it, null)
+        }
+        val shown = _uiState.value
+        if (!shown.isShop) return
+        dismiss(shown.authUrl)
+        _uiState.compareAndSet(shown, PubkyAuthApprovalUiState())
+    }
 
     fun load(authUrl: String) {
         openUrl = authUrl
@@ -127,9 +143,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }?.joinToString(context.getString(R.string.profile__auth_approval_services_separator)) ?: unknownService
             val usdtEnabled = usdtPreferences.enabled.first()
             val identityPublicKey = identityPublicKey()
+            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
+            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val expectedSigner = request.expectedSigner
-            if (expectedSigner != null && identityPublicKey != null &&
-                !PubkyAuthRequest.isExpectedSigner(expectedSigner, identityPublicKey)
+            if (expectedSigner != null && shownPublicKey != null &&
+                !PubkyAuthRequest.isExpectedSigner(expectedSigner, shownPublicKey)
             ) {
                 Logger.warn("Refused auth request for another pubky", context = TAG)
                 ToastEventBus.send(
@@ -141,8 +159,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
-            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val profile = approvalProfile(shownPublicKey)
             val shop = watchOnlyAccountShop(request.shop, shownPublicKey)
             val existingAccounts = runSuspendCatching {
@@ -304,7 +320,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         authorization.uiState = authorizingState
 
-        viewModelScope.launch {
+        authorization.job = viewModelScope.launch {
             try {
                 authorize(authUrl)
             } finally {
@@ -366,7 +382,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             delay(FINISHING_DELAY)
             showFinishing(authUrl)
         }
-        val result = connectShop(request, choice).also { finishing.cancel() }
+        val result = try {
+            connectShop(request, choice)
+        } finally {
+            finishing.cancel()
+        }
         showAnswer(shop, authUrl)
         val outcome = result.getOrElse {
             handleApprovalFailure(it, authUrl)
@@ -408,7 +428,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     /** Shows an approval Bitkit still finishes as the user left it. They said yes to it, so nothing is asked again. */
     private fun showPendingApproval(authUrl: String): Boolean {
         val sheet = pendingSheet?.takeIf { it.authUrl == authUrl } ?: return false
-        val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes.value[it.appId] == AppApprovalOutcome.PENDING }
+        val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes[it.appId] == AppApprovalOutcome.PENDING }
             ?: return false
         _uiState.update { sheet }
         pendingApproval?.cancel()
@@ -584,4 +604,7 @@ private class InFlightAuthorization(
 ) {
     @Volatile
     var uiState: PubkyAuthApprovalUiState? = null
+
+    @Volatile
+    var job: Job? = null
 }
