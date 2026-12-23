@@ -262,27 +262,63 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an unreachable homeserver leaves the backup's contacts and is asked again when the wallet opens`() = test {
+    fun `an unreachable homeserver lets the backup's contacts in, blocks nobody and is asked again`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
         reader.server = { unavailable() }
 
-        assertTrue(sut.run(list))
+        assertFalse(sut.run(list))
 
         assertEquals(setOf(SAVED, REMOVED), list.contacts)
-        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(emptySet(), list.blocked, "The user can have added the blocked one back on 3.2 since")
         assertFalse(isDone())
-        assertTrue(sut.areBlocksIn())
-        assertTrue(sut.run(list))
-        assertEquals(1, reader.fetches.size)
+        assertFalse(sut.areBlocksIn(), "Whom the user deleted since isn't known")
 
-        openToken.value = 2
         reader.server = { CURRENT }
         assertTrue(sut.run(list))
 
         assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
         assertEquals(mapOf(SAVED to "Alex"), names())
+        assertTrue(sut.areBlocksIn())
         assertTrue(isDone())
+    }
+
+    @Test
+    fun `a contact added back on 3_2 after the backup's copy was made comes over`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        reader.server = { state(CURRENT.contacts + contact(BLOCKED, "Back")) }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED, BLOCKED), list.contacts)
+        assertEquals(emptySet(), list.blocked)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a homeserver state no later try reads leaves the backup's copy until the wallet opens again`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        val errors = listOf(
+            LegacyPaykitBackupException.InvalidBackup(),
+            LegacyPaykitBackupException.IdentityMismatch(),
+            LegacyPaykitBackupException.UnsupportedVersion(),
+        )
+        errors.forEachIndexed { index, error ->
+            openToken.value = index + 1L
+            reader.server = { throw error }
+
+            repeat(2) { assertTrue(sut.run(list)) }
+
+            assertEquals(index + 1, reader.fetches.size)
+            assertEquals(setOf(SAVED, REMOVED), list.contacts)
+            assertEquals(setOf(BLOCKED), list.blocked)
+            assertTrue(sut.areBlocksIn())
+            assertFalse(isDone())
+        }
     }
 
     @Test
@@ -417,10 +453,15 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertFalse(sut.areBlocksIn())
 
         reader.server = { CURRENT }
-        assertTrue(sut.run(list))
+        assertFalse(sut.run(list), "The backup is asked for again")
 
         assertEquals(setOf(SAVED), list.contacts)
+        assertTrue(sut.areBlocksIn())
         assertFalse(isDone())
+
+        keep(export = false)
+        assertTrue(sut.run(list))
+        assertTrue(isDone())
     }
 
     @Test

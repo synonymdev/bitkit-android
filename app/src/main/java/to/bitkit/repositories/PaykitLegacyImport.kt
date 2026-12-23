@@ -26,7 +26,9 @@ import javax.inject.Singleton
 /**
  * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, and the people deleted there, which it
  * blocked. They come from the homeserver, or from the wallet backup when the homeserver has or tells nothing. Whom the
- * user added, deleted or blocked since stays so, and who is in is skipped, so an import cut short just runs again.
+ * user added, deleted or blocked since stays so, and who is in is skipped, so an import cut short just runs again. The
+ * backup's copy is older: while the homeserver may still answer, it blocks nobody, as the user can have added someone
+ * back on 3.2 after it.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -62,14 +64,19 @@ class PaykitLegacyImport @Inject constructor(
         suspend fun reload()
     }
 
-    /** What 3.2 kept for [publicKey]. */
-    private class Source(backup: LegacyPaykitBackup?, publicKey: String, val isComplete: Boolean) {
+    /** What 3.2 kept for [publicKey]. It [isOutdated] while the homeserver's newer state can't be read. */
+    private class Source(
+        backup: LegacyPaykitBackup?,
+        publicKey: String,
+        val isComplete: Boolean,
+        val isOutdated: Boolean = false,
+    ) {
         /** The contacts with their names, `""` for one without. */
         val contacts = backup?.contacts.orEmpty().associate { contact ->
             val name = listOf(contact.label, contact.displayName).firstOrNull { !it.isNullOrBlank() }
             key(contact.publicKey) to name.orEmpty()
         } - publicKey
-        val blocked = backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
+        val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val isEmpty = contacts.isEmpty() && blocked.isEmpty()
 
         private fun key(publicKey: String) =
@@ -110,6 +117,8 @@ class PaykitLegacyImport @Inject constructor(
             if (isAllIn && source.isComplete && kept.isSuccess && saved != null) {
                 walletBackup.update { it.withLegacyImportDone(identity) }
             }
+            if (!source.isOutdated) blockedOpen = open
+            if (source.isOutdated || kept.isFailure) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -117,7 +126,7 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     // The backup is older than what the homeserver holds, so an import from it is complete only when Ring doesn't
-    // share the key the homeserver's copy is read with.
+    // share the key the homeserver's copy is read with. It is outdated unless the homeserver's answer is final.
     private suspend fun read(contacts: ContactList, kept: Result<PaykitLegacyBackup>): Source {
         val publicKey = contacts.publicKey
         val generation = keychain.loadString("${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey")?.toULongOrNull()
@@ -135,8 +144,13 @@ class PaykitLegacyImport @Inject constructor(
             exported,
             publicKey,
             isComplete = current == null || (exported == null && generation == null),
+            isOutdated = current?.exceptionOrNull()?.isFinal() == false,
         )
     }
+
+    // The homeserver answered, with a state no later try reads.
+    private fun Throwable.isFinal() = this is LegacyPaykitBackupException.InvalidBackup ||
+        this is LegacyPaykitBackupException.IdentityMismatch || this is LegacyPaykitBackupException.UnsupportedVersion
 
     // Null for another identity's export too: it never says anything about this one.
     private fun readExport(kept: PaykitLegacyBackup, publicKey: String): LegacyPaykitBackup? {
@@ -158,7 +172,7 @@ class PaykitLegacyImport @Inject constructor(
     ): Boolean {
         val takenOverKeys = takenOver?.keys.orEmpty()
         source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, takenOverKeys) }
-        blockedOpen = open
+        if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
