@@ -123,9 +123,9 @@ class PaykitSubscriptionReminders internal constructor(
         const val KEY_PAYMENT = "paymentKey"
         const val MAX_REMINDERS = 32
 
-        /** The next [MAX_REMINDERS] periods of all running subscriptions that aren't paid yet, each at its start. */
+        /** The next [MAX_REMINDERS] periods of all renewing subscriptions that aren't paid yet, each at its start. */
         fun reminders(requests: List<PaykitIncomingRequest>, nowMs: Long): List<Reminder> = requests
-            .filter { it.isRunning }
+            .filter { it.isRenewing }
             .flatMap { subscription ->
                 val recurrence = subscription.recurrence ?: return@flatMap emptyList()
                 PaykitBillingPeriods.upcoming(recurrence, subscription.paidPeriods, nowMs).take(MAX_REMINDERS)
@@ -175,7 +175,7 @@ class PaykitSubscriptionReminders internal constructor(
         val isAllowed = settingsStore.data.first().notificationsGranted && areNotificationsEnabled()
         val wanted = if (isEnabled && isAllowed) reminders(requests, nowMs) else emptyList()
         // A period that began since keeps its reminder, which may still be about to run.
-        val due = requests.filter { isEnabled && isAllowed && it.isRunning }
+        val due = requests.filter { isEnabled && isAllowed && it.isRenewing }
             .flatMap { subscription -> subscription.duePeriods.map { reminder(subscription, it).name } }
         // Changes them only once its reads are done, so a failed or cancelled read leaves them as they were.
         synchronized(lock) {

@@ -102,6 +102,8 @@ data class PaykitSubscription(
     val wasAccepted: Boolean = true,
     /** Whether Paykit takes an answer to it: not from a blocked contact, nor while its record is still owed. */
     val isAnswerable: Boolean = true,
+    /** Whether Paykit pays nothing of it for now, though it still runs: its record needs a check first. */
+    val isUnavailable: Boolean = false,
     /** Whether Bitkit can pay its amount. */
     val isAmountSupported: Boolean = true,
     /** The payee may have canceled it after the backup this wallet was restored from. */
@@ -201,6 +203,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         },
         wasAccepted = isSubscribed || acceptedAtMs != null || paidPeriods.isNotEmpty(),
         isAnswerable = isPayable,
+        isUnavailable = isSubscribed && status == PaykitIncomingRequest.Status.UNAVAILABLE,
         isAmountSupported = isAmountSupported(isUsdtEnabled),
         isHeldAfterRestore = held != null,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,

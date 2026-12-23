@@ -327,7 +327,10 @@ class PaykitWalletRequests internal constructor(
         withPaymentRails(withDismissals(requests), wallet)
     }
 
-    /** The recurring requests contacts sent this identity, with each period due since the user subscribed. */
+    /**
+     * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
+     * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
+     */
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val listed = wallet.recurringRequests()
@@ -343,6 +346,7 @@ class PaykitWalletRequests internal constructor(
                 it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
             }
             val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
+            val isBlocked = request.status == RecurringRequestStatus.BLOCKED
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,
@@ -351,16 +355,16 @@ class PaykitWalletRequests internal constructor(
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
-            )
+            ).takeUnless { isBlocked && it.unclearPeriods.isEmpty() }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
         withDismissals(requests)
     }
 
-    // When the next unpaid period of a running subscription starts, and with it is due.
+    // When the next unpaid period of a renewing subscription starts, and with it is due.
     private fun nextStartMs(request: PaykitIncomingRequest, nowMs: Long): Long? {
-        val recurrence = request.recurrence?.takeIf { request.isRunning } ?: return null
+        val recurrence = request.recurrence?.takeIf { request.isRenewing } ?: return null
         return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 

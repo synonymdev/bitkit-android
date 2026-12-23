@@ -322,6 +322,9 @@ data class PaykitIncomingRequest(
     /** A subscription the user pays that still runs: accepted, and neither ended nor refused. */
     val isRunning: Boolean get() = isSubscribed && status !in ENDED
 
+    /** Whether its next periods will be the user's to pay: not while Paykit pays nothing of it. */
+    val isRenewing: Boolean get() = isRunning && status != Status.UNAVAILABLE
+
     /**
      * The request's identity, as both payee and request hash name it, and for a subscription's due payment its period.
      */

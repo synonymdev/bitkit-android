@@ -757,21 +757,39 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `no start wakes the lists for a subscription that ended or was never accepted`() = runTest {
+    fun `no start wakes the lists for a subscription that asks for no payment then`() = runTest {
         withDays {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             sut = createSut(ioDispatcher = dispatcher)
             nowMs = DAY / 2
             var changes = 0
             backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
-            for (status in listOf(RecurringRequestStatus.CANCELLED, RecurringRequestStatus.OPEN)) {
-                val stopped = subscription(acceptedAtMs = null).copy(status = status)
-                whenever(wallet.recurringRequests()).thenReturn(listOf(stopped))
+            val stopped = listOf(RecurringRequestStatus.CANCELLED, RecurringRequestStatus.OPEN)
+                .map { subscription(acceptedAtMs = null).copy(status = it) }
+            val divergent = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.DIVERGENT)
+            for (request in stopped + divergent) {
+                whenever(wallet.recurringRequests()).thenReturn(listOf(request))
                 sut.duePayments()
                 advanceTimeBy((2 * DAY).milliseconds)
             }
 
             assertEquals(0, changes)
+        }
+    }
+
+    @Test
+    fun `a subscription of a blocked payee is listed only while one of its payments may have gone out`() = runTest {
+        withDays {
+            nowMs = 1
+            val blocked = subscription().copy(status = RecurringRequestStatus.BLOCKED)
+            whenever(wallet.recurringRequests()).thenReturn(listOf(blocked))
+
+            assertTrue(sut.recurringRequests().isEmpty())
+            assertTrue(sut.duePayments().isEmpty())
+
+            val payment = paymentEntry(day(0), PaymentStage.PAYING)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status)
         }
     }
 

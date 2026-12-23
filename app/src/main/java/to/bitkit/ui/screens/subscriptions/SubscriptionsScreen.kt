@@ -218,7 +218,7 @@ internal fun SubscriptionsContent(
                     item {
                         SubscriptionMetrics(
                             monthlyCosts = subscriptionMonthlyCosts(subscriptions, now).toImmutableList(),
-                            activeCount = sections.active.size,
+                            activeCount = sections.active.count { !it.isUnavailable },
                             createdCount = sections.created.size,
                         )
                     }
@@ -1185,6 +1185,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     isProposalVisible(now) || !isRecurrenceSupported -> null
     runsUntilPaidThrough(now) -> when {
+        isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
         endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
         else -> nextPeriodAfter(now)?.startsAt?.let { R.string.subscriptions__renews_date to it }
     }
@@ -1216,7 +1217,7 @@ private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
 }
 
 internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
-    isActive(now) || expiryDate() != null
+    if (isUnavailable) endsAt != null else isActive(now) || expiryDate() != null
 
 internal fun PaykitSubscription.expiryDate(): Instant? =
     canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
@@ -1231,6 +1232,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     isProposalVisible(now) -> R.string.subscriptions__pending
+    isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired
 }
@@ -1303,7 +1305,7 @@ internal fun subscriptionMonthlyCosts(
     subscriptions: List<PaykitSubscription>,
     now: Instant,
 ): List<PaykitAmount> {
-    val active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) }
+    val active = subscriptions.filter { it.isPayer && !it.isUnavailable && it.runsUntilPaidThrough(now) }
     val assets = active.map { it.amount.asset }.distinct().ifEmpty { listOf(PaykitAsset.BTC) }
     return assets.sortedBy { it.code }.map { asset ->
         val total = active.filter { it.amount.asset == asset }.fold(BigDecimal.ZERO) { total, subscription ->
