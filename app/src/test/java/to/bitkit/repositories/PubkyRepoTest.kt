@@ -2130,7 +2130,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
-        verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        // The wallet first: it takes the contacts' payment lists back with that session.
+        val order = inOrder(paykitWalletService, pubkyService, keychain)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).signOut()
+        order.verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }
 
     @Test
