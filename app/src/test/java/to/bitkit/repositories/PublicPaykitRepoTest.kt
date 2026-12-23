@@ -751,6 +751,23 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice paid while its replacement fails goes down`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        val paid = mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() }
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            nodeEvents.emit(paid)
+            Result.failure(AppError("no channel"))
+        }
+
+        now += 23.hours + 31.minutes
+        sut.syncIfOwed(wallet)
+
+        assertEquals(listOf(PublicEndpoint(ONCHAIN, ADDRESS)), held)
+        job.cancel()
+    }
+
+    @Test
     fun `usdt switched off goes down while the node is stopped, and the rest stays`() = test {
         sut.syncIfOwed(wallet)
         val rest = held

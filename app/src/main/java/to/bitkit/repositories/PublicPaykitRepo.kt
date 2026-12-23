@@ -481,8 +481,9 @@ class PublicPaykitRepo @Inject constructor(
         }
     }
 
-    // The published invoice stays while no new one can be made, until it is paid or expires.
+    // The published invoice stays while no new one can be made, until it is paid, its channel changes or it expires.
     private suspend fun publicBolt11(inputs: OfferInputs): String? {
+        val generation = bolt11Generation.get()
         val settings = settingsStore.data.first()
         val stored = settings.publicPaykitBolt11.takeIf {
             it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
@@ -500,7 +501,7 @@ class PublicPaykitRepo @Inject constructor(
         }.getOrElse {
             Logger.warn("Failed to make a new public invoice", it, context = TAG)
             requestSync()
-            stored
+            stored.takeIf { bolt11Generation.get() == generation }
         }
     }
 
