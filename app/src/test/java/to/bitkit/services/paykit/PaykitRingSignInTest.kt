@@ -388,6 +388,16 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request still being made when the sign-in ends is neither saved nor opened`() = test {
+        relay.beforeGrant = { sut.cancel() }
+
+        assertNull(sut.begin(IDENTITY, ORIGIN))
+
+        assertNull(signInStore.state)
+        assertEquals(PaykitRingSignInResult.Cancelled, sut.await())
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -549,6 +559,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val grantErrors = ArrayDeque<PubkyException>()
         val incomplete = ArrayDeque<DispatchApprovalReceipt>()
         var isAcknowledgeFailing = false
+        var beforeGrant: suspend () -> Unit = {}
         var acknowledged = 0
         var approval: DispatchApproval? = null
         var grant: PubkyGrantSession? = null
@@ -580,6 +591,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
             clientSecretKey: String?,
             authSecret: ByteArray?,
         ): PubkyGrantAuthRequest {
+            beforeGrant()
             requests++
             val secret = authSecret ?: ByteArray(32) { requests.toByte() }
             listening += "request-$requests"

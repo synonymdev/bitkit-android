@@ -131,16 +131,21 @@ class PaykitRingSignIn<W>(
     private val mutex = Mutex()
     private val wait = MutableStateFlow<Wait?>(null)
 
+    // Counts the calls of [cancel], so a request still being made at one is not saved after it.
+    private var cancels = 0
+
     @Volatile
     private var grantRequestId: String? = null
 
     /**
-     * The link to open Ring with, or null when Ring has approved [identity] already. A sign-in still open for it is
-     * asked with the same link again, so Ring never approves it twice; one of another identity ends.
+     * The link to open Ring with, or null when Ring has approved [identity] already or the sign-in was cancelled
+     * meanwhile. A sign-in still open for it asks with the same link again, so Ring never approves it twice; one of
+     * another identity ends.
      */
     suspend fun begin(identity: String, dispatchOrigin: String): String? {
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
         cancel()
+        val cancelled = mutex.withLock { cancels }
         val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
         val info = paykit { steps(null).begin(reference) }
         val grant = relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
@@ -166,7 +171,10 @@ class PaykitRingSignIn<W>(
             nonce = UUID.randomUUID().toString(),
             expiresAtMs = clock.nowMs() + LIFETIME.inWholeMilliseconds,
         )
-        mutex.withLock { signInStore.save(state) }
+        mutex.withLock {
+            if (cancels != cancelled) return null
+            signInStore.save(state)
+        }
         return state.ringLink()
     }
 
@@ -200,6 +208,7 @@ class PaykitRingSignIn<W>(
 
     /** Ends the open sign-in, as when the user leaves it, and revokes what Ring granted for it. */
     suspend fun cancel() {
+        mutex.withLock { cancels++ }
         signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled, endsApproved = true) }
     }
 
