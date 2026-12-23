@@ -268,7 +268,8 @@ class PaykitAutomaticPayments internal constructor(
      */
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
         // One that closed meanwhile stopped nothing.
-        val active = activeAllowances(wallet() ?: return emptyList())
+        if (wallet() == null) return emptyList()
+        val active = activeWhileEnabled()
         val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
         journal.update { kept ->
             // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
@@ -315,10 +316,10 @@ class PaykitAutomaticPayments internal constructor(
         kept: PaykitAllowanceState,
     ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startOf(it) }.any { request.createdAtMs < it }
 
-    private suspend fun activeAllowances(): List<PaykitAllowance> = wallet()?.let { activeAllowances(it) }.orEmpty()
+    private suspend fun activeAllowances(): List<PaykitAllowance> = wallet()?.let { activeWhileEnabled() }.orEmpty()
 
-    /** The Allowances this wallet can pay under, as last read, null while [wallet] pays under none at all. */
-    private suspend fun activeAllowances(wallet: NativeWallet): List<PaykitAllowance>? {
+    /** The Allowances this wallet can pay under, as last read, null while the user has automatic payments off. */
+    private suspend fun activeWhileEnabled(): List<PaykitAllowance>? {
         if (!isEnabled.first()) return null
         val now = clock.now()
         return allowances.current().filter {

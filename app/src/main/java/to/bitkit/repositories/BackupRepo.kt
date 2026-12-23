@@ -1844,7 +1844,7 @@ class BackupRepo @Inject constructor(
         return true
     }
 
-    /** Takes over what another phone stored of the wallet, such as its Paykit signer, before this one goes on with it. */
+    /** Takes over what another phone stored of the wallet, such as its Paykit signer, before this one goes on here. */
     suspend fun mergeOtherPhonesWallet(): Result<Unit> = withBackupOperation {
         if (applyStoredWallet()) Result.success(Unit) else Result.failure(UsdtException.BackupUnavailable())
     }

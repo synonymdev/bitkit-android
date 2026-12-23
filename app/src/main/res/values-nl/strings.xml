@@ -1960,7 +1960,7 @@
     <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit om de betaling te bekijken</string>
     <string name="subscriptions__payment_due_title">Abonnementsbetaling verschuldigd</string>
-    <string name="subscriptions__phone_paused_description">Deze wallet is hersteld op een andere telefoon, daarom zijn verzoeken, abonnementen en automatische betalingen hier gepauzeerd. Als je deze telefoon gebruikt, worden ze op de andere gepauzeerd.</string>
+    <string name="subscriptions__phone_paused_description">Deze wallet is hersteld op een andere telefoon, daarom zijn verzoeken, abonnementen en automatische betalingen hier gepauzeerd. Als u deze telefoon gebruikt, worden ze op de andere gepauzeerd.</string>
     <string name="subscriptions__phone_paused_title">Betalingen gepauzeerd op deze telefoon</string>
     <string name="subscriptions__phone_paused_use">Deze telefoon gebruiken</string>
     <string name="subscriptions__review_and_subscribe">Controleren &amp; abonneren</string>

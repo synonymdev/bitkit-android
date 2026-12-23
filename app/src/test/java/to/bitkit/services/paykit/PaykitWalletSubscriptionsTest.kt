@@ -1101,7 +1101,8 @@ class PaykitWalletSubscriptionsTest {
             val payment = paymentEntry(day(0), PaymentStage.PAYING)
             // Paykit marks only a running one as blocked: one a restore holds keeps that status.
             for (status in listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.HELD)) {
-                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription().copy(status = status)))
+                val listed = recurringRequestList(subscription().copy(status = status))
+                whenever(wallet.recurringRequests()).thenReturn(listed)
                 whenever(wallet.payments()).thenReturn(emptyList())
 
                 assertTrue(sut.recurringRequests().isEmpty(), "$status")
