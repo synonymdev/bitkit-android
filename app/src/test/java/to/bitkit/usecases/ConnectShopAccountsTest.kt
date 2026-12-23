@@ -3,8 +3,13 @@ package to.bitkit.usecases
 import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SignedStatement
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Test
@@ -42,6 +47,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** What connecting a shop leaves of the accounts, with the real [WatchOnlyAccountRepo]. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ConnectShopAccountsTest : BaseUnitTest() {
     companion object {
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
@@ -140,6 +146,33 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertTrue(connect(ShopChoice("paykit server")).isFailure)
 
         assertEquals(listOf(WatchOnlyAccountSetupState.PendingDelivery), stored.accounts.map { it.setupState })
+    }
+
+    @Test
+    fun `an account whose sharing was cut short is finished once its shop joins`() = test {
+        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }
+            .doSuspendableAnswer { awaitCancellation() }
+        val connecting = launch { connect(ShopChoice("paykit server")) }
+        runCurrent()
+        connecting.cancelAndJoin()
+        assertEquals(listOf(WatchOnlyAccountSetupState.Authorizing), stored.accounts.map { it.setupState })
+
+        accountRepo.finishSetup(ACCOUNT_SHOP)
+
+        assertEquals(listOf(WatchOnlyAccountSetupState.Active), stored.accounts.map { it.setupState })
+    }
+
+    @Test
+    fun `an account whose sharing was cut short before it was sent is neither watched nor finished`() = test {
+        whenever { app.signStatement(any(), any()) }.doSuspendableAnswer { awaitCancellation() }
+        val connecting = launch { connect(ShopChoice("paykit server")) }
+        runCurrent()
+        connecting.cancelAndJoin()
+
+        accountRepo.finishSetup(ACCOUNT_SHOP)
+
+        assertEquals(listOf(WatchOnlyAccountSetupState.PendingDelivery), stored.accounts.map { it.setupState })
+        assertEquals(listOf(false), stored.accounts.map { it.isTrackingEnabled })
     }
 
     private fun shops() = stored.accounts.associate { it.id to it.shop }

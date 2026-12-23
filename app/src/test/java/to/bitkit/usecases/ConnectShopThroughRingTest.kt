@@ -89,6 +89,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     private val saved = mutableMapOf<String, String>()
+    private val keychain = memoryKeychain(saved)
     private val openToken = MutableStateFlow(1L)
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
@@ -233,6 +234,19 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         assertTrue(saved.isEmpty())
         verifyNoInteractions(accountRepo, pubkyService)
+    }
+
+    @Test
+    fun `a setup ends once the account was sent, also when the finished request can't be deleted`() = test {
+        connect().getOrThrow()
+        returned(opened.single().wayBack("x-success"))
+        whenever { keychain.delete(any()) }.doSuspendableAnswer { error("keychain") }
+
+        assertTrue(connect().isFailure)
+
+        verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
+        verify(accountRepo).endSetup()
+        verifyBlocking(paykitAppsRepo, never()) { finishSetup(any(), any()) }
     }
 
     @Test
@@ -526,7 +540,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
         }
         val ringShop = PaykitRingShopApproval(
-            keychain = memoryKeychain(saved),
+            keychain = keychain,
             json = Json,
             ringPubky = { SELLER },
             isBitkitApproved = { isBitkitApproved },

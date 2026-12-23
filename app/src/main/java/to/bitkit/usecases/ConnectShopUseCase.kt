@@ -213,13 +213,11 @@ class ConnectShopUseCase @Inject constructor(
             val wallet = walletService.signingWallet()
             if (!PubkyPublicKeyFormat.matches(wallet.publicKey, approved.pubky)) throw PaykitWalletClosedError()
             share(request, it, shop, wallet, ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress))
+            watchOnlyAccountRepo.endSetup()
         }
         // First, so that nothing is shared again once the account counts as set up.
         ringShop.finish(approved.link)
-        if (request.bitkitClaim != null) {
-            watchOnlyAccountRepo.endSetup()
-            paykitAppsRepo.finishSetup(shop.appId, approved.pubky)
-        }
+        if (request.bitkitClaim != null) paykitAppsRepo.finishSetup(shop.appId, approved.pubky)
         return if (approved.step == PaykitRingShopState.Step.UNCONFIRMED) {
             AppApprovalOutcome.UNCONFIRMED
         } else {
@@ -252,8 +250,9 @@ class ConnectShopUseCase @Inject constructor(
         val isNew = account.setupState != WatchOnlyAccountSetupState.Active
         var isAuthorizing = account.setupState == WatchOnlyAccountSetupState.Authorizing
         var isSending = false
-        // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
-        runSuspendCatching {
+        // The shop can use the account as soon as it has it, so the account is tracked before it is sent. When this is
+        // canceled, it leaves the same as when it fails.
+        runCatching {
             wallet.run {
                 if (isNew) {
                     isAuthorizing = watchOnlyAccountRepo.beginAuthorization(account.id)

@@ -268,7 +268,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         sending.await()
         connecting.cancelAndJoin()
 
-        verifyBlocking(accountRepo, never()) { cancelAuthorization(any(), any()) }
+        verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = true) }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any(), any()) }
 
         deliver { }

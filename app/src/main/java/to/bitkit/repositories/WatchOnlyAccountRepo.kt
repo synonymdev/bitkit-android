@@ -64,7 +64,7 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
-    // The account being shared with a shop whose own approval hasn't ended yet.
+    // The account being shared with a shop for the first time, while the approval that goes with it hasn't ended yet.
     @Volatile
     private var runningSetupId: String? = null
 
@@ -175,7 +175,7 @@ class WatchOnlyAccountRepo @Inject constructor(
 
     /**
      * Finishes the setup of the account [shop] got, once that shop has joined. An earlier approval of the shop can end
-     * during a newer setup, so one that runs is left alone until [endSetup].
+     * during a newer setup, so an account that is shared for the first time is left alone until [endSetup].
      */
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
@@ -221,7 +221,8 @@ class WatchOnlyAccountRepo @Inject constructor(
             }.getOrElse {
                 throw WatchOnlyAccountAuthorizationStartError(preserveAuthorizingState, it)
             }
-            runningSetupId = id
+            // An account that was shared before belongs to that approval as well, and nothing would finish it later.
+            runningSetupId = id.takeUnless { preserveAuthorizingState }
             preserveAuthorizingState
         }
     }

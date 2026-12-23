@@ -389,6 +389,22 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier approval that ends late finishes the account its shop got while that is shared again`() = test {
+        val authorizing = WatchOnlyAccountSetupState.Authorizing
+        val stored = StoredAccounts(
+            sharedAccount("shared again", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
+        )
+        val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
+        val lightningService = mock<LightningService> { on { this.node } doReturn node }
+        val sut = repository(stored.store, lightningService)
+
+        sut.beginAuthorization("shared again")
+        sut.finishSetup(SHOP)
+
+        verify(stored.store).markActive("shared again")
+    }
+
+    @Test
     fun `a setup that was given up is finished by a later approval`() = test {
         val stored = StoredAccounts(
             sharedAccount("kept", accountIndex = 1, shop = SHOP)
