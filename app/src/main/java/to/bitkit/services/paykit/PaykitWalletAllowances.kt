@@ -38,6 +38,9 @@ import javax.inject.Singleton
 
 /** Why automatic payments wait for the user, the reason to show first when Allowances have several. */
 enum class PaykitAllowancePause {
+    /** This wallet was restored from a backup that may be older than the end of an Allowance. */
+    RESTORED_MAYBE_ENDED,
+
     /** This wallet was restored from a backup. */
     RESTORED,
 
@@ -216,18 +219,21 @@ class PaykitWalletAllowances internal constructor(
     /** The user resumes all of them at once, so one that can be resumed decides what shows. */
     private suspend fun pause(views: List<AllowanceView>, wallet: NativeWallet): PaykitAllowancePause? =
         views.filter(::isPaused).map { view ->
+            // One that can't be checked now may still be resumed.
+            val resume = runSuspendCatching { wallet.allowanceResume(view.record) }.getOrNull()
             when {
-                !canResume(view, wallet) -> PaykitAllowancePause.UNAVAILABLE
+                resume is AllowanceResume.NotOffered && !resume.isHeldByAllowance(view) ->
+                    PaykitAllowancePause.UNAVAILABLE
+
+                resume?.confirmsAllowance() == true -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
                 view.resumeNeeded -> PaykitAllowancePause.RESTORED
                 else -> PaykitAllowancePause.LEDGER_BEHIND
             }
         }.minOrNull()
 
-    // One that can't be checked now may still be resumed.
-    private suspend fun canResume(view: AllowanceView, wallet: NativeWallet): Boolean {
-        val resume = runSuspendCatching { wallet.allowanceResume(view.record) }.getOrElse { return true }
-        return resume is AllowanceResume.Offered || resume.isHeldByAllowance(view)
-    }
+    /** Whether resuming could bring back an Allowance that was ended after the backup. */
+    private fun AllowanceResume.confirmsAllowance(): Boolean =
+        this is AllowanceResume.Offered && offer.confirmsAllowance
 
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
@@ -294,7 +300,12 @@ class PaykitWalletAllowances internal constructor(
 
     private suspend fun resume(view: AllowanceView, wallet: NativeWallet) {
         val resume = wallet.allowanceResume(view.record)
+        val isEndShown = _automaticPaymentPause.value == PaykitAllowancePause.RESTORED_MAYBE_ENDED
         when {
+            // The user wasn't told yet that it may have ended, which shows with the read after this.
+            resume.confirmsAllowance() && !isEndShown ->
+                Logger.info("Didn't resume an allowance that may have ended", context = TAG)
+
             // One that changed stays paused, so the user can resume it as it is now.
             resume is AllowanceResume.Offered -> when (wallet.confirmAllowanceResume(resume.offer.token, true)) {
                 is ResumeOutcome.Resumed -> Logger.info("Resumed an allowance", context = TAG)

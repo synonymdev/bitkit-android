@@ -219,12 +219,22 @@ private fun AutomaticPaymentsPaused(
             text = stringResource(
                 when (pause) {
                     PaykitAllowancePause.LEDGER_BEHIND -> R.string.subscriptions__allowances_paused_description
-                    PaykitAllowancePause.RESTORED -> R.string.subscriptions__allowances_paused_restore_description
+                    PaykitAllowancePause.RESTORED,
+                    PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+                    -> R.string.subscriptions__allowances_paused_restore_description
+
                     PaykitAllowancePause.UNAVAILABLE -> R.string.subscriptions__allowance_error_unavailable
                 }
             ),
             color = Colors.White64,
         )
+        if (pause == PaykitAllowancePause.RESTORED_MAYBE_ENDED) {
+            VerticalSpacer(4.dp)
+            BodyS(
+                text = stringResource(R.string.subscriptions__allowances_paused_ended_description),
+                color = Colors.White64,
+            )
+        }
         if (pause != PaykitAllowancePause.UNAVAILABLE) {
             VerticalSpacer(16.dp)
             SecondaryButton(
@@ -366,7 +376,7 @@ private fun PreviewRestored() {
         AllowancesContent(
             uiState = AllowancesUiState(
                 isLoaded = true,
-                automaticPaymentPause = PaykitAllowancePause.RESTORED,
+                automaticPaymentPause = PaykitAllowancePause.RESTORED_MAYBE_ENDED,
                 allowances = persistentListOf(previewAllowance()),
             ),
             topPadding = 0.dp,

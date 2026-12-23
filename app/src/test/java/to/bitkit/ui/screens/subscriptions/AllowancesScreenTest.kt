@@ -10,8 +10,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -183,6 +185,22 @@ class AllowancesScreenTest {
         pause.value = null
 
         composeRule.onNodeWithTag("AllowancesPaused").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the pause asks to check the list only when resuming could bring back an ended allowance`() {
+        val restored = composeRule.activity.getString(R.string.subscriptions__allowances_paused_restore_description)
+        val ended = composeRule.activity.getString(R.string.subscriptions__allowances_paused_ended_description)
+        PaykitAllowancePause.entries.forEach {
+            pause.value = it
+
+            val isAsked = it == PaykitAllowancePause.RESTORED_MAYBE_ENDED
+            composeRule.onAllNodesWithText(ended).assertCountEquals(if (isAsked) 1 else 0)
+            if (isAsked) {
+                composeRule.onNodeWithText(restored).assertExists()
+                composeRule.onNodeWithTag("AllowancesResume").assertExists()
+            }
+        }
     }
 
     @Test

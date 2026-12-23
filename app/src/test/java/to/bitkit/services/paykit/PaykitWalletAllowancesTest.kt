@@ -207,6 +207,7 @@ class PaykitWalletAllowancesTest {
             val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(resumeNeeded = true)
             val waiting = listOf(ended, own, offered).map { paused.copy(record = it, hold = hold) }
             whenever(wallet.allowances()).thenReturn(waiting)
+            sut.refresh()
 
             assertTrue(sut.resumeAutomaticPayments().isSuccess)
 
@@ -287,6 +288,25 @@ class PaykitWalletAllowancesTest {
             AllowanceResume.Offered(AllowanceResumeOffer(other, mock(), confirmsAllowance = false, mock()))
         sut.refresh()
         assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+    }
+
+    @Test
+    fun `an allowance that may have ended after the backup resumes only once the pause said so`() = runTest {
+        val token = mock<AllowanceResumeToken>()
+        val offer = AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = true, token))
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)))
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
+        whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+        doReturn(offer).whenever(wallet).allowanceResume(any())
+
+        assertTrue(sut.resumeAutomaticPayments().isSuccess)
+        verify(wallet, never()).confirmAllowanceResume(any(), any())
+        assertEquals(PaykitAllowancePause.RESTORED_MAYBE_ENDED, sut.automaticPaymentPause.value)
+
+        assertTrue(sut.resumeAutomaticPayments().isSuccess)
+        verify(wallet).confirmAllowanceResume(token, true)
     }
 
     @Test
