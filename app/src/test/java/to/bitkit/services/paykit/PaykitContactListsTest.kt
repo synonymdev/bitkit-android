@@ -103,6 +103,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val waiting = mutableMapOf<String, ListWaitReason>()
     private val usedAddresses = mutableSetOf<String>()
 
+    /** The addresses and payment hashes the activities can't be read for. */
+    private val unreadable = mutableSetOf<String>()
+
     /** Those the server says hold money, and each it was asked about. */
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
@@ -151,8 +154,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             steps += "address"
             Result.success("bcrt1qaddress${++addresses}")
         }
-        whenever(addressReservationRepo.usedAddresses(any()))
-            .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
+        whenever(addressReservationRepo.areUsed(any())).thenAnswer {
+            (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
+        }
         whenever(addressReservationRepo.areFunded(any())).thenAnswer {
             val asked = it.getArgument<Collection<String>>(0)
             askedAddresses += asked
@@ -176,6 +180,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(activityRepo.activitiesChanged).thenReturn(activitiesChanged)
         whenever(activityRepo.getActivity(any(), any())).doSuspendableAnswer {
             val hash = it.getArgument<String>(0)
+            if (hash in unreadable) return@doSuspendableAnswer Result.failure<Activity?>(AppError("no database"))
             Result.success(Activity.Lightning(received(hash)).takeIf { hash in paidInvoices })
         }
         whenever(backupRepo.isWiping).thenReturn(isWiping)
@@ -234,10 +239,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             AllowList(peers = peers.toList(), deny = denied.toList(), flagged = emptyList(), inviteCodes = emptyList())
         }
         whenever(wallet.publishListTo(any(), any())).thenAnswer {
-            refusals.removeFirstOrNull()?.let { code ->
-                val failure = mock<WalletFailure> { on { code() } doReturn code }
-                throw WalletException.NotSent(failure)
-            }
+            refusals.removeFirstOrNull()?.let(::refuse)
             steps += "send"
             sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
         }
@@ -249,6 +251,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         return wallet
     }
+
+    private fun refuse(code: String): Nothing =
+        throw WalletException.NotSent(mock<WalletFailure> { on { code() } doReturn code })
 
     /** Opens the wallet and reads its feed whole once. */
     private suspend fun TestScope.open(
@@ -577,6 +582,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `lists in one backup all count as backed up before the first of them goes out`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        whenever(wallet.publishListTo(any(), any())).thenAnswer {
+            // The backup comes back through the other phone, which so counts both addresses as reserved.
+            reservedElsewhere += listOf("bcrt1qaddress1", "bcrt1qaddress2")
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+
+        open(wallet = wallet)
+
+        assertEquals(listOf(ALICE to list(1), BOB to list(2)), seen())
+    }
+
+    @Test
     fun `a list in the backup is replaced only once another phone gave its address to someone else`() = test {
         refusals += listOf("transport", "transport")
         val first = open()
@@ -656,19 +676,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a payment the activities miss is found at the next open`() = test {
+    fun `a payment the activities miss is found once the app starts again`() = test {
         close(open())
         seen()
         fundedAddresses += "bcrt1qaddress1"
 
-        open()
+        open(createSut())
 
         assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test
-    fun `the server is asked about an unpaid address once a day, not at every sync`() = test {
+    fun `the server is asked about an unpaid address once a day, not at every sync or open`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        repeat(3) { close(open()) }
         open()
         seen()
         repeat(5) {
@@ -690,6 +711,61 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         activitiesChanged.update { it + 1 }
         runCurrent()
         assertTrue("bcrt1qaddress1" in askedAddresses, "A clock set back doesn't put the next request off")
+    }
+
+    @Test
+    fun `the server isn't asked about the address of a list that is replaced anyway`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        seen()
+        askedAddresses.clear()
+        waiting[ALICE] = ListWaitReason.USED
+        now += 1.days
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf("bcrt1qaddress2"), askedAddresses.distinct())
+        assertEquals(listOf(ALICE to list(3)), seen())
+    }
+
+    @Test
+    fun `a list still to be sent stays back while its payments can't be looked up`() = test {
+        for ((part, next) in listOf("bcrt1qaddress1" to 2, "hash3" to 4)) {
+            val lists = createSut()
+            refusals += "transport"
+            val following = open(lists)
+            assertEquals(emptyList(), seen(), part)
+            unreadable += part
+            now += 1.hours
+
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+            assertEquals(emptyList(), seen(), part)
+
+            // Looked up again although no activity changed since.
+            unreadable -= part
+            usedAddresses += part
+            paidInvoices += part
+            read(lists)
+            assertEquals(listOf(ALICE to list(next)), seen(), part)
+            close(following)
+            // So the next round starts with a new list.
+            waiting[ALICE] = ListWaitReason.USED
+        }
+    }
+
+    @Test
+    fun `a new list goes out although the payments to the one before can't be looked up`() = test {
+        open()
+        seen()
+        unreadable += "bcrt1qaddress1"
+        waiting[ALICE] = ListWaitReason.USED
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(ALICE to list(2), seen().first())
     }
 
     @Test

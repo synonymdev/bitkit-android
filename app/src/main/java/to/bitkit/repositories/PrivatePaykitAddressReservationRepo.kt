@@ -534,19 +534,19 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /**
-     * Those of [addresses] a payment came to, an unconfirmed one too, as the synced activities know it, without asking
-     * the server. One that can't be checked now is left out.
+     * Whether a payment came to each of [addresses], an unconfirmed one too, as the synced activities know it, without
+     * asking the server. Those that can't be checked now are left out.
      */
-    suspend fun usedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
-        if (addresses.isEmpty()) return@withContext emptySet()
-        val usage = coreService.getAddressUsage(addresses)
-        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true }
+    suspend fun areUsed(addresses: Collection<String>): Map<String, Boolean> = withContext(ioDispatcher) {
+        if (addresses.isEmpty()) return@withContext emptyMap()
+        coreService.getAddressUsage(addresses)
+            .mapNotNull { (address, usage) -> usage.getOrNull()?.let { address to it } }.toMap()
     }
 
     /**
      * Whether each of [addresses] holds money now, as the server tells, without those it can't be asked about. That
      * takes a request per address, so it's not for every sync, but it finds a payment whose event the app lost, which
-     * [usedAddresses] doesn't. The node also says no when the server doesn't answer.
+     * [areUsed] doesn't. The node also says no when the server doesn't answer.
      */
     suspend fun areFunded(addresses: Collection<String>): Map<String, Boolean> = withContext(ioDispatcher) {
         addresses.mapNotNull { address -> addressBalance(address)?.let { address to (it > 0u) } }.toMap()

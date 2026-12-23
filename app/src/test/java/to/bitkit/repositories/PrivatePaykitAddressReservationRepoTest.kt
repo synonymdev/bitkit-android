@@ -1037,9 +1037,9 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
 
-        assertEquals(setOf("bcrt1q0"), sut.usedAddresses(addresses))
+        assertEquals(mapOf("bcrt1q0" to true, "bcrt1q1" to false, "bcrt1p2" to false), sut.areUsed(addresses))
         assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
-        assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+        assertEquals(emptyMap(), sut.areUsed(emptyList()))
     }
 
     @Test
@@ -1059,7 +1059,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val addresses = List(50) { "bcrt1qlist$it" }
         whenever(coreService.getAddressUsage(addresses)).thenReturn(addresses.associateWith { Result.success(false) })
 
-        assertEquals(emptySet(), sut.usedAddresses(addresses))
+        assertEquals(addresses.associateWith { false }, sut.areUsed(addresses))
 
         verify(lightningRepo, never()).getAddressBalance(any())
     }
