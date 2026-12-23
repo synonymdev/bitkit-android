@@ -375,6 +375,10 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** The keys of the one-time requests [payee] made so far. */
+    suspend fun requestsOf(payee: String): Set<String> =
+        receivedRequests().filter { PubkyPublicKeyFormat.matches(it.payee, payee) }.map { it.key }.toSet()
+
     /**
      * The one-time requests, without the open and the ended ones of payees this identity blocked, as on Bitkit 3.2.
      * One being paid, or that a payment may have gone out for, reads as being paid.

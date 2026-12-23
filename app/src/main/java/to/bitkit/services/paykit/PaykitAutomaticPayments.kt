@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.NativeWallet
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
@@ -231,26 +232,31 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     /**
-     * The Allowances this wallet pays under now. When one starts to pay, or goes on after a pause, the requests of its
-     * contact that are already there stay the user's: they may have been shown for a decision. So does any made before
-     * then that turns up later. While the Allowances can't be read nothing is noted, or the ones that paid before would
-     * count as new after it. For the same reason one that is missing hasn't ended, and a missing request is still whose
-     * it was: Paykit may only be unable to open its record right now.
+     * The Allowances this wallet pays under now. Each pays what its contact asks for after its acceptance or, where it
+     * had stopped, after it goes on. What is already there then may have been shown for a decision, so it stays the
+     * user's. While the Allowances can't be read nothing is noted, or the ones that paid before would count as stopped.
+     * For the same reason one that is missing hasn't stopped, and a missing request is still whose it was: Paykit may
+     * only be unable to open its record right now.
      */
     private suspend fun review(): List<PaykitAllowance> {
-        val listed = listedAllowances()
-        val active = listed.orEmpty().active()
-        val stopped = listed?.let { it.ids - active.ids }
-        journal.update { it.copy(startedAtMs = if (stopped == null) emptyMap() else it.startedAtMs - stopped) }
+        val active = activeAllowances()
+        val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
+        journal.update { kept ->
+            // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
+            val accepted = listed.filter {
+                it.acceptedAtMs != null && it.lifecycle != AllowanceStatus.AWAITING_CONFLICT_CHECK
+            }.ids
+            kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
+        }
         // Until the feed is read whole, a request from before the Allowance could still turn up.
-        if (!requests().isSynced) return emptyList()
+        if (active == null || !requests().isSynced) return emptyList()
         val (ended, open) = requests().receivedRequests().partition { it.status in ENDED }
         val nowMs = clock.nowMs()
         journal.update { kept ->
-            val started = active.filter { it.id !in kept.startedAtMs }
-            val earlier = open.filter { request -> started.any { it.isFrom(request) } }.map { it.key }
+            val resumed = active.filter { kept.startOf(it) == null }
+            val earlier = open.filter { request -> resumed.any { it.isFrom(request) } }.map { it.key }
             val manualRequests = kept.manualRequests - ended.map { it.key }.toSet() + earlier
-            val startedAtMs = kept.startedAtMs + started.ids.associateWith { nowMs }
+            val startedAtMs = kept.startedAtMs + active.associate { it.id to (kept.startOf(it) ?: nowMs) }
             kept.copy(startedAtMs = startedAtMs, manualRequests = manualRequests)
         }
         return active
@@ -259,20 +265,16 @@ class PaykitAutomaticPayments internal constructor(
     private fun List<PaykitAllowance>.anyStartedAfter(
         request: PaykitIncomingRequest,
         kept: PaykitAllowanceState,
-    ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startedAtMs[it.id] }.any { request.createdAtMs < it }
+    ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startOf(it) }.any { request.createdAtMs < it }
 
-    /** The Allowances as last read, null while this wallet pays under none of them. */
-    private suspend fun listedAllowances(): List<PaykitAllowance>? {
+    /** The Allowances that pay, as last read, null while this wallet pays under none at all. */
+    private suspend fun activeAllowances(): List<PaykitAllowance>? {
         val wallet = wallet()
         if (wallet == null || !isEnabled.first()) return null
         // It can't tell what was paid before it opened, so every request asks the user.
         if (reconciliation(wallet) == PaykitReconciliation.NEEDS_USER) return null
-        return allowances.current()
-    }
-
-    private fun List<PaykitAllowance>.active(): List<PaykitAllowance> {
         val now = clock.now()
-        return filter {
+        return allowances.current().filter {
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
         }
     }
@@ -287,9 +289,9 @@ class PaykitAutomaticPayments internal constructor(
 
     /** Which of the [incoming] requests an Allowance pays. [tried] are the ones a payment was already begun for. */
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {
-        val kept = journal.load()
-        val active = listedAllowances().orEmpty().active()
-        val paying = active.filter { it.id in kept.startedAtMs }
+        val kept = journal.read() ?: return PaykitCoveredRequests()
+        val active = activeAllowances().orEmpty()
+        val paying = active.filter { kept.startOf(it) != null }
         val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
         val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }

@@ -162,7 +162,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `requests that were open before the allowance paid stay the user's`() = runTest {
-        val earlier = receive(1)
+        val earlier = receive(1, createdAtMs = 0L)
         startPaying()
         val later = receive(2)
 
@@ -674,7 +674,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a request that is the user's stays theirs when it couldn't be read for a while`() = runTest {
-        val request = receive(1)
+        val request = receive(1, createdAtMs = 0L)
         startPaying()
         val unread = received.toList()
         received.clear()
@@ -715,6 +715,7 @@ class PaykitAutomaticPaymentsTest {
         runTest {
             nowMs = 60 * MINUTE
             leftOut = 1uL
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
             startPaying()
             val restarted = createSut()
 
@@ -775,6 +776,7 @@ class PaykitAutomaticPaymentsTest {
     fun `a request made before the allowance that arrives after it stays the user's, also after a restart`() =
         runTest {
             nowMs = 60 * MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
             startPaying()
             val restarted = createSut()
 
@@ -785,6 +787,64 @@ class PaykitAutomaticPaymentsTest {
             repeat(2) { restarted.afterReceive() }
 
             assertLeftToUser(earlier)
+            assertEquals(listOf(later), paid.map { it.first })
+        }
+
+    @Test
+    fun `a request made after the contact accepted is paid though both came while the app was closed`() = runTest {
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        startPaying()
+
+        nowMs = 120 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = 60 * MINUTE))
+        val earlier = receive(1, createdAtMs = 60 * MINUTE - 1)
+        val later = receive(2, createdAtMs = 60 * MINUTE)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(later), "It never opens for a decision")
+        sut.afterReceive()
+
+        assertLeftToUser(earlier)
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `waiting for the first grant or for the check of the acceptance doesn't move the start`() = runTest {
+        nowMs = 60 * MINUTE
+        val accepted = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(accepted.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK))
+        startPaying()
+        nowMs += MINUTE
+        entries.value = listOf(accepted.copy(isReadyToPay = false))
+        val first = receive(1)
+        sut.afterReceive()
+        assertAwaited(first)
+        entries.value = listOf(accepted.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK))
+        nowMs += MINUTE
+        val second = receive(2)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        entries.value = listOf(accepted)
+        sut.afterReceive()
+
+        assertEquals(listOf(first, second), paid.map { it.first })
+    }
+
+    @Test
+    fun `what a contact asks for while allowances are off stays the user's, also under one accepted meanwhile`() =
+        runTest {
+            entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+            startPaying()
+            isEnabled.value = false
+            entries.value = listOf(allowance())
+            val request = receive(1)
+            sut.afterReceive()
+
+            isEnabled.value = true
+            sut.afterReceive()
+            val later = receive(2)
+            sut.afterReceive()
+
+            assertLeftToUser(request)
             assertEquals(listOf(later), paid.map { it.first })
         }
 
@@ -1201,12 +1261,13 @@ class PaykitAutomaticPaymentsTest {
         on { attemptedFailure() } doReturn attempted
     }
 
-    private fun allowance(isPaused: Boolean = false) = PaykitAllowance(
+    private fun allowance(isPaused: Boolean = false, acceptedAtMs: Long? = 1L) = PaykitAllowance(
         id = ALLOWANCE,
         counterparty = PAYEE,
         role = PaykitAllowance.Role.ALLOWER,
         lifecycle = AllowanceStatus.ACCEPTED,
         isProposedByMe = true,
+        acceptedAtMs = acceptedAtMs,
         perPaymentMaxSats = PER_PAYMENT,
         monthlyLimitSats = 50_000uL,
         isPaused = isPaused,
@@ -1220,7 +1281,7 @@ class PaykitAutomaticPaymentsTest {
         role = AllowanceRole.ALLOWER,
         proposedHere = true,
         terms = PaykitWalletAllowances.terms(PER_PAYMENT, monthlySats = 50_000uL),
-        acceptanceCreatedAtMs = null,
+        acceptanceCreatedAtMs = 1uL,
         status = AllowanceStatus.ACCEPTED,
         executorAppId = null,
         consented = true,

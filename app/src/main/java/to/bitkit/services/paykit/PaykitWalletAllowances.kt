@@ -63,6 +63,8 @@ class PaykitWalletAllowances internal constructor(
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
+    /** The keys of the one-time requests a contact made so far. */
+    private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
 ) {
@@ -117,6 +119,7 @@ class PaykitWalletAllowances internal constructor(
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
+        requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = storeBackups::onChanged,
     )
 
@@ -281,6 +284,9 @@ class PaykitWalletAllowances internal constructor(
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.isAnswerable }
         if (allowance.isAllower) {
+            // What is open stays the user's. Noted before, as what comes once the acceptance is out is paid.
+            val earlier = requestsOf(allowance.counterparty)
+            journal.update { it.copy(manualRequests = it.manualRequests + earlier) }
             wallet.acceptExecutableAllowance(id.fromHex(), true)
         } else {
             wallet.acceptAllowance(id.fromHex())
@@ -302,7 +308,10 @@ class PaykitWalletAllowances internal constructor(
      * keeps the others from it.
      */
     suspend fun resumeAutomaticPayments(): Result<Unit> = act { wallet ->
-        val failures = wallet.allowances().entries.filter(::isPaused).mapNotNull { view ->
+        val paused = wallet.allowances().entries.filter(::isPaused)
+        // They start anew, also where the pause wasn't noted yet. Without that note none is resumed.
+        journal.update { kept -> kept.withStopped(paused.map { it.record.toHex() }.toSet()) }
+        val failures = paused.mapNotNull { view ->
             runSuspendCatching {
                 resume(view, wallet)
                 // A confirmed executor may resume again.

@@ -31,8 +31,8 @@ data class PaykitAllowance(
     val role: Role,
     val lifecycle: AllowanceStatus,
     val isProposedByMe: Boolean,
-    /** Whether Paykit holds its acceptance, also while it still checks for a conflict. */
-    val isAccepted: Boolean = false,
+    /** When it was accepted, by the clock of who did, also while Paykit still checks for a conflict. */
+    val acceptedAtMs: Long? = null,
     val perPaymentMaxSats: ULong?,
     val monthlyLimitSats: ULong?,
     val activeFrom: Instant? = null,
@@ -82,7 +82,7 @@ data class PaykitAllowance(
         get() = when (lifecycle) {
             AllowanceStatus.ACCEPTED -> true
             // The check may never settle, so what it holds up can still be ended.
-            AllowanceStatus.PROPOSED, AllowanceStatus.AWAITING_CONFLICT_CHECK -> isProposedByMe || isAccepted
+            AllowanceStatus.PROPOSED, AllowanceStatus.AWAITING_CONFLICT_CHECK -> isProposedByMe || acceptedAtMs != null
             else -> false
         }
 
@@ -137,7 +137,7 @@ data class PaykitAllowance(
                 role = role,
                 lifecycle = view.status,
                 isProposedByMe = view.proposedHere,
-                isAccepted = view.acceptanceCreatedAtMs != null,
+                acceptedAtMs = view.acceptanceCreatedAtMs?.toLong(),
                 perPaymentMaxSats = perPaymentMaxSats,
                 monthlyLimitSats = monthlyLimitSats,
                 activeFrom = terms.activeFrom?.let(::instant),
@@ -196,13 +196,23 @@ data class PaykitAllowanceState(
     /** The offers this wallet accepts by itself that the user wasn't told about yet. */
     val unannouncedOffers: Set<String> = emptySet(),
     /**
-     * The Allowances this wallet pays under, by ID, and since when: since it first read each as accepted, or since the
-     * user last resumed it.
+     * Since when this wallet pays under each Allowance, by its ID: since it was accepted, or since it last went on
+     * paying. Null while it pays nothing, as while it is paused.
      */
-    val startedAtMs: Map<String, Long> = emptyMap(),
+    val startedAtMs: Map<String, Long?> = emptyMap(),
     /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
     val manualRequests: Set<String> = emptySet(),
-)
+) {
+    /**
+     * Since when this wallet pays under [allowance], null for one that starts again only now. A new one starts with its
+     * acceptance: what its contact asked for after it can come in the same read.
+     */
+    fun startOf(allowance: PaykitAllowance): Long? =
+        if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+
+    /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
+    fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
+}
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
 @Singleton
@@ -225,11 +235,13 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
     private val lock = Any()
 
     /** What is kept, or nothing when the file can't be read. */
-    fun load(): PaykitAllowanceState = synchronized(lock) {
-        runCatching { file.load() }.getOrElse {
-            Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
-            PaykitAllowanceState()
-        }
+    fun load(): PaykitAllowanceState = read() ?: PaykitAllowanceState()
+
+    /** What is kept, null when the file can't be read. */
+    fun read(): PaykitAllowanceState? = synchronized(lock) {
+        runCatching { file.load() }
+            .onFailure { Logger.warn("Failed to read what is kept of the allowances", it, context = TAG) }
+            .getOrNull()
     }
 
     /** Writes only a change, and returns what is kept after it. */
