@@ -1362,6 +1362,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `each read of a wake tells the store's backup where it ended`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val reports = listOf(report(more = true), report())
+        whenever(wallet.receive()).thenReturn(reports[0], reports[1])
+        whenever(wallet.requests()).thenReturn(emptyList())
+
+        sut.openForWake { wallet }
+
+        for (report in reports) verifyBlocking(storeBackups) { onRead(wallet, report) }
+    }
+
+    @Test
     fun `a wake while the app holds the wallet or with the store in use opens nothing`() = test {
         stubWakeEnrollment()
         sut.runWallet(mock<NativeWallet>())

@@ -501,6 +501,8 @@ class PaykitWalletService @Inject constructor(
             var reads = 0
             do {
                 val report = wallet.receive()
+                // Closed before a backup can start, but a new receive key it read has the next open make one.
+                storeBackups.onRead(wallet, report)
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
             val nowMs = nowMillis()
@@ -829,7 +831,7 @@ class PaykitWalletService @Inject constructor(
 
         val host = host(paymentMethod(), state)
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host),
+            steps = PaykitSdkStoreRestoreSteps(host, storeBackups::onRead),
             stateStore = stateStore,
             deleteStore = {
                 keepRecords()

@@ -231,18 +231,30 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
                     listOf(WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event)))
             }
             whenever(wallet.receive()).thenReturn(report)
-            assertEquals(isRemoved, wallet.isAppRemoved(), "$event")
+            assertEquals(isRemoved, wallet.isAppRemoved { _, _ -> }, "$event")
             whenever(report.more).thenReturn(true)
-            assertEquals(isRemoved.takeIf { it }, wallet.isAppRemoved(), "$event, with more to come")
+            assertEquals(isRemoved.takeIf { it }, wallet.isAppRemoved { _, _ -> }, "$event, with more to come")
         }
 
         val left = mock<NativeWallet>()
         whenever(left.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
-        assertEquals(true, left.isAppRemoved())
+        assertEquals(true, left.isAppRemoved { _, _ -> })
 
         val gone = mock<NativeWallet>()
         whenever(gone.receive()).thenAnswer { throw WalletException.Recovery(failure("gone")) }
-        assertFailsWith<WalletException.Recovery> { gone.isAppRemoved() }
+        assertFailsWith<WalletException.Recovery> { gone.isAppRemoved { _, _ -> } }
+    }
+
+    @Test
+    fun `the first read after a restore tells the store's backup where it ended`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever(wallet.receive()).thenReturn(report)
+        val reads = mutableListOf<WalletReceiveReport>()
+
+        assertEquals(false, wallet.isAppRemoved { _, read -> reads += read })
+
+        assertEquals(listOf(report), reads)
     }
 
     @Test

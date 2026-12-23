@@ -5,6 +5,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
@@ -26,22 +27,29 @@ interface PaykitStoreRestoreSteps<W> {
     suspend fun close(wallet: W)
 }
 
-class PaykitSdkStoreRestoreSteps(private val host: WalletHost) : PaykitStoreRestoreSteps<NativeWallet> {
+class PaykitSdkStoreRestoreSteps(
+    private val host: WalletHost,
+    private val onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
+) : PaykitStoreRestoreSteps<NativeWallet> {
     override suspend fun restore(copy: PaykitStoreCopy) = host.restore(copy.appId, copy.data)
 
-    override suspend fun isRemoved(wallet: NativeWallet) = wallet.isAppRemoved()
+    override suspend fun isRemoved(wallet: NativeWallet) = wallet.isAppRemoved(onRead)
 
     override suspend fun close(wallet: NativeWallet) = wallet.shutdown()
 }
 
 private const val LEFT = "left"
 
-internal suspend fun NativeWallet.isAppRemoved(): Boolean? = try {
+internal suspend fun NativeWallet.isAppRemoved(
+    onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
+): Boolean? = try {
     val report = receive()
     val isRemoved = report.events.any {
         val account = it.data as? WalletEventData.Account
         account?.event is AccountEvent.Removed || account?.event is AccountEvent.Left
     }
+    // It may have brought a new receive key, which no later read reports.
+    if (!isRemoved) onRead(this, report)
     isRemoved.takeIf { it || !report.more && !report.stopped }
 } catch (e: WalletException.Recovery) {
     if (e.failure.code() != LEFT) throw e

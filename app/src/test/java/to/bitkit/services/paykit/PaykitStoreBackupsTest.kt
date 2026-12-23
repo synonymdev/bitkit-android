@@ -111,6 +111,23 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new receive key read by a wallet closed since is backed up by the next one, where nothing new was read`() =
+        test {
+            sut.onRead(wallet(), report(4uL))
+            val wake = wallet()
+            whenever(wake.backup()).thenAnswer { throw WalletException.Closed() }
+            val rotated = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Key(KeyEvent.Rotated(2uL)))
+
+            assertEquals(true, isAsked { sut.onRead(wake, report(4uL, events = listOf(rotated))) })
+            sut.upload()
+            verifyBlocking(remote, never()) { save(any(), any()) }
+
+            assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
+            sut.upload()
+            verifyBlocking(remote) { save(any(), any()) }
+        }
+
+    @Test
     fun `an own change asks for a backup`() = test {
         assertEquals(true, isAsked { sut.onChanged() })
     }
