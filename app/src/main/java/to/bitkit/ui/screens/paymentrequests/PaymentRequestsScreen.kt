@@ -274,8 +274,7 @@ internal fun PaymentRequestsContent(
                             PaymentRequestCard(
                                 request = request,
                                 contact = contacts.contactFor(request.counterparty),
-                                subtitle = stringResource(request.statusRes)
-                                    .takeUnless { request.isPaid || request.isUnconfirmed },
+                                subtitle = paymentRequestHistorySubtitle(request),
                                 onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
@@ -419,7 +418,7 @@ internal fun PaymentRequestCard(
                 Column(modifier = Modifier.weight(1f)) {
                     BodyMSB(text = contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BodyS(
-                        text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
+                        text = subtitle ?: paymentRequestNote(request),
                         color = Colors.White64,
                         maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
@@ -493,6 +492,17 @@ internal fun PaymentRequestRailIcon(request: PaymentRequestItem, size: Dp) {
         backgroundColor = request.railBackgroundColor,
         size = size,
     )
+}
+
+@Composable
+private fun paymentRequestHistorySubtitle(request: PaymentRequestItem): String = when {
+    !request.isPaid && !request.isUnconfirmed -> stringResource(request.statusRes)
+    else -> paymentRequestNote(request)
+}
+
+@Composable
+private fun paymentRequestNote(request: PaymentRequestItem): String = request.note.ifBlank {
+    if (request.isSubscription) stringResource(R.string.subscriptions__subscription) else paymentRequestDate(request)
 }
 
 @Composable

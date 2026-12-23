@@ -68,6 +68,7 @@ import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.services.PubkyService
@@ -103,6 +104,7 @@ class PaykitWalletService @Inject constructor(
     private val locksReaders: Lazy<PaykitLocksReaders>,
     private val walletBackup: PaykitWalletBackupStore,
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
+    private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
@@ -686,6 +688,10 @@ class PaykitWalletService @Inject constructor(
                 runSuspendCatching { publicEndpoints.get().watchReceipts { watching.complete(Unit) } }
                 watching.complete(Unit)
             }
+            launch {
+                runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
+                    .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
+            }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
             runFeed(wallet)
@@ -782,12 +788,31 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
+     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: it
+     * ends only when the user ends it.
+     */
+    suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
+        whileOpen {
+            val counterparties = requests.get().activeSubscriptions()
+            val isActive = if (publicKey == null) {
+                counterparties.isNotEmpty()
+            } else {
+                counterparties.any { PubkyPublicKeyFormat.matches(it, publicKey) }
+            }
+            if (isActive) throw PubkyContactError.ActiveSubscription
+        }
+    }
+
+    /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
-     * until the user adds it back. It is not blocked, so a request it sent before can still be paid.
+     * until the user adds it back. It is not blocked, so a request it sent before can still be paid. Refused while a
+     * subscription runs with it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
-            removePeer(openWallet(), peer(publicKey))
+            val wallet = openWallet()
+            requireNoActiveSubscription(publicKey)
+            removePeer(wallet, peer(publicKey))
         }
     }
 
@@ -888,6 +913,8 @@ class PaykitWalletService @Inject constructor(
             withdrawLocked(::withdrawPublished)
         }
         shutdownLocked(signingWallet)
+        // A tap on one would lead nowhere; the first feed pass of the next open brings them back.
+        reminders.get().removeAll()
     }
 
     // Everything the identity leaves with others is taken back here, while a wallet can still reach them. With none
@@ -1346,6 +1373,8 @@ class PaykitWalletService @Inject constructor(
         if (isRead) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         if (end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
+        runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
+            .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
         handleNotices(wallet)
         runSuspendCatching { keepContactPaymentsOn.get()() }
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }

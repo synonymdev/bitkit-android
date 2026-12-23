@@ -40,6 +40,7 @@ in the foreground unless a step says otherwise.
   listed.
 - The Home bell (`PaymentRequestsBell`) shows while a request waits for the user, its state description
   counting them, and opens the Payment Requests sheet with the first three. Its See All opens the list,
+  which is Subscriptions' Payments tab (`Tab-payments`; see `../subscriptions/payments-tab.xml`),
   with PAYMENT REQUESTS for active requests and TODAY, THIS WEEK, THIS MONTH, THIS YEAR and EARLIER for
   the others. A row opens the request's details, where tags for its payment can be added. A request that
   expires before the user opened it shows a toast once.
@@ -103,6 +104,9 @@ requester's app was closed.
 be paid or dismissed, that a deleted contact can't send a new one, and that adding it again lets it.
 It does not send funds.
 
+`delete-contact-with-active-subscription.xml` checks that a contact with an active subscription can't be
+deleted until the subscription ends.
+
 ## Retired on Paykit v0.2
 
 These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what they test:
@@ -112,7 +116,6 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `fixed-price-bitcoin.xml`: a v0.1 issuer's own conversion terms; `fixed-quoted-confirmation.xml` covers a request's rate.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `payment-deadline-history.xml`: no payment deadlines.
-- `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 
 ## Identifiers used
 

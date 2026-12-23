@@ -5097,6 +5097,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an active subscription refuses a profile deletion before anything of the profile goes`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.requireNoActiveSubscription())
+            .thenAnswer { throw PubkyContactError.ActiveSubscription }
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertEquals(PubkyContactError.ActiveSubscription, result.exceptionOrNull())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        // Asked once: a fresh session ends no subscription.
+        verify(paykitWalletService, times(1)).requireNoActiveSubscription()
+        verify(paykitWalletService, never()).withdrawPublicEndpoints()
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
     fun `a profile deletion waits for a wallet still opening and deletes its contacts`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)

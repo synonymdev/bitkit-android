@@ -23,8 +23,10 @@ internal fun Amount.toPaykitAmount(): PaykitAmount? = when (asset) {
     else -> PaykitBitcoin.satsRoundedUp(this)?.let { PaykitAmount(PaykitAsset.BTC, it) }
 }
 
+// A contact whose name hasn't loaded yet shows its key, so no template names an empty contact.
 internal fun List<PubkyProfile>.contactFor(publicKey: String): PubkyProfile =
-    firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) } ?: PubkyProfile.placeholder(publicKey)
+    firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }?.withNameFallback()
+        ?: PubkyProfile.placeholder(publicKey)
 
 internal object PaymentRequestDisplay {
     private const val IDENTITY_UNCONFIRMED = "identity_unconfirmed"

@@ -427,6 +427,26 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact an active subscription keeps says to end it first`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__delete_active_subscription)).thenReturn("End it first")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals(listOf("End it first"), toasts.map { it.title })
+        assertFalse(sut.uiState.value.isDeleting)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a sign-out or switch closes the open dialog and sheets`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         listOf(null, PubkySignIn(publicKey = "pubkyother", generation = 1)).forEachCase({ "to '$it'" }) { next ->

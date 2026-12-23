@@ -226,6 +226,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
@@ -336,6 +337,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
+        onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
@@ -859,6 +861,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         backupSheet = backupSheet,
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
         nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
+        notificationsSheet = mock { on { type } doReturn TimedSheetType.NOTIFICATIONS },
         usdtSheet = usdtSheet,
 
         usdtPreferences = usdtPreferences,
@@ -9606,6 +9609,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         status = PaykitIncomingRequest.Status.PAYABLE,
         manualOnly = false,
     )
+
+    @Test
+    fun `a subscription review is marked shown once it is visible, its details never`() = test {
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Details("subscription")))
+        advanceUntilIdle()
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter, never()) { markSubscriptionShown(any()) }
+
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Review("subscription")))
+        advanceUntilIdle()
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+
+        verifyBlocking(paymentRequestPresenter) { markSubscriptionShown("subscription") }
+    }
+
+    @Test
+    fun `a tapped subscription reminder asks for its payment`() = test {
+        sut.onSubscriptionReminderTapped("payment")
+
+        verify(paymentRequestPresenter).open("payment")
+    }
 
     @Test
     fun `idle sheet host only retries an unseen undecided USDT intro`() = test {

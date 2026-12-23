@@ -98,6 +98,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.PublicPaykitRepo
@@ -152,10 +153,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val requests = mock<PaykitWalletRequests> {
         on { openPayments() } doReturn openAttempts
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
+        onBlocking { activeSubscriptions() } doReturn emptySet()
     }
     private val rails = mock<PaykitLivePaymentRails>()
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val reminders = mock<PaykitSubscriptionReminders>()
     private val receipts = mock<PaykitReceipts>()
     private val locksReaders = mock<PaykitLocksReaders>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
@@ -221,6 +224,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
         verify(store).delete()
+    }
+
+    @Test
+    fun `sign-out and wipe each forget the identity's reminders`() = test {
+        sut.signOut()
+        sut.wipe()
+
+        verify(reminders, times(2)).removeAll()
+    }
+
+    @Test
+    fun `a close forgets the reminders, which lead nowhere`() = test {
+        sut.close()
+
+        verify(reminders).removeAll()
+    }
+
+    @Test
+    fun `a shutdown before the revocation keeps the identity's reminders`() = test {
+        sut.shutdown()
+
+        verify(reminders, never()).removeAll()
     }
 
     @Test
@@ -1687,6 +1712,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact with an active subscription stays, and others can still be deleted`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        whenever(requests.activeSubscriptions()).thenReturn(setOf(ALICE))
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
+        sut.deleteContact(BOB)
+
+        verify(wallet, never()).block(ALICE_BYTES)
+        verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).removeKeptPeer(BOB_BYTES)
+
+        // Once ended, nothing pays the contact any more and it goes.
+        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        sut.deleteContact(ALICE)
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+    }
+
+    @Test
     fun `deleting all contacts again finishes a peer whose deletion failed after its reply went`() = test {
         val kept = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
         val replyGone = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
@@ -2521,6 +2566,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         locksReaders = Lazy { locksReaders },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         publicEndpoints = Lazy { publicEndpoints },
+        reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },

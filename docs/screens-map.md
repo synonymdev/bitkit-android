@@ -119,6 +119,13 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | shopDiscover/ShopDiscoverScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Discover |
 | shopWebView/ShopWebViewScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Gift Cards |
 
+## ui/screens/subscriptions
+
+| Android | Figma |
+| - | - |
+| CreateSubscriptionScreen.kt | Subscriptions › Create Subscription / Choose Subscription Recipient / Sent Subscription Proposal |
+| SubscriptionsScreen.kt | Subscriptions › Subscriptions Intro / Subscriptions overview |
+
 ## ui/screens/transfer
 
 | Android | Figma |

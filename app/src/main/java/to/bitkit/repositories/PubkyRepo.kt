@@ -148,6 +148,7 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
     data object NotSaved : PubkyContactError("Contact is no longer saved")
+    data object ActiveSubscription : PubkyContactError("An active subscription needs the contact")
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =
@@ -1661,6 +1662,8 @@ class PubkyRepo @Inject constructor(
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
+        // A fresh session doesn't end a subscription.
+        if (initialResult.exceptionOrNull() == PubkyContactError.ActiveSubscription) return@withContext initialResult
 
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (!isStillOn(signIn)) return@withContext Result.failure(PubkyContactError.SignInChanged)
@@ -1738,6 +1741,8 @@ class PubkyRepo @Inject constructor(
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
+            // Refused before anything of the profile goes.
+            whileSignedIn(signIn) { if (awaitWallet(signIn)) paykitWalletService.requireNoActiveSubscription() }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
                 runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }
@@ -1839,18 +1844,24 @@ class PubkyRepo @Inject constructor(
         return step()
     }
 
-    private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
-        // A wallet that can open for this identity holds its contacts: the deletion waits for it, and fails rather
-        // than leave them kept. One that can't (Paykit off, no Dispatch, a Ring or session-only key) holds none.
-        val canOpen = paykitWalletService.canOpen()
-        if (canOpen) {
-            val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
-            if (!isOpen) {
-                requireCurrentAfterFailure(signIn)
-                throw PaykitWalletClosedError()
-            }
-            requireCurrent(signIn)
+    /**
+     * A wallet that can open for this identity holds its contacts and subscriptions: a deletion waits for it, and fails
+     * rather than leave them kept. False for one that can't open (Paykit off, no Dispatch, a session-only key, a Ring
+     * identity never set up here), which holds none.
+     */
+    private suspend fun awaitWallet(signIn: PubkySignIn): Boolean {
+        if (!paykitWalletService.canOpen()) return false
+        val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
+        if (!isOpen) {
+            requireCurrentAfterFailure(signIn)
+            throw PaykitWalletClosedError()
         }
+        requireCurrent(signIn)
+        return true
+    }
+
+    private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
+        val canOpen = awaitWallet(signIn)
         runSuspendCatching { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
