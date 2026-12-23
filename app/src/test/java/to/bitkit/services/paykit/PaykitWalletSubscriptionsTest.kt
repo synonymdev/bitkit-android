@@ -493,6 +493,29 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription Paykit can't open right now goes on, and its due period can't be paid until it opens`() =
+        runTest {
+            withDays {
+                nowMs = DAY + 1
+                val subscribed = subscription(paid = listOf(day(0)))
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+                assertTrue(sut.duePayments().single().isPayable)
+
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+                val unread = sut.duePayments().single()
+                assertEquals(day(1), unread.period)
+                assertTrue(unread.isOpen)
+                assertFalse(unread.isPayable)
+                val listed = sut.recurringRequests().single()
+                assertTrue(listed.isRenewing)
+                assertEquals(PaykitSubscription.State.ACTIVE, listed.toSubscription()?.state)
+
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+                assertTrue(sut.duePayments().single().isPayable)
+            }
+        }
+
+    @Test
     fun `a subscription that doesn't say when it was accepted is due from its first paid period, or from now`() =
         runTest {
             withDays {

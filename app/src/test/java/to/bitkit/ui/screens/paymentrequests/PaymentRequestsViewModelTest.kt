@@ -217,6 +217,22 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a request Paykit can't open right now stays where it was, without a way to pay or dismiss it`() = test {
+        val unread = OPEN.copy(isUnread = true)
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(unread, PAID))
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        val listed = sut.uiState.value.waiting.single()
+        assertEquals(PaymentRequestItem.from(OPEN).copy(payable = null), listed)
+        assertTrue(listed.isActive)
+    }
+
+    @Test
     fun `a subscription's period being paid can't be paid again either`() = test {
         val paying = MutableStateFlow(emptySet<String>())
         val periods = listOf(BillingPeriod(0uL, 10uL), BillingPeriod(10uL, 20uL))

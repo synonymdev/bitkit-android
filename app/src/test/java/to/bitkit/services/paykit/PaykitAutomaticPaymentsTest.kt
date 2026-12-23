@@ -69,6 +69,7 @@ class PaykitAutomaticPaymentsTest {
 
     private val nativeWallet = mock<NativeWallet>()
     private val received = mutableListOf<OneTimeRequest>()
+    private var leftOut = 0uL
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
@@ -115,7 +116,9 @@ class PaykitAutomaticPaymentsTest {
 
     @Before
     fun setUp() = runTest {
-        whenever(nativeWallet.requests()).doSuspendableAnswer { requestList(*received.toTypedArray()) }
+        whenever(nativeWallet.requests()).doSuspendableAnswer {
+            requestList(*received.toTypedArray(), leftOut = leftOut)
+        }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
@@ -672,6 +675,29 @@ class PaykitAutomaticPaymentsTest {
 
         assertLeftToUser(request)
         assertEquals(emptyList(), paid)
+    }
+
+    @Test
+    fun `a request Paykit can't open right now is listed meanwhile, and paid once it opens`() = runTest {
+        startPaying()
+        payingWallet.isReady = false
+        val request = receive(1)
+        sut.afterReceive()
+        val unread = received.toList()
+
+        received.clear()
+        leftOut = 1uL
+        payingWallet.isReady = true
+        sut.afterReceive()
+        assertAwaited(request)
+        assertFalse(shown(request).isPayable)
+        assertEquals(emptyList(), paid)
+
+        received += unread
+        leftOut = 0uL
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
     }
 
     @Test

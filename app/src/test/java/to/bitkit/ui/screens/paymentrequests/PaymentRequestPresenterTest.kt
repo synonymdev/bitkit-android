@@ -530,6 +530,32 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertEquals(0, sut.payableCount.first())
     }
 
+    @Test
+    fun `a request Paykit can't open right now stays counted, opens only from its reminder and tells its end`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.hasUnread).thenReturn(true)
+        val unread = payable().copy(isUnread = true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(unread))
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertTrue(shown.isEmpty())
+        assertEquals(1, sut.payableCount.first())
+
+        sut.open(unread.key)
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(listOf(unread), shown)
+
+        val expired = unread.copy(status = PaykitIncomingRequest.Status.EXPIRED)
+        whenever(requests.incomingRequests()).thenReturn(listOf(expired))
+        sut.expired.test {
+            sut.presentNext({ false }) { _, _ -> }
+            assertEquals(listOf(expired), awaitItem())
+        }
+    }
+
     private fun destination() = PaykitDestination(
         appId = "aa",
         endpoint = PaykitBitcoin.LIGHTNING_BOLT11,

@@ -4,6 +4,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
@@ -91,6 +92,8 @@ data class PaykitIncomingRequest(
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
+    /** Paykit can't open it right now: it is as last read, and only shown until it can. */
+    val isUnread: Boolean = false,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -320,8 +323,11 @@ data class PaykitIncomingRequest(
             -> true
         }
 
+    /** Whether it waits for the user. */
+    val isOpen: Boolean get() = status == Status.PAYABLE || status == Status.HELD
+
     /** Whether the user can pay or dismiss it. */
-    val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.HELD
+    val isPayable: Boolean get() = isOpen && !isUnread
 
     val isRecurring: Boolean get() = recurrence != null
 
@@ -368,6 +374,26 @@ data class PaykitIncomingRequest(
         attemptedPeriods = emptySet(),
         status = status,
     )
+}
+
+/**
+ * What Paykit last listed, by [key]. A record it can't open right now is left out of its list: one listed before then
+ * stays as last read, as it would look lost otherwise. That holds until all can be opened again, or the wallet closes.
+ */
+internal class PaykitLastListed<T>(private val key: (T) -> String) {
+    data class Read<T>(val entries: List<T>, val unread: Set<String>)
+
+    private var from: NativeWallet? = null
+    private var kept = emptyMap<String, T>()
+
+    @Synchronized
+    fun complete(listed: List<T>, leftOut: ULong, wallet: NativeWallet): Read<T> {
+        val read = listed.associateBy(key)
+        val unread = if (leftOut > 0uL && from === wallet) kept - read.keys else emptyMap()
+        from = wallet
+        kept = read + unread
+        return Read(listed + unread.values, unread.keys)
+    }
 }
 
 /** By when it can be paid: the end of its proposal or its payment deadline, whichever comes first. */

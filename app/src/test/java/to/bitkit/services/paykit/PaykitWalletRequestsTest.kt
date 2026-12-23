@@ -1047,6 +1047,63 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request Paykit can't open right now stays as last read, and isn't the user's to pay until it opens`() =
+        runTest {
+            val request = request(1, OneTimeRequestStatus.OPEN)
+            whenever(wallet.requests()).thenReturn(requestList(request))
+            val listed = sut.incomingRequests().single()
+
+            val paid = request(2, OneTimeRequestStatus.PAID)
+            whenever(wallet.requests()).thenReturn(requestList(paid, leftOut = 1uL))
+            repeat(2) {
+                val unread = sut.incomingRequests().last()
+                assertEquals(listed.copy(isUnread = true), unread)
+                assertFalse(unread.isPayable)
+            }
+
+            whenever(wallet.requests()).thenReturn(requestList(request))
+            assertEquals(listOf(listed), sut.incomingRequests())
+        }
+
+    @Test
+    fun `a request that is missing leaves the list once Paykit opens every record, or with its wallet`() = runTest {
+        var openWallet = wallet
+        val sut = createSut(openWallet = { openWallet })
+        val request = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        assertEquals(1, sut.incomingRequests().size)
+        val next = mock<NativeWallet> {
+            onBlocking { requests() } doReturn requestList(leftOut = 1uL)
+            onBlocking { blockedCounterparties() } doReturn emptyList()
+        }
+
+        openWallet = next
+        assertEquals(emptyList(), sut.incomingRequests())
+        openWallet = wallet
+        assertEquals(1, sut.incomingRequests().size)
+        whenever(wallet.requests()).thenReturn(requestList())
+        assertEquals(emptyList(), sut.incomingRequests())
+    }
+
+    @Test
+    fun `a request Paykit can't open right now still expires`() = runTest {
+        var nowMs = 1L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        val sut = createSut(clock = clock)
+        val request = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        sut.incomingRequests()
+
+        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+        assertTrue(sut.incomingRequests().single().isOpen)
+        nowMs = 1_000L
+
+        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+    }
+
+    @Test
     fun `a listed request says when it was made, by when it can be paid and why it ended`() = runTest {
         val request = OneTimeRequest(
             id = RequestId(PAYER_BYTES, HASH),

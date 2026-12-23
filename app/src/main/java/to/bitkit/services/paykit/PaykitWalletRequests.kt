@@ -7,6 +7,7 @@ import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
@@ -18,6 +19,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
+import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
@@ -319,6 +321,9 @@ class PaykitWalletRequests internal constructor(
     var hasUnread: Boolean = false
         private set
 
+    private val listedRequests = PaykitLastListed<OneTimeRequest> { PaykitIncomingRequest.key(it.id) }
+    private val listedRecurring = PaykitLastListed<RecurringRequest> { PaykitIncomingRequest.key(it.id) }
+
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -373,16 +378,19 @@ class PaykitWalletRequests internal constructor(
     suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
-        val listed = wallet.requests().also { hasUnread = it.leftOut > 0uL }
+        val list = wallet.requests()
+        hasUnread = list.leftOut > 0uL
+        val listed = listedRequests.complete(list.entries, list.leftOut, wallet)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val blocked = blockedPeers(wallet)
         val requests = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
-                val isBeingPaid = PaykitIncomingRequest.key(request.id) in beingPaid
-                PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid)
+                val key = PaykitIncomingRequest.key(request.id)
+                PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid = key in beingPaid)
+                    .copy(isUnread = key in listed.unread)
             }
         }.filterNot { it.isOver && it.id.payee.toHex() in blocked }
-        incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
+        incomingExpiry.schedule(requests.filter { it.isOpen }.mapNotNull { it.expiresAtMs }, nowMs)
         withPaymentRails(requests, wallet)
     }
 
@@ -392,14 +400,16 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        val listed = wallet.recurringRequests().also { hasUnread = it.leftOut > 0uL }.entries
-        if (listed.isEmpty()) return@withContext emptyList()
+        val list = wallet.recurringRequests()
+        hasUnread = list.leftOut > 0uL
+        val listed = listedRecurring.complete(list.entries, list.leftOut, wallet)
+        if (listed.entries.isEmpty()) return@withContext emptyList()
         val nowMs = clock.nowMs()
         val states = synchronized(subscriptionsLock) { subscriptions.load() }
         val payments = wallet.payments().filter { it.period != null }
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val blocked = blockedPeers(wallet)
-        val requests = listed.mapNotNull { request ->
+        val requests = listed.entries.mapNotNull { request ->
             val payee = PubkyPublicKeyFormat.fromBytes(request.id.payee) ?: return@mapNotNull null
             val key = PaykitIncomingRequest.key(request.id)
             val own = payments.filter {
@@ -415,7 +425,7 @@ class PaykitWalletRequests internal constructor(
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
-            ).takeUnless {
+            ).copy(isUnread = key in listed.unread).takeUnless {
                 (isBlocked || it.isOver && it.id.payee.toHex() in blocked) && it.unclearPeriods.isEmpty()
             }
         }

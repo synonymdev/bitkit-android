@@ -241,7 +241,8 @@ class PaykitAutomaticPayments internal constructor(
         val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
-            isPaying && request.sats?.let(::canPay) == true && ready.anyCovers(request) && !hasWaitedLong(request)
+            isPaying && !request.isUnread && request.sats?.let(::canPay) == true && ready.anyCovers(request) &&
+                !hasWaitedLong(request)
         }
         return PaykitCoveredRequests(
             beingPaid = beingPaid.map { it.key }.toSet(),
@@ -269,7 +270,8 @@ class PaykitAutomaticPayments internal constructor(
         val tried = requests().triedRequests()
         val kept = journal.load()
         // Allowances pay only bitcoin amounts.
-        val unanswered = requests().receivedRequests().filter { isUnanswered(it, tried, kept, active) }
+        val unanswered = requests().receivedRequests()
+            .filter { !it.isUnread && isUnanswered(it, tried, kept, active) }
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {

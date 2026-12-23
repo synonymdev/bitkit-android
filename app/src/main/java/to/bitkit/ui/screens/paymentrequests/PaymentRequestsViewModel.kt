@@ -133,7 +133,7 @@ class PaymentRequestsViewModel @Inject constructor(
 
     // Paid from the tap on: neither paid again nor dismissed.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isPayable && it.key in paying) {
+        if (it.isOpen && it.key in paying) {
             it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = false)
         } else {
             it
@@ -198,4 +198,8 @@ data class PaymentRequestsUiState(
 
     /** The [items] the list shows. */
     val listed: ImmutableList<PaymentRequestItem> get() = items.filterNot { it.isUnlisted }.toImmutableList()
+
+    /** The requests that wait for the user, also one Paykit can't open right now. */
+    val waiting: ImmutableList<PaymentRequestItem>
+        get() = items.filter { it.isIncoming && it.isActive }.toImmutableList()
 }

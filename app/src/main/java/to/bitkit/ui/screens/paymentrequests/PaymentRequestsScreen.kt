@@ -87,7 +87,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /** The requests the sheet shows at once; the list shows the rest. */
 private const val SHEET_REQUEST_COUNT = 3
 
-/** The requests the user can answer now, opened from the bell. */
+/** The requests that wait for the user, opened from the bell. */
 @Composable
 fun PaymentRequestsSheet(
     onNotNow: () -> Unit,
@@ -98,7 +98,7 @@ fun PaymentRequestsSheet(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
-    val pending = uiState.items.filter { it.payable != null }.toImmutableList()
+    val pending = uiState.waiting
 
     val isAnswered = uiState.hasLoaded && pending.isEmpty()
     LaunchedEffect(isAnswered) { if (isAnswered) onNotNow() }

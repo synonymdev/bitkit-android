@@ -76,7 +76,8 @@ class PaymentRequestPresenter internal constructor(
          */
         fun unshown(requests: List<PaykitIncomingRequest>, presented: Set<String>): List<PaykitIncomingRequest> =
             requests.filter {
-                it.status == PaykitIncomingRequest.Status.PAYABLE && !it.awaitsAutomaticPayment && it.key !in presented
+                it.status == PaykitIncomingRequest.Status.PAYABLE && !it.isUnread && !it.awaitsAutomaticPayment &&
+                    it.key !in presented
             }
     }
 
@@ -93,7 +94,7 @@ class PaymentRequestPresenter internal constructor(
     private val checkMutex = Mutex()
     private var generation = 0
 
-    // The incoming requests the user can act on, by key, as of the last check.
+    // The incoming requests that wait for the user, by key, as of the last check.
     private val payable = MutableStateFlow<Set<String>>(emptySet())
 
     /** How many incoming requests wait for the user; one being paid waits no more. */
@@ -136,7 +137,7 @@ class PaymentRequestPresenter internal constructor(
             }
             val expired = synchronized(lock) {
                 if (generation != started) return
-                val waiting = payable.getAndUpdate { incoming.filter { it.isPayable }.mapTo(mutableSetOf()) { it.key } }
+                val waiting = payable.getAndUpdate { incoming.filter { it.isOpen }.mapTo(mutableSetOf()) { it.key } }
                 val unopened = waiting - requests.paying.value
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
@@ -224,7 +225,7 @@ class PaymentRequestPresenter internal constructor(
         present: (PaykitIncomingRequest, List<PaykitDestination>?) -> Unit,
     ): Boolean {
         val key = synchronized(lock) { requested } ?: return false
-        val request = incoming.firstOrNull { it.key == key && it.isPayable }
+        val request = incoming.firstOrNull { it.key == key && it.isOpen }
         if (request != null && !canPresent()) return true
         if (request == null && !isSynced) return true
         val isCurrent = synchronized(lock) {
