@@ -3165,7 +3165,7 @@ class AppViewModel @Inject constructor(
         val plan = if (state.payMethod == SendMethod.ONCHAIN) {
             // An earlier payment still open may hold the coins this one needs, so it is named before any are picked.
             if (showEarlierOnchainSend(session)) return
-            savingsPlan(state) ?: return
+            savingsPlan(state, session) ?: return
         } else {
             state.paykitPlan()
         }
@@ -3250,10 +3250,11 @@ class AppViewModel @Inject constructor(
      * How a reviewed payment from Savings is made: at the fee the user approved, from the coins it is for. A fee that
      * rose above it is shown for a new swipe instead, null then.
      */
-    private suspend fun savingsPlan(state: SendUiState): PaykitPaymentPlan? {
+    private suspend fun savingsPlan(state: SendUiState, session: Long): PaykitPaymentPlan? {
         val approvedSats = state.onchainFeeUi.sats?.toULong()
         val rate = lightningRepo.getFeeRateForSpeed(state.speed, state.feeRates).getOrNull()?.toUInt()
         val quote = rate?.let { savingsQuote(state, approvedSats, it) }
+        if (session != sendSession) return null
         if (quote == null) {
             toast(
                 type = Toast.ToastType.ERROR,
@@ -3373,6 +3374,7 @@ class AppViewModel @Inject constructor(
 
             else -> Unit
         }
+        if (session != sendSession) return
         if (attempt?.viaSpending == true && attempt.failure in SPENDING_CHANGES &&
             reviewSpendingAgain(attempt.failure, session)
         ) {
@@ -3461,8 +3463,10 @@ class AppViewModel @Inject constructor(
         return when ((result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }) {
             PaykitOutcomeRank.PAID -> HwRequestPayment.Sent(txId, isPending = false)
             PaykitOutcomeRank.FAILED -> {
-                isContactPaymentUnderWay = false
-                setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
+                if (session == sendSession) {
+                    isContactPaymentUnderWay = false
+                    setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
+                }
                 HwRequestPayment.Changed
             }
 
