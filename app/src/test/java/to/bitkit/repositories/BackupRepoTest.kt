@@ -1375,6 +1375,23 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a last upload of the paykit store is made only for a change that still waits for one`() = test {
+        val statuses = stubPaykitStoreObserving()
+        sut.setWiping(true)
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, never()) { upload() }
+
+        statuses.value = mapOf(BackupCategory.PAYKIT_STORE to BackupItemStatus(synced = 1, required = 2))
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+
+        // A change nothing has seen yet.
+        paykitStoreChanges.value = 1L
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, times(2)) { upload() }
+    }
+
+    @Test
     fun `the paykit wallet that waited for a restore opens at its end, not after one that is incomplete`() = test {
         whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn("malformed")
         assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)

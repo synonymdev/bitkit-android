@@ -41,6 +41,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
@@ -1024,6 +1025,32 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         verify(backupRepo).setWiping(true)
         verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a reset backs up a change of the paykit store first and leaves its backup in place`() = runTest {
+        sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        val order = inOrder(backupRepo, paykitWalletService, keychain)
+        order.verify(backupRepo).setWiping(true)
+        order.verify(backupRepo).finishPaykitStoreBackup()
+        order.verify(keychain).wipe(retainedKeys)
+        order.verify(paykitWalletService).wipe()
+        verify(paykitWalletService, never()).signOut()
+    }
+
+    @Test
+    fun `a reset goes on when the last backup of the paykit store fails or takes too long`() = runTest {
+        whenever { backupRepo.finishPaykitStoreBackup() }.thenReturn(Result.failure(IOException("offline")))
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        whenever { backupRepo.finishPaykitStoreBackup() }.doSuspendableAnswer {
+            delay(REMOTE_CALL_DURATION)
+            Result.success(Unit)
+        }
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        assertTrue(testScheduler.currentTime <= 5_000, "waited '${testScheduler.currentTime}' ms")
+        verify(backupRepo, times(2)).finishPaykitStoreBackup()
     }
 
     @Test

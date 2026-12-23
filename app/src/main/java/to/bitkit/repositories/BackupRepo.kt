@@ -1197,6 +1197,20 @@ class BackupRepo @Inject constructor(
         Logger.warn("Set Spark exit data Spark can't import aside as '$key'", context = TAG)
     }
 
+    /**
+     * Uploads Paykit's store once more when a change of it still waits for that, before a reset deletes it. The reset
+     * has begun by then, which refuses every other backup.
+     */
+    suspend fun finishPaykitStoreBackup(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
+                val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
+                val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
+                if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+            }
+        }
+    }
+
     /** No backup of the Paykit store starts while the Pay screen is open, so none holds a payment up. */
     fun setPayScreenOpen(isOpen: Boolean) = paykitStoreBackups.setPayScreenOpen(isOpen)
 
