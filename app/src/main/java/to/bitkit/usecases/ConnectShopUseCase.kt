@@ -203,10 +203,11 @@ class ConnectShopUseCase @Inject constructor(
         val made = answerTo(shop, seller)
         val key = answerKey(shop, seller)
         val usdtAddress = if (made == null && claim.sharesUsdt) approvedUsdtAddress(choice) else null
+        val owner = checkNotNull(WatchOnlyAccountShop.of(shop.appId, seller)) { "Unreadable pubky" }
         val prepared = watchOnlyAccountRepo.prepareUnsignedClaim(
             authUrl = request.rawUrl,
             name = choice.accountName,
-            shop = checkNotNull(WatchOnlyAccountShop.of(shop.appId, seller)) { "Unreadable pubky" },
+            shop = owner,
             reuseAccountId = made?.accountId ?: choice.accountId,
         )
         val account = prepared.account
@@ -220,7 +221,8 @@ class ConnectShopUseCase @Inject constructor(
                 watchOnlyAccountRepo.trackReusedAccount(account.id)
             }
             if (made?.isDelivered != true) {
-                send(request.rawUrl, claim, key, made ?: answer(shop, seller, prepared, usdtAddress))
+                val answer = made ?: answer(shop, seller, prepared, usdtAddress)
+                watchOnlyAccountRepo.shareWith(owner, account.id) { send(request.rawUrl, claim, key, answer) }
             }
         }.onFailure {
             if (it is WatchOnlyAccountAuthorizationStartError) isAuthorizing = it.preserveAuthorizingState

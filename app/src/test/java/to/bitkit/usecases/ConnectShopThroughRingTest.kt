@@ -118,6 +118,9 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         whenever { walletService.signStatement(eq(SELLER), any(), any()) }.doSuspendableAnswer {
             SignedStatement(SIGNATURE, CERTIFICATE)
         }
+        whenever { accountRepo.shareWith(any(), any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2).invoke()
+        }
         whenever { usdtRepo.paymentEndpoint() }
             .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}")))
         whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
