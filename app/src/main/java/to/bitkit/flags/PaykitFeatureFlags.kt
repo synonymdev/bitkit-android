@@ -3,9 +3,6 @@ package to.bitkit.flags
 import to.bitkit.BuildConfig
 
 object PaykitFeatureFlags {
-    /** The regtest dev builds, which have staging Dispatch; every other build keeps Paykit payments off. */
-    private const val isDevBuild = BuildConfig.NETWORK == "REGTEST"
-
     /** Allowances follow this unless dev mode is on and the Dev Settings switch set them on a device. */
     const val areAllowancesEnabledByDefault = true
 
@@ -23,14 +20,14 @@ object PaykitFeatureFlags {
         return isUiAvailable && localFlagEnabled
     }
 
-    /** Paykit payments (contacts, requests, allowances, receipts, public endpoints): on in dev builds only. */
-    const val arePaymentsAvailable = isDevBuild
+    /** Paykit payments (contacts, requests, allowances, receipts, public endpoints) stay off until v0.2 brings them. */
+    const val arePaymentsAvailable = false
 
     /**
-     * Paying a contact without a request (Send's contact picker, a contact's Pay action): on in dev builds only, until
-     * its review was tried on devices.
+     * Paying a contact without a request (Send's contact picker, a contact's Pay action), which stays off until its
+     * review was tried on devices.
      */
-    const val canPayWithoutRequest = isDevBuild
+    const val canPayWithoutRequest = false
 
     /** Whether Paykit payments are on, with the Dev Settings switch. Off keeps the wallet closed, never the profile. */
     fun arePaymentsOn(isSwitchOn: Boolean): Boolean = arePaymentsAvailable && isUiEnabled(isSwitchOn)
