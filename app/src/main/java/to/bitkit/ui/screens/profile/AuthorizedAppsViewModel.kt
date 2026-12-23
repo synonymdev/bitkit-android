@@ -54,7 +54,12 @@ class AuthorizedAppsViewModel @Inject constructor(
                 .onFailure { error ->
                     _uiState.update {
                         when {
-                            error is WalletException.NotSigner -> it.withOtherSigner()
+                            error is WalletException.NotSigner ->
+                                it.withoutSigner(AuthorizedAppsLoadState.OTHER_SIGNER)
+
+                            error is WalletException.UpdateRequired ->
+                                it.withoutSigner(AuthorizedAppsLoadState.UPDATE_REQUIRED)
+
                             it.loadState == AuthorizedAppsLoadState.LOADED -> it
                             else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
                         }
@@ -89,7 +94,9 @@ class AuthorizedAppsViewModel @Inject constructor(
                     if (loadJob?.isActive == true) reload()
                 }
                 .onFailure { error ->
-                    if (error is WalletException.NotSigner) _uiState.update { it.withOtherSigner() }
+                    if (error is WalletException.NotSigner) {
+                        _uiState.update { it.withoutSigner(AuthorizedAppsLoadState.OTHER_SIGNER) }
+                    }
                     showDisconnectFailed(error)
                 }
             _uiState.update { it.copy(disconnectingAppIds = (it.disconnectingAppIds - app.appId).toImmutableSet()) }
@@ -102,6 +109,7 @@ class AuthorizedAppsViewModel @Inject constructor(
         description = context.getString(
             when (error) {
                 is WalletException.NotSigner -> R.string.authorized_apps__other_signer
+                is WalletException.UpdateRequired -> R.string.profile__update_required
                 else -> R.string.authorized_apps__try_again
             }
         ),
@@ -117,9 +125,9 @@ class AuthorizedAppsViewModel @Inject constructor(
         )
     }
 
-    // Another device signs for the pubky now, so nothing here can be disconnected.
-    private fun AuthorizedAppsUiState.withOtherSigner() = copy(
-        loadState = AuthorizedAppsLoadState.OTHER_SIGNER,
+    // Another device or a newer version signs for the pubky now, so nothing here can be disconnected.
+    private fun AuthorizedAppsUiState.withoutSigner(loadState: AuthorizedAppsLoadState) = copy(
+        loadState = loadState,
         selectedAppId = null,
         isConfirmingDisconnect = false,
     )
@@ -137,7 +145,7 @@ class AuthorizedAppsViewModel @Inject constructor(
     )
 }
 
-enum class AuthorizedAppsLoadState { LOADING, LOADED, FAILED, OTHER_SIGNER }
+enum class AuthorizedAppsLoadState { LOADING, LOADED, FAILED, OTHER_SIGNER, UPDATE_REQUIRED }
 
 @Stable
 data class AuthorizedAppsUiState(

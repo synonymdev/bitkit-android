@@ -446,10 +446,11 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * As [start], for a caller about to sign. Throws [WalletException.NotSigner] when the wallet stays closed because
-     * another app or device signs for the identity, whether that is one of Pubky Ring's or Bitkit's own.
+     * another app or device signs for the identity, whether that is one of Pubky Ring's or Bitkit's own, and
+     * [WalletException.UpdateRequired] when only a newer version of Bitkit can.
      */
     suspend fun startSigner() {
-        if (tryStart() != null) throw WalletException.NotSigner()
+        tryStart()?.let { throw it.error() }
     }
 
     private suspend fun tryStart(): OtherSigner? = withContext(ioDispatcher) {
@@ -565,6 +566,7 @@ class PaykitWalletService @Inject constructor(
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val signer = when {
+                    it is WalletException.UpdateRequired -> OtherSigner.NEWER
                     !isManagedElsewhere(it) -> null
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
@@ -1719,8 +1721,15 @@ class PaykitWalletService @Inject constructor(
     }
 }
 
-/** Who signs for the signed-in identity when Bitkit doesn't: Pubky Ring, or for Bitkit's own key another device. */
-internal enum class OtherSigner { RING, UNKNOWN }
+/**
+ * Who signs for the signed-in identity when Bitkit doesn't: Pubky Ring, or for Bitkit's own key another device. Or a
+ * newer version than this one, which can't read what that keeps.
+ */
+internal enum class OtherSigner {
+    RING, UNKNOWN, NEWER;
+
+    fun error(): WalletException = if (this == NEWER) WalletException.UpdateRequired() else WalletException.NotSigner()
+}
 
 /** The identities on the allow list as `pubky` and z32: the [contacts], none of them blocked, and the [blocked]. */
 class PaykitPeers(val contacts: Set<String>, val blocked: Set<String>) {

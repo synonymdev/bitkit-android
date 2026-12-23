@@ -934,6 +934,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet a newer version signed for asks for an update, whoever holds the key`() = test {
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.UpdateRequired() }
+        stubRingIdentity()
+        assertEquals(OtherSigner.NEWER, sut.tryStart(DISPATCH_ORIGIN))
+        assertFalse(sut.start(DISPATCH_ORIGIN))
+
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        assertEquals(OtherSigner.NEWER, sut.tryStart(DISPATCH_ORIGIN))
+
+        assertIs<WalletException.UpdateRequired>(OtherSigner.NEWER.error())
+        assertIs<WalletException.NotSigner>(OtherSigner.RING.error())
+        assertIs<WalletException.NotSigner>(OtherSigner.UNKNOWN.error())
+    }
+
+    @Test
     fun `a start that waited for another takes its answer that ring manages the identity`() = test {
         val sut = createSut(testDispatcher)
         stubRingIdentity()

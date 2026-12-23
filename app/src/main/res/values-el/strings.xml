@@ -1904,6 +1904,7 @@
     <string name="profile__unlink_error_title">Αδυναμία αποσύνδεσης pubky</string>
     <string name="profile__unlink_pubky">Αποσύνδεση pubky</string>
     <string name="profile__unlink_success">Το pubky αποσυνδέθηκε</string>
+    <string name="profile__update_required">Αυτό το προφίλ χρειάζεται νεότερη έκδοση του Bitkit. Ενημέρωσε την εφαρμογή για να το χρησιμοποιήσεις.</string>
     <string name="profile__your_name">Το όνομά σου</string>
     <string name="profile__your_pubky">Το pubky σου</string>
     <string name="pubky_auth__already_signed_in">Είσαι ήδη συνδεδεμένος</string>

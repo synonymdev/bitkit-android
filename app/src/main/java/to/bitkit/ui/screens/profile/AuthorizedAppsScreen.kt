@@ -112,6 +112,10 @@ private fun Content(
                 Message(stringResource(R.string.authorized_apps__other_signer), testTag = "AuthorizedAppsOtherSigner")
             }
 
+            AuthorizedAppsLoadState.UPDATE_REQUIRED -> CenteredBox {
+                Message(stringResource(R.string.profile__update_required), testTag = "AuthorizedAppsUpdateRequired")
+            }
+
             AuthorizedAppsLoadState.LOADED if uiState.apps.isEmpty() -> CenteredBox {
                 Message(stringResource(R.string.authorized_apps__empty), testTag = "AuthorizedAppsEmpty")
             }
