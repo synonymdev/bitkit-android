@@ -578,6 +578,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe deletes the store only after the automatic payments have stopped`() = test {
+        val inPayments = CompletableDeferred<Unit>()
+        var hasStopped = false
+        var hadStopped: Boolean? = null
+        whenever { automaticPayments.follow() }.doSuspendableAnswer {
+            inPayments.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) { delay(50) }
+                hasStopped = true
+            }
+        }
+        doAnswer { hadStopped = hasStopped }.whenever(store).delete()
+        runningWallet()
+        inPayments.await()
+
+        sut.wipe()
+
+        assertEquals(true, hadStopped)
+    }
+
+    @Test
     fun `a feed whose wallet was closed under it stops reading`() = test {
         // On the test's clock, so a feed that kept retrying would read again within the minute.
         val service = createSut(StandardTestDispatcher(testScheduler))

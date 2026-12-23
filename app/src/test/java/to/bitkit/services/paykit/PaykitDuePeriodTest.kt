@@ -18,7 +18,9 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
@@ -97,7 +99,10 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
             whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
             val requests = requests()
-            val service = service(requests)
+            val allowances = allowances()
+            val automaticPayments = automaticPayments(requests, allowances)
+            val service = service(requests, allowances, automaticPayments)
+            backgroundScope.launch { automaticPayments.follow() }
 
             repeat(2) { service.readFeedOnce(wallet) }
 
@@ -187,8 +192,8 @@ class PaykitDuePeriodTest : BaseUnitTest() {
 
     private fun service(
         requests: PaykitWalletRequests,
-        allowances: PaykitWalletAllowances = allowances(),
-        automaticPayments: PaykitAutomaticPayments = automaticPayments(requests, allowances),
+        allowances: PaykitWalletAllowances,
+        automaticPayments: PaykitAutomaticPayments,
     ) = PaykitWalletService(
         store = mock(),
         pubkyService = mock(),
@@ -219,6 +224,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             allowances = allowances,
             journal = allowanceJournal,
             lightning = mock {
+                on { becameReady } doReturn emptyFlow()
                 on { isReady(any()) } doReturn true
                 on { canSend(any()) } doReturn true
             },
