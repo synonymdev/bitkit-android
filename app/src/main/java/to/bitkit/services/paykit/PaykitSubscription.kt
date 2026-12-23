@@ -4,6 +4,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
+import com.synonym.paykit.RequestConversion
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -131,6 +132,11 @@ data class PaykitSubscription(
 
     val endsAt: Instant? get() = recurrence.endsAt?.toInstant()
 
+    /** Whether only USDT pays it. */
+    val takesOnlyUsdt: Boolean
+        get() = amount.asset == PaykitAsset.USDT ||
+            acceptedEndpointIdentifiers == listOf(MethodId.UsdtArbitrum.rawValue)
+
     val isRecurrenceSupported: Boolean get() = recurrence.unit !in UNSUPPORTED_UNITS
 
     fun isProposalVisible(now: Instant): Boolean =
@@ -195,7 +201,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         },
         wasAccepted = isSubscribed || acceptedAtMs != null || paidPeriods.isNotEmpty(),
         isAnswerable = isPayable,
-        isAmountSupported = sats != null || isUsdtEnabled && usdtUnits != null,
+        isAmountSupported = isAmountSupported(isUsdtEnabled),
         isHeldAfterRestore = held != null,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods.map { it.toPaykitBillingPeriod() },
@@ -203,6 +209,24 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
             MethodId.fromRawValue(endpoint)?.let { period.toPaykitBillingPeriod() to it }
         }.toMap(),
     )
+}
+
+/** Whether one of the ways to pay the payee takes is Bitkit's and reaches the amount. */
+private fun PaykitIncomingRequest.isAmountSupported(isUsdtEnabled: Boolean): Boolean =
+    PaykitWalletPaymentMethod.endpoints(isUsdtEnabled).map { it.identifier }
+        .filter { acceptedEndpointIdentifiers.isEmpty() || it in acceptedEndpointIdentifiers }
+        .any(::isPricedFor)
+
+// In the asset asked for, or in another at a rate the payee gives: Paykit never takes a market rate.
+private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
+    val (asset, rail) = endpoint.split('-')
+    val isRated = when (val terms = conversion) {
+        is RequestConversion.Fixed -> terms.rates.any { it.asset == asset || it.asset == "$asset-$rail" }
+        // Each period then comes with its own rates.
+        RequestConversion.PerPeriod -> true
+        null -> false
+    }
+    return isRated || asset == amount.asset && (sats ?: usdtUnits) != null
 }
 
 /** Null for a one-time request. */

@@ -907,7 +907,7 @@ internal fun SubscriptionReview(
         if (loading || subscription.isProposalActionable(now)) {
             SwipeToConfirm(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
-                color = if (subscription.amount.asset == PaykitAsset.USDT) Colors.Usdt else Colors.Brand,
+                color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
                 loading = loading,
                 onConfirm = {
                     loading = true

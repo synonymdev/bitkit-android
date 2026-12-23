@@ -227,6 +227,16 @@ class PaykitWalletSubscriptionsTest {
         )
         assertEquals(500uL, sent.usdCents)
         assertEquals(PaykitAmount(PaykitAsset.USD, 500uL), sent.toSubscription()?.amount)
+
+        val received = subscription(acceptedAtMs = null).copy(
+            amount = sentDraft.amount,
+            acceptedEndpointIdentifiers = sentDraft.acceptedEndpointIdentifiers,
+            conversion = sentDraft.conversion,
+            status = RecurringRequestStatus.OPEN,
+        )
+        whenever(wallet.recurringRequests()).thenReturn(listOf(received))
+        val proposal = sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)
+        assertEquals(true, proposal?.isAmountSupported)
     }
 
     @Test

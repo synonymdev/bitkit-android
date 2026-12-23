@@ -11,6 +11,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
@@ -81,6 +82,8 @@ data class PaykitIncomingRequest(
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
     /** The ways to pay a subscription the payee accepts; empty when it takes any. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
+    /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
+    val conversion: RequestConversion? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -236,6 +239,7 @@ data class PaykitIncomingRequest(
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
+                conversion = request.conversion,
             )
         }
 
