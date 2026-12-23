@@ -435,10 +435,10 @@ class PaykitRingSignIn<W>(
         ended?.let { release(it) }
     }
 
-    // Called with [mutex] held.
+    // Called with [mutex] held. Whole once started, so a caller that stops still releases what the sign-in held.
     private suspend fun forget(state: PaykitRingSignInState, result: PaykitRingSignInResult): Ended {
         wait.update { Wait(state.nonce, state.expiresAtMs, result) }
-        signInStore.delete()
+        withContext(NonCancellable) { signInStore.delete() }
         return Ended(state, takeGrantRequest(state.nonce))
     }
 

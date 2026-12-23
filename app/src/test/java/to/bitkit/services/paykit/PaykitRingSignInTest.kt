@@ -12,6 +12,7 @@ import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -355,6 +356,24 @@ class PaykitRingSignInTest : BaseUnitTest() {
         sut.await()
 
         sut.cancel()
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertNull(signInStore.state)
+    }
+
+    @Test
+    fun `an end whose caller stops meanwhile still revokes the session`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        val leaving = launch(start = CoroutineStart.LAZY) { sut.cancel() }
+        signInStore.beforeDelete = {
+            leaving.cancel()
+            delay(1.seconds)
+        }
+
+        leaving.join()
         runCurrent()
 
         assertEquals(listOf("session-1"), relay.revoked)
