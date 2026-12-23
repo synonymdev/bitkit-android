@@ -155,7 +155,7 @@ class RingSignInRepo @Inject constructor(
         if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         pubkyRepo.completeRingAdoption()
-        paykitWalletService.launchStart()
+        paykitWalletService.startIfNodeRunning()
         return hasProfile
     }
 }

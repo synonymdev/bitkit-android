@@ -120,7 +120,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertEquals(true, result.await().getOrThrow())
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(pubkyRepo).completeRingAdoption()
-        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).startIfNodeRunning()
         assertFalse(sut.isWaitingForRing.value)
     }
 
@@ -134,7 +134,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertNull(sut.signIn(PUBKY).getOrThrow())
 
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
-        verify(paykitWalletService, never()).launchStart()
+        verify(paykitWalletService, never()).startIfNodeRunning()
     }
 
     @Test
@@ -148,7 +148,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(sharedPubkyClient, never()).openRing(any())
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
-        verify(paykitWalletService, never()).launchStart()
+        verify(paykitWalletService, never()).startIfNodeRunning()
     }
 
     @Test
@@ -165,7 +165,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
             assertNull(assertIs<RingSignInError>(sut.signIn(PUBKY).exceptionOrNull()).message)
         }
-        verify(paykitWalletService, never()).launchStart()
+        verify(paykitWalletService, never()).startIfNodeRunning()
         assertFalse(sut.isWaitingForRing.value)
     }
 
@@ -238,7 +238,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
-        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).startIfNodeRunning()
         verify(sharedPubkyClient, never()).openRing(any())
     }
 
@@ -260,7 +260,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
-        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).startIfNodeRunning()
         verify(sharedPubkyClient, times(1)).openRing(LINK)
     }
 
