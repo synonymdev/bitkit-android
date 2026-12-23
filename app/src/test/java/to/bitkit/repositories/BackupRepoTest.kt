@@ -131,6 +131,9 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitWalletBackup
+import to.bitkit.models.PubkyContactEdit
+import to.bitkit.models.PubkyContactEdits
+import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.models.SettingsBackupV1
@@ -279,6 +282,11 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.backupRenames() }.thenReturn(emptyMap())
         whenever { hwWalletStore.applyRenames(any()) }.thenReturn(Unit)
         whenever { pubkyRepo.addDeletedContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.mergeStoredContacts(any()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.contactProfileOverrides(anyOrNull()) }.thenReturn(null)
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.keepHardwareContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -1124,10 +1132,10 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `metadata backup preserves complete data when contact overrides cannot be read`() = test {
+    fun `metadata backup preserves complete data when contact edits cannot be read`() = test {
         stubMetadataBackupReads()
         val error = AppError("store unavailable")
-        whenever(pubkyRepo.snapshotContactProfileOverrides()).thenReturn(Result.failure(error))
+        whenever(pubkyRepo.snapshotContactEdits()).thenReturn(Result.failure(error))
         val failure = assertIs<BackupIdentityUnavailable>(sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
         assertEquals(error.message, failure.cause?.message)
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
@@ -3992,7 +4000,6 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }
             .thenReturn(Result.success(listOf(hardwareTagMetadata)))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
         val dataCaptor = argumentCaptor<ByteArray>()
@@ -4075,6 +4082,27 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact deleted while a metadata backup reads is in it with no deletion yet`() = test {
+        stubMetadataBackupReads()
+        val contacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        var isDeleted = false
+        whenever { pubkyRepo.snapshotDeletedContacts() }.doSuspendableAnswer {
+            Result.success(mapOf(RING_IDENTITY to setOf(RING_CONTACT)).takeIf { isDeleted })
+        }
+        whenever { pubkyRepo.snapshotRingContacts() }.doSuspendableAnswer {
+            Result.success(contacts.takeUnless { isDeleted }).also { isDeleted = true }
+        }
+        val written = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA).getOrThrow()
+
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(written.firstValue.decodeToString())
+        assertEquals(contacts, payload.pubkyRingContacts)
+        assertNull(payload.pubkyDeletedContacts)
+    }
+
+    @Test
     fun `a restore and a merge of another device's copy hand on the contacts deleted there`() = test {
         val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
         stubMetadataRestore(envelope = metadataEnvelope(pubkyDeletedContacts = deleted))
@@ -4094,7 +4122,67 @@ class BackupRepoTest : BaseUnitTest() {
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
 
-        verifyBlocking(pubkyRepo) { addDeletedContacts(deleted) }
+        verifyBlocking(pubkyRepo) { mergeStoredContacts(argThat { pubkyDeletedContacts == deleted }) }
+    }
+
+    @Test
+    fun `a metadata write takes over the contacts of another device's copy before it reads its own`() = test {
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        val edits = mapOf(RING_IDENTITY to mapOf(RING_CONTACT to PubkyContactEdit(PubkyProfileData("Al", ""), 5)))
+        val overrides = mapOf(RING_CONTACT to PubkyProfileData("Al", ""))
+        whenever { pubkyRepo.contactProfileOverrides(edits) }.thenReturn(overrides)
+        whenever(pubkyRepo.mergeStoredContacts(any())).thenAnswer {
+            val stored = it.getArgument<MetadataBackupV1>(0)
+            whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(stored.pubkyRingContacts))
+            whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(stored.pubkyContactEdits))
+            Result.success(Unit)
+        }
+        val envelope = metadataEnvelope(pubkyRingContacts = ringContacts, pubkyContactEdits = edits)
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(envelope.toByteArray())
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString())
+        assertEquals(ringContacts, payload.pubkyRingContacts)
+        assertEquals(edits, payload.pubkyContactEdits)
+        assertEquals(overrides, payload.pubkyContactProfileOverrides)
+    }
+
+    @Test
+    fun `a metadata write carries the contacts of hardware payments, another device's too`() = test {
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        val contacts = mapOf("$HARDWARE_WALLET_ID:row" to RING_CONTACT)
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(contacts))
+        val theirs = mapOf("$HARDWARE_WALLET_ID:other" to RING_IDENTITY)
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                val stored = metadataEnvelope(cache = AppCacheData(hwActivityContacts = theirs)).toByteArray()
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString())
+        assertEquals(contacts, payload.cache.hwActivityContacts)
+        verifyBlocking(activityRepo) { keepHardwareContacts(theirs) }
     }
 
     @Test
@@ -5562,7 +5650,7 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(listOf(preActivityMetadata())))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
@@ -5590,14 +5678,13 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(migratedMetadataJson))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreSessionBackupState(anyOrNull()) }.thenReturn(Result.success(Unit))
-        whenever { pubkyRepo.restoreContactProfileOverrides(anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.restoreContactEdits(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreRingContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         // Read back by the rewrite through getMetadataBackupPayload().
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }
             .thenReturn(Result.success(restorableMetadata))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
@@ -5642,6 +5729,7 @@ class BackupRepoTest : BaseUnitTest() {
         hwWalletNames: Map<String, String>? = null,
         pubkyRingContacts: Map<String, List<RingContact>>? = null,
         pubkyDeletedContacts: Map<String, Set<String>>? = null,
+        pubkyContactEdits: PubkyContactEdits? = null,
         droppedJadeWalletIds: List<String>? = null,
         hwWalletRenames: Map<String, HwWalletRename>? = null,
     ) = json.encodeToString(
@@ -5651,6 +5739,7 @@ class BackupRepoTest : BaseUnitTest() {
             cache = cache,
             pubkyRingContacts = pubkyRingContacts,
             pubkyDeletedContacts = pubkyDeletedContacts,
+            pubkyContactEdits = pubkyContactEdits,
             hwWalletNames = hwWalletNames,
             hwWalletRenames = hwWalletRenames,
             droppedJadeWalletIds = droppedJadeWalletIds,
@@ -5896,6 +5985,7 @@ class BackupRepoTest : BaseUnitTest() {
             usdtDisplayBalance = CachedUsdtBalance(address = id, network = "regtest", balance = 1u),
             deletedActivities = listOf(id),
             detachedActivityContacts = setOf(id),
+            hwActivityContacts = mapOf(id to id),
             pendingLightningMessages = mapOf(id to id),
             paykitSwapHolds = mapOf(id to PaykitSwapHold(deliveredSats = 1uL, note = id)),
             paykitRequestNotes = mapOf(id to id),
