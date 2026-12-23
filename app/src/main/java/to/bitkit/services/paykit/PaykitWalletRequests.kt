@@ -322,6 +322,11 @@ class PaykitWalletRequests internal constructor(
     /** Emits when a request or a payment changed, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    /** Whether the last read left out requests Paykit can't open right now, so one that is missing may be there. */
+    @Volatile
+    var hasUnread: Boolean = false
+        private set
+
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -376,7 +381,7 @@ class PaykitWalletRequests internal constructor(
     suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
-        val listed = wallet.requests()
+        val listed = wallet.requests().also { hasUnread = it.leftOut > 0uL }
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val blocked = blockedPeers(wallet)
         val requests = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
@@ -395,7 +400,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        val listed = wallet.recurringRequests().entries
+        val listed = wallet.recurringRequests().also { hasUnread = it.leftOut > 0uL }.entries
         if (listed.isEmpty()) return@withContext emptyList()
         val nowMs = clock.nowMs()
         val states = synchronized(subscriptionsLock) { subscriptions.load() }

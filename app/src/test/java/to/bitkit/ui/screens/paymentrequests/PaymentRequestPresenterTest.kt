@@ -398,6 +398,41 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what was shown doesn't open again after Paykit couldn't open its record for a while`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        val monthly = SubscriptionFrequency.MONTHLY.recurrence(0L)
+        val proposal = payable(seed = 2).copy(recurrence = monthly)
+        var isOpen = true
+        whenever(requests.hasUnread).thenAnswer { !isOpen }
+        whenever(allowances.hasUnread).thenAnswer { !isOpen }
+        // Another of each stays listed, so what was shown is trimmed.
+        whenever(requests.incomingRequests()).thenAnswer { listOfNotNull(payable().takeIf { isOpen }) }
+        whenever(requests.recurringRequests()).thenAnswer {
+            listOfNotNull(proposal.takeIf { isOpen }, payable(seed = 3).copy(recurrence = monthly))
+        }
+        whenever(allowances.allowances()).thenAnswer { listOfNotNull(allowance("4").takeIf { isOpen }, allowance("5")) }
+        val shown = mutableListOf<String>()
+        suspend fun present() = with(presenter()) {
+            presentNext({ true }) { request, _ -> shown += request.key }
+            presentNextSubscription({ true }) { shown += it.id }
+            presentNextAllowance({ true }) { shown += it.id }
+        }
+        with(presenter()) {
+            markShown(payable())
+            listOf(proposal.key, payable(seed = 3).key).forEach { markSubscriptionShown(it) }
+            listOf("4", "5").forEach { markAllowanceShown(it) }
+        }
+
+        isOpen = false
+        present()
+        isOpen = true
+        present()
+
+        assertEquals(emptyList(), shown)
+    }
+
+    @Test
     fun `an asked-for allowance waits for the feed and for a tapped reminder`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))

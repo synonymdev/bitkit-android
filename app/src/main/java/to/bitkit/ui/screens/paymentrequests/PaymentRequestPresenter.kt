@@ -146,7 +146,9 @@ class PaymentRequestPresenter internal constructor(
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || isProposal(it) }
+            // One Paykit can't open right now is back later, and was shown all the same.
+            val stillListed =
+                shownBefore.filterTo(mutableSetOf()) { it in listed || isProposal(it) || requests.hasUnread }
             if (stillListed != shownBefore) saveShown(identity, started, stillListed)
             for (request in unshown(incoming, stillListed)) {
                 if (!canPresent()) return
@@ -168,7 +170,7 @@ class PaymentRequestPresenter internal constructor(
     suspend fun presentNextAllowance(
         canPresent: suspend () -> Boolean,
         present: (PaykitAllowance) -> Unit,
-    ): Boolean = presentNextProposal(ALLOWANCE, canPresent, { it.id }, present) {
+    ): Boolean = presentNextProposal(ALLOWANCE, canPresent, { it.id }, present, { allowances.hasUnread }) {
         allowances.allowances().filter { it.isAnswerable && it.isAllower }
     }
 
@@ -176,7 +178,7 @@ class PaymentRequestPresenter internal constructor(
     suspend fun presentNextSubscription(
         canPresent: suspend () -> Boolean,
         present: (PaykitSubscription) -> Unit,
-    ): Boolean = presentNextProposal(SUBSCRIPTION, canPresent, { it.id }, present) {
+    ): Boolean = presentNextProposal(SUBSCRIPTION, canPresent, { it.id }, present, { requests.hasUnread }) {
         val now = clock.now()
         requests.recurringRequests().mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
     }
@@ -186,6 +188,7 @@ class PaymentRequestPresenter internal constructor(
         canPresent: suspend () -> Boolean,
         key: (T) -> String,
         present: (T) -> Unit,
+        hasUnread: () -> Boolean,
         load: suspend () -> List<T>,
     ): Boolean = checkMutex.withLock {
         val started = synchronized(lock) { if (requested != null) return false else generation }
@@ -197,7 +200,8 @@ class PaymentRequestPresenter internal constructor(
         }
         val shownBefore = loadShown(identity, started) ?: return false
         val listed = asked.map { prefix + key(it) }
-        val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || !it.startsWith(prefix) }
+        val stillListed =
+            shownBefore.filterTo(mutableSetOf()) { it in listed || !it.startsWith(prefix) || hasUnread() }
         if (stillListed != shownBefore) saveShown(identity, started, stillListed)
         val next = asked.firstOrNull { prefix + key(it) !in stillListed } ?: return false
         if (!canPresent()) return false

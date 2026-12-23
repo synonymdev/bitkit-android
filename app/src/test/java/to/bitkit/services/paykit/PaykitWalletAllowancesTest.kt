@@ -514,6 +514,62 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an allowance Paykit can't open right now stays as last read, but pays nothing`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED, consented = true)
+            .copy(totals = AllowanceTotals(PaykitBitcoin.amount(0uL), PaykitBitcoin.amount(0uL)))
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
+        sut.afterReceive(wallet)
+        val read = checkNotNull(sut.entries.value?.single())
+        assertTrue(read.isReadyToPay)
+        assertFalse(sut.hasUnread)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
+        sut.afterReceive(wallet)
+        assertEquals(listOf(read.copy(isReadyToPay = false)), sut.entries.value)
+        assertEquals(setOf(read.counterparty), sut.activeCounterparties())
+        assertTrue(sut.hasUnread)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
+        sut.afterReceive(wallet)
+        assertEquals(listOf(read), sut.entries.value)
+
+        // With none left out, one that is missing is gone.
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        sut.afterReceive(wallet)
+        assertEquals(emptyList(), sut.entries.value)
+        assertFalse(sut.hasUnread)
+    }
+
+    @Test
+    fun `automatic payments stay paused while the paused allowance can't be opened`() = runTest {
+        val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+        whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))
+        whenever(wallet.allowances()).thenReturn(allowanceList(paused))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED, consented = true)))
+        sut.refresh()
+        assertNull(sut.automaticPaymentPause.value)
+    }
+
+    @Test
+    fun `an allowance of another wallet isn't kept for one that can't open its own`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED, consented = true)))
+        sut.refresh()
+
+        val next = mock<NativeWallet> { onBlocking { allowances() } doReturn allowanceList(leftOut = 1uL) }
+        openWallet = next
+        sut.refresh()
+
+        assertEquals(emptyList(), sut.entries.value)
+    }
+
+    @Test
     fun `an executor waiting for the user's confirmation isn't resumed`() = runTest {
         whenever(wallet.allowances())
             .thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))

@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowanceList
 import com.synonym.paykit.AllowanceResume
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
@@ -142,6 +143,11 @@ class PaykitWalletAllowances internal constructor(
     // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
     private var readFrom: NativeWallet? = null
 
+    /** Whether the last read left out Allowances Paykit can't open right now, so one that is missing may be there. */
+    @Volatile
+    var hasUnread: Boolean = false
+        private set
+
     private val _automaticPaymentPause = MutableStateFlow<PaykitAllowancePause?>(null)
 
     /** Why automatic payments wait for the user, null when they don't. */
@@ -187,32 +193,38 @@ class PaykitWalletAllowances internal constructor(
         wallet: NativeWallet,
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
-        val views = wallet.allowances().entries.also(onViews)
-        val appId = if (views.any { it.executorAppId != null }) wallet.appId() else null
-        publish(wallet, views, pause(views, wallet), appId)
+        val list = wallet.allowances().also { onViews(it.entries) }
+        val appId = if (list.entries.any { it.executorAppId != null }) wallet.appId() else null
+        publish(wallet, list, pause(list.entries, wallet), appId)
     }
 
     private fun publish(
         from: NativeWallet,
-        views: List<AllowanceView>,
+        list: AllowanceList,
         pause: PaykitAllowancePause?,
         appId: ByteArray?,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
-        val allowances = views.mapNotNull {
+        val listed = list.entries.mapNotNull {
             val id = it.record.toHex()
             val isExecutor = it.executorAppId == null || it.executorAppId.contentEquals(appId)
             PaykitAllowance.from(it, kept.limits[id], isPaused(it), canPayHere = isExecutor && id !in notResumed)
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
-        if (wallet() !== from) return allowances
+        if (wallet() !== from) return listed
+        // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
+        val ids = list.entries.map { it.record.toHex() }.toSet()
+        val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
+            .filter { it.id !in ids }.map { it.copy(isReadyToPay = false) }
+        val allowances = listed + unread
         _entries.update { allowances }
         readFrom = from
+        hasUnread = list.leftOut > 0uL
         val unannounced = kept.unannouncedOffers - announcedOffers
         _offersToAnnounce.update {
             allowances.filter { it.id in unannounced && it.lifecycle == AllowanceStatus.ACCEPTED }
         }
-        _automaticPaymentPause.update { pause }
+        _automaticPaymentPause.update { before -> pause ?: before.takeIf { unread.any { it.isPaused } } }
         allowances
     }
 
