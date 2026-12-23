@@ -34,6 +34,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Endpoint
 import to.bitkit.models.MethodId
 import to.bitkit.models.PreparedWatchOnlyAccountClaim
@@ -46,6 +47,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -105,6 +107,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
     private val usdtRepo = mock<UsdtRepo>()
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn MutableStateFlow(true) }
+    private val pubkyRepo = mock<PubkyRepo>()
     private val ringSignInRepo = mock<RingSignInRepo>()
     private val isUnlocked = MutableStateFlow(true)
     private var isSheetOpen = true
@@ -123,6 +126,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             openRing
         }
     }
+    private var signedIn: String? = SELLER
     private var isBitkitApproved = false
     private val sent = mutableListOf<ByteArray>()
     private var sut = createSut()
@@ -246,6 +250,21 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         assertEquals(3, opened.size)
         assertEquals(1, opened.distinct().size)
         verifyNoInteractions(accountRepo, pubkyService)
+    }
+
+    @Test
+    fun `a pubky that is gone once the USDT address is read leaves no request for ring`() = test {
+        whenever(usdtRepo.paymentEndpoint()).doSuspendableAnswer {
+            signedIn = null
+            Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}"))
+        }
+        whenever(ringSignInRepo.openPaykitWallet()).doSuspendableAnswer { awaitCancellation() }
+
+        val connecting = async { connect(ShopChoice(ACCOUNT_NAME, null, USDT_ADDRESS), withUsdt = true) }
+        runCurrent()
+
+        assertTrue(saved.isEmpty())
+        assertIs<PaykitRingShopTimedOutError>(connecting.await().exceptionOrNull())
     }
 
     @Test
@@ -571,12 +590,18 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         val ringShop = PaykitRingShopApproval(
             keychain = keychain,
             json = Json,
-            ringPubky = { SELLER },
+            ringPubky = { signedIn },
             isBitkitApproved = { isBitkitApproved },
             isSigningIn = { !isBitkitApproved },
             clock = clock,
         )
         whenever(walletService.ringShop).thenReturn(ringShop)
+        whenever { pubkyRepo.beginRingShop(any(), any(), any(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            val (link, pubky, accountName) = List(3) { i -> it.getArgument<String>(i) }
+            runSuspendCatching { ringShop.begin(link, pubky, accountName, it.getArgument(3), it.getArgument(4)) }
+        }
+        whenever { pubkyRepo.ringShopLink(any()) }
+            .doSuspendableAnswer { runSuspendCatching { ringShop.ringLink(it.getArgument(0)) } }
         return ConnectShopUseCase(
             paykitAppsRepo,
             pubkyService,
@@ -584,6 +609,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             accountRepo,
             usdtRepo,
             usdtPreferences,
+            pubkyRepo,
             ringSignInRepo,
             sharedPubkyClient,
             testDispatcher,

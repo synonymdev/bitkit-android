@@ -9,6 +9,7 @@ import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -166,6 +167,9 @@ class PaykitWalletRequests internal constructor(
 
         /** The most reads that look for the end of the feed in one go. */
         private const val MAX_FEED_READS = 20
+
+        /** How long before a payment further reads may still begin, while more of the feed waits. */
+        private val CATCH_UP = 20.seconds
 
         private val ENDED = setOf(
             OneTimeRequestStatus.CANCELLED,
@@ -504,7 +508,7 @@ class PaykitWalletRequests internal constructor(
 
     /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
     suspend fun duePayments(): List<PaykitIncomingRequest> =
-        recurringRequests().flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
+        recurringRequests().filter { it.isSubscribed }.flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
 
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
@@ -784,7 +788,7 @@ class PaykitWalletRequests internal constructor(
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
-            keepIfSentOut(key, payment.result)
+            keepIfSentOut(key, payment)
             automaticResult(payment.result)
         } catch (error: WalletException) {
             automaticResult(refusedResult(error, hasBegun = false))
@@ -829,9 +833,19 @@ class PaykitWalletRequests internal constructor(
     private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Boolean {
         val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
         if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) return true
-        return runSuspendCatching { readFeed(wallet) }.onFailure {
+        return runSuspendCatching { catchUp(wallet) }.onFailure {
             Logger.warn("Failed to read Paykit before a payment: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.isSuccess
+    }
+
+    // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
+    // further read begins after a while.
+    private suspend fun catchUp(wallet: NativeWallet) {
+        val startedAtMs = clock.nowMs()
+        repeat(MAX_FEED_READS) {
+            val hasMore = readFeed(wallet) == PaykitFeedReadEnd.MORE
+            if (!hasMore || clock.nowMs() - startedAtMs >= CATCH_UP.inWholeMilliseconds) return
+        }
     }
 
     private suspend fun paying(
@@ -845,7 +859,7 @@ class PaykitWalletRequests internal constructor(
         paidByHand += key
         while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
-            pay(wallet).also { keepIfSentOut(key, it.result) }
+            pay(wallet).also { keepIfSentOut(key, it) }
         } finally {
             release(key)
         }
@@ -919,13 +933,18 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
-    private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
-        val isSentOut = when (result) {
+    private fun keepIfSentOut(key: String, payment: PaykitPayment) = synchronized(sentOutLock) {
+        val isSentOut = when (val result = payment.result) {
             is PaykitPayResult.Outcome ->
                 PaykitOutcomeRank.of(result.outcome) != PaykitOutcomeRank.FAILED &&
                     PaykitOutcomeRank.attemptId(result.outcome) !in failedAttempts
 
-            is PaykitPayResult.Pending -> true
+            // The payment's own attempt can say that nothing went out, as when the wallet closed first or its failure
+            // was handled already. Without one, or while none can be read, it may have.
+            is PaykitPayResult.Pending -> payment.attempt?.let {
+                it.state != PaykitMethodAttempt.State.FAILED && it.attemptId !in failedAttempts
+            } ?: true
+
             is PaykitPayResult.MayBePaid, is PaykitPayResult.Refused -> false
         }
         if (isSentOut) sentOut += key
@@ -1060,8 +1079,16 @@ class PaykitWalletRequests internal constructor(
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
         val key = PaykitIncomingRequest.key(request.id)
-        recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }?.duePayments()
-            ?.firstOrNull { it.isPayable }
+        // Accepted all the same when that can't be read: the payment then waits in the list.
+        val subscription = runSuspendCatching {
+            recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        }.onFailure {
+            Logger.warn(
+                "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+        }.getOrNull()
+        subscription?.duePayments()?.firstOrNull { it.isPayable }
             ?.let { due -> PaykitFirstPayment(due, destinations.takeIf { due.period == request.period }) }
     }
 
@@ -1368,7 +1395,7 @@ class PaykitWalletRequests internal constructor(
                 PaykitFeedReadEnd.COMPLETE -> {
                     val activity = wallet.payeeActivity()
                     // Each record Paykit can't open may be any request's.
-                    return SoldActivity(activity.entries.own(), isComplete = activity.leftOut == 0uL)
+                    return SoldActivity(activity.own(wallet), isComplete = activity.leftOut == 0uL)
                 }
 
                 PaykitFeedReadEnd.INCOMPLETE -> return null
@@ -1543,12 +1570,12 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
-     * right after it a read of its own.
+     * right after it a read of its own, unless a later one found more.
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
             behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-            if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
+            lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
 
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record listed. */
@@ -1619,11 +1646,12 @@ class PaykitWalletRequests internal constructor(
 
     // What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit it themselves;
     // their requests are kept for the names of their payers.
-    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> = wallet.payeeActivity().entries.own()
+    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> = wallet.payeeActivity().own(wallet)
 
-    private fun List<PayeeRequest>.own(): List<PayeeRequest> {
-        val (own, services) = partition { it.label == null }
-        keepServiceRecords(services)
+    private fun PayeeActivityList.own(wallet: NativeWallet): List<PayeeRequest> {
+        val (own, services) = entries.partition { it.label == null }
+        // Until a read reaches the end they can be short, and a name shown already would go again.
+        if (behind !== wallet) keepServiceRecords(services)
         return own
     }
 
@@ -1680,7 +1708,7 @@ class PaykitWalletRequests internal constructor(
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
         if (isChanged) notifyChanged()
-        keepMissedReceipts(records, wallet)
+        keepMissedReceipts(current, wallet)
         closePaidOutside(wallet, current)
     }
 

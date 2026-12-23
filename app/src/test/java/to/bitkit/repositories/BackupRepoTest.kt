@@ -6631,6 +6631,7 @@ class BackupRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { sut },
         )
     }
 
@@ -6893,12 +6894,16 @@ class BackupRepoTest : BaseUnitTest() {
             whenever(walletRepo.replaceReusableReceiveAddress()).thenReturn(Result.success(Unit))
             val changed = CompletableDeferred<Unit>()
             // The node's own part of the change can't be cancelled.
+            var changes = 0
             whenever(lightningRepo.watchMonitoredTypes()).doSuspendableAnswer {
-                withContext(NonCancellable) { changed.await() }
+                if (changes++ == 0) withContext(NonCancellable) { changed.await() }
                 Result.success(Unit)
             }
-            sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
-            runCurrent()
+            // The second merge cancels what the first one started.
+            repeat(2) {
+                sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+                runCurrent()
+            }
 
             val ending = async { end() }
             runCurrent()
@@ -6909,6 +6914,29 @@ class BackupRepoTest : BaseUnitTest() {
             ending.await()
         }
         verifyBlocking(privatePaykitAddressReservationRepo) { preparePublicAddressRestore() }
+    }
+
+    @Test
+    fun `a merged type the running node didn't take before the app's screen closed is watched when it opens`() = test {
+        stubWalletMerge().complete(Unit)
+        whenever(walletRepo.replaceReusableReceiveAddress()).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.watchMonitoredTypes()).doSuspendableAnswer { awaitCancellation() }
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+        sut.stopObservingBackups()
+        runCurrent()
+        // Nothing is left to raise when the stored copy is read again.
+        storeWalletCopy("{}".toByteArray())
+        clearInvocations(lightningRepo)
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(lightningRepo) { watchMonitoredTypes() }
+        } finally {
+            sut.stopObservingBackups()
+        }
     }
 
     /** Another device's copy raises a ceiling here, saved once the returned deferred completes. */
@@ -8813,5 +8841,6 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         cacheStore = cacheStore,
         keychain = keychain,
+        backupRepo = { sut },
     )
 }

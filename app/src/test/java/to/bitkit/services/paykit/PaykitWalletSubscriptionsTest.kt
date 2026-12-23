@@ -722,6 +722,15 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription Paykit accepted is no failure when its first payment can't be read`() = runTest {
+        whenever(wallet.recurringRequests()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+
+        assertNull(sut.subscribe(proposal(day(0))))
+
+        verify(wallet).acceptSubscription(any(), isNull())
+    }
+
+    @Test
     fun `a subscription whose caller is gone once it was accepted still tells screens and reminders`() = runTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = {
@@ -1145,6 +1154,33 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
 
             assertTrue(sut.recurringRequests().isEmpty())
+        }
+    }
+
+    @Test
+    fun `a canceled subscription keeps the rows of the periods that may have been paid, and asks for none`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val unclear = periodView(day(1)).copy(paid = false, mayBePaid = true)
+            val canceled = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.CANCELLED)
+                .let { it.copy(periods = it.periods + unclear) }
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(canceled))
+            val payment = paymentEntry(day(2), PaymentStage.PAYING)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+
+            val listed = sut.recurringRequests().single()
+
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, listed.status)
+            assertEquals(
+                listOf(
+                    PaykitIncomingRequest.key(canceled.id, day(1)) to PaykitIncomingRequest.Status.MAY_BE_PAID,
+                    PaykitIncomingRequest.key(canceled.id, day(2)) to PaykitIncomingRequest.Status.BEING_PAID,
+                ),
+                listed.duePayments().map { it.key to it.status },
+            )
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.current(listed.duePayments().last())?.status)
+            // Nor is a savings payment of one sent again.
+            assertEquals(emptyList(), sut.duePayments())
         }
     }
 

@@ -8799,12 +8799,15 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `cancelling updateAddressType clears the change in progress`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(MutableSharedFlow(replay = 1))
+        stubSettings(SettingsData())
+        val nodeAnswers = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { nodeAnswers.await() }
 
         val job = CoroutineScope(testDispatcher).async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
         assertTrue(sut.isChangingAddressType())
         job.cancel()
+        nodeAnswers.complete(Unit)
         testScheduler.advanceUntilIdle()
 
         assertFalse(sut.isChangingAddressType())
@@ -8815,7 +8818,7 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
         whenever(settingsStore.data).thenReturn(MutableSharedFlow(replay = 1))
 
-        val job = CoroutineScope(testDispatcher).async { sut.setMonitoring(AddressType.P2TR, enabled = true) }
+        val job = CoroutineScope(testDispatcher).async { sut.setMonitoring(AddressType.P2TR, enabled = false) }
         testScheduler.advanceUntilIdle()
         assertTrue(sut.isChangingAddressType())
         job.cancel()
@@ -8827,9 +8830,9 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `updateAddressType should fail when already in progress`() = test {
         startNodeForTesting()
-        val settingsFlow = MutableSharedFlow<SettingsData>(replay = 1)
-        whenever(settingsStore.data).thenReturn(settingsFlow)
-        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        val nodeAnswers = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { nodeAnswers.await() }
 
         val scope = CoroutineScope(testDispatcher)
         val job1 = scope.async {
@@ -8838,12 +8841,7 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
         val job2 = scope.async { sut.updateAddressType("legacy", listOf("legacy")) }
         val result2 = job2.await()
-        settingsFlow.emit(
-            SettingsData(
-                selectedAddressType = "nativeSegwit",
-                addressTypesToMonitor = listOf("nativeSegwit"),
-            ),
-        )
+        nodeAnswers.complete(Unit)
         val result1 = job1.await()
 
         assertTrue(result2.isFailure)
@@ -9054,18 +9052,11 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
         for (isFailing in listOf(false, true)) {
             val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
-            // A merge or a restore adds its types right after this change read the settings, and one more during it.
-            whenever(settingsStore.data).thenReturn(
-                flow {
-                    val read = settings.value
-                    if (read.addressTypesToMonitor.size == 1) {
-                        settings.update { it.copy(addressTypesToMonitor = listOf("nativeSegwit", "legacy")) }
-                    }
-                    emit(read)
-                }
-            )
+            // A merge or a restore adds its types while the node takes this one.
             whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
-                settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "nestedSegwit") }
+                settings.update {
+                    it.copy(addressTypesToMonitor = it.addressTypesToMonitor + listOf("legacy", "nestedSegwit"))
+                }
                 if (isFailing) throw AppError("node refused")
             }
 
@@ -9085,7 +9076,110 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertFailsWith<CancellationException> { sut.setMonitoring(AddressType.P2TR, enabled = true) }
 
-        verifyBlocking(settingsStore, times(1)) { update(any()) }
+        verifyBlocking(settingsStore, never()) { update(any()) }
+    }
+
+    @Test
+    fun `a type a merge asks for stays in the settings when the user's own change to it fails`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
+            settings.update { it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + "taproot").distinct()) }
+            throw AppError("node refused")
+        }
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a type the node keeps stays switched on, also when a merge brings another meanwhile`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        whenever(lightningService.removeAddressTypeFromMonitor(AddressType.P2TR)).thenAnswer {
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "legacy") }
+            throw AppError("node refused")
+        }
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = false).isFailure)
+
+        assertEquals(setOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor.toSet())
+    }
+
+    @Test
+    fun `a type the node watches already can be switched on`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        whenever(lightningService.listMonitoredAddressTypes())
+            .thenReturn(listOf(AddressType.P2WPKH, AddressType.P2TR))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR))
+            .thenAnswer { throw AppError("already monitored") }
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isSuccess)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a new selected type keeps the types a merge brings meanwhile, whether the change succeeds or fails`() = test {
+        startNodeForTesting()
+        for (isFailing in listOf(false, true)) {
+            val settings = stubSettings(
+                SettingsData(selectedAddressType = "legacy", addressTypesToMonitor = listOf("nativeSegwit")),
+            )
+            // The running node takes on a merged type only later.
+            whenever(lightningService.listMonitoredAddressTypes())
+                .thenReturn(listOf(AddressType.P2TR, AddressType.P2WPKH, AddressType.P2PKH))
+            whenever(lightningService.setPrimaryAddressType(AddressType.P2TR)).thenAnswer {
+                settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "nestedSegwit") }
+                if (isFailing) throw AppError("node refused")
+            }
+
+            assertEquals(isFailing, sut.updateAddressType("taproot", listOf("nativeSegwit", "taproot")).isFailure)
+
+            val kept = settings.value
+            assertEquals(if (isFailing) "legacy" else "taproot", kept.selectedAddressType)
+            val added = if (isFailing) emptySet() else setOf("taproot", "legacy")
+            val expected = setOf("nativeSegwit", "nestedSegwit") + added
+            assertEquals(expected, kept.addressTypesToMonitor.toSet(), "failing: $isFailing")
+        }
+    }
+
+    @Test
+    fun `a change of the selected type is kept whole when its screen closes meanwhile`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        val nodeAnswers = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { nodeAnswers.await() }
+
+        val change = CoroutineScope(testDispatcher).async { sut.updateAddressType("taproot", listOf("taproot")) }
+        testScheduler.advanceUntilIdle()
+        change.cancel()
+        nodeAnswers.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("taproot", settings.value.selectedAddressType)
+        assertFalse(sut.isChangingAddressType())
+    }
+
+    @Test
+    fun `a type switched off between two tries is not switched on again`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
+            settings.update { it.copy(addressTypesToMonitor = listOf("nativeSegwit")) }
+            throw AppError("node busy")
+        }
+
+        assertTrue(sut.watchMonitoredTypes().isSuccess)
+
+        verifyBlocking(lightningService, times(1)) { addAddressTypeToMonitor(AddressType.P2TR) }
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
     }
 
     private fun stubSettings(settings: SettingsData): MutableStateFlow<SettingsData> {
@@ -9152,8 +9246,8 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         verifyBlocking(settingsStore) { update(transforms.capture()) }
         assertEquals(
-            listOf("taproot", "nativeSegwit"),
-            transforms.firstValue(previous).addressTypesToMonitor,
+            setOf("taproot", "nativeSegwit"),
+            transforms.firstValue(previous).addressTypesToMonitor.toSet(),
         )
     }
 
@@ -9172,8 +9266,7 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.updateAddressType("taproot", listOf("taproot", "nativeSegwit"))
 
         assertTrue(result.isFailure)
-        // Verify rollback happened (update called twice: once for new settings, once for rollback)
-        verifyBlocking(settingsStore, times(2)) { update(any()) }
+        verifyBlocking(settingsStore, never()) { update(any()) }
     }
 
     @Test
@@ -9353,18 +9446,9 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `pruneEmptyAddressTypesAfterRestore should skip when address type change in progress`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(
-            flowOf(
-                SettingsData(
-                    selectedAddressType = "nativeSegwit",
-                    addressTypesToMonitor = listOf("nativeSegwit", "taproot")
-                )
-            )
-        )
-        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
         // Start an address type change to set isChangingAddressType
-        val settingsFlow = MutableSharedFlow<SettingsData>()
-        whenever(settingsStore.data).thenReturn(settingsFlow)
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { awaitCancellation() }
         val scope = CoroutineScope(testDispatcher)
         scope.async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
@@ -9376,7 +9460,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `setMonitoring should rollback on service failure`() = test {
+    fun `setMonitoring changes no settings when the node refuses a type`() = test {
         startNodeForTesting()
         whenever(settingsStore.data).thenReturn(
             flowOf(
@@ -9393,8 +9477,7 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.setMonitoring(AddressType.P2TR, enabled = true)
 
         assertTrue(result.isFailure)
-        // Verify rollback happened (update called twice: once for new, once for rollback)
-        verifyBlocking(settingsStore, times(2)) { update(any()) }
+        verifyBlocking(settingsStore, never()) { update(any()) }
     }
 
     @Test

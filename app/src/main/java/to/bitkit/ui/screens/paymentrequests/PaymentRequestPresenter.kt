@@ -26,6 +26,8 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -54,6 +56,8 @@ class PaymentRequestPresenter internal constructor(
     private val shownRequests: PaykitShownRequests,
     private val walletBackup: PaykitWalletBackupStore,
     private val ioDispatcher: CoroutineDispatcher,
+    /** The payments that may have paid. */
+    private val checks: suspend () -> List<PaykitPaymentCheck>,
     private val clock: Clock = Clock.System,
     private val identity: () -> String?,
 ) {
@@ -63,6 +67,7 @@ class PaymentRequestPresenter internal constructor(
         allowances: PaykitWalletAllowances,
         shownRequests: PaykitShownRequests,
         walletBackup: PaykitWalletBackupStore,
+        paymentChecks: PaykitPaymentChecks,
         pubkyRepo: PubkyRepo,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -71,6 +76,7 @@ class PaymentRequestPresenter internal constructor(
         shownRequests,
         walletBackup,
         ioDispatcher,
+        checks = { withContext(ioDispatcher) { paymentChecks.all() } },
         identity = { pubkyRepo.publicKey.value },
     )
 
@@ -137,13 +143,13 @@ class PaymentRequestPresenter internal constructor(
             val identity = identity() ?: return
             // Before the read, so a read of the store from before the feed's never takes the first presentation.
             val isSynced = requests.isSynced
-            val incoming = runSuspendCatching { requests.duePayments() + requests.incomingRequests() }.getOrElse {
+            val (incoming, unpaid) = runSuspendCatching { readIncoming() }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
                 return
             }
             // While another phone goes on with the wallet none waits for an answer here.
-            val open = incoming.filter { it.isOpen && !requests.isWalletPaused }.mapTo(mutableSetOf()) { it.key }
+            val open = unpaid.filter { it.isOpen && !requests.isWalletPaused }.mapTo(mutableSetOf()) { it.key }
             val expired = synchronized(lock) {
                 if (generation != started) return
                 val waiting = payable.getAndUpdate { open }
@@ -151,13 +157,13 @@ class PaymentRequestPresenter internal constructor(
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
             if (expired.isNotEmpty()) _expired.tryEmit(expired)
-            if (presentRequested(incoming, isSynced, started, canPresent, present)) return
+            if (presentRequested(unpaid, isSynced, started, canPresent, present)) return
             // Until the feed was read, the store may still hold requests paid or withdrawn since.
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
             forgetGone(identity, started, shownBefore, shownBefore.filterNot { it in listed })
-            for (request in unshown(incoming, shownBefore)) {
+            for (request in unshown(unpaid, shownBefore)) {
                 if (!canPresent()) return
                 val destinations = runSuspendCatching { requests.destinationsOf(request) }.getOrElse {
                     Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
@@ -168,6 +174,16 @@ class PaymentRequestPresenter internal constructor(
                 return
             }
         }
+    }
+
+    /**
+     * The incoming requests, and those of them that no payment may have gone out for. A saved warning holds a request
+     * back also when Paykit lists it as open, and none opens while the warnings can't be read.
+     */
+    private suspend fun readIncoming(): Pair<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>> {
+        val incoming = requests.duePayments() + requests.incomingRequests()
+        val open = checks()
+        return incoming to incoming.filterNot { request -> open.any { it.isFor(request) } }
     }
 
     // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.

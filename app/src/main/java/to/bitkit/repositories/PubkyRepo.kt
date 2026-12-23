@@ -106,6 +106,7 @@ import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -1067,6 +1068,22 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Keeps a shop's request that Pubky Ring has to approve, see [PaykitRingShopApproval.begin]. */
+    suspend fun beginRingShop(
+        link: String,
+        pubky: String,
+        accountName: String,
+        accountId: String?,
+        usdtAddress: String?,
+    ): Result<Unit> = savingRingShop { begin(link, pubky, accountName, accountId, usdtAddress) }
+
+    /** The link to open Pubky Ring with for a shop's request, see [PaykitRingShopApproval.ringLink]. */
+    suspend fun ringShopLink(link: String): Result<String> = savingRingShop { ringLink(link) }
+
+    // A wipe waits for it or refuses it, so no request is saved after the wipe.
+    private suspend fun <T> savingRingShop(save: suspend PaykitRingShopApproval.() -> T): Result<T> =
+        identityChange { withContext(ioDispatcher) { paykitWalletService.ringShop.save() } }
+
     /**
      * Hands the [link] Pubky Ring returned with to the sign-in that waits for it, or else to the shop's request, and
      * answers what became of that.
@@ -1076,7 +1093,7 @@ class PubkyRepo @Inject constructor(
         identityChange { paykitWalletService.ringSignIn.onReturn(link) }
             .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
         _ringReturns.emit(Unit)
-        runSuspendCatching { paykitWalletService.ringShop.onReturn(link) }
+        savingRingShop { onReturn(link) }
             .onFailure { Logger.warn("Failed to take a shop's return from Ring", it, context = TAG) }
             .getOrNull()
     }
@@ -2378,10 +2395,15 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Adds [publicKey], who paid for a locked post of [seller], as a contact, unless they have no profile or the user
-     * deleted or blocked them. False while the import from Bitkit 3.2, which alone tells whom they deleted there, has
-     * yet to come, and fails when the rest can't be told.
+     * deleted or blocked them, or they are handled already, as [isHandled] tells right before the save. False while the
+     * import from Bitkit 3.2, which alone tells whom they deleted there, has yet to come, and fails when the rest can't
+     * be told.
      */
-    suspend fun importLocksReader(seller: String, publicKey: String): Boolean = withContext(ioDispatcher) {
+    suspend fun importLocksReader(
+        seller: String,
+        publicKey: String,
+        isHandled: () -> Boolean = { false },
+    ): Boolean = withContext(ioDispatcher) {
         val signIn = currentSignIn()?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, seller) }
             ?: throw PubkyContactError.SignInChanged
         if (!paykitLegacyImport.areBlocksIn()) return@withContext false
@@ -2392,7 +2414,11 @@ class PubkyRepo @Inject constructor(
             readStoredDeletedContacts(signIn)
             val added = contactWriteMutex.withLock {
                 requireContactWritable(signIn)
-                paykitWalletService.importContacts(withoutDeleted(signIn, keys))
+                if (isHandled()) return@withLock emptyList()
+                runSuspendCatching { paykitWalletService.importContacts(withoutDeleted(signIn, keys)) }.getOrElse {
+                    requireCurrentAfterFailure(signIn)
+                    throw it
+                }
             }
             if (added.isNotEmpty()) loadContactRecords()
         }

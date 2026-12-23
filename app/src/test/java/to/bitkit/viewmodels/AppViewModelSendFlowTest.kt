@@ -16757,6 +16757,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact's address that changed before a hardware wallet's transaction goes out is signed anew`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }.thenReturn(Result.success(250uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        stubContactDestinations(private = { listOf(onchainDestination(1u)) })
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        sut.openContactPayment(testPublicKey)
+        advanceUntilIdle()
+        enterContactAmount(5_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 5_150u)
+        // A maximum follows its fee, so Paykit is asked where that amount goes.
+        setSendState(sut.sendUiState.value.copy(amount = 4_900u))
+
+        stubContactDestinations(private = { refuse("transport") })
+        assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed))
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+
+        stubContactDestinations(private = { listOf(onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS)) })
+        assertEquals(HwRequestPayment.Changed, sut.payRequestWithHardware(signed))
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+    }
+
+    @Test
     fun `a contact that can't be paid says why and opens nothing`() = test {
         openContact(private = { refuse("waiting_for_list_clock_behind") }, public = { listOf(onchainDestination(1u)) })
 

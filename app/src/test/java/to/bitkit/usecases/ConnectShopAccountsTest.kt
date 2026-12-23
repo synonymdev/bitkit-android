@@ -111,6 +111,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         mock(),
         mock(),
         mock(),
+        mock(),
         testDispatcher,
     )
 

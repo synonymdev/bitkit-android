@@ -3750,6 +3750,84 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet wipe waits until a shop's return from Ring is saved, and no other is taken before its end`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=1"
+        val answer = PaykitRingShopAnswer("pubkyauth://signin_grant", PaykitRingShopEnding.APPROVED)
+        val save = CompletableDeferred<Unit>()
+        val finishWipe = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        whenever(ringShop.onReturn(link)).doSuspendableAnswer {
+            steps += "read"
+            save.await()
+            steps += "saved"
+            answer
+        }
+
+        val returned = async { sut.onRingReturn(link) }
+        runCurrent()
+        val wipe = async {
+            sut.withWalletWipeAdmission {
+                steps += "wiped"
+                finishWipe.await()
+            }
+        }
+        runCurrent()
+        save.complete(Unit)
+        assertEquals(answer, returned.await())
+        runCurrent()
+        assertEquals(listOf("read", "saved", "wiped"), steps)
+
+        assertNull(sut.onRingReturn(link))
+        verify(ringShop).onReturn(link)
+        finishWipe.complete(Unit)
+        wipe.await()
+        assertEquals(answer, sut.onRingReturn(link))
+    }
+
+    @Test
+    fun `a wallet wipe waits until a shop's request for Ring is saved, and none is saved before its end`() = test {
+        var save = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        suspend fun saving() {
+            steps += "read"
+            save.await()
+            steps += "saved"
+        }
+        whenever(ringShop.begin(any(), any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer { saving() }
+        whenever(ringShop.ringLink(any())).doSuspendableAnswer {
+            saving()
+            "pubkyring://"
+        }
+        val asks = listOf<suspend () -> Result<Any>>(
+            { sut.beginRingShop("pubkyauth://signin_grant", VALID_SELF_KEY, "shop", null, null) },
+            { sut.ringShopLink("pubkyauth://signin_grant") },
+        )
+
+        for (ask in asks) {
+            save = CompletableDeferred()
+            steps.clear()
+            val finishWipe = CompletableDeferred<Unit>()
+            val asking = async { ask() }
+            runCurrent()
+            val wipe = async {
+                sut.withWalletWipeAdmission {
+                    steps += "wiped"
+                    finishWipe.await()
+                }
+            }
+            runCurrent()
+            save.complete(Unit)
+            assertTrue(asking.await().isSuccess)
+            runCurrent()
+            assertEquals(listOf("read", "saved", "wiped"), steps)
+            assertTrue(ask().isFailure)
+
+            finishWipe.complete(Unit)
+            wipe.await()
+        }
+    }
+
+    @Test
     fun `a keychain that can't be read leaves nothing to go on with after Ring`() = test {
         whenever(ringShop.onReturn(any())).doSuspendableAnswer { error("keychain") }
         whenever(ringShop.resume()).doSuspendableAnswer { error("keychain") }
@@ -4702,6 +4780,46 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
         verifyBlocking(pubkyService) { fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B) }
         verifyBlocking(vssBackupClient) { getObject(BackupCategory.METADATA.name) }
+    }
+
+    @Test
+    fun `a Locks reader another phone handled during the profile look-up isn't saved again`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        val bob = createSnapshot(VALID_CONTACT_KEY_B, createPubkyProfile(name = "Bob"))
+        var isHandled = false
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).doSuspendableAnswer {
+            isHandled = true
+            bob
+        }
+
+        assertTrue(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) { isHandled })
+
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
+    fun `a Locks reader the sign-out closes the wallet under is no failed look-up`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        stubProfileRead(VALID_CONTACT_KEY_B, name = "Bob")
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
+        whenever { paykitWalletService.importContacts(any()) }.doSuspendableAnswer {
+            signOut.start()
+            revocation.started.await()
+            throw PaykitWalletClosedError()
+        }
+
+        assertFailsWith<PubkyContactError.SignInChanged> { sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) }
+        revocation.release.complete(Unit)
+
+        assertTrue(signOut.await().isSuccess)
     }
 
     @Test
