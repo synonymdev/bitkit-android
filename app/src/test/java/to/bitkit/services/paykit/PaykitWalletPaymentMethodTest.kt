@@ -803,7 +803,7 @@ class PaykitWalletPaymentMethodTest {
         rails.lightning = PaykitRailPayment(
             status = PaykitRailPayment.Status.FAILED,
             preimage = null,
-            timestampMs = null,
+            timestampMs = 5L,
             failure = PaykitPaymentFailure.ROUTE_NOT_FOUND,
         )
         sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "failed"))
