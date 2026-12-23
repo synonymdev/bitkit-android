@@ -1154,6 +1154,36 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `lists that can't be read as a request expires are told again`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val received = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL, deadlineMs = 60_000uL)
+        whenever(wallet.requests()).thenReturn(listOf(received))
+        val sent = PaykitSentRequest("open", PAYER, 1uL, "", createdAtMs = 0, expiresAtMs = 200_000)
+        orders.save(listOf(sent.copy(status = PaykitSentRequest.Status.REQUESTED)))
+        val changes = changesSeen()
+        sut.incomingRequests()
+        sut.sentRequests()
+        whenever(wallet.blockedCounterparties()).thenAnswer { throw WalletException.Closed() }
+
+        advanceTimeBy(61.seconds)
+        assertEquals(1, changes.size)
+        assertFailsWith<WalletException.Closed> { sut.incomingRequests() }
+        // A sent request expires only later, so its list has nothing to be told of yet.
+        assertFailsWith<WalletException.Closed> { sut.sentRequests() }
+        advanceTimeBy(31.seconds)
+        assertEquals(2, changes.size)
+
+        advanceTimeBy(109.seconds)
+        assertEquals(3, changes.size)
+        assertFailsWith<WalletException.Closed> { sut.sentRequests() }
+        advanceTimeBy(31.seconds)
+        assertEquals(4, changes.size)
+    }
+
+    @Test
     fun `a paid request says which way it was paid, never the way of a failed attempt`() = runTest {
         val paid = request(1, OneTimeRequestStatus.PAID)
         val other = request(2, OneTimeRequestStatus.PAID)
