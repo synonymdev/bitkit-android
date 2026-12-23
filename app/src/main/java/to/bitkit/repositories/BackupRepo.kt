@@ -1857,8 +1857,6 @@ class BackupRepo @Inject constructor(
         val droppedJadeWalletIds = hwWalletStore.loadBackedUpDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrElse { throw BackupIdentityUnavailable(it) }
-        val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides()
-            .getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyContactEdits = pubkyRepo.snapshotContactEdits().getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyRingContacts = pubkyRepo.snapshotRingContacts().getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyDeletedContacts = pubkyRepo.snapshotDeletedContacts().getOrElse { throw BackupIdentityUnavailable(it) }
@@ -1868,7 +1866,8 @@ class BackupRepo @Inject constructor(
             tagMetadata = tagMetadata,
             cache = cacheData.withoutDeviceOnlyFields().copy(hwActivityContacts = hwActivityContacts),
             pubkySession = pubkySession,
-            pubkyContactProfileOverrides = pubkyContactProfileOverrides,
+            // From the same read, or a restore would take an edit made in between for one of no known identity.
+            pubkyContactProfileOverrides = pubkyRepo.contactProfileOverrides(pubkyContactEdits),
             pubkyContactEdits = pubkyContactEdits,
             pubkyRingContacts = pubkyRingContacts,
             pubkyDeletedContacts = pubkyDeletedContacts,
