@@ -750,6 +750,69 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the requests are presented and the outbox sent while the public endpoints are still being published`() = test {
+        val wallet = readWallet()
+        whenever { publicEndpoints.syncIfOwed(wallet) }.doSuspendableAnswer { awaitCancellation() }
+
+        val reading = launch { sut.readFeedOnce(wallet) }
+        advanceTimeBy(1.minutes)
+
+        verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
+        verify(requests).onSynced()
+        verifyBlocking(wallet) { flush() }
+        reading.cancelAndJoin()
+    }
+
+    @Test
+    fun `public endpoints that fail to publish hold up no feed read, unless the wallet closed`() = test {
+        val wallet = readWallet()
+        var error: Exception = AppError("offline")
+        whenever { publicEndpoints.syncIfOwed(wallet) }.doSuspendableAnswer { throw error }
+
+        assertFalse(sut.readFeedOnce(wallet))
+
+        error = WalletException.Closed()
+        assertFailsWith<WalletException.Closed> { sut.readFeedOnce(wallet) }
+    }
+
+    @Test
+    fun `the public endpoints also go out when the outbox can't be sent, which the feed tries again`() = test {
+        val wallet = readWallet()
+        whenever { wallet.flush() }.doSuspendableAnswer { throw AppError("offline") }
+
+        assertFailsWith<AppError> { sut.readFeedOnce(wallet) }
+
+        verify(requests).onSynced()
+        verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
+    }
+
+    @Test
+    fun `the public endpoints wait for the last read of a long feed, so the requests show first`() = test {
+        val wallet = readWallet(hasMore = listOf(true, false))
+
+        assertFalse(sut.readFeedOnce(wallet))
+        verifyBlocking(publicEndpoints, never()) { syncIfOwed(any()) }
+
+        assertFalse(sut.readFeedOnce(wallet))
+        verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
+    }
+
+    private suspend fun readWallet(hasMore: List<Boolean> = listOf(false)): NativeWallet {
+        val wallet = mock<NativeWallet>()
+        val reports = hasMore.map { isMore ->
+            mock<WalletReceiveReport> {
+                on { events } doReturn emptyList()
+                on { more } doReturn isMore
+            }
+        }
+        whenever(wallet.receive()).thenReturn(reports.first(), *reports.drop(1).toTypedArray())
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+        return wallet
+    }
+
+    @Test
     fun `a partial feed read, with more to come or stopped at an event, never marks the request lists synced`() =
         test {
             val wallet = mock<NativeWallet>()

@@ -970,17 +970,21 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
-        if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)
+        val isRead = isListed && (report.stopped || !report.more)
+        if (isRead) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         handleNotices(wallet)
         runSuspendCatching { keepContactPaymentsOn.get()() }
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }
-        publicEndpoints.get().syncIfOwed(wallet)
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
         if (isListed && !report.more && !report.stopped) requests.get().onSynced()
-        wallet.flush()
+        val flush = runSuspendCatching { wallet.flush() }
+        // Last, since each of its steps can wait for the network, but also after a flush that failed: a withdrawal may
+        // be owed.
+        if (isRead) publishEndpoints(wallet)
+        flush.getOrThrow()
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
@@ -996,6 +1000,14 @@ class PaykitWalletService @Inject constructor(
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
+        }
+    }
+
+    // What fails stays owed, so the next read tries it again.
+    private suspend fun publishEndpoints(wallet: NativeWallet) {
+        runSuspendCatching { publicEndpoints.get().syncIfOwed(wallet) }.onFailure {
+            if (it is WalletException.Closed) throw it
+            Logger.warn("Failed to publish the public endpoints: '${describe(it)}'", context = TAG)
         }
     }
 
