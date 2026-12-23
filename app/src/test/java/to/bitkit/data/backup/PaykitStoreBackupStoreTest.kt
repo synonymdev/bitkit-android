@@ -1,5 +1,6 @@
 package to.bitkit.data.backup
 
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import org.junit.Before
 import org.junit.Test
@@ -89,6 +90,17 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
         whenever { client.setup(any()) }.thenReturn(Result.failure(AppError("no server")))
         assertFailsWith<AppError> { sut.load(identity) }
         assertEquals(0, writes)
+    }
+
+    @Test
+    fun `a stored copy that can't be decrypted counts as none and is written over`() = test {
+        whenever { client.getObject(PaykitStoreBackup.KEY) }
+            .thenReturn(Result.failure(VssException.GetException("undecryptable")))
+
+        assertNull(sut.load(identity))
+        sut.save(identity, copy(1uL))
+
+        assertEquals(1, writes)
     }
 
     @Test

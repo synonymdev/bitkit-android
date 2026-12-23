@@ -1,5 +1,7 @@
 package to.bitkit.data.backup
 
+import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssItem
 import to.bitkit.models.PaykitStoreBackup
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.utils.AppError
@@ -24,7 +26,7 @@ class PaykitStoreBackupStore @Inject constructor(
     /** The backup of [identity]'s store, or null when there is none. Throws while that can't be found out. */
     suspend fun load(identity: ByteArray): PaykitStoreCopy? {
         client.ensureSetupForUpload()
-        val backup = PaykitStoreBackup.decode(client.getObject(PaykitStoreBackup.KEY).getOrThrow()?.value)
+        val backup = PaykitStoreBackup.decode(fetch()?.value)
         if (backup.isFromLaterVersion) {
             Logger.warn("Found a Paykit store backup only a later version can read", context = TAG)
         }
@@ -38,7 +40,7 @@ class PaykitStoreBackupStore @Inject constructor(
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
         client.ensureSetupForUpload()
-        val item = client.getObject(PaykitStoreBackup.KEY).getOrThrow()
+        val item = fetch()
         var stored = item?.value
         client.putMerged(
             key = PaykitStoreBackup.KEY,
@@ -49,6 +51,14 @@ class PaykitStoreBackupStore @Inject constructor(
             if (it !is PaykitStoreNotReplaced) throw it
             Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)
         }
+    }
+
+    // One that can't be decrypted counts as none, as one that can't be decoded does. The client gives this error for
+    // nothing else: a server that wasn't reached has others.
+    private suspend fun fetch(): VssItem? = client.getObject(PaykitStoreBackup.KEY).getOrElse {
+        if (it !is VssException.GetException) throw it
+        Logger.warn("Skipped a stored Paykit store backup that can't be decrypted", context = TAG)
+        null
     }
 
     private fun build(stored: ByteArray?, identity: ByteArray, copy: PaykitStoreCopy): ByteArray {
