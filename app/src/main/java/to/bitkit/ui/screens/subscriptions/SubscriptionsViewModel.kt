@@ -1,9 +1,11 @@
 package to.bitkit.ui.screens.subscriptions
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -28,6 +30,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -35,6 +38,7 @@ import javax.inject.Inject
 /** The subscriptions this identity pays and created, reloaded when they change. */
 @HiltViewModel
 class SubscriptionsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val requests: PaykitWalletRequests,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
@@ -114,7 +118,7 @@ class SubscriptionsViewModel @Inject constructor(
                 runSuspendCatching { action() }
                     .onFailure {
                         Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
-                        ToastEventBus.send(it)
+                        if (!ToastEventBus.sendPaused(it, context)) ToastEventBus.send(it)
                     }
                     .also { load() }
             }

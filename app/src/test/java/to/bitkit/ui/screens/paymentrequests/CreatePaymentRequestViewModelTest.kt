@@ -45,6 +45,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -319,6 +320,27 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             assertEquals("Please try again.", awaitItem().description)
         }
+    }
+
+    @Test
+    fun `a request refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val paused = pausedWalletError()
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer { throw paused }
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
+        assertFalse(sut.uiState.value.isSending)
     }
 
     @Test

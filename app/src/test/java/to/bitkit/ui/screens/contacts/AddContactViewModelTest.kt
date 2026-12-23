@@ -25,6 +25,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
@@ -248,6 +249,27 @@ class AddContactViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals("Please try again.", toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save refused as another phone goes on with the wallet says so`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        val paused = pausedWalletError()
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }.thenReturn(Result.failure(paused))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Paused" to "Another phone", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
         collectJob.cancel()
     }
 

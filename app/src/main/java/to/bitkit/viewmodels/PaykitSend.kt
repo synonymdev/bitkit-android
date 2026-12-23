@@ -217,13 +217,21 @@ internal enum class PaykitRefusal(
         R.string.wallet__toast_payment_failed_title,
     ),
     REFUSED(R.string.wallet__payment_request_refused, "PaymentRequestRefusedToast"),
+
+    /** Another phone goes on with the wallet, in the words of its card. */
+    PAUSED(
+        R.string.subscriptions__phone_paused_description,
+        "WalletPausedToast",
+        R.string.subscriptions__phone_paused_title,
+    ),
     ;
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
-    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED
+    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED || this == PAUSED
 
     @StringRes
-    fun title(isRequest: Boolean): Int = if (isRequest) requestTitle else R.string.slashtags__error_pay_title
+    fun title(isRequest: Boolean): Int =
+        if (isRequest || this == PAUSED) requestTitle else R.string.slashtags__error_pay_title
 
     @StringRes
     fun description(isRequest: Boolean): Int =
@@ -245,6 +253,7 @@ internal enum class PaykitRefusal(
             -> UNAVAILABLE
 
             "destination_changed", "public_endpoint_changed" -> CHANGED
+            "paused" -> PAUSED
             else -> REFUSED
         }
     }

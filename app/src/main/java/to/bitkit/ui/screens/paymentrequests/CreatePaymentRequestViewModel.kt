@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -225,6 +226,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     )
 
     private suspend fun showSendError(error: Throwable) {
+        if (ToastEventBus.sendPaused(error, context)) return
         val description = when (error) {
             is PaykitRequestsError.RecipientUnavailable ->
                 context.getString(R.string.wallet__payment_request_recipient_unavailable)

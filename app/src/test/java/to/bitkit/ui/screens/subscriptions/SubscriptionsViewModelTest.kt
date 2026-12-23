@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.subscriptions
 
+import android.content.Context
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.RequestId
@@ -13,12 +14,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -29,6 +32,7 @@ import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
@@ -37,6 +41,7 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
+    private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requestChanges = MutableSharedFlow<Unit>()
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn requestChanges
@@ -73,6 +78,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     private val sentOnce = sentSubscription.copy(id = "once", frequency = null)
 
     private fun createSut() = SubscriptionsViewModel(
+        context = context,
         requests = requests,
         pubkyRepo = pubkyRepo,
     )
@@ -149,6 +155,22 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         requestChanges.emit(Unit)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.hasLoaded, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `a cancel refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        stubLoaded()
+        val paused = pausedWalletError()
+        whenever(requests.cancelSubscription(sentSubscription.id)).thenAnswer { throw paused }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        ToastEventBus.events.test {
+            assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isFailure)
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
     }
 
     @Test

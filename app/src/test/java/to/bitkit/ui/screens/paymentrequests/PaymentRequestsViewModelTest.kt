@@ -34,6 +34,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -411,6 +412,26 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         advanceUntilIdle()
 
         assertEquals("Please try again.", toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a dismissal refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val paused = pausedWalletError()
+        whenever(requests.dismiss(any())).doSuspendableAnswer { throw paused }
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        advanceUntilIdle()
+
+        assertFalse(sut.dismiss(OPEN))
+        advanceUntilIdle()
+
+        assertEquals("Paused" to "Another phone", toasts.single().let { it.title to it.description })
         collectJob.cancel()
     }
 

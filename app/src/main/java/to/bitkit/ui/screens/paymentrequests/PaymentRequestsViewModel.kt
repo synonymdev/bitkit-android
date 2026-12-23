@@ -44,6 +44,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -164,6 +165,7 @@ class PaymentRequestsViewModel @Inject constructor(
         return try {
             val declined = runSuspendCatching { requests.dismiss(request) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
+                if (ToastEventBus.sendPaused(it, context)) return@onFailure
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),

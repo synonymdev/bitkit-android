@@ -103,7 +103,7 @@ class SubscriptionSheetTest {
     }
 
     private fun show(route: SubscriptionRoute) {
-        val viewModel = SubscriptionsViewModel(requests, pubkyRepo)
+        val viewModel = SubscriptionsViewModel(mock(), requests, pubkyRepo)
         composeRule.setContent {
             AppThemeSurface {
                 SubscriptionSheet(

@@ -48,6 +48,7 @@ import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -208,7 +209,8 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
             val result = withContext(NonCancellable) {
-                action().onFailure { toastError(errorDescription(it)) }.also { isWorking.update { false } }
+                action().onFailure { if (!ToastEventBus.sendPaused(it, context)) toastError(errorDescription(it)) }
+                    .also { isWorking.update { false } }
             }
             // With its sheet gone, closing would close the one open now.
             ensureActive()

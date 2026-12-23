@@ -15,9 +15,12 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class PaykitErrorMessageTest : BaseUnitTest() {
     private val context: Context = mock()
@@ -49,6 +52,20 @@ class PaykitErrorMessageTest : BaseUnitTest() {
         whenever(context.getString(R.string.wallet__payment_request_unavailable)).thenReturn("Not available any more.")
 
         assertEquals("Not available any more.", PaykitRequestsError.Unavailable().toastDescription(context))
+    }
+
+    @Test
+    fun `only a refusal as another phone goes on with the wallet gets the words of the card that says so`() {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+
+        for (error in listOf(pausedWalletError(), AppError("Failed", pausedWalletError()))) {
+            val toast = assertNotNull(error.pausedToast(context))
+            assertEquals("Paused" to "Another phone", toast.title to toast.description)
+        }
+        for (error in listOf(WalletException.Recovery(mock<WalletFailure>()), PaykitWalletClosedError())) {
+            assertNull(error.pausedToast(context), "$error")
+        }
     }
 
     @Test

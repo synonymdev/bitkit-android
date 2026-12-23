@@ -251,6 +251,7 @@ import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.current
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.failureMessage
@@ -274,7 +275,9 @@ import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
+import to.bitkit.ui.utils.pausedToast
 import to.bitkit.ui.utils.removeAccentTags
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.showToast
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.usecases.FormatMoneyValue
@@ -981,11 +984,13 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             pubkyRepo.contactImportFailure.collect { error ->
                 if (error != null) {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.common__error),
-                        description = error.toastDescription(context),
-                    )
+                    if (!ToastEventBus.sendPaused(error, context)) {
+                        ToastEventBus.send(
+                            type = Toast.ToastType.ERROR,
+                            title = context.getString(R.string.common__error),
+                            description = error.toastDescription(context),
+                        )
+                    }
                     pubkyRepo.clearContactImportFailure()
                 }
             }
@@ -2890,7 +2895,8 @@ class AppViewModel @Inject constructor(
             val refusal = runSuspendCatching { paykitRequests.destinationsOf(request) }.fold(
                 onSuccess = { return it },
                 onFailure = {
-                    Logger.warn("Failed to read where a payment request is paid", it, context = TAG)
+                    val description = PaykitWalletService.describe(it)
+                    Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
                     PaykitRefusal.of(paykitRequests.refusalCode(it))
                 },
             )
@@ -7613,6 +7619,7 @@ class AppViewModel @Inject constructor(
 
     fun toast(error: Throwable) {
         if (error.isHwUserCancellation()) return
+        error.pausedToast(context)?.let { return toast(it) }
         val description = error.toastDescription(context)?.takeIf { it.isNotBlank() }
             ?: context.getString(R.string.common__error_body)
         toast(
