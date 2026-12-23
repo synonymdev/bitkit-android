@@ -16,6 +16,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -31,7 +32,9 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
@@ -126,7 +129,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     @Test
     fun `a subscription is proposed once with its texts trimmed`() = test {
         val gate = CompletableDeferred<Unit>()
-        whenever(requests.sendSubscription(any(), any())).doSuspendableAnswer {
+        whenever(requests.sendSubscription(any(), any(), any())).doSuspendableAnswer {
             gate.await()
             sent
         }
@@ -138,7 +141,8 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         gate.complete(Unit)
         advanceUntilIdle()
 
-        verify(requests, times(1)).sendSubscription(PAYER, draft.copy(name = "Gym", description = "Every month"))
+        verify(requests, times(1))
+            .sendSubscription(eq(PAYER), eq(draft.copy(name = "Gym", description = "Every month")), any())
         verify(pubkyRepo, never()).uploadAvatar(any(), anyOrNull(), anyOrNull())
         assertEquals(listOf("sent"), created.map { it.id })
         assertFalse(sut.uiState.value.isCreating)
@@ -147,7 +151,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     @Test
     fun `a proposal still goes out after its sheet closed, and a notice says so`() = test {
         val gate = CompletableDeferred<Unit>()
-        whenever(requests.sendSubscription(any(), any())).doSuspendableAnswer {
+        whenever(requests.sendSubscription(any(), any(), any())).doSuspendableAnswer {
             gate.await()
             sent
         }
@@ -168,7 +172,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     @Test
     fun `a proposal Paykit could not send after its sheet closed is never told as queued`() = test {
         val gate = CompletableDeferred<Unit>()
-        whenever(requests.sendSubscription(any(), any())).doSuspendableAnswer {
+        whenever(requests.sendSubscription(any(), any(), any())).doSuspendableAnswer {
             gate.await()
             sent.copy(status = PaykitSentRequest.Status.FAILED)
         }
@@ -187,7 +191,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     @Test
     fun `a proposal to a contact that can't receive one says why`() = test {
         whenever(context.getString(R.string.wallet__payment_request_recipient_unavailable)).thenReturn("unavailable")
-        whenever(requests.sendSubscription(any(), any()))
+        whenever(requests.sendSubscription(any(), any(), any()))
             .thenAnswer { throw PaykitRequestsError.RecipientUnavailable() }
         val sut = createSut()
 
@@ -202,7 +206,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     @Test
     fun `a proposal too long to send asks to shorten it`() = test {
         whenever(context.getString(R.string.subscriptions__content_too_long)).thenReturn("shorten")
-        whenever(requests.sendSubscription(any(), any()))
+        whenever(requests.sendSubscription(any(), any(), any()))
             .thenAnswer { throw PaykitRequestsError.SubscriptionTooLong() }
         val sut = createSut()
 
@@ -216,8 +220,32 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a proposal goes out only in the sign-in it was begun in, and ends quietly after it`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        val answers = mutableListOf<Boolean>()
+        whenever(requests.sendSubscription(any(), any(), any())).doSuspendableAnswer {
+            val isCurrent = it.getArgument<() -> Boolean>(2)
+            answers += isCurrent()
+            signIn.value = PubkySignIn("bob", generation = 2L)
+            answers += isCurrent()
+            throw PubkyContactError.SignInChanged
+        }
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertEquals(listOf(true, false), answers)
+        assertFalse(sut.uiState.value.isCreating)
+    }
+
+    @Test
     fun `a proposal that fails says so and can be tried again`() = test {
-        whenever(requests.sendSubscription(any(), any())).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(requests.sendSubscription(any(), any(), any())).thenAnswer { throw PaykitWalletClosedError() }
         val sut = createSut()
         val created = mutableListOf<PaykitSubscription>()
 

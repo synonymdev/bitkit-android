@@ -64,6 +64,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -447,13 +448,14 @@ class PaykitWalletRequests internal constructor(
         return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
-    /** Writes only a change to what is kept of the subscriptions. */
+    /** Writes only a change to what is kept of the subscriptions, and only while [wallet] is still the open one. */
     private fun updateSubscriptions(
+        wallet: NativeWallet,
         change: (Map<String, PaykitSubscriptionState>) -> Map<String, PaykitSubscriptionState>,
     ) = synchronized(subscriptionsLock) {
         val current = subscriptions.load()
         val changed = change(current)
-        if (changed != current) subscriptions.save(changed)
+        if (changed != current) subscriptions.save(changed) { wallet() === wallet }
     }
 
     /**
@@ -468,15 +470,13 @@ class PaykitWalletRequests internal constructor(
         recurringRequests().flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
 
     /**
-     * The other side of each subscription still running, whichever side pays it. A labeled one is a shop's and runs
-     * without this wallet.
+     * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
+     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here.
      */
-    suspend fun activeSubscriptions(): Set<String> = withContext(ioDispatcher) {
-        val paid = recurringRequests().filter { it.isRunning }.map { it.payee }
-        val received = ownActivity(openWallet())
-            .filter { it.recurring && it.status == PayeeStatus.ACCEPTED }
-            .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.payer) }
-        (paid + received).toSet()
+    suspend fun activeSubscriptions(): Set<String> {
+        val shown = recurringRequests().mapNotNull { it.toSubscription() } +
+            sentRequests().mapNotNull { it.toSubscription() }
+        return shown.filter { it.state == PaykitSubscription.State.ACTIVE }.map { it.counterparty }.toSet()
     }
 
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
@@ -1001,10 +1001,10 @@ class PaykitWalletRequests internal constructor(
         val period = request.period
         if (!request.isSubscribed || period == null) return decline(request.id)
         withContext(ioDispatcher + NonCancellable) {
-            openWallet()
+            val wallet = openWallet()
             closeRequests { it == request.key }
             val key = PaykitIncomingRequest.key(request.id)
-            updateSubscriptions { kept ->
+            updateSubscriptions(wallet) { kept ->
                 val dismissedPeriods = kept[key]?.dismissedPeriods.orEmpty() + period.startsAt
                 kept + (key to PaykitSubscriptionState(dismissedPeriods))
             }
@@ -1125,11 +1125,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
-     * payer finds then, of the kinds the user accepts.
+     * payer finds then, of the kinds the user accepts. The sign-in it is made in can end first, as [isCurrent] tells:
+     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out.
      */
     suspend fun sendSubscription(
         payer: String,
         draft: PaykitSubscriptionDraft,
+        isCurrent: () -> Boolean,
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val order = PaykitSentRequest(
@@ -1151,7 +1153,7 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        runSuspendCatching { send(order, rates, endpoints = null) }
+        runSuspendCatching { send(order, rates, endpoints = null, isCurrent) }
             .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
     }
 
@@ -1166,9 +1168,12 @@ class PaykitWalletRequests internal constructor(
         order: PaykitSentRequest,
         rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>?,
+        isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openWallet()
+        // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
+        if (!isCurrent()) throw PubkyContactError.SignInChanged
         synchronized(ordersLock) { sendsInFlight += order.id }
         return try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
