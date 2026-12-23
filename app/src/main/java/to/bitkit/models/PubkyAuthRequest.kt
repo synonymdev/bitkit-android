@@ -1,6 +1,7 @@
 package to.bitkit.models
 
 import androidx.compose.runtime.Immutable
+import com.synonym.paykit.AppRequestView
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.serialization.json.Json
@@ -72,18 +73,9 @@ value class PubkyAuthClaim private constructor(val items: ImmutableList<Item>) {
         /** Exact Pubky storage scope required by Bitkit companion claims. */
         const val REQUIRED_CAPABILITIES = "/pub/paykit/:rw"
 
-        /** Matches the required storage scope, allowing surrounding whitespace but no duplicate capabilities. */
-        fun matchesRequiredCapabilities(capabilities: String) =
-            capabilities.trim() == REQUIRED_CAPABILITIES
-
-        /** Preserves the received item order because the SDK signs and routes using this exact string. */
-        fun fromWireValue(value: String): PubkyAuthClaim? {
-            val items = value.split(".").map { token ->
-                Item.entries.firstOrNull { it.wireValue == token } ?: return null
-            }
-            if (items.distinct().size != items.size) return null
-            return PubkyAuthClaim(items.toImmutableList())
-        }
+        /** The claims a shop's link can carry: its Bitcoin account, alone or with the USDT address after it. */
+        fun fromWireValue(value: String): PubkyAuthClaim? =
+            listOf(PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1), BITCOIN_AND_USDT).firstOrNull { it.wireValue == value }
     }
 }
 
@@ -124,6 +116,7 @@ data class PubkyAuthRequest(
     val permissions: List<PubkyAuthPermission>,
     val serviceNames: List<String>,
     val bitkitClaim: PubkyAuthClaim?,
+    val shop: PubkyAuthShop? = null,
     val homeserverPublicKey: String? = null,
     val signupToken: String? = null,
     val authorizationUrl: String? = rawUrl,
@@ -146,6 +139,9 @@ data class PubkyAuthRequest(
     companion object {
         /** Query parameter naming the only pubky that may approve a grant sign-in. */
         private const val EXPECTED_SIGNER_PARAMETER = "spk"
+
+        /** Start of the names of the query parameters that carry an app's request to join the identity. */
+        private const val APP_REQUEST_PARAMETER_PREFIX = "x-pubky-dispatch-"
 
         /** A 32-byte key in canonical z-base-32: 52 symbols, the last one carrying a single bit. */
         private val CANONICAL_Z32_KEY = Regex("[ybndrfg8ejkmcpqxot1uwisza345h769]{51}[yo]")
@@ -178,6 +174,16 @@ data class PubkyAuthRequest(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(PubkyAuthRequestError.InvalidUrl(it)) },
         )
+
+        /**
+         * Whether [rawUrl] carries an app's request to join the identity, or any part of one. Only Paykit reads such a
+         * request, so a link it can't read is refused instead of approved as an ordinary sign-in.
+         */
+        fun hasAppRequest(rawUrl: String): Boolean = runCatching {
+            URI(rawUrl).rawQuery.orEmpty()
+                .split("&")
+                .any { decodeQueryComponent(it.substringBefore("=")).startsWith(APP_REQUEST_PARAMETER_PREFIX) }
+        }.getOrDefault(false)
 
         /** Whether [publicKey], bare or with the `pubky` prefix, may approve a request naming [expectedSigner]. */
         fun isExpectedSigner(expectedSigner: String?, publicKey: String): Boolean {
@@ -298,7 +304,13 @@ data class PubkyAuthRequest(
             homeserverPublicKey: String? = null,
             signupToken: String? = null,
             authorizationUrl: String? = rawUrl,
-        ): Result<PubkyAuthRequest> = parseBitkitClaim(rawUrl, capabilities).mapCatching { bitkitClaim ->
+            appRequest: AppRequestView? = null,
+        ): Result<PubkyAuthRequest> = parseBitkitClaim(rawUrl).mapCatching { bitkitClaim ->
+            val shop = appRequest?.let {
+                PubkyAuthShop.from(it) ?: throw PubkyAuthRequestError.InvalidBitkitClaimCapabilities
+            }
+            // Only a shop is told the user's receiving details.
+            if (bitkitClaim != null && shop == null) throw PubkyAuthRequestError.InvalidBitkitClaimCapabilities
             val expectedSigner = parseExpectedSigner(rawUrl).getOrThrow()
             if (relay.isNotEmpty() && displayRelay(relay) == null) {
                 throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Unreadable Pubky auth relay"))
@@ -310,8 +322,10 @@ data class PubkyAuthRequest(
                 relay = relay,
                 capabilities = capabilities,
                 permissions = permissions,
-                serviceNames = permissions.mapNotNull { extractServiceName(it.path) }.distinct(),
+                serviceNames = shop?.let { listOf(PubkyAuthShop.SERVICE_NAME) }
+                    ?: permissions.mapNotNull { extractServiceName(it.path) }.distinct(),
                 bitkitClaim = bitkitClaim,
+                shop = shop,
                 homeserverPublicKey = homeserverPublicKey,
                 signupToken = signupToken,
                 authorizationUrl = authorizationUrl,
@@ -409,11 +423,13 @@ data class PubkyAuthRequest(
                         listOf("relay", "secret", "caps").any(query::containsKey)
                     )
 
-        fun parseBitkitClaim(rawUrl: String, capabilities: String): Result<PubkyAuthClaim?> =
-            parseBitkitClaimValues(rawUrl).fold(
-                onSuccess = { claimValues -> validateBitkitClaim(claimValues, capabilities) },
-                onFailure = { Result.failure(it) },
-            )
+        fun parseBitkitClaim(rawUrl: String): Result<PubkyAuthClaim?> =
+            parseBitkitClaimValues(rawUrl).mapCatching { claimValues ->
+                if (claimValues.size > 1) throw PubkyAuthRequestError.DuplicateBitkitClaim
+                claimValues.firstOrNull()?.let {
+                    PubkyAuthClaim.fromWireValue(it) ?: throw PubkyAuthRequestError.UnsupportedBitkitClaim(it)
+                }
+            }
 
         private fun parseBitkitClaimValues(rawUrl: String): Result<List<String>> = runCatching {
             URI(rawUrl).rawQuery.orEmpty()
@@ -426,29 +442,6 @@ data class PubkyAuthRequest(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(PubkyAuthRequestError.InvalidUrl(it)) },
         )
-
-        private fun validateBitkitClaim(
-            claimValues: List<String>,
-            capabilities: String,
-        ): Result<PubkyAuthClaim?> = when {
-            claimValues.size > 1 -> Result.failure(PubkyAuthRequestError.DuplicateBitkitClaim)
-            claimValues.isEmpty() -> Result.success(null)
-            else -> validateBitkitClaimValue(claimValues.first(), capabilities)
-        }
-
-        private fun validateBitkitClaimValue(
-            claimValue: String,
-            capabilities: String,
-        ): Result<PubkyAuthClaim?> {
-            val claim = PubkyAuthClaim.fromWireValue(claimValue)
-                ?: return Result.failure(PubkyAuthRequestError.UnsupportedBitkitClaim(claimValue))
-
-            return if (PubkyAuthClaim.matchesRequiredCapabilities(capabilities)) {
-                Result.success(claim)
-            } else {
-                Result.failure(PubkyAuthRequestError.InvalidBitkitClaimCapabilities)
-            }
-        }
 
         fun parseCapabilities(caps: String): List<PubkyAuthPermission> =
             caps.split(",")

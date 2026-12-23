@@ -610,6 +610,7 @@
     <string name="other__shop__intro__description">Ζήσε τη ζωή σου με το Bitcoin standard. Ξόδεψε τα Bitcoin σου σε ψηφιακές δωροκάρτες, eSIMs, ανανεώσεις τηλεφώνου και άλλα.</string>
     <string name="other__shop__intro__title">Κατάστημα</string>
     <string name="other__swipe">Σύρε για επιβεβαίωση</string>
+    <string name="other__try_again">Δοκιμάστε ξανά.</string>
     <string name="other__update_button">Ενημέρωση</string>
     <string name="other__update_critical_button">Ενημέρωση Bitkit</string>
     <string name="other__update_critical_nav_title">Κρίσιμη ενημέρωση</string>
@@ -1660,7 +1661,16 @@
     <string name="profile__auth_approval_before_continue">Πριν συνεχίσεις</string>
     <string name="profile__auth_approval_permissions">Ζητούμενα δικαιώματα</string>
     <string name="profile__auth_approval_service">Μια υπηρεσία ζητά άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%1$s&lt;/accent&gt; σου.</string>
+    <string name="profile__auth_approval_service_description">Το &lt;accent&gt;%1$s&lt;/accent&gt; ζητά άδεια να ζητά πληρωμές για σένα. Δεν μπορεί να ξοδέψει τα κεφάλαιά σου.</string>
+    <string name="profile__auth_approval_service_finishing">Αυτό διαρκεί λίγο περισσότερο. Το Bitkit θα το ολοκληρώσει μόνο του.</string>
     <string name="profile__auth_approval_service_named">Το &lt;accent&gt;%1$s&lt;/accent&gt; ζητά άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%2$s&lt;/accent&gt; σου.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Ανάγνωση των επαφών σου</string>
+    <string name="profile__auth_approval_service_permission_received">Καταγραφή ληφθεισών πληρωμών</string>
+    <string name="profile__auth_approval_service_permission_request">Αίτηση πληρωμών</string>
+    <string name="profile__auth_approval_service_sign_in_again">Συνδέσου ξανά από την υπηρεσία.</string>
+    <string name="profile__auth_approval_service_success">Εξουσιοδότησες με το pubky &lt;accent&gt;%1$s&lt;/accent&gt; και έδωσες στο &lt;accent&gt;%2$s&lt;/accent&gt; άδεια να ζητά πληρωμές για σένα.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Έλεγξε την υπηρεσία. Αν δεν έχεις συνδεθεί, συνδέσου ξανά από εκεί.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Η εξουσιοδότηση δεν επιβεβαιώθηκε</string>
     <string name="profile__auth_approval_service_unknown">Άγνωστη υπηρεσία</string>
     <string name="profile__auth_approval_services_separator">" και "</string>
     <string name="profile__auth_approval_share_usdt">Κοινοποίηση διεύθυνσης USDT</string>
@@ -1753,6 +1763,7 @@
     <string name="pubky_auth__loading_identity_desc">Το αίτημα σύνδεσης θα ανοίξει μόλις το προφίλ σου είναι έτοιμο.</string>
     <string name="pubky_auth__no_identity">Απαιτείται ταυτότητα Pubky</string>
     <string name="pubky_auth__no_identity_desc">Δημιούργησε μια ταυτότητα Pubky στο προφίλ σου για να εγκρίνεις αιτήματα εξουσιοδότησης.</string>
+    <string name="pubky_auth__service_other_signer">Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Έγκρινε το αίτημα εκεί.</string>
     <string name="pubky_auth__signup_description">Δημιούργησε μια νέα ταυτότητα Pubky σε αυτόν τον homeserver. Συνέχισε μόνο αν τον εμπιστεύεσαι.</string>
     <string name="pubky_auth__use_ring">Χρήση Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Το Bitkit δεν μπορεί να διαβάσει το κλειδί αυτού του pubky από το Pubky Ring. Άνοιξε το Pubky Ring για να εγκρίνεις αυτό το αίτημα.</string>
@@ -1789,11 +1800,13 @@
     <string name="settings__quickpay__settings__daily_label">Ημερήσιο όριο QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Πλήρωσε έως ${limit} την ημέρα χωρίς να εισάγεις το PIN σου. Μετά από αυτό, επιβεβαίωσε κάθε πληρωμή.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.</string>
     <string name="subscriptions__payment_due_description">Άνοιξε το Bitkit για να ελέγξεις την πληρωμή</string>
     <string name="subscriptions__payment_due_title">Οφειλόμενη πληρωμή συνδρομής</string>
     <string name="subscriptions__review_and_subscribe">Έλεγχος και εγγραφή</string>
     <string name="subscriptions__subscription">Συνδρομή</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Σύρε για εγγραφή και πληρωμή</string>
+    <string name="subscriptions__title">Συνδρομές</string>
     <string name="wallet__activity_details_unavailable">Οι λεπτομέρειες συναλλαγής δεν είναι διαθέσιμες.</string>
     <string name="wallet__activity_pending_nav_title">Πληρωμή σε εκκρεμότητα</string>
     <string name="wallet__lnurl_pay__error_max__description">Το ποσό υπερβαίνει το μέγιστο αυτού του τιμολογίου.</string>

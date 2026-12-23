@@ -29,6 +29,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -91,7 +92,7 @@ class PubkyChoiceViewModel @Inject constructor(
                             ToastEventBus.send(
                                 type = Toast.ToastType.ERROR,
                                 title = context.getString(R.string.common__error),
-                                description = failure.message,
+                                description = failure.toastDescription(context),
                             )
                         }
                     }
@@ -137,7 +138,7 @@ class PubkyChoiceViewModel @Inject constructor(
     private suspend fun showAuthError(error: Throwable) = ToastEventBus.send(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.profile__auth_error_title),
-        description = error.message,
+        description = error.toastDescription(context),
     )
 
     fun clearProfileNavigation() {

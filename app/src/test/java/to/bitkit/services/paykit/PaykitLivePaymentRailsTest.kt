@@ -18,6 +18,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -54,6 +55,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -68,10 +70,12 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
@@ -487,7 +491,8 @@ class PaykitLivePaymentRailsTest {
     @Test
     fun `an interrupted savings payment ends paid by its retry, or unpaid once its cancellation confirmed`() = runTest {
         for (isCanceled in listOf(false, true)) {
-            val repo = mock<LightningRepo>()
+            val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            val repo = mock<LightningRepo> { on { lightningState } doReturn MutableStateFlow(running) }
             // The wallet lost sight of the transaction right as it went out.
             stubPreparedSend(repo) {
                 it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
@@ -661,6 +666,70 @@ class PaykitLivePaymentRailsTest {
         // Once it may have left, a rail that can't list its payments leaves it open.
         stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH)))
         assertFailsWith<PaymentPendingException> { sut.submit(HASH, "bolt11", null, "refused") }
+    }
+
+    @Test
+    fun `an invoice a spark payment in doubt may still pay is left to that payment`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.PENDING, null))
+        val answers = stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()), checks = 1)
+        var submissions = 0
+        var admissions = 0
+
+        val refused = assertFailsWith<PaykitRailNotSent> {
+            rails(repo).submit(HASH, "bolt11", null, "refused", onAdmitted = { admissions++ }) { submissions++ }
+        }
+
+        assertEquals(listOf(false), answers)
+        assertEquals(0 to 0, submissions to admissions, "the request neither claimed the invoice nor set its tags")
+        assertNull(refused.failure, "it isn't paid yet")
+    }
+
+    @Test
+    fun `an invoice without an amount is paid a fraction of a sat as the whole sats its review showed`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubPayInvoice(repo)
+        val sut = spy(rails(repo))
+        doReturn(HASH).whenever(sut).paymentHash("bolt11")
+        doReturn(null).whenever(sut).invoiceMsats("bolt11")
+
+        for ((msats, sats) in listOf(20_000uL to 20uL, 20_001uL to 21uL)) {
+            sut.payLightning("bolt11", msats, null, emptyList()) {}
+
+            verifyBlocking(repo) {
+                payInvoiceRecheckedAtSubmission(eq("bolt11"), eq(sats), anyOrNull(), anyOrNull(), any())
+            }
+        }
+    }
+
+    @Test
+    fun `a payment and a swap's hold are checked again before spark repeats a try`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = spy(rails(repo))
+        doReturn(HASH).whenever(sut).paymentHash("bolt11")
+        doReturn(1_000uL).whenever(sut).invoiceMsats("bolt11")
+        val sends = listOf<suspend (() -> Unit) -> Unit>(
+            { check -> sut.payLightning("bolt11", 1_000uL, null, emptyList(), check) },
+            { check -> sut.payHold("bolt11", null, emptyList(), check) },
+        )
+
+        for (send in sends) {
+            var isEnded = false
+            var answers = emptyList<Boolean>()
+            whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+                .doSuspendableAnswer {
+                    val mayLeave = it.getArgument<suspend () -> Boolean>(ON_BEFORE_SEND)
+                    answers = listOf(mayLeave(), mayLeave())
+                    isEnded = true
+                    answers += mayLeave()
+                    Result.success(HASH)
+                }
+
+            send { if (isEnded) throw PaykitRailNotSent("request ended") }
+
+            assertEquals(listOf(true, true, false), answers)
+        }
     }
 
     @Test

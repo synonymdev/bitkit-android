@@ -17,6 +17,8 @@
   approved with (`spk`): this wallet's pubky opens the authorization sheet, another pubky is refused
   with a message naming it, and a repeated or malformed `spk` is an invalid request. Nothing is
   authorized.
+- `signin-unreadable-app-request.xml` checks a `pubkyauth://signin_grant` link that carries an app's request to
+  join the identity, or a part of one, which Bitkit can't read: it is an invalid request, never an ordinary sign-in.
 
 ## Grant signup
 

@@ -28,7 +28,6 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.RbfBoostRepo
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
 import javax.inject.Inject
@@ -37,7 +36,6 @@ import javax.inject.Inject
 class BoostTransactionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val lightningRepo: LightningRepo,
-    private val walletRepo: WalletRepo,
     private val activityRepo: ActivityRepo,
     private val blocktankRepo: BlocktankRepo,
     private val rbfBoostRepo: RbfBoostRepo,
@@ -308,7 +306,6 @@ class BoostTransactionViewModel @Inject constructor(
         lightningRepo.accelerateByCpfp(
             satsPerVByte = _uiState.value.feeRate,
             originalTxId = activity.v1.txId,
-            destinationAddress = walletRepo.getOnchainAddress(),
         ).fold(
             onSuccess = { newTxId ->
                 handleCpfpSuccess(activity, newTxId)

@@ -81,14 +81,14 @@ class PaykitRequestTargetsRepo internal constructor(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val targets: Flow<PaykitPaymentRequestTargets> = combine(
-        settingsStore.isPaykitEnabled,
+        settingsStore.isPaykitSwitchOn,
         pubkyRepo.publicKey,
         pubkyRepo.contacts,
         pubkyRepo.contactsLoadVersion,
         pubkyRepo.isLoadingContacts,
-    ) { isEnabled, publicKey, contacts, loadVersion, isLoading ->
+    ) { isSwitchOn, publicKey, contacts, loadVersion, isLoading ->
         Saved(
-            isOffered = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(isEnabled),
+            isOffered = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(isSwitchOn),
             isSignedIn = publicKey != null,
             publicKeys = contacts.map { it.publicKey },
             areLoaded = loadVersion > 0L,

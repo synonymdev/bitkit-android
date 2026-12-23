@@ -153,7 +153,7 @@ fun SendPendingScreen(
             isOnchain = isOnchain,
             activityId = uiState.activityId,
             txid = uiState.currentTxid ?: txid,
-            refusalReason = refusalReason,
+            refusalReason = refusalReason ?: uiState.refusalReason,
             onClose = onClose,
             onViewDetails = onViewDetails,
             canRetry = uiState.canRetry,

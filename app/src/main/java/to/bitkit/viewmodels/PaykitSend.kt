@@ -51,9 +51,10 @@ data class ContactPaymentContext(
     fun previewed(ways: List<PaykitDestination>, state: SendUiState): ContactPaymentContext =
         copy(destinations = ways + destinations.filter { it.isUsdt != state.paykitUsesUsdt })
 
-    /** Whether [other] can be paid at the same endpoints, whatever they cost. */
+    /** Whether [other] is paid at the same endpoints, whatever they cost: the first one of each rail, as shown. */
     fun hasSameEndpoints(other: ContactPaymentContext): Boolean {
-        fun ContactPaymentContext.endpoints() = destinations.map { it.endpoint to it.payload }.toSet()
+        fun ContactPaymentContext.endpoints() =
+            destinations.distinctBy { it.rail }.map { it.endpoint to it.payload }.toSet()
         return endpoints() == other.endpoints()
     }
 
@@ -214,7 +215,7 @@ internal enum class PaykitRefusal(
 
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
-            "waiting_for_list", "records_unlisted", "records_not_listed", "record_read_owed", "read_again",
+            "waiting_for_list", "records_unlisted", "records_not_listed", "read_again",
             "call_again", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
 

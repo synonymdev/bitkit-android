@@ -3,9 +3,11 @@ package to.bitkit.ui.screens.paymentrequests
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.Color
+import com.synonym.paykit.Amount
 import to.bitkit.R
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -17,7 +19,7 @@ import java.time.temporal.TemporalAdjusters
 import java.time.temporal.WeekFields
 import java.util.Locale
 
-/** A request this identity received or sent, as its card and its details show it. */
+/** A request this identity received or sent, as its card and its details show it, or a payment of Bitkit 3.2. */
 @Stable
 data class PaymentRequestItem(
     val key: String,
@@ -49,8 +51,30 @@ data class PaymentRequestItem(
     val isMerchantRequest: Boolean = false,
     /** Why the other side ended it, in its own words. */
     val stopReason: String? = null,
+    /** Whether it opens: of a payment of Bitkit 3.2 there is no more to tell than its card does. */
+    val hasDetails: Boolean = true,
 ) {
     companion object {
+        fun from(id: String, payment: LegacyPaykitPayment): PaymentRequestItem {
+            val isPending = payment.kind == LegacyPaykitPayment.Kind.PENDING
+            val pendingRes = R.string.wallet__payment_request_pending
+            return PaymentRequestItem(
+                key = id,
+                tagId = id,
+                counterparty = payment.contact,
+                isIncoming = payment.kind != LegacyPaykitPayment.Kind.RECEIVED,
+                amount = Amount(payment.asset, payment.value).toPaykitAmount(),
+                note = "",
+                createdAtMs = payment.at,
+                statusRes = if (isPending) pendingRes else R.string.wallet__payment_request_status_paid,
+                isActive = false,
+                isPaid = !isPending,
+                isUnconfirmed = isPending,
+                amountStatusRes = pendingRes.takeIf { isPending },
+                hasDetails = false,
+            )
+        }
+
         fun from(
             request: PaykitIncomingRequest,
             needsCheck: Boolean = false,
@@ -121,6 +145,9 @@ data class PaymentRequestItem(
             isIncoming -> "-"
             else -> "+"
         }
+
+    /** Whether it says that a payment of it may already have been made. */
+    val needsCheck: Boolean get() = statusRes == R.string.wallet__payment_request_needs_check
 
     val railColor: Color
         get() = when (paidWith) {

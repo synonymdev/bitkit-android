@@ -28,12 +28,15 @@ class PaykitWalletBackupStore @Inject constructor(
         ?.let { json.decodeFromString<PaykitWalletBackup>(it) }
         ?: PaykitWalletBackup()
 
+    /** Asks for a wallet backup for a record that is kept elsewhere on this device. */
+    fun onRecordsChanged() = _backupStateVersion.update { it + 1 }
+
     /** Saves what [change] makes of it, and asks for a wallet backup, only when that changes something. */
     suspend fun update(change: (PaykitWalletBackup) -> PaykitWalletBackup) = mutex.withLock {
         val saved = load()
         val changed = change(saved)
         if (changed == saved) return@withLock
         keychain.upsertString(Keychain.Key.PAYKIT_WALLET_BACKUP.name, json.encodeToString(changed))
-        _backupStateVersion.update { it + 1 }
+        onRecordsChanged()
     }
 }

@@ -27,6 +27,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -152,7 +153,7 @@ class ContactsViewModel @Inject constructor(
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.profile__auth_error_title),
-                    description = it.message,
+                    description = it.toastDescription(context),
                 )
             }
         }
@@ -198,7 +199,7 @@ class ContactsViewModel @Inject constructor(
                         ToastEventBus.send(
                             type = Toast.ToastType.ERROR,
                             title = context.getString(R.string.common__error),
-                            description = it.message,
+                            description = it.toastDescription(context),
                         )
                     }
             } finally {

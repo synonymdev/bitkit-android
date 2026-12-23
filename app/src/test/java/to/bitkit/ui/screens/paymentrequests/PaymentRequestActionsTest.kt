@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -19,10 +20,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -31,6 +34,7 @@ import kotlin.test.assertTrue
 class PaymentRequestActionsTest {
     private companion object {
         const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        const val WARNING = "This payment may already have been paid."
         val CONTACT = PubkyProfile.placeholder(PUBLIC_KEY)
         val REQUEST = PaymentRequestItem.from(
             PaykitIncomingRequest(
@@ -77,6 +81,26 @@ class PaymentRequestActionsTest {
         assertStacked()
     }
 
+    @Test
+    fun `a card shows the whole warning that a payment may have been made at the default text size`() {
+        setContent(fontScale = 1f) { CheckedCard() }
+
+        assertFalse(isCutOff(WARNING))
+    }
+
+    @Test
+    fun `a card shows the whole warning that a payment may have been made at double the text size`() {
+        setContent(fontScale = 2f) { CheckedCard() }
+
+        assertFalse(isCutOff(WARNING))
+    }
+
+    @Composable
+    private fun CheckedCard() {
+        val checked = REQUEST.copy(statusRes = R.string.wallet__payment_request_needs_check, payable = null)
+        PaymentRequestCard(request = checked, contact = CONTACT, subtitle = stringResource(checked.statusRes))
+    }
+
     @Composable
     private fun Details() = IncomingPaymentRequestDetailsContent(
         request = REQUEST,
@@ -109,10 +133,14 @@ class PaymentRequestActionsTest {
     private fun bounds(text: String) = composeRule.onNodeWithText(text, useUnmergedTree = true)
         .getUnclippedBoundsInRoot()
 
-    private fun lineCount(text: String): Int {
+    private fun lineCount(text: String): Int = layout(text).lineCount
+
+    private fun isCutOff(text: String): Boolean = layout(text).run { isLineEllipsized(lineCount - 1) }
+
+    private fun layout(text: String): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         composeRule.onNodeWithText(text, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        return layouts.single().lineCount
+        return layouts.single()
     }
 }

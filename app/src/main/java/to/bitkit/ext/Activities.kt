@@ -20,6 +20,11 @@ fun Activity.walletId(): String = when (this) {
 
 fun scopedActivityId(walletId: String, activityId: String): String = "$walletId:$activityId"
 
+/** The entries of [walletId]'s activities in a map by [scopedActivityId], under [newWalletId]. */
+fun <T> Map<String, T>.ofWallet(walletId: String, newWalletId: String = walletId): Map<String, T> =
+    filterKeys { it.startsWith("$walletId:") }
+        .mapKeys { scopedActivityId(newWalletId, it.key.removePrefix("$walletId:")) }
+
 fun Activity.scopedId(): String = scopedActivityId(walletId(), rawId())
 
 fun Activity.isFromHardwareWallet(): Boolean = walletId() != WalletScope.default

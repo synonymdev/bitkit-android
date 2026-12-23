@@ -164,6 +164,8 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { activityRepo.getWalletIds() }.thenReturn(Result.success(emptySet()))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.getTagMetadataForWallet(any()) }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.replaceHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { hwWalletStore.setPendingName(any(), anyOrNull()) }.thenReturn(Unit)
         whenever { hwRetainedSendRepo.abandon(any()) }.thenReturn(Result.success(Unit))
@@ -1975,6 +1977,8 @@ class HwWalletRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(activityRepo).deleteForWallet("orphan-wallet")
+        // The contacts a removal kept stay for when the wallet is added again.
+        verify(activityRepo, never()).replaceHardwareContacts(any(), any())
         verify(activityRepo, never()).deleteForWallet(WalletScope.default)
         verify(activityRepo, never()).deleteForWallet(HARDWARE_WALLET_ID)
     }
@@ -2193,6 +2197,23 @@ class HwWalletRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `removeDevice keeping backup data keeps the contacts of the wallet's payments before it deletes them`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        val kept = mapOf("$HARDWARE_WALLET_ID:row" to "pubkyalice")
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(kept + ("trezor:other:row" to "pubkybob")))
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        assertTrue(sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true).isSuccess)
+
+        inOrder(activityRepo) {
+            verify(activityRepo).replaceHardwareContacts(HARDWARE_WALLET_ID, kept)
+            verify(activityRepo).deleteForWallet(HARDWARE_WALLET_ID)
+        }
+    }
+
     /**
      * A wired Jade connect queues the move of tags kept under the wallet's older id. A removal confirmed before
      * that move runs must still keep the moved tags, rather than read its rows first and have the delete wipe
@@ -2300,8 +2321,10 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
 
         assertTrue(result.isSuccess)
-        verify(activityRepo).deleteForWallet("jade:all")
-        verify(activityRepo).deleteForWallet("jade:no-taproot")
+        listOf("jade:all", "jade:no-taproot", JADE_WALLET_ID).forEach {
+            verify(activityRepo).replaceHardwareContacts(it, emptyMap())
+            verify(activityRepo).deleteForWallet(it)
+        }
         verify(jadeRepo).forgetDevice(
             any(),
             walletKey = anyOrNull(),
