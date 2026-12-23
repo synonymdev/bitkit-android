@@ -82,6 +82,8 @@ Bitkit can't approve the shop then, so Ring does, and Bitkit shares the receivin
 3. Ring opens with the shop's own link, the pubky and the links to return with. A link that already carries one of those (`x-source`, `x-success`, `x-cancel` or `x-error`) or a fragment is refused in step 1, because Ring wouldn't return to Bitkit. The sheet goes back to Authorize and nothing has been shared or set up.
 4. Ring's return with an approval opens the sheet or goes on in the open one, without another tap. Bitkit waits for its wallet to open, sends the receiving details and finishes the account's setup. The shop accepts Ring's approval and Bitkit's message in either order.
 
+With a PIN, the trip to Ring locks Bitkit. The sheet stays open behind the lock, and until the unlock Ring isn't opened with the shop's link and nothing is shared. Then the shop goes on with the choice made before.
+
 | Ring returns with | Bitkit |
 | --- | --- |
 | Success | Shares and shows the success screen |
