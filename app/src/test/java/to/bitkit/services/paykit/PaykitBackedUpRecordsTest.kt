@@ -149,6 +149,7 @@ class PaykitBackedUpRecordsTest {
                 address = "bcrt1qrequest",
                 requestHash = "22".repeat(32),
                 status = PaykitSentRequest.Status.PAID,
+                paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
                 paidAtMs = 1766365200000,
             ),
             PaykitSentRequest(
