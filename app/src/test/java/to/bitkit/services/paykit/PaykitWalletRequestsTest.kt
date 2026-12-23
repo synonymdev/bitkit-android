@@ -2066,6 +2066,24 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `an unclear request for only usdt never takes the record of one that asks for bitcoin too`() = runTest {
+        val order = PaykitSentRequest("usdt", PAYER, 0uL, "coffee", 0L, usdCents = 500uL, usdtUnits = 5_000_000uL)
+        orders.save(listOf(order, order.copy(id = "both", sats = 5_000uL, invoice = "lnbc")))
+        val endpoints = listOf(
+            ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbc"),
+            ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc"),
+        )
+        val record = sold().copy(amount = Amount("usd", "5"), destination = RequestDestination.Endpoints(endpoints))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+
+        sut.afterReceive(wallet)
+
+        val (usdtOnly, both) = orders.load()
+        assertEquals(PaykitSentRequest.Status.FAILED, usdtOnly.status)
+        assertEquals(PaykitSentRequest.Status.REQUESTED to HASH.toHex(), both.status to both.requestHash)
+    }
+
+    @Test
     fun `a record that differs in anything the request says, or belongs to another order, isn't its own`() = runTest {
         val order = PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc")
         val linked = PaykitSentRequest("other", PAYER, 1uL, "coffee", 0L, requestHash = "ff")

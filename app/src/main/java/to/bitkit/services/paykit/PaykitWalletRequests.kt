@@ -891,10 +891,11 @@ class PaykitWalletRequests internal constructor(
         val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
         return records.firstOrNull { record ->
             val hash = record.requestHash?.toHex()
-            val payloads = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty().map { it.payload }
+            val bitcoin = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty()
+                .filter { it.identifier != PaykitUsdtProfile.IDENTIFIER }.map { it.payload }
             hash != null && hash !in linked && !record.recurring && record.paymentReference == reference &&
                 record.payer.contentEquals(peer) && record.amount == amount &&
-                payloads.containsAll(listOfNotNull(order.invoice, order.address))
+                bitcoin.toSet() == setOfNotNull(order.invoice, order.address)
         }
     }
 
