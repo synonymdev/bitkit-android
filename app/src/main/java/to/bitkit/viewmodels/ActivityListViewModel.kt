@@ -118,9 +118,17 @@ class ActivityListViewModel @Inject constructor(
             if (isOn) checks.toImmutableList() else persistentListOf()
         }.flowOn(bgDispatcher).stateInScope(persistentListOf())
 
-    /** The contact each USDT transfer paid through Paykit went to, by transfer ID, while Paykit payments are on. */
+    // The saved key counts too while its session can't be restored.
+    private val identity = combine(pubkyRepo.publicKey, pubkyRepo.readOnlyProfile) { publicKey, readOnlyProfile ->
+        publicKey ?: readOnlyProfile?.publicKey
+    }
+
+    /**
+     * The contact each USDT transfer this identity paid through Paykit went to, by transfer ID, while Paykit payments
+     * are on.
+     */
     val usdtContacts: StateFlow<ImmutableMap<String, String>> =
-        combine(paykitUsdtContacts.contacts, arePaykitPaymentsOn) { contacts, isOn ->
+        combine(paykitUsdtContacts.contacts(identity), arePaykitPaymentsOn) { contacts, isOn ->
             if (isOn) contacts.toImmutableMap() else persistentMapOf()
         }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
 
