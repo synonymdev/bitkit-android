@@ -44,8 +44,8 @@ import kotlin.time.Duration.Companion.seconds
  * runs, and also if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe
  * gate it stays closed. Each node start also reveals the addresses contacts hold, as does a change of the watched
  * address types. It follows all of this for the whole process, so a node stop with no Activity left still closes the
- * wallet. A wipe has the store backed up once more before that. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph
- * there.
+ * wallet. A wipe has the store backed up once more before that. Its dependencies resolve on its own IO scope, so
+ * starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
