@@ -177,12 +177,24 @@ class WatchOnlyAccountRepo @Inject constructor(
      * Finishes the setup of the account [shop] got, once that shop has joined. An earlier approval of the shop can end
      * during a newer setup, so an account that is shared for the first time is left alone until [endSetup].
      */
-    suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
+    suspend fun finishSetup(shop: WatchOnlyAccountShop) = finishSetups(shop) { true }
+
+    /**
+     * As [finishSetup], once [shop] has joined by an earlier link than [newerLink], a [requestFingerprint]. An account
+     * that was set up for the newer one waits for its approval.
+     */
+    suspend fun finishEarlierSetup(shop: WatchOnlyAccountShop, newerLink: String?) =
+        finishSetups(shop) { it.requestFingerprint != newerLink }
+
+    private suspend fun finishSetups(
+        shop: WatchOnlyAccountShop,
+        isShared: (WatchOnlyAccountRecord) -> Boolean,
+    ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
             val walletIndex = lightningService.currentWalletIndex
             store.load()
                 .filter { it.walletIndex == walletIndex && it.shop == shop && it.id != runningSetupId }
-                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing }
+                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing && isShared(it) }
                 .forEach { store.markActive(it.id) }
         }
     }
@@ -429,7 +441,8 @@ class WatchOnlyAccountRepo @Inject constructor(
         return normalized
     }
 
-    private fun requestFingerprint(authUrl: String): String {
+    /** Tells the link [authUrl] from others without its secret. An account keeps that of the link it was set up for. */
+    fun requestFingerprint(authUrl: String): String {
         val fingerprintSource = runCatching {
             val uri = URI(authUrl)
             val queryValues = uri.rawQuery.orEmpty()

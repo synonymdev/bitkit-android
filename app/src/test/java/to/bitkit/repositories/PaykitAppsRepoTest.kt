@@ -27,6 +27,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -68,6 +69,7 @@ import kotlin.time.Instant
 class PaykitAppsRepoTest : BaseUnitTest() {
     companion object {
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
+        private const val NEWER_LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=b"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val CLIENT_ID = "shop.example"
@@ -84,7 +86,9 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     private val walletService = mock<PaykitWalletService> { on { signInId } doReturn signInIds }
     private val pubkyService = mock<PubkyService>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val accountRepo = mock<WatchOnlyAccountRepo>()
+    private val accountRepo = mock<WatchOnlyAccountRepo> {
+        on { requestFingerprint(any()) } doAnswer { it.getArgument(0) }
+    }
     private val signer = FakeSigner()
     private val stored = MutableStateFlow(PubkyStoreData())
     private val pubkyStore = mock<PubkyStore> { on { data } doReturn stored }
@@ -215,6 +219,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             approve()
             resume(outcome)
         }
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve()
         verifyBlocking(accountRepo, never()) { finishSetup(any()) }
 
         resume(AppApprovalOutcome.COMPLETED)
@@ -534,6 +540,112 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pending approval goes on after a newer one of its shop failed`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approveOnSheet()
+        resume(AppApprovalOutcome.PENDING)
+        backgroundScope.launch { sut.followPendingApprovals() }
+
+        for (failures in listOf(signer.reviewFailures, signer.approveFailures)) {
+            failures += WalletException.RuntimeUnavailable()
+            assertTrue(approveOnSheet(NEWER_LINK).isFailure)
+            assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.PENDING), sut.outcomes)
+            assertTrue(sut.isResumeDue())
+        }
+        val resumesBefore = signer.resumes
+        advanceTimeBy(61.seconds)
+        assertEquals(resumesBefore + 1, signer.resumes)
+
+        signer.resumed = resumedApprovals(AppApprovalOutcome.COMPLETED)
+        sut.untoldOutcomes.test {
+            advanceTimeBy(1.minutes)
+            assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
+        }
+        verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
+    }
+
+    @Test
+    fun `an earlier approval that ends after a newer one is neither shown nor told as that`() = test {
+        for (newer in listOf(AppApprovalOutcome.COMPLETED, AppApprovalOutcome.DROPPED)) {
+            signer.outcome = AppApprovalOutcome.PENDING
+            approveOnSheet()
+            signer.outcome = newer
+            approveOnSheet(NEWER_LINK)
+            clearInvocations(accountRepo)
+
+            sut.untoldOutcomes.test {
+                for (earlier in AppApprovalOutcome.entries) {
+                    resume(earlier)
+                    assertEquals(mapOf(SHOP.appId to newer), sut.outcomes)
+                }
+                expectNoEvents()
+            }
+
+            // The shop joined by it, and has the account that was shared for it.
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+            verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+        }
+    }
+
+    @Test
+    fun `while two approvals of a shop go on its sheet waits for the newer one`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approveOnSheet()
+        approveOnSheet(NEWER_LINK)
+        val end = async { followOnSheet() }
+        runCurrent()
+
+        sut.untoldOutcomes.test {
+            for (earlier in AppApprovalOutcome.entries) {
+                resume(earlier, AppApprovalOutcome.PENDING)
+                assertTrue(end.isActive, "$earlier")
+                assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.PENDING), sut.outcomes)
+            }
+            verifyBlocking(accountRepo) { finishEarlierSetup(ACCOUNT_SHOP, NEWER_LINK) }
+            verifyBlocking(accountRepo, never()) { finishSetup(any()) }
+
+            resume(AppApprovalOutcome.DROPPED, AppApprovalOutcome.COMPLETED)
+            assertEquals(AppApprovalOutcome.COMPLETED, end.await())
+            expectNoEvents()
+        }
+        verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
+    }
+
+    @Test
+    fun `the end of an earlier approval doesn't stand for a newer one that could not be saved`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approveOnSheet()
+
+        sut.untoldOutcomes.test {
+            // Paykit names one link, so it is the earlier one, and that ends as itself.
+            signer.failures += WalletException.Storage(StorageException.Full())
+            signer.resumed = resumedApprovals(AppApprovalOutcome.UNCONFIRMED)
+            assertIs<WalletException.Storage>(approveOnSheet(NEWER_LINK).exceptionOrNull())
+            assertEquals(AppApprovalOutcome.UNCONFIRMED, awaitItem())
+
+            // With two of them the newer one was kept.
+            signer.failures += WalletException.Storage(StorageException.Full())
+            signer.resumed = resumedApprovals(AppApprovalOutcome.UNCONFIRMED, AppApprovalOutcome.COMPLETED)
+            assertEquals(AppApprovalOutcome.COMPLETED, approveOnSheet(NEWER_LINK).getOrThrow())
+            expectNoEvents()
+        }
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes)
+    }
+
+    @Test
+    fun `an approval that may have been saved is told once it ended, though an earlier one had ended`() = test {
+        approveOnSheet()
+        signer.approveFailures += WalletException.Storage(StorageException.Full())
+        signer.failures += WalletException.RuntimeUnavailable()
+        assertIs<WalletException.Storage>(approveOnSheet(NEWER_LINK).exceptionOrNull())
+
+        sut.untoldOutcomes.test {
+            resume(AppApprovalOutcome.DROPPED)
+            assertEquals(AppApprovalOutcome.DROPPED, awaitItem())
+        }
+    }
+
+    @Test
     fun `an outcome the sheet already told is not told again by a resume`() = test {
         signer.outcome = AppApprovalOutcome.UNCONFIRMED
         approveOnSheet()
@@ -661,7 +773,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         openWallet()
 
         sut.untoldOutcomes.test {
-            resume(AppApprovalOutcome.COMPLETED, WalletException.RuntimeUnavailable())
+            resume(AppApprovalOutcome.COMPLETED, periodicWorkError = WalletException.RuntimeUnavailable())
             assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
         }
     }
@@ -744,7 +856,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         assertTrue(sut.isResumeDue())
         resume(AppApprovalOutcome.UNCONFIRMED)
         assertFalse(sut.isResumeDue())
-        resume(AppApprovalOutcome.COMPLETED, WalletException.RuntimeUnavailable())
+        resume(AppApprovalOutcome.COMPLETED, periodicWorkError = WalletException.RuntimeUnavailable())
         assertTrue(sut.isResumeDue())
         resume(AppApprovalOutcome.COMPLETED)
         signer.failures += WalletException.RuntimeUnavailable()
@@ -1092,15 +1204,16 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     // As the sheet does: it tells how the approval ended itself.
-    private suspend fun approveOnSheet() = sut.following(SHOP.appId) {
-        approve().onSuccess { if (it != AppApprovalOutcome.PENDING) sut.markTold(SHOP.appId) }
+    private suspend fun approveOnSheet(link: String = LINK) = sut.following(SHOP.appId) {
+        approve(link).onSuccess { if (it != AppApprovalOutcome.PENDING) sut.markTold(SHOP.appId) }
     }
 
     private suspend fun followOnSheet() = sut.following(SHOP.appId) {
         sut.awaitOutcome(SHOP.appId).also { sut.markTold(SHOP.appId) }
     }
 
-    private suspend fun approve() = sut.approve(LINK, SHOP, CLIENT_ID, walletService.signingWallet())
+    private suspend fun approve(link: String = LINK) =
+        sut.approve(link, SHOP, CLIENT_ID, walletService.signingWallet())
 
     private fun names(name: String) = mapOf("pubky$SELLER" to mapOf(SHOP.appId to name))
 
@@ -1174,13 +1287,14 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         verifyBlocking(accountRepo, never()) { finishSetup(any()) }
     }
 
-    private suspend fun resume(outcome: AppApprovalOutcome, periodicWorkError: WalletException? = null) {
-        signer.resumed = resumedApprovals(outcome, periodicWorkError)
+    // As Paykit names the approvals of a shop, the earliest first.
+    private suspend fun resume(vararg outcomes: AppApprovalOutcome, periodicWorkError: WalletException? = null) {
+        signer.resumed = resumedApprovals(*outcomes, periodicWorkError = periodicWorkError)
         sut.resumeOnce()
     }
 
-    private fun resumedApprovals(outcome: AppApprovalOutcome, periodicWorkError: WalletException? = null) =
-        ResumedAppApprovals(listOf(ResumedAppApproval(SHOP.appId.fromHex(), outcome)), periodicWorkError)
+    private fun resumedApprovals(vararg outcomes: AppApprovalOutcome, periodicWorkError: WalletException? = null) =
+        ResumedAppApprovals(outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
 

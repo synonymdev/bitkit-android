@@ -405,6 +405,26 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier approval leaves the account that was set up for a newer link alone`() = test {
+        val authorizing = WatchOnlyAccountSetupState.Authorizing
+        val stored = StoredAccounts()
+        val sut = repository(stored.store, mock<LightningService>())
+        val newerLink = sut.requestFingerprint("pubkyauth://signin_grant?x-pubky-dispatch-request=b")
+        stored.accounts = listOf(
+            sharedAccount("earlier", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
+            sharedAccount("newer", accountIndex = 2, shop = SHOP)
+                .copy(setupState = authorizing, requestFingerprint = newerLink),
+        )
+
+        sut.finishEarlierSetup(SHOP, newerLink)
+        verify(stored.store).markActive("earlier")
+        verify(stored.store, times(1)).markActive(any())
+
+        sut.finishSetup(SHOP)
+        verify(stored.store).markActive("newer")
+    }
+
+    @Test
     fun `a setup that was given up is finished by a later approval`() = test {
         val stored = StoredAccounts(
             sharedAccount("kept", accountIndex = 1, shop = SHOP)

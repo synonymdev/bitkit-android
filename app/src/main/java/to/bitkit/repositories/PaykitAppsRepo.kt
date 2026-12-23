@@ -82,10 +82,17 @@ class PaykitAppsRepo @Inject constructor(
         private val PENDING_INTERVAL = 1.minutes
     }
 
+    /** The user's last approval of an app. Its [link] is a fingerprint, or null when an earlier run made it. */
+    private data class LastApproval(val link: String?, val outcome: AppApprovalOutcome) {
+        // Paykit names it no more, so what it still names belongs to an earlier one.
+        val isOver get() = outcome == AppApprovalOutcome.COMPLETED || outcome == AppApprovalOutcome.DROPPED
+    }
+
     /** What is known of the approvals of the sign-in [signInId]. */
     private data class Approvals(
         val signInId: Long,
-        val outcomes: Map<String, AppApprovalOutcome> = emptyMap(),
+        // By App ID.
+        val last: Map<String, LastApproval> = emptyMap(),
         // The apps whose approval ended and whose user wasn't told yet.
         val untold: Set<String> = emptySet(),
         // The apps in [following], once for each call.
@@ -113,8 +120,8 @@ class PaykitAppsRepo @Inject constructor(
     // Read through its sign-in, so nothing of one that ended shows in the next one, even before that writes its own.
     private val approvals: Approvals get() = _approvals.value.of(walletService.signInId.value)
 
-    /** The last known outcome of each approval of this sign-in by App ID, since the app started. */
-    val outcomes: Map<String, AppApprovalOutcome> get() = approvals.outcomes
+    /** How far the last approval of each app is in this sign-in, by App ID, since the app started. */
+    val outcomes: Map<String, AppApprovalOutcome> get() = approvals.last.mapValues { it.value.outcome }
 
     /** Each time a sign-in ends, and all of its approvals with it: by a sign-out, an identity switch or a wipe. */
     val signInEnds: Flow<Unit> = walletService.signInId.drop(1).map {}
@@ -169,7 +176,7 @@ class PaykitAppsRepo @Inject constructor(
     suspend fun awaitOutcome(appId: String): AppApprovalOutcome {
         val signInId = walletService.signInId.value
         return _approvals.filter { isCurrent(signInId) }
-            .mapNotNull { it.of(signInId).outcomes[appId] }
+            .mapNotNull { it.of(signInId).last[appId]?.outcome }
             .first { it != AppApprovalOutcome.PENDING }
     }
 
@@ -209,16 +216,17 @@ class PaykitAppsRepo @Inject constructor(
         wallet: PaykitSigningWallet,
     ): Result<AppApprovalOutcome> = scope.async {
         runSuspendCatching {
+            val link = watchOnlyAccountRepo.requestFingerprint(authUrl)
             signerTurn(wallet).withLock {
                 val outcome = try {
-                    approveOnce(wallet, authUrl, shop.appId, clientId)
+                    approveOnce(wallet, authUrl, link, shop.appId, clientId)
                 } finally {
                     watchOnlyAccountRepo.endSetup()
                     // Whatever this approval left open goes on at the next return, though a resume may just have ended.
                     resumeAtNextReturn(wallet.signInId)
                 }
                 // An earlier approval of the shop stands until here, as this one may have failed.
-                outcome.also { record(wallet, shop.appId, it, isNews = true) }
+                outcome.also { record(wallet, shop.appId, LastApproval(link, it), isNews = true) }
             }
         }.onFailure { Logger.warn("Failed to approve app: '${PaykitWalletService.describe(it)}'", context = TAG) }
     }.await()
@@ -228,6 +236,7 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun approveOnce(
         wallet: PaykitSigningWallet,
         authUrl: String,
+        link: String,
         appId: String,
         clientId: String,
     ): AppApprovalOutcome = callSigner(wallet) { it.reviewApp(authUrl) }.use { app ->
@@ -237,7 +246,7 @@ class PaykitAppsRepo @Inject constructor(
             callSigner(wallet) { it.approveApp(app) }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-            resumeAfterFailedSave(wallet, appId) ?: throw e
+            resumeAfterFailedSave(wallet, appId, link) ?: throw e
         }
     }
 
@@ -249,14 +258,29 @@ class PaykitAppsRepo @Inject constructor(
             ?: PubkyAuthRequestError.RequesterChanged
     }
 
-    private suspend fun resumeAfterFailedSave(wallet: PaykitSigningWallet, appId: String): AppApprovalOutcome? {
+    // Null when Paykit didn't keep the yes to [link], or when nothing tells.
+    private suspend fun resumeAfterFailedSave(
+        wallet: PaykitSigningWallet,
+        appId: String,
+        link: String,
+    ): AppApprovalOutcome? {
+        val last = lastApproval(wallet, appId)
         val resumed = runSuspendCatching { callSigner(wallet) { it.resumeAppApprovals() } }.getOrElse {
             logFailure("resume app approvals", it)
+            // What Paykit names next can be this yes, so it must not count for an earlier one.
+            if (last?.isOver == true) updateApprovals(wallet.signInId) { it.copy(last = it.last - appId) }
             return null
         }
-        val (own, others) = resumed.approvals.partition { it.appId.toHex() == appId }
+        val (named, others) = resumed.approvals.partition { it.appId.toHex() == appId }
+        // One of another link that isn't over is named before this one, so a single one is that.
+        val isKept = named.size > 1 || last == null || last.isOver || last.link == link
+        if (!isKept) {
+            report(wallet, resumed)
+            return null
+        }
         report(wallet, resumed.copy(approvals = others))
-        return own.firstOrNull()?.outcome
+        finishEarlier(wallet, appId, named.dropLast(1).map { it.outcome }, newerLink = link)
+        return named.lastOrNull()?.outcome
     }
 
     /**
@@ -357,20 +381,21 @@ class PaykitAppsRepo @Inject constructor(
             if (isCurrent(it.signInId)) it.copy(untold = it.untold.intersect(it.followed.toSet())) else it
         }
         if (!isCurrent(before.signInId)) return emptyList()
-        return (before.untold - before.followed.toSet()).mapNotNull { before.outcomes[it] }
+        return (before.untold - before.followed.toSet()).mapNotNull { before.last[it]?.outcome }
     }
 
     // Only in the signer's turn, so that nothing overwrites a later outcome.
     private suspend fun record(
         wallet: PaykitSigningWallet,
         appId: String,
-        outcome: AppApprovalOutcome,
+        approval: LastApproval,
         isNews: Boolean,
     ) {
+        val outcome = approval.outcome
         if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(appId, wallet.publicKey)
         updateApprovals(wallet.signInId) {
             it.copy(
-                outcomes = it.outcomes + (appId to outcome),
+                last = it.last + (appId to approval),
                 untold = when {
                     outcome == AppApprovalOutcome.PENDING -> it.untold - appId
                     isNews -> it.untold + appId
@@ -380,6 +405,9 @@ class PaykitAppsRepo @Inject constructor(
         }
         if (outcome == AppApprovalOutcome.COMPLETED) _listChanges.tryEmit(Unit)
     }
+
+    private fun lastApproval(wallet: PaykitSigningWallet, appId: String): LastApproval? =
+        _approvals.value.of(wallet.signInId).last[appId]
 
     // What a sign-in that ended still brings changes nothing.
     private fun updateApprovals(signInId: Long, update: (Approvals) -> Approvals): Approvals =
@@ -501,9 +529,12 @@ class PaykitAppsRepo @Inject constructor(
      * Marks the account the seller [publicKey] shared with the shop [appId] as set up. The shop has joined even when
      * that fails, and its next link goes on with an account whose setup didn't finish.
      */
-    suspend fun finishSetup(appId: String, publicKey: String) {
+    suspend fun finishSetup(appId: String, publicKey: String) =
+        finishSetup(appId, publicKey) { watchOnlyAccountRepo.finishSetup(it) }
+
+    private suspend fun finishSetup(appId: String, publicKey: String, finish: suspend (WatchOnlyAccountShop) -> Unit) {
         val shop = WatchOnlyAccountShop.of(appId, publicKey) ?: return
-        runSuspendCatching { watchOnlyAccountRepo.finishSetup(shop) }
+        runSuspendCatching { finish(shop) }
             .onFailure { Logger.error("Failed to finish the setup of a shop's account", it, context = TAG) }
     }
 
@@ -511,20 +542,39 @@ class PaykitAppsRepo @Inject constructor(
         resumed.periodicWorkError?.let {
             Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        resumed.approvals.forEach { approval ->
-            val appId = approval.appId.toHex()
+        // Paykit goes on with each link of an app and names them in the order the user accepted them. Only the last one
+        // is shown and told, because the user started anew with it.
+        resumed.approvals.groupBy({ it.appId.toHex() }, { it.outcome }).forEach { (appId, outcomes) ->
+            val last = lastApproval(wallet, appId)
+            if (last?.isOver == true) return@forEach finishEarlier(wallet, appId, outcomes, newerLink = last.link)
+            finishEarlier(wallet, appId, outcomes.dropLast(1), newerLink = last?.link)
+            val outcome = outcomes.last()
             // Paykit names an unconfirmed approval again at every resume, for an hour.
-            val isNews = _approvals.value.of(wallet.signInId).outcomes[appId] != approval.outcome
-            record(wallet, appId, approval.outcome, isNews)
+            record(wallet, appId, LastApproval(last?.link, outcome), isNews = outcome != last?.outcome)
         }
+    }
+
+    // The app [appId] joined by an earlier link than [newerLink], and has what was shared for that one.
+    private suspend fun finishEarlier(
+        wallet: PaykitSigningWallet,
+        appId: String,
+        outcomes: List<AppApprovalOutcome>,
+        newerLink: String?,
+    ) {
+        if (AppApprovalOutcome.COMPLETED !in outcomes) return
+        finishSetup(appId, wallet.publicKey) { watchOnlyAccountRepo.finishEarlierSetup(it, newerLink) }
+        _listChanges.tryEmit(Unit)
     }
 
     // Paykit names every approval it goes on with. A pending one it no longer names ended in a call that failed, so
     // nothing tells whether the app joined.
     private suspend fun recordUnnamed(wallet: PaykitSigningWallet, resumed: ResumedAppApprovals) {
         val named = resumed.approvals.map { it.appId.toHex() }.toSet()
-        val unnamed = _approvals.value.of(wallet.signInId).outcomes.pendingApps() - named
-        unnamed.forEach { record(wallet, it, AppApprovalOutcome.UNCONFIRMED, isNews = true) }
+        val unnamed = _approvals.value.of(wallet.signInId).last
+            .filter { (appId, last) -> last.outcome == AppApprovalOutcome.PENDING && appId !in named }
+        unnamed.forEach { (appId, last) ->
+            record(wallet, appId, last.copy(outcome = AppApprovalOutcome.UNCONFIRMED), isNews = true)
+        }
     }
 
     private fun Map<String, AppApprovalOutcome>.pendingApps(): Set<String> =

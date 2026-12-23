@@ -75,6 +75,8 @@ An approval belongs to the pubky the sheet showed and to one opening of the wall
 
 `PaykitWalletStarter` calls `PaykitAppsRepo.resume()` once the wallet is open. It finishes the approvals and the disconnects that were cut short. When the app returns to the front it does so at most once an hour, unless one is still open or the last attempt failed. While an approval is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. One resume runs at a time, and one asked for meanwhile is made after it. An approval, a resume of the approvals and the disconnect of an app each keep the signer until they recorded how it ended, so none overwrites what another found.
 
+Paykit keeps an approval for each link, so two links of one shop can be open at once, and a resume names only the shop, the link accepted last at the end. Bitkit shows and tells how that one stands. The end of an earlier link changes nothing about it: if the shop joined by it, only the list of apps and the account shared for that link are brought up to date. A new approval that fails leaves an earlier one to go on.
+
 The user is told once how an approval ended. While its sheet follows it in `PaykitAppsRepo.following()`, that tells it: on the sheet while that is open, by a toast after. Every other end comes from `untoldOutcomes` as a toast, also one whose sheet went away before it told anything. A failed approval of a shop is told by a toast even when another link is open by then.
 
 #### When Pubky Ring Manages the Pubky
