@@ -24,6 +24,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -57,8 +58,15 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
     private var identity: String? = ALICE
 
-    private fun presenter() =
-        PaymentRequestPresenter(requests, allowances, PaykitShownRequests(keychain, testDispatcher)) { identity }
+    private var checks: List<PaykitPaymentCheck>? = emptyList()
+
+    private fun presenter() = PaymentRequestPresenter(
+        requests = requests,
+        allowances = allowances,
+        shownRequests = PaykitShownRequests(keychain, testDispatcher),
+        checks = { checkNotNull(checks) { "unreadable" } },
+        identity = { identity },
+    )
 
     @Test
     fun `a wipe waits out a mark under way, so nothing is saved after it`() = test {
@@ -507,6 +515,46 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { request, _ -> shown += request }
         assertEquals(incoming, shown)
     }
+
+    @Test
+    fun `a request a payment may have gone out for doesn't open with Pay, though Paykit lists it as open`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        whenever(requests.duePayments()).thenReturn(listOf(due(1uL), due(2uL)))
+        checks = listOf(check(payable()), check(due(1uL)))
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.open(due(1uL).key)
+        repeat(2) {
+            sut.presentNext({ true }) { request, _ -> shown += request }
+            shown.lastOrNull()?.let { sut.markShown(it) }
+        }
+
+        assertEquals(listOf(due(2uL).key), shown.map { it.key })
+        assertEquals(1, sut.payableCount.first())
+    }
+
+    @Test
+    fun `no request opens while the payments that may have paid can't be read`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        checks = null
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(emptyList(), shown)
+
+        checks = emptyList()
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(listOf(payable().key), shown.map { it.key })
+    }
+
+    private fun check(request: PaykitIncomingRequest) =
+        PaykitPaymentCheck.of("attempt", request.id.requestHash, request.period, activity = null)
 
     @Test
     fun `a request being paid waits on the bell no more`() = test {
