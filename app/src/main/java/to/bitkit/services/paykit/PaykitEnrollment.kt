@@ -44,6 +44,8 @@ class PaykitEnrollmentState(
     /** Restored from a backup, which doesn't bring back the signer of an identity created in Bitkit. */
     val isSignerMissing: Boolean = false,
     val removedAppId: String? = null,
+    /** Enrolled, and the feed not read whole since: until then the new store doesn't know whom the user blocked. */
+    val isEnrolledUnread: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -62,12 +64,12 @@ class PaykitEnrollmentState(
         fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
     }
 
-    fun installed(appId: ByteArray) = changed(appId = appId.toHex())
+    fun installed(appId: ByteArray) = changed(appId = appId.toHex(), isEnrolledUnread = true)
 
     fun restored(appId: ByteArray, isSignerMissing: Boolean) =
         changed(appId = appId.toHex(), isRestoredUnread = true, isSignerMissing = isSignerMissing)
 
-    fun read() = changed(isRestoredUnread = false)
+    fun read() = changed(isRestoredUnread = false, isEnrolledUnread = false)
 
     fun withSigner() = changed(isSignerMissing = false)
 
@@ -84,6 +86,7 @@ class PaykitEnrollmentState(
         isRestoredUnread: Boolean = this.isRestoredUnread,
         isSignerMissing: Boolean = this.isSignerMissing,
         removedAppId: String? = this.removedAppId,
+        isEnrolledUnread: Boolean = this.isEnrolledUnread,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -95,6 +98,7 @@ class PaykitEnrollmentState(
         isRestoredUnread,
         isSignerMissing,
         removedAppId,
+        isEnrolledUnread,
     )
 
     val isRemoved: Boolean get() = appId != null && removedAppId == appId

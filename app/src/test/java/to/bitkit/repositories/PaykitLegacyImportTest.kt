@@ -194,6 +194,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(wallet.openToken).thenReturn(openToken)
         whenever { wallet.peers() }.thenAnswer { list.peers() }
+        whenever { wallet.blockedPeers() }.thenAnswer { list.blocked }
         keep(export = false)
         val usdtFile = PaykitJsonFile(folder.root.resolve("usdt.json"), PaykitUsdtContacts.serializer) { emptyMap() }
         usdtContacts = PaykitUsdtContacts(usdtFile, identity = { ACCOUNT })
@@ -705,6 +706,18 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         list.blocked = setOf(SAVED)
         assertEquals(setOf("s2"), sut.payments(ACCOUNT).keys)
+    }
+
+    @Test
+    fun `the payments are listed without asking the server, once the wallet knows who is blocked`() = test {
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        whenever { wallet.peers() }.thenAnswer { error("offline") }
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+
+        whenever { wallet.blockedPeers() }.thenReturn(null)
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
     }
 
     @Test

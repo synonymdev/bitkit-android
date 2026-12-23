@@ -285,9 +285,10 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
 
         val state = json.decodeFromString<PaykitEnrollmentState>(saved)
 
-        assertFalse(state.isRestoredUnread || state.isSignerMissing)
+        assertFalse(state.isRestoredUnread || state.isEnrolledUnread || state.isSignerMissing)
         val restored = state.restored(APP_ID, isSignerMissing = true).withRingSession("session")
         assertTrue(restored.isRestoredUnread && restored.isSignerMissing)
+        assertFalse(restored.isEnrolledUnread, "The backup holds whom the user blocked")
         assertFalse(restored.withSigner().isSignerMissing)
     }
 

@@ -53,6 +53,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1730,6 +1731,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(listOf(ALICE), sut.contacts())
     }
+
+    @Test
+    fun `whom the user blocked is told without asking a server, after an enrollment once its feed was read whole`() =
+        test {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            assertNull(service.blockedPeers())
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(BOB_BYTES.copyOf()))
+            service.runWallet(wallet)
+            assertEquals(setOf(BOB), service.blockedPeers(), "An app read before knows it at once, also offline")
+
+            var saved = Json.encodeToString(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
+            whenever { keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
+                .thenAnswer { saved = it.getArgument(1) }
+            assertNull(service.blockedPeers())
+
+            for (part in listOf(report(more = true), report(recordsUnlisted = "retry"))) {
+                reports.send(part)
+                advanceTimeBy(5.seconds)
+                assertNull(service.blockedPeers())
+            }
+            reports.send(report())
+            advanceTimeBy(5.seconds)
+
+            assertEquals(setOf(BOB), service.blockedPeers())
+            assertFalse(Json.decodeFromString<PaykitEnrollmentState>(saved).isEnrolledUnread)
+            verifyBlocking(wallet, never()) { allowList() }
+        }
 
     @Test
     fun `an enrollment for other scopes is dropped with its store so the identity enrolls anew`() = test {

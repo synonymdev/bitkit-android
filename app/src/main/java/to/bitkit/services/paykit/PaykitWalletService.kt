@@ -768,6 +768,18 @@ class PaykitWalletService @Inject constructor(
         whileOpen { allowList(openWallet()).toPeers() }
     }
 
+    /**
+     * Everyone this identity blocked, from the open wallet's own copy, which asks no server. Null while no wallet is
+     * open, and after an enrollment until its feed was read whole, which tells the request lists to reload.
+     */
+    suspend fun blockedPeers(): Set<String>? = withContext(ioDispatcher) {
+        val wallet = nativeWallet ?: return@withContext null
+        val isUnread = !requests.get().isSynced &&
+            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.isEnrolledUnread == true
+        if (isUnread) return@withContext null
+        whileOpen { wallet.blockedCounterparties() }.mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)
+    }
+
     private fun AllowList.toPeers() = PaykitPeers(
         contacts = this.contacts().toSet(),
         blocked = deny.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet(),
@@ -1513,6 +1525,7 @@ class PaykitWalletService @Inject constructor(
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
         if (isListed && !report.more && !report.stopped) {
+            saveFirstRead(wallet)
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
@@ -1539,6 +1552,16 @@ class PaykitWalletService @Inject constructor(
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
         }
+    }
+
+    // Saved, so a later open knows it without a read. One that fails is saved at the first whole read of that open.
+    private suspend fun saveFirstRead(wallet: NativeWallet) {
+        if (requests.get().isSynced) return
+        runSuspendCatching {
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            val state = stateStore.load()?.takeIf { it.isEnrolledUnread }
+            if (state != null && state.appId == wallet.appId().toHex()) stateStore.save(state.read())
+        }.onFailure { Logger.warn("Failed to save a Paykit app's first read: '${describe(it)}'", context = TAG) }
     }
 
     // What fails stays owed, so the next read tries it again.
