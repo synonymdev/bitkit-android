@@ -127,8 +127,8 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.receive() }.thenReturn(report)
         whenever { wallet.payments() }.thenReturn(emptyList())
         whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
-        whenever { wallet.requests() }.thenReturn(emptyList())
-        whenever { wallet.recurringRequests() }.thenReturn(emptyList())
+        whenever { wallet.requests() }.thenReturn(requestList())
+        whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
@@ -241,7 +241,7 @@ class PaykitWalletSubscriptionsTest {
             conversion = sentDraft.conversion,
             status = RecurringRequestStatus.OPEN,
         )
-        whenever(wallet.recurringRequests()).thenReturn(listOf(received))
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(received))
         val proposal = sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)
         assertEquals(true, proposal?.isAmountSupported)
     }
@@ -323,7 +323,7 @@ class PaykitWalletSubscriptionsTest {
         val period = periodView(BillingPeriod(0uL, 10uL), record = periodRecord)
         val credited = periodView(BillingPeriod(10uL, 20uL), isCredited = true)
         val recurring = payee(PayeeStatus.ACCEPTED).copy(periods = listOf(period, credited))
-        whenever(wallet.payeeActivity()).thenReturn(listOf(recurring))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recurring))
 
         sut.followOrders(wallet)
 
@@ -347,7 +347,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a paid period of a shop's subscription is left for the shop to confirm`() = runTest {
         val period = periodView(BillingPeriod(0uL, 10uL))
         whenever(wallet.payeeActivity())
-            .thenReturn(listOf(payee(PayeeStatus.ACCEPTED).copy(label = "shop", periods = listOf(period))))
+            .thenReturn(activityList(payee(PayeeStatus.ACCEPTED).copy(label = "shop", periods = listOf(period))))
 
         sut.followOrders(wallet)
 
@@ -364,7 +364,7 @@ class PaykitWalletSubscriptionsTest {
             accepted.copy(status = PayeeStatus.REQUESTED) to false,
             accepted.copy(status = PayeeStatus.CANCELLED) to false,
         ).forEach { (record, isActive) ->
-            whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+            whenever(wallet.payeeActivity()).thenReturn(activityList(record))
 
             assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$record")
         }
@@ -406,7 +406,7 @@ class PaykitWalletSubscriptionsTest {
             val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
             val sut = createSut(scheduleReminders = { scheduled.add(it()) })
             nowMs = 2 * DAY + 1
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
 
             val due = sut.subscribe(proposal(day(2)))
 
@@ -425,7 +425,7 @@ class PaykitWalletSubscriptionsTest {
             nowMs = 2 * DAY + 1
             val upcoming = subscription(acceptedAtMs = nowMs)
                 .copy(recurrence = SubscriptionFrequency.DAILY.recurrence(4 * DAY))
-            whenever(wallet.recurringRequests()).thenReturn(listOf(upcoming))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(upcoming))
 
             assertNull(sut.subscribe(proposal(day(4))))
         }
@@ -436,7 +436,7 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             nowMs = 5 * DAY + 1
             whenever(wallet.recurringRequests())
-                .thenReturn(listOf(subscription(paid = listOf(day(2)), acceptedAtMs = 2 * DAY + 1)))
+                .thenReturn(recurringRequestList(subscription(paid = listOf(day(2)), acceptedAtMs = 2 * DAY + 1)))
 
             val due = createSut().duePayments()
 
@@ -450,12 +450,12 @@ class PaykitWalletSubscriptionsTest {
         runTest {
             withDays {
                 nowMs = 5 * DAY + 1
-                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(acceptedAtMs = null)))
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = null)))
                 assertEquals(listOf(day(5)), sut.duePayments().map { it.period })
 
                 nowMs = 6 * DAY + 1
                 whenever(wallet.recurringRequests())
-                    .thenReturn(listOf(subscription(paid = listOf(day(3)), acceptedAtMs = null)))
+                    .thenReturn(recurringRequestList(subscription(paid = listOf(day(3)), acceptedAtMs = null)))
                 assertEquals(listOf(day(4), day(5), day(6)), sut.duePayments().map { it.period })
             }
         }
@@ -467,7 +467,7 @@ class PaykitWalletSubscriptionsTest {
             val scheduled = mutableListOf<List<BillingPeriod>>()
             val sut = createSut(scheduleReminders = { read -> scheduled += read().flatMap { it.duePeriods } })
             val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscribed))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
             val due = sut.duePayments()
             assertEquals(listOf(day(2), day(3)), due.map { it.period })
 
@@ -495,7 +495,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a due period stays pending while an attempt on it is open`() = runTest {
         withDays {
             nowMs = DAY + 1
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
             PaymentStage.entries.forEach { stage ->
                 val open = paymentEntry(day(1), stage)
                 val other = paymentEntry(day(1), PaymentStage.PAYING, requestHash = ByteArray(32))
@@ -535,7 +535,7 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             whenever(wallet.acceptSubscription(any(), anyOrNull()))
                 .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
 
             assertEquals(day(0), sut.subscribe(proposal(day(0)))?.period)
         }
@@ -682,7 +682,7 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             nowMs = DAY + 1
             val shop = subscription().copy(label = "shop", metadataJson = "{\"note\":\"Box\"}".encodeToByteArray())
-            whenever(wallet.recurringRequests()).thenReturn(listOf(shop, shop.copy(metadataJson = null)))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(shop, shop.copy(metadataJson = null)))
             assertEquals(listOf("Box", ""), sut.recurringRequests().map { it.note })
             var note: String? = null
             whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
@@ -706,7 +706,7 @@ class PaykitWalletSubscriptionsTest {
         )
         withDays {
             nowMs = 1
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
             for ((error, hasBegun) in errors) {
                 for (isThrown in listOf(true, false)) {
                     val sut = createSut()
@@ -732,7 +732,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a period whose payment had not begun when the wallet closed is not pending`() = runTest {
         withDays {
             nowMs = 1
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
             whenever(wallet.payPeriod(any(), any(), any())).thenAnswer { throw WalletException.Closed() }
 
             assertFailsWith<WalletException.Closed> { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
@@ -763,7 +763,7 @@ class PaykitWalletSubscriptionsTest {
             nowMs = DAY / 2
             var changes = 0
             backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
             assertTrue(sut.duePayments().isEmpty())
 
             advanceTimeBy((DAY / 2).milliseconds)
@@ -788,7 +788,7 @@ class PaykitWalletSubscriptionsTest {
                 .map { subscription(acceptedAtMs = null).copy(status = it) }
             val divergent = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.DIVERGENT)
             for (request in stopped + divergent) {
-                whenever(wallet.recurringRequests()).thenReturn(listOf(request))
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(request))
                 sut.duePayments()
                 advanceTimeBy((2 * DAY).milliseconds)
             }
@@ -802,7 +802,7 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             nowMs = 1
             val blocked = subscription().copy(status = RecurringRequestStatus.BLOCKED)
-            whenever(wallet.recurringRequests()).thenReturn(listOf(blocked))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(blocked))
 
             assertTrue(sut.recurringRequests().isEmpty())
             assertTrue(sut.duePayments().isEmpty())
@@ -818,7 +818,7 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             nowMs = 1
             val ended = subscription().copy(status = RecurringRequestStatus.CANCELLED)
-            whenever(wallet.recurringRequests()).thenReturn(listOf(ended))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(ended))
             assertEquals(1, sut.recurringRequests().size)
 
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(ended.id.payee))
@@ -831,7 +831,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a paid period says which way it was paid`() = runTest {
         withDays {
             nowMs = DAY + 1
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
             val payment = paymentEntry(day(0), PaymentStage.FINISHED)
             whenever(wallet.payments()).thenReturn(listOf(payment))
 
@@ -856,6 +856,7 @@ class PaykitWalletSubscriptionsTest {
         attemptId = null,
         status = status,
         stopReason = null,
+        stoppedBy = null,
         divergent = false,
         recurring = true,
         recurrence = null,
@@ -921,6 +922,7 @@ class PaykitWalletSubscriptionsTest {
         metadataJson = null,
         status = RecurringRequestStatus.SUBSCRIBED,
         stopReason = null,
+        stoppedBy = null,
         held = null,
         manualOnly = true,
         divergent = false,

@@ -187,7 +187,7 @@ class PaykitWalletAllowances internal constructor(
         wallet: NativeWallet,
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
-        val views = wallet.allowances().also(onViews)
+        val views = wallet.allowances().entries.also(onViews)
         val appId = if (views.any { it.executorAppId != null }) wallet.appId() else null
         publish(wallet, views, pause(views, wallet), appId)
     }
@@ -292,7 +292,7 @@ class PaykitWalletAllowances internal constructor(
      * keeps the others from it.
      */
     suspend fun resumeAutomaticPayments(): Result<Unit> = act { wallet ->
-        val failures = wallet.allowances().filter(::isPaused).mapNotNull { view ->
+        val failures = wallet.allowances().entries.filter(::isPaused).mapNotNull { view ->
             runSuspendCatching {
                 resume(view, wallet)
                 // A confirmed executor may resume again.

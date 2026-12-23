@@ -92,11 +92,11 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
             whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
             whenever(wallet.payments()).thenReturn(emptyList())
-            whenever(wallet.requests()).thenReturn(emptyList())
+            whenever(wallet.requests()).thenReturn(requestList())
             whenever(wallet.notices()).thenReturn(emptyList())
-            whenever(wallet.recurringRequests()).thenReturn(listOf(running))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
             whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
-            whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
+            whenever(wallet.allowances()).thenReturn(allowanceList(activeAllowance()))
             whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
             val requests = requests()
             val service = service(requests)
@@ -135,6 +135,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         metadataJson = null,
         status = RecurringRequestStatus.SUBSCRIBED,
         stopReason = null,
+        stoppedBy = null,
         held = null,
         manualOnly = false,
         divergent = false,

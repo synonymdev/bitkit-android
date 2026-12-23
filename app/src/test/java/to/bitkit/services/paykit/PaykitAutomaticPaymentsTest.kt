@@ -115,7 +115,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Before
     fun setUp() = runTest {
-        whenever(nativeWallet.requests()).doSuspendableAnswer { received.toList() }
+        whenever(nativeWallet.requests()).doSuspendableAnswer { requestList(*received.toTypedArray()) }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
@@ -676,7 +676,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `requests that came while the wallet was closed are paid once it is open again`() = runTest {
-        whenever(nativeWallet.allowances()).thenReturn(listOf(view()))
+        whenever(nativeWallet.allowances()).thenReturn(allowanceList(view()))
         var open: NativeWallet? = nativeWallet
         allowances = createAllowances { open }
         startPaying()
@@ -698,7 +698,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `requests that came while the app was closed are paid although the first read of the allowances fails`() =
         runTest {
-            whenever(nativeWallet.allowances()).thenReturn(listOf(view()))
+            whenever(nativeWallet.allowances()).thenReturn(allowanceList(view()))
             allowances = createAllowances { nativeWallet }
             startPaying()
 
@@ -711,7 +711,7 @@ class PaykitAutomaticPaymentsTest {
             restarted.afterReceive()
             assertEquals(emptyList(), paid)
 
-            doReturn(listOf(view())).whenever(nativeWallet).allowances()
+            doReturn(allowanceList(view())).whenever(nativeWallet).allowances()
             allowances.refresh()
             restarted.afterReceive()
 
@@ -857,6 +857,7 @@ class PaykitAutomaticPaymentsTest {
             metadataJson = null,
             status = status,
             stopReason = null,
+            stoppedBy = null,
             held = null,
             manualOnly = manualOnly,
             divergent = false,

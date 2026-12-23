@@ -379,7 +379,7 @@ class PaykitWalletRequests internal constructor(
         val listed = wallet.requests()
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val blocked = blockedPeers(wallet)
-        val requests = listed.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
+        val requests = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val isBeingPaid = PaykitIncomingRequest.key(request.id) in beingPaid
                 PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid)
@@ -395,7 +395,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        val listed = wallet.recurringRequests()
+        val listed = wallet.recurringRequests().entries
         if (listed.isEmpty()) return@withContext emptyList()
         val nowMs = clock.nowMs()
         val states = synchronized(subscriptionsLock) { subscriptions.load() }
@@ -536,7 +536,7 @@ class PaykitWalletRequests internal constructor(
         withContext(ioDispatcher) {
             val wallet = openWallet()
             val key = PaykitIncomingRequest.key(id)
-            val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+            val request = wallet.requests().entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
             val hasRates = request?.conversion != null
             preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
@@ -782,7 +782,7 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
-        val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        val request = wallet.requests().entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
         return PaykitReviewedRequest(key, request?.payableUntilMs, clock, request?.note.orEmpty())
     }
 
@@ -1025,7 +1025,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun closeEndedRequests(wallet: NativeWallet) {
         if (beingPaid().isEmpty()) return
         // A payment under way here shows as being paid until it ended, so a paid request was paid another way.
-        val ended = wallet.requests().filter { it.status in ENDED || it.receipt != null }
+        val ended = wallet.requests().entries.filter { it.status in ENDED || it.receipt != null }
             .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
         closeEndedPeriods(wallet)
@@ -1035,7 +1035,7 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun closeEndedPeriods(wallet: NativeWallet) {
         if (beingPaid().none { PaykitIncomingRequest.isPeriod(it.key) }) return
-        val requests = wallet.recurringRequests()
+        val requests = wallet.recurringRequests().entries
         val stopped = requests.filter { it.status in STOPPED }.map { PaykitIncomingRequest.key(it.id) }
         val paid = requests.flatMap { request ->
             request.periods.filter { it.paid }.map { PaykitIncomingRequest.key(request.id, it.billingPeriod) }
@@ -1243,10 +1243,9 @@ class PaykitWalletRequests internal constructor(
         repeat(MAX_FEED_READS) {
             when (readFeed(wallet)) {
                 PaykitFeedReadEnd.COMPLETE -> {
-                    // Records Paykit can't open, each of which may be any request's. Counted first, so that one opened
-                    // between the two reads is in the activity.
-                    val leftOut = wallet.payeeActivityLeftOut()
-                    return SoldActivity(ownActivity(wallet), isComplete = leftOut == 0uL)
+                    val activity = wallet.payeeActivity()
+                    // Each record Paykit can't open may be any request's.
+                    return SoldActivity(activity.entries.own(), isComplete = activity.leftOut == 0uL)
                 }
 
                 PaykitFeedReadEnd.INCOMPLETE -> return null
@@ -1463,8 +1462,9 @@ class PaykitWalletRequests internal constructor(
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }
 
     // What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit it themselves.
-    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> =
-        wallet.payeeActivity().filter { it.label == null }
+    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> = wallet.payeeActivity().entries.own()
+
+    private fun List<PayeeRequest>.own() = filter { it.label == null }
 
     suspend fun followOrders(wallet: NativeWallet) {
         val records = ownActivity(wallet)

@@ -621,7 +621,7 @@ class PaykitWalletService @Inject constructor(
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
             val nowMs = nowMillis()
-            wallet.requests().mapNotNull { request ->
+            wallet.requests().entries.mapNotNull { request ->
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
         }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()

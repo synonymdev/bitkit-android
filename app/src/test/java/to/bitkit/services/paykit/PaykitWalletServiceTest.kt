@@ -2412,7 +2412,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.receive()).thenReturn(report)
         val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
         val held = listOf(open, request(CAROL_BYTES, OneTimeRequestStatus.PAID))
-        whenever(wallet.requests()).thenReturn(held)
+        whenever(wallet.requests()).thenReturn(requestList(*held.toTypedArray()))
         var loaded: String? = null
 
         val requests = sut.openForWake { enrollment -> wallet.also { loaded = enrollment.appId } }
@@ -2431,7 +2431,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = mock<NativeWallet>()
         val reports = listOf(report(more = true), report())
         whenever(wallet.receive()).thenReturn(reports[0], reports[1])
-        whenever(wallet.requests()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList())
 
         sut.openForWake { wallet }
 

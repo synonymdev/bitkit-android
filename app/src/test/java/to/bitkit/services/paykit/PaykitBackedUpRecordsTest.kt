@@ -177,6 +177,7 @@ class PaykitBackedUpRecordsTest {
         attemptId = order.attemptId,
         status = PayeeStatus.PROOF_RECEIVED,
         stopReason = null,
+        stoppedBy = null,
         divergent = false,
         recurring = false,
         recurrence = null,
@@ -421,7 +422,7 @@ class PaykitBackedUpRecordsTest {
         requests.restore(listOf(order), wallet)
         requests.restore(listOf(order), wallet)
         assertEquals(3, version())
-        whenever(wallet.payeeActivity()).thenReturn(listOf(proven(order)))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(proven(order)))
         whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
             requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
             null
