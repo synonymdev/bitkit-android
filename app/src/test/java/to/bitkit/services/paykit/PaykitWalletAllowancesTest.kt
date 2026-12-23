@@ -256,8 +256,9 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `offer from the allower is accepted without asking and announced once`() = runTest {
-        val offer = offer()
+    fun `offer from the allower is accepted without asking, whatever it limits, and announced once`() = runTest {
+        val limited = offer().terms?.copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL))
+        val offer = offer().copy(terms = limited)
         whenever(wallet.allowances()).thenReturn(listOf(offer))
         whenever(wallet.acceptAllowance(any())).doSuspendableAnswer {
             assertEquals(setOf(RECORD.toHex()), journal.load().unannouncedOffers, "Marked before the accept")
