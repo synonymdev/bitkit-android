@@ -104,6 +104,7 @@ import to.bitkit.models.PubkyProfileDataLink
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
+import to.bitkit.models.UNKNOWN_EDIT_IDENTITY
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -5723,6 +5724,27 @@ class PubkyRepoTest : BaseUnitTest() {
             mapOf(VALID_SELF_KEY to theirs.toSet()),
             sut.snapshotDeletedContacts().getOrThrow(),
         )
+    }
+
+    @Test
+    fun `an edit of no known identity stays when only the wallet's own identity deleted its contact`() = test {
+        val store = stubRingStore()
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val stored = metadataBackup(
+            overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice")),
+            deleted = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A)),
+        )
+
+        sut.mergeStoredContacts(stored).getOrThrow()
+        assertEquals(contactEdit(UNKNOWN_EDIT_IDENTITY, VALID_CONTACT_KEY_A, "Alice"), store().contactEdits)
+
+        // Another identity can be the one that made the edit.
+        stubRingStore()
+        val deleted = mapOf(VALID_CONTACT_KEY_B to setOf(VALID_CONTACT_KEY_A))
+        sut.mergeStoredContacts(stored.copy(pubkyDeletedContacts = deleted)).getOrThrow()
+        assertNull(sut.snapshotContactEdits().getOrThrow())
     }
 
     @Test

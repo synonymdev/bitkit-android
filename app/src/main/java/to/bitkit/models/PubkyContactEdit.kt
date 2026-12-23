@@ -18,16 +18,21 @@ const val UNKNOWN_EDIT_IDENTITY = ""
 
 /**
  * Adds the edits of [other], another device's or a backup's: the later edit of a contact stays, this one's at equal
- * times. One for a contact without an edit here is left out if its identity [deleted] the contact, and one of no known
- * identity once an identity has the same edit.
+ * times. One for a contact without an edit here is left out if its identity [deleted] the contact. One of no known
+ * identity is left out if any but [ownIdentity], whose edits are known, deleted the contact, and once an identity has
+ * the same edit.
  */
 fun PubkyContactEdits.mergedWith(
     other: PubkyContactEdits,
     deleted: Map<String, Set<String>> = emptyMap(),
+    ownIdentity: String? = null,
 ): PubkyContactEdits {
     val merged = (keys + other.keys).associateWith { identity ->
         val own = this[identity].orEmpty()
-        val gone = if (identity == UNKNOWN_EDIT_IDENTITY) deleted.values.flatten() else deleted[identity].orEmpty()
+        val gone = when (identity) {
+            UNKNOWN_EDIT_IDENTITY -> deleted.filterKeys { it != ownIdentity }.values.flatten()
+            else -> deleted[identity].orEmpty()
+        }
         own + other[identity].orEmpty().filter { (contact, edit) ->
             own[contact]?.let { edit.updatedAt > it.updatedAt } ?: (contact !in gone)
         }

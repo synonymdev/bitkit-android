@@ -3080,6 +3080,8 @@ class PubkyRepo @Inject constructor(
     suspend fun mergeStoredContacts(stored: MetadataBackupV1): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             val edits = contactEditsOf(stored)
+            // One of no known identity isn't the wallet's own, or it would be known.
+            val ownIdentity = if (UNKNOWN_EDIT_IDENTITY in edits) ownEditIdentity() else null
             var isChanged = false
             pubkyStore.update { data ->
                 val merged = data.withDeletedContacts(stored.pubkyDeletedContacts.orEmpty())
@@ -3090,7 +3092,7 @@ class PubkyRepo @Inject constructor(
                 }
                 merged.copy(
                     ringContacts = mergedRingContacts(data.ringContacts, ringContacts),
-                    contactEdits = data.contactEdits.mergedWith(edits, deleted),
+                    contactEdits = data.contactEdits.mergedWith(edits, deleted, ownIdentity),
                 ).also { isChanged = it.ringContacts != data.ringContacts || it.contactEdits != data.contactEdits }
             }
             if (!isChanged) return@withContext
@@ -3111,13 +3113,16 @@ class PubkyRepo @Inject constructor(
         }
         if (older.isEmpty()) return edits
         val identity = when (backup.pubkySession?.kind) {
-            PubkySessionBackupKind.LocalSeed -> runSuspendCatching {
-                ringKey(pubkyService.publicKeyFromSecret(deriveLocalSecretKeyFromWalletSeed()).ensurePubkyPrefix())
-            }.onFailure { Logger.warn("Failed to derive the wallet's own identity", it, context = TAG) }.getOrNull()
+            PubkySessionBackupKind.LocalSeed -> ownEditIdentity()
             else -> null
         } ?: UNKNOWN_EDIT_IDENTITY
         return edits.mergedWith(mapOf(identity to older.mapValues { PubkyContactEdit(it.value) }))
     }
+
+    /** The identity of the wallet's own seed, whoever is signed in; null if it can't be derived. */
+    private suspend fun ownEditIdentity(): String? = runSuspendCatching {
+        ringKey(pubkyService.publicKeyFromSecret(deriveLocalSecretKeyFromWalletSeed()).ensurePubkyPrefix())
+    }.onFailure { Logger.warn("Failed to derive the wallet's own identity", it, context = TAG) }.getOrNull()
 
     /**
      * Merges the backed-up Ring identities' contacts into the stored ones, per identity, leaving out those already
