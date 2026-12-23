@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -311,6 +312,23 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `a profile is connected again through ring only while a removal stands`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)
+        assertEquals(false, sut.reconnectRemoved().getOrThrow())
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(paykitWalletService, never()).start()
+
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
+        ending = PaykitRingSignInResult.Refused
+        assertIs<RingSignInError>(sut.reconnectRemoved().exceptionOrNull())
+        ending = PaykitRingSignInResult.Approved("session")
+        assertEquals(true, sut.reconnectRemoved().getOrThrow())
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+        verify(paykitWalletService).launchStart()
     }
 
     @Test

@@ -28,6 +28,7 @@ import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -45,6 +46,7 @@ private val SIGN_IN = PubkySignIn(publicKey = "pubkyalice", generation = 0)
 class ProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val ringSignInRepo: RingSignInRepo = mock()
 
     @Test
     fun `saved public profile is shown without enabling edits while restoration waits`() = test {
@@ -148,6 +150,23 @@ class ProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(pubkyRepo, times(2)).loadProfile()
+    }
+
+    @Test
+    fun `retry asks ring instead of loading the profile only when ring removed bitkit from it`() = test {
+        val sut = createSut(createProfile())
+        advanceUntilIdle()
+        clearInvocations(pubkyRepo)
+
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.success(true))
+        sut.retry()
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).loadProfile()
+
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.success(false))
+        sut.retry()
+        advanceUntilIdle()
+        verify(pubkyRepo).loadProfile()
     }
 
     @Test
@@ -491,6 +510,7 @@ class ProfileViewModelTest : BaseUnitTest() {
         return ProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            ringSignInRepo = ringSignInRepo,
         )
     }
 

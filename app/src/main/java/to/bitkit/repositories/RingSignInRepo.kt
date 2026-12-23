@@ -100,6 +100,13 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
+    /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
+    suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            paykitWalletService.isRemovedByRing().also { if (it) retryPaykitWallet().getOrThrow() }
+        }
+    }
+
     /** Opens Ring for the sign-in with [pubky], with the same request while it is open. */
     suspend fun openRing(pubky: String): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {

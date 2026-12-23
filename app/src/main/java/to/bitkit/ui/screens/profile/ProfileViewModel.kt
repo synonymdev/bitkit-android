@@ -32,6 +32,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -41,6 +42,7 @@ import kotlin.time.Duration.Companion.seconds
 class ProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val ringSignInRepo: RingSignInRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "ProfileViewModel"
@@ -59,6 +61,7 @@ class ProfileViewModel @Inject constructor(
     private var tagSheetSignIn: PubkySignIn? = null
     private var hideCopiedPopupJob: Job? = null
     private var profileLoadJob: Job? = null
+    private var reconnectJob: Job? = null
     private val _isRefreshing = MutableStateFlow(true)
     private val displayProfile = combine(pubkyRepo.profile, pubkyRepo.readOnlyProfile) { profile, readOnly ->
         profile ?: readOnly
@@ -109,6 +112,26 @@ class ProfileViewModel @Inject constructor(
 
     private val _effects = MutableSharedFlow<ProfileEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
+
+    /**
+     * Loads the profile again, on the user's tap. Once Pubky Ring removed Bitkit from it, Ring is asked to approve
+     * Bitkit again instead. While that waits, another tap opens Ring again with the same request.
+     */
+    fun retry() {
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            ringSignInRepo.reconnectRemoved()
+                .onSuccess { isRemoved -> if (!isRemoved) loadProfile() }
+                .onFailure {
+                    Logger.error("Failed to connect a profile Ring removed Bitkit from", it, context = TAG)
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.profile__auth_error_title),
+                        description = it.message,
+                    )
+                }
+        }
+    }
 
     fun loadProfile() = launchProfileLoad {
         if (pubkyRepo.publicKey.value == null) {
