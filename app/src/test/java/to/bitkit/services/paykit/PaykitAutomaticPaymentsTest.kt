@@ -38,6 +38,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -51,8 +52,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -1413,6 +1416,7 @@ class PaykitAutomaticPaymentsTest {
     private fun createAllowances(wallet: () -> NativeWallet?) = PaykitWalletAllowances(
         wallet = wallet,
         journal = journal,
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = Dispatchers.Unconfined,
         isEnabled = isEnabled,
     )
@@ -1441,10 +1445,7 @@ class PaykitAutomaticPaymentsTest {
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
         dismissed = PaykitJsonFile(file("dismissed"), SetSerializer(String.serializer())) { emptySet() },
-        subscriptions = PaykitJsonFile(
-            file("subscriptions"),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-        ) { emptyMap() },
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         plans = plans,
         effects = { null },
         usdtAddress = { "" },

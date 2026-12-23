@@ -75,7 +75,10 @@ class PaykitReceipts internal constructor(
     /** Keeps the receipt Paykit sent with [msgId] for the payment known by any of [payments]. */
     fun add(msgId: String, payments: List<String>) = change { receipts ->
         if (receipts.any { it.msgId == msgId }) return@change receipts
-        receipts + PaykitReceipt(payments.map { it.lowercase() }, msgId)
+        val known = payments.map { it.lowercase() }
+        // One a backup says was sent stays so: Paykit knows of no delivery from before the restore.
+        val wasSent = receipts.any { it.msgId == null && it.payments.any(known::contains) }
+        receipts + PaykitReceipt(known, msgId, if (wasSent) PaykitReceiptStatus.SENT else PaykitReceiptStatus.SENDING)
     }
 
     /** Reads how far each receipt still on its way got; one Paykit no longer knows of goes, as nothing can be said. */
@@ -98,17 +101,18 @@ class PaykitReceipts internal constructor(
         }
     }
 
-    /** The payments whose receipt was sent, for the wallet's backup; throws when they can't be read. */
-    fun backup(): List<String> = sentPayments(synchronized(lock) { file.load() })
+    /** The receipts the payer has, for the wallet's backup; throws when they can't be read. */
+    fun sent(): List<PaykitReceipt> = sent(synchronized(lock) { file.load() })
 
     /**
-     * Adds a backup's [payments]. One this wallet has a receipt for keeps its own. The file goes next to the Paykit
-     * store, so this throws until the wallet has been opened.
+     * Adds a backup's [payments], and the [receipts] its requests came with. A receipt or payment this wallet has
+     * already keeps its own. The file goes next to the Paykit store, so this throws until the wallet has been opened.
      */
-    fun restore(payments: List<String>) = change { receipts ->
-        val restored = payments.map { it.lowercase() } - receipts.flatMapTo(mutableSetOf()) { it.payments }
-        if (restored.isEmpty()) return@change receipts
-        receipts + PaykitReceipt(restored, status = PaykitReceiptStatus.SENT)
+    fun restore(payments: List<String>, receipts: List<PaykitReceipt> = emptyList()) = change { here ->
+        val known = here.mapNotNullTo(mutableSetOf()) { it.msgId }
+        val all = here + receipts.filter { it.msgId !in known }
+        val rest = payments.map { it.lowercase() } - all.flatMapTo(mutableSetOf()) { it.payments }
+        if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }
 
     /** Reads the file again once the store it lives in was deleted, so no other wallet's receipts stay on screen. */
@@ -119,9 +123,8 @@ class PaykitReceipts internal constructor(
         val changed = change(current)
         if (changed != current) file.save(changed)
         state.update { changed }
-        if (sentPayments(changed) != sentPayments(current)) onBackupChanged()
+        if (sent(changed) != sent(current)) onBackupChanged()
     }
 
-    private fun sentPayments(receipts: List<PaykitReceipt>) =
-        receipts.filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments }.distinct().sorted()
+    private fun sent(receipts: List<PaykitReceipt>) = receipts.filter { it.status == PaykitReceiptStatus.SENT }
 }

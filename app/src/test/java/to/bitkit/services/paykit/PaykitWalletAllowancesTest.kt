@@ -18,10 +18,15 @@ import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -35,8 +40,12 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -44,16 +53,21 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletAllowancesTest {
     companion object {
         private val RECORD = ByteArray(8) { 3 }
         private val CONTACT = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }))
+        private val IDENTITY = ByteArray(32) { 5 }
+        private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
+        private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
     }
 
     @get:Rule
     val folder = TemporaryFolder()
 
     private val wallet = mock<NativeWallet> {
+        onBlocking { identity() } doReturn IDENTITY
         onBlocking { allowanceResume(any()) } doReturn AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD)
     }
     private var openWallet: NativeWallet? = wallet
@@ -67,6 +81,8 @@ class PaykitWalletAllowancesTest {
             ) { PaykitAllowanceState() },
         )
     }
+    private val keychain = memoryKeychain()
+    private val walletBackup = PaykitWalletBackupStore(keychain, Json)
     private val isEnabled = MutableStateFlow(true)
     private var isSettingUnread = false
     private var storeChanges = 0
@@ -75,6 +91,7 @@ class PaykitWalletAllowancesTest {
         PaykitWalletAllowances(
             wallet = { openWallet },
             journal = journal,
+            walletBackup = walletBackup,
             ioDispatcher = Dispatchers.Unconfined,
             isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
             receive = { onReceive() },
@@ -106,15 +123,60 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `propose sends the limits in sats and keeps the dollars picked for them`() = runTest {
-        val limits = PaykitAllowanceLimits(5, 50, perPaymentSats = 5_000uL, monthlySats = 50_000uL)
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
             .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
         whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)))
 
-        assertTrue(sut.propose(CONTACT, limits).isSuccess)
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
 
-        verify(wallet).proposeExecutableAllowance(any(), eq(PaykitWalletAllowances.terms(5_000uL, 50_000uL)), eq(true))
-        assertEquals(limits, sut.entries.value?.single()?.limits)
+        verify(wallet).proposeExecutableAllowance(any(), eq(TERMS), eq(true))
+        assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+        val limits = """{"${RECORD.toHex()}":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}"""
+        val expected = """{"allowances":{"${IDENTITY.toHex()}":$limits}}"""
+        assertEquals(Json.decodeFromString<PaykitWalletBackup>(expected), walletBackup.load())
+        whenever(wallet.identity()).thenReturn(ByteArray(32) { 6 })
+        sut.refresh()
+        assertNull(sut.entries.value?.single()?.limits, "They are that identity's")
+    }
+
+    @Test
+    fun `a closing wallet waits until the limits of a proposal are kept`() = runTest {
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val writing = CompletableDeferred<Unit>()
+        val written = CompletableDeferred<Unit>()
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            writing.complete(Unit)
+            written.await()
+        }
+        val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
+        writing.await()
+
+        val closing = async { sut.awaitLimits() }
+        runCurrent()
+        assertFalse(closing.isCompleted, "The wipe would clear the keychain before this write")
+
+        written.complete(Unit)
+        closing.await()
+        assertTrue(proposal.await().isSuccess)
+    }
+
+    @Test
+    fun `a restored wallet shows the picked dollars, and resumes and accepts nothing by itself`() = runTest {
+        val limits = """{"${RECORD.toHex()}":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}"""
+        val restored = """{"allowances":{"${IDENTITY.toHex()}":$limits}}"""
+        walletBackup.update { it + Json.decodeFromString<PaykitWalletBackup>(restored) }
+        val asked = allowance(AllowanceStatus.PROPOSED).copy(record = ByteArray(8) { 4 })
+        whenever(wallet.allowances())
+            .thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true), asked))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(listOf(LIMITS, null), sut.entries.value?.map { it.limits })
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+        verify(wallet, never()).confirmAllowanceResume(any(), any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        assertEquals(0, storeChanges)
     }
 
     @Test
@@ -125,7 +187,7 @@ class PaykitWalletAllowancesTest {
             .thenThrow(WalletException.OutcomeUnknown(mock()))
         onReceive = { whenever(wallet.allowances()).thenReturn(listOf(proposed)) }
 
-        assertTrue(sut.propose(CONTACT, PaykitAllowanceLimits(5, 50, 1_000uL, 50_000uL)).isSuccess, "The sheet closes")
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
@@ -138,7 +200,7 @@ class PaykitWalletAllowancesTest {
             .thenThrow(WalletException.OutcomeUnknown(mock()))
         onReceive = { throw WalletException.RetryLater(mock()) }
 
-        assertTrue(sut.propose(CONTACT, PaykitAllowanceLimits(5, 50, 1_000uL, 50_000uL)).isSuccess)
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
     }
@@ -151,7 +213,7 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(emptyList())
         whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenThrow(refused)
 
-        val result = sut.propose(CONTACT, PaykitAllowanceLimits(5, 50, 5_000uL, 50_000uL))
+        val result = sut.propose(CONTACT, TERMS, LIMITS)
 
         assertEquals(PaykitAllowanceError.ContactNotLinked, result.exceptionOrNull())
     }
@@ -688,13 +750,16 @@ class PaykitWalletAllowancesTest {
     @Test
     fun `each change of an allowance asks for a backup of the store, and a read of none doesn't`() = runTest {
         val asked = allowance(AllowanceStatus.PROPOSED)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
         val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
+            "an allowance proposed" to (accepted to { sut.propose(CONTACT, TERMS, LIMITS).getOrThrow() }),
             "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
             "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
-            "an allowance ended" to
-                (allowance(AllowanceStatus.ACCEPTED) to { sut.end(RECORD.toHex()).getOrThrow() }),
+            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
             "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
-            "an executor resumed" to (allowance(AllowanceStatus.ACCEPTED) to { sut.afterReceive(wallet) }),
+            "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
         )
         for ((name, change) in changes) {
             val (view, act) = change

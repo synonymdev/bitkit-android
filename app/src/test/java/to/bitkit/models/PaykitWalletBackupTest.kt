@@ -115,6 +115,24 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `what the user chose on either phone stays chosen`() {
+        val own = """{"allowances":{"me":{"1":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}},""" +
+            """"subscriptions":{"me":{"a":{"dismissed":{"10":true}},"b":{"presented":true}}}}"""
+        val stored = """{"allowances":{"me":{"1":{"presented":true,"later":1},"2":{"presented":true}},""" +
+            """"other":{"3":{"presented":true}}},""" +
+            """"subscriptions":{"me":{"a":{"presented":true,"dismissed":{"20":true}},"b":{}}}}"""
+        val both = """{"allowances":{"me":{"1":{"limits":{"perPaymentUsd":5,"monthlyUsd":50},"presented":true,""" +
+            """"later":1},"2":{"presented":true}},"other":{"3":{"presented":true}}},""" +
+            """"subscriptions":{"me":{"a":{"presented":true,"dismissed":{"10":true,"20":true}},""" +
+            """"b":{"presented":true}}}}"""
+        fun backup(json: String) = Json.decodeFromString<PaykitWalletBackup>(json)
+
+        for ((here, there) in listOf(own to stored, stored to own, both to own, both to stored)) {
+            assertEquals(backup(both), backup(here) + backup(there))
+        }
+    }
+
+    @Test
     fun `a name taken over from 3_2 replaces only a missing one and blocked people go`() {
         val saved = Json.decodeFromString<PaykitWalletBackup>(
             """{"legacyImport":{"$identityHex":{"names":{"a":"Alice","b":"","c":"Carol"},"later":1},""" +

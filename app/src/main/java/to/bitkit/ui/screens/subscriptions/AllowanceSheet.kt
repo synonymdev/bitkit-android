@@ -40,9 +40,9 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitAllowance
-import to.bitkit.services.paykit.PaykitAllowanceLimits
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB

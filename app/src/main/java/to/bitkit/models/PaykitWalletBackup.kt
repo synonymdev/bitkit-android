@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.putJsonObject
 import to.bitkit.ext.fromHex
@@ -31,6 +32,13 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val USDT_CONTACTS = "usdtContacts"
         private const val RECEIPTS = "receipts"
         private const val SENT_REQUESTS = "sentRequests"
+        private const val ALLOWANCES = "allowances"
+        private const val SUBSCRIPTIONS = "subscriptions"
+        private const val LIMITS = "limits"
+        private const val PER_PAYMENT_USD = "perPaymentUsd"
+        private const val MONTHLY_USD = "monthlyUsd"
+        private const val PRESENTED = "presented"
+        private const val DISMISSED = "dismissed"
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
         private const val ADDED = "added"
@@ -43,6 +51,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val NOTICE = "notice"
         private const val DONE = "done"
         private const val LOCKS_READERS = "locksReaders"
+        private val MERGED_BY_ENTRY = setOf(USDT_CONTACTS, SENT_REQUESTS, LOCKS_READERS, ALLOWANCES, SUBSCRIPTIONS)
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
         fun of(
@@ -86,8 +95,68 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     val receipts: List<String> get() = (parts[RECEIPTS] as? JsonArray).orEmpty().mapNotNull { it.text }
 
     /** The requests [identity] sent, by their IDs. */
-    fun sentRequests(identity: ByteArray): Map<String, JsonElement> =
-        ((parts[SENT_REQUESTS] as? JsonObject)?.get(identity.toHex()) as? JsonObject).orEmpty()
+    fun sentRequests(identity: ByteArray): Map<String, JsonElement> = entries(SENT_REQUESTS, identity)
+
+    /** The dollar limits the user picked for each Allowance [identity] set, by its record. */
+    fun allowanceLimits(identity: ByteArray): Map<String, PaykitAllowanceLimits> =
+        entries(ALLOWANCES, identity).mapNotNull { (record, saved) ->
+            val limits = (saved as? JsonObject)?.get(LIMITS) as? JsonObject ?: return@mapNotNull null
+            val perPaymentUsd = limits[PER_PAYMENT_USD].wholeDollars ?: return@mapNotNull null
+            val monthlyUsd = limits[MONTHLY_USD].wholeDollars ?: return@mapNotNull null
+            record to PaykitAllowanceLimits(perPaymentUsd, monthlyUsd)
+        }.toMap()
+
+    fun withAllowanceLimits(identity: ByteArray, record: String, limits: PaykitAllowanceLimits): PaykitWalletBackup {
+        val saved = JsonObject(
+            mapOf(
+                PER_PAYMENT_USD to JsonPrimitive(limits.perPaymentUsd),
+                MONTHLY_USD to JsonPrimitive(limits.monthlyUsd),
+            )
+        )
+        return adding(ALLOWANCES, identity, record, LIMITS to saved)
+    }
+
+    /** The Allowances [identity] was asked for whose review was shown, by record: each opens by itself once. */
+    fun presentedAllowances(identity: ByteArray): Set<String> = presented(ALLOWANCES, identity)
+
+    fun withAllowancePresented(identity: ByteArray, record: String) =
+        adding(ALLOWANCES, identity, record, PRESENTED to JsonPrimitive(true))
+
+    /** The subscriptions proposed to [identity] whose review was shown, by request key: each opens by itself once. */
+    fun presentedSubscriptions(identity: ByteArray): Set<String> = presented(SUBSCRIPTIONS, identity)
+
+    fun withSubscriptionPresented(identity: ByteArray, request: String) =
+        adding(SUBSCRIPTIONS, identity, request, PRESENTED to JsonPrimitive(true))
+
+    /** The starts of the due Billing Periods [identity] dismissed, in Unix milliseconds, by request key. */
+    fun dismissedPeriods(identity: ByteArray): Map<String, Set<ULong>> =
+        entries(SUBSCRIPTIONS, identity).mapNotNull { (request, saved) ->
+            val periods = (saved as? JsonObject)?.get(DISMISSED) as? JsonObject ?: return@mapNotNull null
+            request to periods.keys.mapNotNullTo(mutableSetOf()) { it.toULongOrNull() }
+        }.toMap()
+
+    fun withDismissedPeriod(identity: ByteArray, request: String, startsAt: ULong) = adding(
+        SUBSCRIPTIONS,
+        identity,
+        request,
+        DISMISSED to JsonObject(mapOf(startsAt.toString() to JsonPrimitive(true))),
+    )
+
+    private fun entries(part: String, identity: ByteArray): Map<String, JsonElement> =
+        ((parts[part] as? JsonObject)?.get(identity.toHex()) as? JsonObject).orEmpty()
+
+    private fun presented(part: String, identity: ByteArray): Set<String> =
+        entries(part, identity).filterValues { saved ->
+            ((saved as? JsonObject)?.get(PRESENTED) as? JsonPrimitive)?.booleanOrNull == true
+        }.keys
+
+    // Adds [field] to the entry [key] of [identity]. As in a merge, what is saved there already stays.
+    private fun adding(part: String, identity: ByteArray, key: String, field: Pair<String, JsonElement>) = this +
+        PaykitWalletBackup(
+            buildJsonObject {
+                putJsonObject(part) { putJsonObject(identity.toHex()) { put(key, JsonObject(mapOf(field))) } }
+            }
+        )
 
     /**
      * The contacts [identity] had in Bitkit 3.2 that were taken over, each with its name there, `""` for none. Whom the
@@ -214,9 +283,10 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
 
     /**
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
-     * and the one saved later stays. USDT contacts, sent requests, Locks readers and what was taken over from Bitkit
-     * 3.2 are added entry by entry and field by field, where a payment ends as the one that knows more of it says and
-     * a name replaces a missing one, and a part this version doesn't know as a whole.
+     * and the one saved later stays. USDT contacts, sent requests, Locks readers, what the user chose for Allowances
+     * and subscriptions and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a
+     * payment ends as the one that knows more of it says and a name replaces a missing one, and a part this version
+     * doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -224,7 +294,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name in listOf(USDT_CONTACTS, SENT_REQUESTS, LOCKS_READERS) -> own.withMissing(theirs)
+                name in MERGED_BY_ENTRY -> own.withMissing(theirs)
                 name == LEGACY_IMPORT -> own.withMissing(theirs).withLegacyOf(theirs)
                 own is JsonNull -> theirs
                 else -> own
@@ -282,6 +352,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     }
 
     private val JsonElement.text: String? get() = (this as? JsonPrimitive)?.contentOrNull
+
+    private val JsonElement?.wholeDollars: Int? get() = (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
 
     // In Unix milliseconds; 0 for one saved without its time.
     private fun JsonElement?.savedAt(): Long = when (this) {
