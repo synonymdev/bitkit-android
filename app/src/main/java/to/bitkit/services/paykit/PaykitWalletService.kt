@@ -298,6 +298,14 @@ class PaykitWalletService @Inject constructor(
     // Moved on first by every stop (shutdown, sign-out, wipe), so a start that began before it never opens after it.
     private val generation = AtomicLong(0L)
 
+    private val _signInId = MutableStateFlow(0L)
+
+    /**
+     * Names the time an identity is signed in here, also while its session isn't restored: a new number at the start of
+     * each sign-out, identity switch and wipe. A shutdown keeps it.
+     */
+    val signInId: StateFlow<Long> = _signInId.asStateFlow()
+
     // Set while a wallet reset removes the identity's state, so no start signs in or opens before it is all gone.
     @Volatile
     private var isTearingDown = false
@@ -717,13 +725,13 @@ class PaykitWalletService @Inject constructor(
      * Sign-out or an identity switch: the wallet stops, and its enrollment and store stay on this device, so the same
      * identity opens the same app again when it signs in.
      */
-    suspend fun signOut() = stop {
+    suspend fun signOut() = endSignIn {
         shutdownLocked()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
-    suspend fun wipe() = stop {
+    suspend fun wipe() = endSignIn {
         shutdownLocked()
         allowSignerRestore()
         deleteStore()
@@ -754,6 +762,13 @@ class PaykitWalletService @Inject constructor(
         } finally {
             isTearingDown = false
         }
+    }
+
+    // The generation first, so that no wallet which still opens for the old identity runs under the next number.
+    private suspend fun endSignIn(block: suspend () -> Unit) {
+        generation.incrementAndGet()
+        _signInId.update { it + 1 }
+        stop(block)
     }
 
     // The generation moves at the call, so a start in flight ends. The rest runs in this service's own scope: a caller
@@ -872,7 +887,7 @@ class PaykitWalletService @Inject constructor(
 
         val handle = PaykitWalletStoreHandle(store)
         val host = host(handle, paymentMethod(), state)
-        openSigningWallet = PaykitSigningWallet(host, identity, handle::revoke)
+        openSigningWallet = PaykitSigningWallet(host, identity, signInId.value, handle::revoke)
         val installed = state?.appId?.let { host.load(it.fromHex()) } ?: ringSignIn.install(identity)
         if (installed != null) {
             scope.launch { ringSignIn.finish() }

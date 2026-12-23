@@ -62,16 +62,20 @@ class ConnectShopUseCase @Inject constructor(
         private const val TAG = "ConnectShopUseCase"
     }
 
-    /** The answers since the app started, by the hash of their request. A link lives for a few minutes. */
-    private val answers = ConcurrentHashMap<String, ShopAnswer>()
+    /** The answers since the app started, by the hash of their request and the pubky that gave them. */
+    private val answers = ConcurrentHashMap<Pair<String, String?>, ShopAnswer>()
+
+    private fun answerKey(shop: PubkyAuthShop, seller: String?) =
+        shop.requestHash to seller?.let(PubkyPublicKeyFormat::normalized)
 
     /**
-     * What [shop] may already have for its link, or null. A retry sends the same bytes again, so nothing in it can be
-     * chosen anew. An answer whose account is gone was another wallet's.
+     * What [shop] may already have from [seller] for its link, or null. A retry sends the same bytes again, so nothing
+     * in it can be chosen anew. An answer whose account is gone was another wallet's.
      */
-    suspend fun answerTo(shop: PubkyAuthShop): ShopAnswer? = answers[shop.requestHash]?.takeIf { answer ->
-        watchOnlyAccountRepo.currentWalletAccounts.first().any { it.id == answer.accountId }
-    }
+    suspend fun answerTo(shop: PubkyAuthShop, seller: String?): ShopAnswer? =
+        answers[answerKey(shop, seller)]?.takeIf { answer ->
+            watchOnlyAccountRepo.currentWalletAccounts.first().any { it.id == answer.accountId }
+        }
 
     suspend operator fun invoke(request: PubkyAuthRequest, choice: ShopChoice): Result<AppApprovalOutcome> =
         runSuspendCatching {
@@ -88,7 +92,8 @@ class ConnectShopUseCase @Inject constructor(
         seller: String,
         choice: ShopChoice,
     ) {
-        val made = answerTo(shop)
+        val made = answerTo(shop, seller)
+        val key = answerKey(shop, seller)
         val usdtAddress = if (made == null && claim.sharesUsdt) approvedUsdtAddress(choice) else null
         val prepared = watchOnlyAccountRepo.prepareUnsignedClaim(
             authUrl = request.rawUrl,
@@ -107,12 +112,12 @@ class ConnectShopUseCase @Inject constructor(
                 watchOnlyAccountRepo.trackReusedAccount(account.id)
             }
             if (made?.isDelivered != true) {
-                send(request.rawUrl, claim, shop, made ?: answer(shop, seller, prepared, usdtAddress))
+                send(request.rawUrl, claim, key, made ?: answer(shop, seller, prepared, usdtAddress))
             }
         }.onFailure {
             if (it is WatchOnlyAccountAuthorizationStartError) isAuthorizing = it.preserveAuthorizingState
             // An account the shop may have stays tracked.
-            if (isNew) cancelSetup(account.id, isAuthorizing || answers.containsKey(shop.requestHash))
+            if (isNew) cancelSetup(account.id, isAuthorizing || answers.containsKey(key))
         }.getOrThrow()
     }
 
@@ -145,12 +150,12 @@ class ConnectShopUseCase @Inject constructor(
         )
     }
 
-    private suspend fun send(authUrl: String, claim: PubkyAuthClaim, shop: PubkyAuthShop, answer: ShopAnswer) {
-        answers[shop.requestHash] = answer
+    private suspend fun send(authUrl: String, claim: PubkyAuthClaim, key: Pair<String, String?>, answer: ShopAnswer) {
+        answers[key] = answer
         runSuspendCatching { pubkyService.deliverCompanionMessage(authUrl, claim.wireValue, answer.message) }
-            .onFailure { if (it.isBeforeSending()) answers -= shop.requestHash }
+            .onFailure { if (it.isBeforeSending()) answers -= key }
             .getOrThrow()
-        answers[shop.requestHash] = ShopAnswer(answer.accountId, answer.sharesUsdt, answer.message, isDelivered = true)
+        answers[key] = ShopAnswer(answer.accountId, answer.sharesUsdt, answer.message, isDelivered = true)
     }
 
     private suspend fun cancelSetup(accountId: String, preserveAuthorizingState: Boolean) =

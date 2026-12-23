@@ -85,6 +85,8 @@ An approval belongs to the pubky the sheet showed and to one opening of the wall
 
 `PaykitAppsRepo.disconnect()` revokes the app in Paykit and then ends every homeserver grant that names its app record. It fails only while the app is still connected. If Paykit kept the revocation but couldn't publish it, or the grants couldn't be ended, the app stays listed as disconnected and `resume()` finishes it. `PubkyStore` keeps which disconnects are finished for each identity, because Paykit lists a removed app for good. That and an app's name are kept only while the wallet is open, so nothing is left of a call that outlasts a sign-out or a wipe. An app Paykit still lists as connected is always shown. An expired app is never disconnected by itself: it can be renewed under its App ID and needs its grants for that.
 
+All of this belongs to one sign-in, which `PaykitWalletService.signInId` numbers: a sign-out, a switch to another identity and a wipe start a new one, a wallet that closes and opens again with the node doesn't. The outcomes, the time of the last resume and the sheets of shops are gone with it, and an approval that outlasts it changes and tells nothing in the next one, even when the same pubky signs in again. If its approval is still open then, Paykit names it at the next resume.
+
 ## Repository Layer (`PubkyRepo`)
 
 Manages session lifecycle, identity adoption, and profile data. Singleton scoped.
