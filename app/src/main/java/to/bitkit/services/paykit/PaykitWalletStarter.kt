@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -26,8 +25,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Opens the Paykit wallet while the node runs and the identity's session is active, and shuts it down when the node
- * stops. It follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
+ * Opens the Paykit wallet while the node runs and the identity's session is active, and closes it when either ends.
+ * It follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
  * dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
@@ -75,16 +74,18 @@ class PaykitWalletStarter @Inject constructor(
         combine(
             lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
             pubkyRepo.get().signIn,
-        ) { isRunning, signIn -> signIn.takeIf { isRunning } to isRunning }
-            .distinctUntilChangedBy { (signIn) -> signIn }
-            .collectLatest { (signIn, isRunning) ->
+        ) { isRunning, signIn -> signIn.takeIf { isRunning } }
+            .distinctUntilChanged()
+            .collectLatest { signIn ->
                 if (signIn == null) {
-                    // A sign-in that ended takes its public endpoints down, before its teardown clears the session; a
-                    // node stop leaves them up.
-                    when {
-                        !wasReady -> Unit
-                        isRunning -> paykitWalletService.close()
-                        else -> paykitWalletService.shutdown()
+                    if (wasReady) {
+                        // A sign-in that ended has its public endpoints taken down, also when this closes the wallet
+                        // before its teardown does. A node stop leaves them, and may come with the sign-in's end.
+                        if (pubkyRepo.get().signIn.value == null) {
+                            paykitWalletService.close()
+                        } else {
+                            paykitWalletService.shutdown()
+                        }
                     }
                     wasReady = false
                     return@collectLatest

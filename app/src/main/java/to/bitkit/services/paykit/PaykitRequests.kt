@@ -392,6 +392,8 @@ private fun String.payeeLine(): String? {
 data class PaykitPreview(
     /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
     val judgesAmount: Boolean = true,
+    /** Whether it is of a request that agreed rates, by which Paykit works out what another asset's endpoint gets. */
+    val hasRates: Boolean = false,
 )
 
 /** What paying a request came to. */
