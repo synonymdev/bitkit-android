@@ -10,8 +10,12 @@ import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -131,7 +135,7 @@ class PaykitContactLists internal constructor(
         var isBackedUp = false
     }
 
-    // Counts what asks for a pass since the open wallet read its feed whole, null before.
+    // Counts what the feed and the contacts ask for since the open wallet read its feed whole, null before.
     private val passes = MutableStateFlow<Long?>(null)
 
     // Moved on by each contact saved or removed here.
@@ -163,7 +167,7 @@ class PaykitContactLists internal constructor(
     suspend fun follow(wallet: NativeWallet) {
         val open = OpenWallet(wallet)
         try {
-            passes.filterNotNull().collect {
+            combine(passes.filterNotNull(), walletChanges()) { _, _ -> }.conflate().collect {
                 runSuspendCatching { pass(open) }.onFailure { warn("Failed to check the contacts' payment lists", it) }
             }
         } finally {
@@ -172,7 +176,15 @@ class PaykitContactLists internal constructor(
         }
     }
 
-    /** The feed was read whole, so Paykit knows which lists were used, and the wallet which were paid without word. */
+    // What can make a contact's list due besides the feed: a payment, a channel or Spark.
+    private fun walletChanges() = combine(
+        activityRepo.get().activitiesChanged,
+        lightningRepo.get().lightningState.map { state -> state.channels.map { it.channelId to it.isUsable } }
+            .distinctUntilChanged(),
+        sparkRepo.get().state.map { Triple(it.isReady, it.hasStartFailed, it.isExiting) }.distinctUntilChanged(),
+    ) { _, _, _ -> }
+
+    /** The feed was read whole, so Paykit knows which lists were used. */
     fun afterReceive() = passes.update { (it ?: 0L) + 1 }
 
     /** Reads the allow list of [wallet] from the server, for whatever reason: the next pass takes its contacts too. */

@@ -14,6 +14,7 @@ import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import dagger.Lazy
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -470,6 +471,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         now += 2.minutes
         read()
         assertEquals(listOf(ALICE to list(3)), seen())
+    }
+
+    @Test
+    fun `a payment, a channel or spark that changes is noticed without another read of the feed`() = test {
+        open()
+        seen()
+
+        usedAddresses += "bcrt1qaddress1"
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(listOf(ALICE to list(2)), seen())
+
+        canReceive = false
+        channels = emptyList()
+        lightningState.update { it.copy(channels = persistentListOf(nodeChannel)) }
+        runCurrent()
+        assertEquals(listOf(ALICE to listOf(onchain(3))), seen())
+
+        canReceive = true
+        sparkState.update { SparkState(isReady = false) }
+        runCurrent()
+        assertEquals(1, seen().size)
     }
 
     @Test
