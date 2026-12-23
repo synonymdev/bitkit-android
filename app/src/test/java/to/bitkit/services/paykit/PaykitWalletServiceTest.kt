@@ -548,6 +548,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         whenever(requests.journal).thenReturn(journal)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(rails.isNodeRunning()).thenReturn(true)
         whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
         whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
         var prepare: suspend () -> Unit = {}

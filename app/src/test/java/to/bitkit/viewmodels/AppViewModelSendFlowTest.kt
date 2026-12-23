@@ -336,6 +336,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val isRecoveryMode = MutableStateFlow(false)
     private val isSparkReady = MutableStateFlow(false)
     private val isPaykitEnabled = MutableStateFlow(false)
+    private val isPaykitSwitchOn = MutableStateFlow(true)
     private val walletState = MutableStateFlow(WalletState())
     private val nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>()
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
@@ -825,7 +826,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun stubSettingsStore() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
-        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(isPaykitSwitchOn)
         whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
         whenever(pendingPaymentRepo.endedByPaykit).thenReturn(MutableSharedFlow())
         whenever { settingsStore.update(any()) }.thenAnswer {
@@ -2658,6 +2659,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `manual address input rejects pubky when Paykit UI is disabled`() = test {
+        isPaykitSwitchOn.value = false
         sut.setSendEvent(SendEvent.AddressChange(testPublicKey))
         advanceUntilIdle()
 
@@ -2668,6 +2670,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `contact button routes to coming soon when Paykit UI is disabled`() = test {
+        isPaykitSwitchOn.value = false
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.Contacts)
 

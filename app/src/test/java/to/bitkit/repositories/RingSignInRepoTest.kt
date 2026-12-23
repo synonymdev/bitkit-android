@@ -82,7 +82,8 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertEquals(true, sut.signIn(PUBKY).getOrThrow())
         verify(paykitWalletService, times(1)).start()
 
-        whenever(paykitWalletService.start()).thenReturn(false)
+        // Stubbed without a call, which would wait as the one above.
+        doReturn(false).whenever(paykitWalletService).start()
         assertEquals(true, sut.signIn(PUBKY).getOrThrow())
 
         verify(sharedPubkyClient, never()).openRing(any())

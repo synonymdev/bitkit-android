@@ -321,7 +321,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(requests.decline(any())).doSuspendableAnswer { throw WalletException.NeedsUser(mock<WalletFailure>()) }
+        whenever(requests.dismiss(any())).doSuspendableAnswer { throw WalletException.NeedsUser(mock<WalletFailure>()) }
         val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
         val toasts = mutableListOf<Toast>()
         val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
