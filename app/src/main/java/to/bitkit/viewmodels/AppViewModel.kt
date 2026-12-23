@@ -3562,8 +3562,12 @@ class AppViewModel @Inject constructor(
     /** Hands the transaction a hardware wallet [signed] for the reviewed request to Paykit, which broadcasts it. */
     suspend fun payRequestWithHardware(signed: HwFundingSignedTx): HwRequestPayment {
         val session = sendSession
-        val payment = activeContactPayment?.let {
-            previewReviewedPayment(it, session) ?: return HwRequestPayment.NotSent
+        val payment = activeContactPayment?.let { reviewed ->
+            previewReviewedPayment(reviewed, session) ?: run {
+                // The review shows other ways now, which the signed transaction doesn't pay.
+                val isChanged = session == sendSession && activeContactPayment !== reviewed
+                return if (isChanged) HwRequestPayment.Changed else HwRequestPayment.NotSent
+            }
         }
         val state = _sendUiState.value
         val destination = payment?.destination(state)
