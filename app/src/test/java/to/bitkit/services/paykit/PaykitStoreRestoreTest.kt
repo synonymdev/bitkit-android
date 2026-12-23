@@ -217,9 +217,9 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an app is gone when it left or the feed says it was removed, not when its account is lost`() = test {
+    fun `an app is gone when it left or paykit refuses it as removed, not when the feed or account stops`() = test {
         val events = listOf(
-            AccountEvent.Removed to true,
+            AccountEvent.Removed to false,
             AccountEvent.Left to true,
             AccountEvent.AccountGone to false,
             AccountEvent.AccountBack to false,
@@ -236,13 +236,21 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             assertEquals(isRemoved.takeIf { it }, wallet.isAppRemoved { _, _ -> }, "$event, with more to come")
         }
 
-        val left = mock<NativeWallet>()
-        whenever(left.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
-        assertEquals(true, left.isAppRemoved { _, _ -> })
+        val refusals = listOf(
+            WalletException.Recovery(failure("left")),
+            WalletException.NeedsUser(failure("app_removed")),
+        )
+        for (refusal in refusals) {
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.receive()).thenAnswer { throw refusal }
+            assertEquals(true, wallet.isAppRemoved { _, _ -> }, "$refusal")
+        }
 
-        val gone = mock<NativeWallet>()
-        whenever(gone.receive()).thenAnswer { throw WalletException.Recovery(failure("gone")) }
-        assertFailsWith<WalletException.Recovery> { gone.isAppRemoved { _, _ -> } }
+        for (code in listOf("gone", "dispatch_not_current")) {
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure(code)) }
+            assertFailsWith<WalletException.Recovery>(code) { wallet.isAppRemoved { _, _ -> } }
+        }
     }
 
     @Test

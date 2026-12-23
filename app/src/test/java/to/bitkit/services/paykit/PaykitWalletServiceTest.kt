@@ -1040,10 +1040,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
         stubEnrollment(ringEnrollment())
-        val (ofBitkit, _) = refusingWallet(removal())
+        val (ofBitkit, wallet) = refusingWallet(removal())
         testScheduler.advanceTimeBy(5.minutes)
+        verifyBlocking(wallet, times(1)) { receive() }
         ofBitkit.shutdown()
 
+        verifyBlocking(keychain, never()) { upsertString(any(), any()) }
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
+    fun `an app restored from a backup that turns out removed is closed for the next open to drop`() = test {
+        stubRingIdentity()
+        val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), isSignerMissing = false)
+        stubEnrollment(restored)
+        val (service, wallet) = refusingWallet(removal())
+
+        testScheduler.advanceTimeBy(5.minutes)
+
+        verifyBlocking(wallet, times(1)) { receive() }
+        verifyBlocking(wallet) { shutdown() }
+        assertNull(service.nativeWallet)
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
     }

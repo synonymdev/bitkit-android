@@ -12,6 +12,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.services.paykit.PaykitWalletService.Companion.isRemoved
 import to.bitkit.utils.Logger
 
 /** The calls of Paykit's `WalletHost` and `NativeWallet` that a restore makes, so it runs against fakes. */
@@ -44,15 +45,14 @@ internal suspend fun NativeWallet.isAppRemoved(
     onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
 ): Boolean? = try {
     val report = receive()
-    val isRemoved = report.events.any {
-        val account = it.data as? WalletEventData.Account
-        account?.event is AccountEvent.Removed || account?.event is AccountEvent.Left
-    }
+    // Paykit tells of a removal by an event too, but only its refusal proves one.
+    val hasLeft = report.events.any { (it.data as? WalletEventData.Account)?.event is AccountEvent.Left }
     // It may have brought a new receive key, which no later read reports.
-    if (!isRemoved) onRead(this, report)
-    isRemoved.takeIf { it || !report.more && !report.stopped }
-} catch (e: WalletException.Recovery) {
-    if (e.failure.code() != LEFT) throw e
+    if (!hasLeft) onRead(this, report)
+    hasLeft.takeIf { it || !report.more && !report.stopped }
+} catch (e: WalletException) {
+    val hasLeft = e is WalletException.Recovery && e.failure.code() == LEFT
+    if (!hasLeft && !isRemoved(e)) throw e
     true
 }
 
