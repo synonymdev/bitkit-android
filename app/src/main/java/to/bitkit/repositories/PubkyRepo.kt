@@ -1054,12 +1054,11 @@ class PubkyRepo @Inject constructor(
 
                 Logger.warn("Adopted ring identity '${redacted(reference)}' is gone, clearing session", context = TAG)
                 tearingDown {
-                    // While the session still lets the wallet take its public endpoints down.
                     stopPaykitWallet()
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
                     endRingSignIn()
-                    clearLocalState()
+                    clearLocalState(isPaykitWalletStopped = true)
                 }
                 _adoptedSourceLost.update { true }
             }
@@ -1168,13 +1167,14 @@ class PubkyRepo @Inject constructor(
         // Nothing was signed in before the adoption, so all it left is its own and goes, in one teardown from the
         // revocation through the local clear, so no write between them reads as a failure.
         tearingDown {
+            stopPaykitWallet()
             if (hasSavedSession()) {
                 discardAbandonedSession()
             } else {
                 runSuspendCatching { pubkyService.clearSessionAccess() }
                     .onFailure { Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG) }
             }
-            clearLocalState()
+            clearLocalState(isPaykitWalletStopped = true)
         }
     }
 
@@ -2970,11 +2970,12 @@ class PubkyRepo @Inject constructor(
                     if (!pendingSaved) {
                         withContext(NonCancellable) {
                             tearingDown {
+                                stopPaykitWallet()
                                 runSuspendCatching { pubkyService.clearSessionAccess() }
                                     .onFailure {
                                         Logger.warn("Failed to roll back Pubky signup session", it, context = TAG)
                                     }
-                                clearLocalState()
+                                clearLocalState(isPaykitWalletStopped = true)
                             }
                         }
                     }
@@ -3336,9 +3337,10 @@ class PubkyRepo @Inject constructor(
             withInitializedLock {
                 if (_publicKey.value != null) return@withInitializedLock false
                 tearingDown {
+                    stopPaykitWallet()
                     pubkyService.clearSessionAccess()
                     endRingSignIn()
-                    clearLocalState()
+                    clearLocalState(isPaykitWalletStopped = true)
                 }
                 true
             }
@@ -3576,7 +3578,10 @@ class PubkyRepo @Inject constructor(
         _contactsLoadCompletionVersion.update { it + 1 }
     }
 
-    /** The Paykit wallet runs on the identity's key and session, so it stops before they go or change. */
+    /**
+     * The Paykit wallet runs on the identity's key and session, so it stops before they go or change: until then it can
+     * take down the public endpoints it published.
+     */
     private suspend fun stopPaykitWallet() {
         runSuspendCatching { paykitWalletService.signOut() }
             .onFailure { Logger.error("Failed to stop the Paykit wallet", it, context = TAG) }
