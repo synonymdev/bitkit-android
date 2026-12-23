@@ -2644,12 +2644,14 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `address types someone holds an address of are kept after a restore`() = test {
-        whenever(privatePaykitAddressReservationRepo.reservedAddressTypes()).thenReturn(setOf("taproot"))
-        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore(any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore(any())).doSuspendableAnswer {
+            it.getArgument<suspend (Set<String>) -> Unit>(0).invoke(setOf("taproot"))
+            Result.success(Unit)
+        }
 
         sut.pruneEmptyAddressTypesAfterRestore().getOrThrow()
 
-        verifyBlocking(lightningRepo) { pruneEmptyAddressTypesAfterRestore(setOf("taproot")) }
+        verifyBlocking(privatePaykitAddressReservationRepo) { stopWatching(setOf("taproot")) }
     }
 
     @Test

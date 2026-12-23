@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -589,6 +590,68 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertEquals(setOf("legacy", "taproot"), sut.reservedAddressTypes())
         assertEquals(listOf("nativeSegwit", "legacy", "taproot"), settingsData.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `stopWatching keeps the selected type and those someone holds an address of`() = test {
+        settingsData.value = SettingsData(
+            selectedAddressType = "nestedSegwit",
+            addressTypesToMonitor = listOf("nativeSegwit", "nestedSegwit", "taproot", "legacy"),
+        )
+        sut.restoreBackup(mapOf("taproot" to 3), givenAddresses = emptyMap()).getOrThrow()
+
+        sut.stopWatching(setOf("nestedSegwit", "taproot", "legacy"))
+
+        assertEquals(listOf("nativeSegwit", "nestedSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a type stays watched when unused ones are removed right before a merge saves its addresses`() = test {
+        settingsData.value = SettingsData(
+            addressTypesToMonitor = listOf("nativeSegwit", "taproot"),
+            legacyPublicAddressQuarantinePending = true,
+        )
+        val merging = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                merging.await()
+                emit(AppCacheData())
+            }
+        )
+        val merge = async { sut.mergeBackup(mapOf("taproot" to 3), emptySet(), emptyMap()) }
+        runCurrent()
+
+        sut.stopWatching(setOf("taproot"))
+        merging.complete(Unit)
+
+        assertTrue(merge.await().getOrThrow())
+        assertEquals(listOf("nativeSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a type stays watched when a merge comes while unused ones are being removed`() = test {
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot"))
+        val removing = CompletableDeferred<Unit>()
+        var isFirst = true
+        whenever { settingsStore.update(any()) }.doSuspendableAnswer {
+            if (isFirst) {
+                isFirst = false
+                removing.await()
+            }
+            settingsData.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        val removal = async { sut.stopWatching(setOf("taproot")) }
+        runCurrent()
+        val merge = async { sut.mergeBackup(mapOf("taproot" to 3), emptySet(), emptyMap()) }
+        runCurrent()
+
+        removing.complete(Unit)
+        removal.await()
+
+        assertTrue(merge.await().getOrThrow())
+        assertEquals(listOf("nativeSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
     }
 
     @Test

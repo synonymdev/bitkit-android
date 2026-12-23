@@ -1392,8 +1392,6 @@ class BackupRepo @Inject constructor(
         try {
             cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
             walletRepo.get().clearReceiveAddress()
-            // Before the ceilings too, so a merge cut short never leaves the addresses of a type unwatched for good.
-            reservations.monitorAddressTypes(raisedTypes)
             if (reservations.mergeBackup(reserved, addresses, given).getOrThrow()) {
                 reservations.reconcileReservedIndexesWithLdk()
             }

@@ -1778,19 +1778,22 @@ class LightningRepo @Inject constructor(
         lightningService.listOnchainWalletAccounts().size > 1
     }
 
-    /** Stops watching the types a restore found empty, but for those in [reservedTypes], which can still be paid. */
+    /**
+     * Stops watching the types a restore found empty. [stopWatching] takes them out of the settings, but for those that
+     * can still be paid, and the node then lets go of the ones that are out.
+     */
     suspend fun pruneEmptyAddressTypesAfterRestore(
-        reservedTypes: Set<String>,
+        stopWatching: suspend (Set<String>) -> Unit,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (isChangingAddressType.get()) return@withContext Result.success(Unit)
 
         val settings = settingsStore.data.first()
         val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-        val monitored = settings.addressTypesToMonitor.toMutableList()
+        val monitored = settings.addressTypesToMonitor
 
-        val toRemove = monitored.filter { typeStr ->
+        val empty = monitored.filter { typeStr ->
             if (typeStr == DEFAULT_ADDRESS_TYPE_STRING) return@filter false
-            if (typeStr == settings.selectedAddressType || typeStr in reservedTypes) return@filter false
+            if (typeStr == settings.selectedAddressType) return@filter false
             val type = typeStr.toAddressType() ?: return@filter false
             val balance = getBalanceForAddressType(type).getOrNull() ?: return@filter false
             if (balance != 0uL) return@filter false
@@ -1799,16 +1802,18 @@ class LightningRepo @Inject constructor(
             wouldLeaveNativeWitness
         }
 
-        if (toRemove.isEmpty()) return@withContext Result.success(Unit)
+        if (empty.isEmpty()) return@withContext Result.success(Unit)
 
-        val newMonitored = monitored.filter { it !in toRemove }
-        settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
-        for (typeStr in toRemove) {
-            val type = typeStr.toAddressType() ?: continue
-            runCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure {
-                Logger.error("Failed to remove address type $typeStr from monitor", it, context = TAG)
+        runSuspendCatching { stopWatching(empty.toSet()) }.onFailure { return@withContext Result.failure(it) }
+        for (type in empty.mapNotNull { it.toAddressType() }) {
+            // Read for each, as letting go of one waits for a sync, and a merged backup can bring back another.
+            if (type.toSettingsString() in settingsStore.data.first().addressTypesToMonitor) continue
+            runSuspendCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure {
+                Logger.error("Failed to remove address type '$type' from monitor", it, context = TAG)
             }
         }
+        // One that came back while the node was letting go of it.
+        watchMonitoredTypes().onFailure { Logger.warn("Failed to watch types after prune", it, context = TAG) }
         sync().onFailure { Logger.warn("Sync after prune failed", it, context = TAG) }
         Result.success(Unit)
     }
