@@ -137,6 +137,7 @@ internal open class App : Application(), Configuration.Provider {
     @OptIn(ExperimentalFoundationApi::class)
     private fun restoreSwipesDuringPageChange() {
         ComposeFoundationFlags.isDraggableInitialPassConsumptionFixEnabled = false
+        ComposeFoundationFlags.isDraggableZeroDeltaConsumptionEnabled = false
     }
 
     companion object {

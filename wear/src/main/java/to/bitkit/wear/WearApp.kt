@@ -63,6 +63,7 @@ class WearApp : Application() {
     @OptIn(ExperimentalFoundationApi::class)
     private fun restoreSwipesDuringPageChange() {
         ComposeFoundationFlags.isDraggableInitialPassConsumptionFixEnabled = false
+        ComposeFoundationFlags.isDraggableZeroDeltaConsumptionEnabled = false
     }
 
     private fun warmUpClock() {
