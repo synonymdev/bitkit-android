@@ -330,7 +330,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         val connecting = async { connect() }
         runCurrent()
-        verify(walletService).startIfNodeRunning()
+        verify(walletService).startIfInUse()
         assertTrue(sent.isEmpty())
         openToken.value = 2L
 

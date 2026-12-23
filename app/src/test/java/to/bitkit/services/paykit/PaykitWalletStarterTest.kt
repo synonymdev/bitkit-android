@@ -335,6 +335,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         started()
         whenever(paykitWalletService.start()).doSuspendableAnswer {
             nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            false
         }
         sut.onForeground()
         pubkySignIn.value = PubkySignIn("pubky-key", 1)

@@ -559,6 +559,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             throw PaykitRailNotSent("no route")
         }
         fun payment(attemptId: String) = MethodPayment(
+            BOB_BYTES,
+            ALICE_BYTES,
             PaykitBitcoin.LIGHTNING_BOLT11,
             "bolt11",
             PaykitBitcoin.amount(1_000uL),

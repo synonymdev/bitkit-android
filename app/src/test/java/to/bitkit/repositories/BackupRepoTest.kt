@@ -6988,8 +6988,11 @@ class BackupRepoTest : BaseUnitTest() {
             whenever { onchainSendAttemptStore.current() }.doSuspendableAnswer { store.current() }
             val restoring = createSut(legacyBackupStore = legacyStore)
             if (isSecondRun) {
+                var isNodeReady = false
                 whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
-                    .thenReturn(Result.failure(BackupRepoTestError("The node isn't ready")), Result.success(Unit))
+                    .doSuspendableAnswer {
+                        if (!isNodeReady) throw BackupRepoTestError("The node isn't ready").also { isNodeReady = true }
+                    }
                 assertTrue(restoring.performFullRestoreFromLatestBackup().isFailure)
                 store.markLocalFollowupComplete(accepted.attemptId, 0)
             }
