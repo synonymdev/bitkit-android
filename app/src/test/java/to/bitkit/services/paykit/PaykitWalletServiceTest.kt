@@ -160,6 +160,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a close forgets the reminders, which lead nowhere`() = test {
+        sut.close()
+
+        verify(reminders).removeAll()
+    }
+
+    @Test
     fun `a shutdown before the revocation keeps the identity's reminders`() = test {
         sut.shutdown()
 

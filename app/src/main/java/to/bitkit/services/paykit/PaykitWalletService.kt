@@ -668,14 +668,12 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun signOut() = stop {
         closeLocked()
-        forgetIdentityState()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         closeLocked()
-        forgetIdentityState()
         allowSignerRestore()
         deleteStore()
     }
@@ -685,6 +683,8 @@ class PaykitWalletService @Inject constructor(
         feedJob?.cancel()
         withdrawLocked()
         shutdownLocked()
+        // A tap on one would lead nowhere; the first feed pass of the next open brings them back.
+        reminders.get().removeAll()
     }
 
     private suspend fun withdrawLocked() {
@@ -695,9 +695,6 @@ class PaykitWalletService @Inject constructor(
                 ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
     }
-
-    /** The identity's subscription reminders go with its sign-in. */
-    private fun forgetIdentityState() = reminders.get().removeAll()
 
     private suspend fun deleteStore() {
         // The app a sign-in through Ring asks for has its keys in the store.
