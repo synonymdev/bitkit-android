@@ -1359,10 +1359,11 @@ class PaykitWalletRequests internal constructor(
         synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == id }
 
     /**
-     * The sent requests for the wallet's backup, by ID; throws when they can't be read. A subscription is left out: it
-     * is listed again from Paykit's own record.
+     * The sent requests for the wallet's backup, by ID, each with its receipt when that is in [receipts]; throws when
+     * they can't be read. A subscription is left out: it is listed again from Paykit's own record.
      */
-    fun backup(): Map<String, PaykitBackedUpRequest> = backedUp(synchronized(ordersLock) { orders.load() })
+    fun backup(receipts: List<PaykitReceipt> = emptyList()): Map<String, PaykitBackedUpRequest> =
+        backedUp(synchronized(ordersLock) { orders.load() }, receipts)
 
     /** Adds a backup's [requests] missing here. The feed finds their records by request hash. */
     fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet) {
@@ -1373,8 +1374,16 @@ class PaykitWalletRequests internal constructor(
         if (isChanged) notifyChanged()
     }
 
-    private fun backedUp(orders: List<PaykitSentRequest>): Map<String, PaykitBackedUpRequest> =
-        orders.mapNotNull { order -> PaykitBackedUpRequest.of(order)?.let { order.id to it } }.toMap()
+    private fun backedUp(
+        orders: List<PaykitSentRequest>,
+        receipts: List<PaykitReceipt> = emptyList(),
+    ): Map<String, PaykitBackedUpRequest> {
+        val byMessage = receipts.associateBy { it.msgId }
+        return orders.mapNotNull { order ->
+            val receipt = order.receiptMsgId?.let(byMessage::get)
+            PaykitBackedUpRequest.of(order, receipt)?.let { order.id to it }
+        }.toMap()
+    }
 
     // endregion
 

@@ -46,6 +46,12 @@
           "transfer": "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c:12",
           "units": 5000000,
           "receivedAt": 1766361900000
+        },
+        "receipt": {
+          "msgId": "eeeeffff-1111-4222-8333-000000000001",
+          "payments": [
+            "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c:12"
+          ]
         }
       },
       "9b2d7c1e-3f4a-4b5c-8d6e-7f8091a2b3c4": {
