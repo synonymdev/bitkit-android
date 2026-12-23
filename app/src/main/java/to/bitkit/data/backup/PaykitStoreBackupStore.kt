@@ -1,0 +1,74 @@
+package to.bitkit.data.backup
+
+import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssItem
+import to.bitkit.models.PaykitStoreBackup
+import to.bitkit.models.PaykitStoreCopy
+import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Clock
+
+/** The backups of Paykit's store in the encrypted remote backup. They hold the app's keys: nothing here logs them. */
+@Singleton
+class PaykitStoreBackupStore @Inject constructor(
+    private val client: VssBackupClient,
+    private val clock: Clock,
+) {
+    companion object {
+        private const val TAG = "PaykitStoreBackupStore"
+
+        /** The server refuses a request above 20 MB, and an entry has to be read again within one request. */
+        private const val MAX_BYTES = 15_000_000
+    }
+
+    /** The backup of [identity]'s store, or null when there is none. Throws while that can't be found out. */
+    suspend fun load(identity: ByteArray): PaykitStoreCopy? {
+        client.ensureSetupForUpload()
+        val backup = PaykitStoreBackup.decode(fetch()?.value)
+        if (backup.isFromLaterVersion) {
+            Logger.warn("Found a Paykit store backup only a later version can read", context = TAG)
+        }
+        return backup.copyOf(identity)
+    }
+
+    /**
+     * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
+     * of a later version or from later in the app's feed, or when this one is too large: trying again changes none of
+     * that, so it is no failure.
+     */
+    suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
+        client.ensureSetupForUpload()
+        val item = fetch()
+        var stored = item?.value
+        client.putMerged(
+            key = PaykitStoreBackup.KEY,
+            seen = item?.let { MergedCopy.of(it.value, it.version) } ?: MergedCopy(version = 0),
+            merge = { stored = it },
+            build = { build(stored, identity, copy) },
+        ).onFailure {
+            if (it !is PaykitStoreNotReplaced) throw it
+            Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)
+        }
+    }
+
+    // One that can't be decrypted counts as none, as one that can't be decoded does. The client gives this error for
+    // nothing else: a server that wasn't reached has others.
+    private suspend fun fetch(): VssItem? = client.getObject(PaykitStoreBackup.KEY).getOrElse {
+        if (it !is VssException.GetException) throw it
+        Logger.warn("Skipped a stored Paykit store backup that can't be decrypted", context = TAG)
+        null
+    }
+
+    private fun build(stored: ByteArray?, identity: ByteArray, copy: PaykitStoreCopy): ByteArray {
+        val backup = PaykitStoreBackup.decode(stored)
+        if (backup.isFromLaterVersion) throw PaykitStoreNotReplaced("A later version stored it")
+        if (backup.isAheadOf(identity, copy)) throw PaykitStoreNotReplaced("It is from later in the app's feed")
+        val bytes = backup.with(identity, copy).encode(clock.now().toEpochMilliseconds())
+        if (bytes.size > MAX_BYTES) throw PaykitStoreNotReplaced("The new one is too large: '${bytes.size}' bytes")
+        return bytes
+    }
+}
+
+private class PaykitStoreNotReplaced(message: String) : AppError(message)

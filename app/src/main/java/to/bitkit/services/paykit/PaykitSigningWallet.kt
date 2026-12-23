@@ -42,6 +42,9 @@ class PaykitSigningWallet(
     /** What shops were answered while the wallet is open, so none of it outlasts a sign-out or a wipe. */
     internal val shopAnswers = ConcurrentHashMap<PaykitShopAnswer.Key, PaykitShopAnswer>()
 
+    @Volatile
+    private var hasWaited = false
+
     /** Runs [call] on the wallet's host. Fails with [PaykitWalletClosedError] once the wallet is closed. */
     suspend fun <T> run(call: suspend (WalletHost) -> T): T {
         val before = calls.getAndUpdate { if (it.isOpen) it.copy(running = it.running + 1) else it }
@@ -63,13 +66,20 @@ class PaykitSigningWallet(
     /** Lets no call start any more. */
     fun close() = calls.update { it.copy(isOpen = false) }
 
-    /**
-     * Returns once no call runs, or after [CLOSE_LIMIT]. A call that runs on has lost the store by then, and Paykit
-     * signs and sends nothing new that it couldn't save.
-     */
+    /** After [close], returns once no call runs or [CLOSE_LIMIT] is over. The limit counts once for each close. */
     suspend fun awaitCalls() {
+        if (hasWaited) return
         withTimeoutOrNull(CLOSE_LIMIT) { calls.first { it.running == 0 } }
             ?: Logger.warn("Closed the Paykit wallet before its signer calls ended", context = TAG)
+        hasWaited = true
+    }
+
+    /**
+     * Takes the store once [awaitCalls] returned and the wallet needs it no more. A call that runs on has lost it by
+     * then, and Paykit signs and sends nothing new that it couldn't save.
+     */
+    suspend fun end() {
+        awaitCalls()
         revokeStore()
     }
 }

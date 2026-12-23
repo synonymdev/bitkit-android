@@ -622,6 +622,7 @@
     <string name="other__shop__intro__description">Переведите свою жизнь на стандарт Bitcoin. Тратьте Bitcoin на цифровые подарочные карты, eSIM, пополнение телефона и многое другое.</string>
     <string name="other__shop__intro__title">Магазин</string>
     <string name="other__swipe">Подтвердить</string>
+    <string name="other__try_again">Пожалуйста, попробуйте снова.</string>
     <string name="other__update_button">Обновить</string>
     <string name="other__update_critical_button">Обновить Bitkit</string>
     <string name="other__update_critical_nav_title">Критическое Обновление</string>
@@ -1815,11 +1816,13 @@
     <string name="settings__quickpay__settings__daily_label">Дневной лимит QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Платите до ${limit} в день без ввода PIN-кода. После этого подтверждайте каждый платёж.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
     <string name="subscriptions__review_and_subscribe">Проверить и Подписаться</string>
     <string name="subscriptions__subscription">Подписка</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Проведите для Подписки и Оплаты</string>
+    <string name="subscriptions__title">Подписки</string>
     <string name="wallet__activity_details_unavailable">Детали транзакции недоступны.</string>
     <string name="wallet__lnurl_pay__error_max__description">Сумма превышает максимум для этого счёта.</string>
     <string name="wallet__lnurl_pay__error_max__title">Слишком Большая Сумма</string>

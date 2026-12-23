@@ -101,16 +101,12 @@ class ActivityListViewModel @Inject constructor(
     val contacts: StateFlow<ImmutableList<PubkyProfile>> =
         combine(
             pubkyRepo.contacts,
-            settingsStore.isPaykitEnabled.map {
-                PaykitFeatureFlags.isUiEnabled(it) && PaykitFeatureFlags.arePaymentsAvailable
-            },
+            settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) },
         ) { contacts, isPaykitEnabled ->
             if (isPaykitEnabled) contacts.toImmutableList() else persistentListOf<PubkyProfile>()
         }.stateInScope(persistentListOf())
 
-    private val arePaykitPaymentsOn = settingsStore.isPaykitEnabled.map {
-        PaykitFeatureFlags.isUiEnabled(it) && PaykitFeatureFlags.arePaymentsAvailable
-    }
+    private val arePaykitPaymentsOn = settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) }
 
     /** The payments Paykit keeps as possibly paid, which their activity shows while Paykit payments are on. */
     val paykitPaymentChecks: StateFlow<ImmutableList<PaykitPaymentCheck>> =

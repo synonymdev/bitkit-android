@@ -136,8 +136,8 @@ class PaykitLegacyRecordsTest : BaseUnitTest() {
             // Two payments of one request: the one this phone knows is paid stays.
             Triple(paid, lightning(""","paymentIdentifier":"h2","proofData":"p2""""), paid),
             Triple(paid, verified, paid),
-            // This phone's own send is still under way, and it settles its proof itself.
-            Triple(unverified, verified, unverified),
+            // This phone has no send under way that could still settle its started proof.
+            Triple(unverified, verified, verified),
         )
 
         for ((ours, theirs, expected) in cases) {

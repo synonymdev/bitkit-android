@@ -63,6 +63,7 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
@@ -233,7 +234,13 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                uiState.hasLoaded && items.isEmpty() -> EmptyState(
+                uiState.isLoadingScreen -> LoadingState(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = topPadding)
+                )
+
+                items.isEmpty() -> EmptyState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
@@ -269,7 +276,7 @@ internal fun PaymentRequestsContent(
                                 contact = contacts.contactFor(request.counterparty),
                                 subtitle = stringResource(request.statusRes)
                                     .takeUnless { request.isPaid || request.isUnconfirmed },
-                                onClick = { onDetails(request.key) },
+                                onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
                             )
@@ -302,6 +309,19 @@ private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) 
             onClick = onRequestPayment,
             modifier = Modifier.testTag("PaymentRequestCreate")
         )
+    }
+}
+
+@Composable
+private fun LoadingState(modifier: Modifier = Modifier) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
+            .testTag("PaymentRequestsLoading")
+    ) {
+        GradientCircularProgressIndicator()
     }
 }
 
@@ -401,7 +421,7 @@ internal fun PaymentRequestCard(
                     BodyS(
                         text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
                         color = Colors.White64,
-                        maxLines = 1,
+                        maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

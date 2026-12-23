@@ -70,6 +70,7 @@ class PubkySwapsRouteRepo @Inject constructor(
     private val pubkyRepo: PubkyRepo,
     private val lightningRepo: LightningRepo,
     private val cacheStore: CacheStore,
+    private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
 ) {
     companion object {
         private const val TAG = "PubkySwapsRouteRepo"
@@ -209,7 +210,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         val providers = candidates().filterNot { bare(it) in run.restoredProviders }
         if (providers.isEmpty()) return@withSecrets RestoredPubkySwaps(emptyList(), emptyList())
         // One address for the whole run, so restores asked again reveal no unused addresses.
-        val payoutAddress = run.payoutAddress ?: lightningRepo.newAddress().getOrThrow().also { run.payoutAddress = it }
+        val payoutAddress = run.payoutAddress
+            ?: addressReservationRepo.nextSavingsAddress().getOrThrow().also { run.payoutAddress = it }
         val sentPayments = sentPayments()
         val restored = mutableListOf<String>()
         val known = mutableListOf<String>()

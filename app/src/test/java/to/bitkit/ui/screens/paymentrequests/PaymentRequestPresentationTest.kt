@@ -4,6 +4,10 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.RequestId
 import org.junit.Test
 import to.bitkit.R
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.LegacyPaykitPayment.Kind
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -21,6 +25,7 @@ class PaymentRequestPresentationTest {
     private companion object {
         const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         const val NOW = "2027-01-15T08:00:00Z"
+        const val LATER = "2027-01-15T08:00:01Z"
 
         fun ms(time: String) = Instant.parse(time).toEpochMilli()
 
@@ -52,6 +57,35 @@ class PaymentRequestPresentationTest {
 
         received.forEach { assertEquals("", PaymentRequestItem.from(incoming(it)).amountPrefix, "$it") }
         sent.forEach { assertEquals("", PaymentRequestItem.from(sent(it), ms(NOW)).amountPrefix, "$it") }
+    }
+
+    @Test
+    fun `a payment of 3_2 shows its amount and date among the ended requests and doesn't open`() {
+        val items = (LegacyPaykitPayment.Kind.entries - Kind.FAILED).associateWith {
+            PaymentRequestItem.from("$it", LegacyPaykitPayment(PUBLIC_KEY, "12.34", "usd", ms(NOW), it))
+        }
+
+        val prefixes = items.mapValues { it.value.amountPrefix }
+        assertEquals(mapOf(Kind.PAID to "-", Kind.PENDING to "", Kind.RECEIVED to "+"), prefixes)
+        val pending = R.string.wallet__payment_request_pending
+        val statuses = items.mapValues { it.value.amountStatusRes }
+        assertEquals(mapOf(Kind.PAID to null, Kind.PENDING to pending, Kind.RECEIVED to null), statuses)
+        items.values.forEach {
+            assertEquals(PaykitAmount(PaykitAsset.USD, 1_234uL), it.amount)
+            assertEquals("", it.note)
+            assertNull(it.paidWith)
+            assertNull(it.payable)
+            assertFalse(it.hasDetails)
+            // Without a note its card shows the date, unless a status takes that place.
+            assertTrue(it.isPaid || it.isUnconfirmed)
+        }
+        val sections = PaymentRequestSections.from(
+            items.values + PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, createdAt = LATER), ms(LATER)),
+            ms(LATER),
+        )
+        assertTrue(sections.active.isEmpty())
+        val history = sections.history.flatMap { it.second }.map { it.key }
+        assertEquals(listOf("sent", "PAID", "PENDING", "RECEIVED"), history)
     }
 
     @Test
@@ -147,7 +181,19 @@ class PaymentRequestPresentationTest {
             ms(NOW),
         )
 
-        val paid = item(5_000_000uL)
+        val uncredited = item(5_000_000uL)
+        assertEquals(R.string.wallet__payment_request_pending, uncredited.amountStatusRes)
+        assertNull(uncredited.receivedUsdtUnits)
+        assertNull(uncredited.paidWith)
+
+        val paid = PaymentRequestItem.from(
+            request.copy(
+                status = PaykitSentRequest.Status.PAID,
+                usdtReceived = PaykitUsdtReceived("0xab:1", 5_000_000uL, ms(NOW)),
+                receiptMsgId = "receipt",
+            ),
+            ms(NOW),
+        )
         assertEquals(R.string.wallet__payment_request_payment_verified, paid.amountStatusRes)
         assertEquals(5_000_000uL, paid.receivedUsdtUnits)
         assertEquals(PaykitMethodAttempt.Rail.USDT, paid.paidWith)

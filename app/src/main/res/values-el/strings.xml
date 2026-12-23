@@ -610,6 +610,7 @@
     <string name="other__shop__intro__description">Ζήσε τη ζωή σου με το Bitcoin standard. Ξόδεψε τα Bitcoin σου σε ψηφιακές δωροκάρτες, eSIMs, ανανεώσεις τηλεφώνου και άλλα.</string>
     <string name="other__shop__intro__title">Κατάστημα</string>
     <string name="other__swipe">Σύρε για επιβεβαίωση</string>
+    <string name="other__try_again">Δοκιμάστε ξανά.</string>
     <string name="other__update_button">Ενημέρωση</string>
     <string name="other__update_critical_button">Ενημέρωση Bitkit</string>
     <string name="other__update_critical_nav_title">Κρίσιμη ενημέρωση</string>
@@ -1793,11 +1794,13 @@
     <string name="settings__quickpay__settings__daily_label">Ημερήσιο όριο QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Πλήρωσε έως ${limit} την ημέρα χωρίς να εισάγεις το PIN σου. Μετά από αυτό, επιβεβαίωσε κάθε πληρωμή.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.</string>
     <string name="subscriptions__payment_due_description">Άνοιξε το Bitkit για να ελέγξεις την πληρωμή</string>
     <string name="subscriptions__payment_due_title">Οφειλόμενη πληρωμή συνδρομής</string>
     <string name="subscriptions__review_and_subscribe">Έλεγχος και εγγραφή</string>
     <string name="subscriptions__subscription">Συνδρομή</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Σύρε για εγγραφή και πληρωμή</string>
+    <string name="subscriptions__title">Συνδρομές</string>
     <string name="wallet__activity_details_unavailable">Οι λεπτομέρειες συναλλαγής δεν είναι διαθέσιμες.</string>
     <string name="wallet__activity_pending_nav_title">Πληρωμή σε εκκρεμότητα</string>
     <string name="wallet__lnurl_pay__error_max__description">Το ποσό υπερβαίνει το μέγιστο αυτού του τιμολογίου.</string>

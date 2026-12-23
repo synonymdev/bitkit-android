@@ -530,6 +530,7 @@
     <string name="other__scanner_status_qr_bluetooth">Scan QR et Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Scan QR et NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Scan QR, NFC et Bluetooth</string>
+    <string name="other__try_again">Veuillez réessayer.</string>
     <string name="other__update_critical_nav_title">Mise à jour critique</string>
     <string name="other__update_critical_title">Mettre à jour\n&lt;accent&gt;Bitkit maintenant&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Il y a une mise à jour critique pour Bitkit. Vous devez la mettre à jour pour continuer à utiliser Bitkit.</string>
@@ -1800,11 +1801,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite QuickPay quotidienne</string>
     <string name="settings__quickpay__settings__daily_text">Payez jusqu\'à ${limit} par jour sans saisir votre PIN. Au-delà, confirmez chaque paiement.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
     <string name="subscriptions__review_and_subscribe">Vérifier et s\'abonner</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Glissez pour vous abonner et payer</string>
+    <string name="subscriptions__title">Abonnements</string>
     <string name="wallet__activity_details_unavailable">Détails de la transaction indisponibles.</string>
     <string name="wallet__lnurl_pay__error_max__description">Le montant dépasse le maximum de cette facture.</string>
     <string name="wallet__lnurl_pay__error_max__title">Montant trop élevé</string>
