@@ -188,6 +188,16 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `the first try of an import that has to wait is what counts`() {
+        val waiting = PaykitWalletBackup().withLegacyImportWaiting(identity, 5)
+
+        assertEquals("""{"legacyImport":{"$identityHex":{"waitingSince":5}}}""", Json.encodeToString(waiting))
+        assertEquals(waiting, waiting.withLegacyImportWaiting(identity, 7))
+        assertEquals(5, waiting.legacyImportWaitingSince(identity))
+        assertNull(waiting.legacyImportWaitingSince(other))
+    }
+
+    @Test
     fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
         fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
         val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))

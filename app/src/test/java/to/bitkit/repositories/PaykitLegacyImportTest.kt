@@ -55,6 +55,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 /** The two states of 3.2 are what bitkit-core reads from its fixtures `uploaded.hex` and `current.hex`. */
@@ -122,8 +124,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wallet = mock<PaykitWalletService>()
     private val requests = mock<PaykitWalletRequests>()
+    private var now = Instant.parse(NOW)
     private val clock = object : Clock {
-        override fun now() = Instant.parse(NOW)
+        override fun now() = this@PaykitLegacyImportTest.now
     }
     private val reader = Reader()
     private val list = ContactList()
@@ -409,6 +412,77 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a homeserver state unreadable for a day is waited for no longer and the backup's copy counts`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        assertFalse(sut.run(list))
+
+        now += 23.hours
+        sut = createSut()
+        assertFalse(sut.run(list))
+        assertEquals(emptySet(), list.blocked)
+        assertFalse(sut.areBlocksIn())
+
+        now += 1.hours
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertTrue(sut.areBlocksIn())
+        assertFalse(isDone(), "The next start tries again")
+
+        openToken.value = 2
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a wallet backup unreadable for a day is waited for no longer, whatever the homeserver says`() = test {
+        whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("damaged")))
+        reader.server = { unavailable() }
+        assertFailsWith<AppError> { sut.run(list) }
+        assertFalse(sut.areBlocksIn())
+
+        now += 1.days
+        assertTrue(sut.run(list))
+        assertTrue(sut.areBlocksIn())
+        assertEquals(emptySet(), list.contacts + list.blocked)
+        assertFalse(isDone())
+
+        openToken.value = 2
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED), list.contacts)
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertFalse(isDone(), "The backup's part is still missing")
+
+        openToken.value = 3
+        keep(export = false)
+        assertTrue(sut.run(list))
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `only a try that could have read something counts for the day of waiting`() = test {
+        reader.server = { unavailable() }
+        isOnline.value = ConnectivityState.DISCONNECTED
+        assertFalse(sut.run(list))
+        assertTrue(walletBackup.load().isEmpty)
+
+        now += 2.days
+        isOnline.value = ConnectivityState.CONNECTED
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        assertFalse(sut.areBlocksIn())
+
+        now += 2.days
+        isOnline.value = ConnectivityState.DISCONNECTED
+        assertFalse(sut.run(list))
+        assertFalse(sut.areBlocksIn(), "Offline nothing changes")
+    }
+
+    @Test
     fun `a contact added back on 3_2 after the backup's copy was made comes over`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
@@ -610,7 +684,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(2, reader.fetches.size)
         assertEquals(emptyList(), list.changes)
         assertFalse(sut.areBlocksIn())
-        assertTrue(walletBackup.load().isEmpty)
+        assertEquals(emptyMap(), names())
 
         keep(export = false)
         assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }

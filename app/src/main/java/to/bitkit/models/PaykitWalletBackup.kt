@@ -34,6 +34,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
         private const val ADDED = "added"
+        private const val WAITING_SINCE = "waitingSince"
         private const val ROWS = "rows"
         private const val KIND = "kind"
         private const val PENDING = "pending"
@@ -109,6 +110,13 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
 
     private fun JsonObject.withAdded(added: Map<String, JsonElement>) =
         if (added.isEmpty()) this - ADDED else this + (ADDED to JsonObject(added))
+
+    /** When a first try, in Unix milliseconds, found something Bitkit 3.2 kept for [identity] unreadable. */
+    fun legacyImportWaitingSince(identity: ByteArray): Long? =
+        (legacyImport(identity)[WAITING_SINCE] as? JsonPrimitive)?.longOrNull
+
+    fun withLegacyImportWaiting(identity: ByteArray, nowMs: Long) =
+        withLegacyImport(identity) { mapOf(WAITING_SINCE to JsonPrimitive(nowMs)) + it }
 
     /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
     fun legacyRows(identity: ByteArray): Map<String, JsonElement> =

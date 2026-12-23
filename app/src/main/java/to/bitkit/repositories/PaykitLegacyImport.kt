@@ -38,13 +38,15 @@ import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 
 /**
  * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, the people deleted there, which it blocked,
  * and the payments for the requests' history. They come from the homeserver, or from the wallet backup when the
  * homeserver has or tells nothing. Whom the user added, deleted or blocked since stays so, and who is in is skipped, so
  * an import cut short just runs again. The backup's copy is older: while the homeserver may still answer, it blocks
- * nobody, as the user can have added someone back on 3.2 after it.
+ * nobody, as the user can have added someone back on 3.2 after it. What still can't be read [WAIT_LIMIT] after the
+ * first try is left to the next start, and what is there counts, so nothing waits for it for ever.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -64,6 +66,7 @@ class PaykitLegacyImport @Inject constructor(
 
         /** People saved in one go, for which a contact change of the user has to wait. */
         private const val BATCH_SIZE = 10
+        private val WAIT_LIMIT = 1.days
     }
 
     /** The signed-in identity's contact list. Its calls fail once that identity signed out. */
@@ -228,8 +231,15 @@ class PaykitLegacyImport @Inject constructor(
         val saved = savedParts()
         if (saved?.isLegacyImportDone(identity) != true) {
             if (!isOnline()) return@withLock false
+            val waitingSince = saved?.legacyImportWaitingSince(identity)
+            val isOver = waitingSince != null && clock.nowMs() - waitingSince >= WAIT_LIMIT.inWholeMilliseconds
             val kept = backupRepo.get().keepPaykitLegacyBackup()
-            val source = read(contacts, kept)
+            val old = runSuspendCatching { read(contacts, kept, isOver) }
+            val isMissing = kept.isFailure || old.getOrNull()?.isOutdated != false
+            if (isMissing && !isOver && saved != null && isOnline()) {
+                whileOpen(open) { walletBackup.update { it.withLegacyImportWaiting(identity, clock.nowMs()) } }
+            }
+            val source = old.getOrThrow()
             val isTakenOver =
                 source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
             val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
@@ -246,7 +256,7 @@ class PaykitLegacyImport @Inject constructor(
                 }
             }
             if (!source.isOutdated) blockedOpen = open
-            if (!isTakenOver || source.isOutdated || kept.isFailure) return@withLock false
+            if (!isTakenOver || isMissing && !isOver) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -254,8 +264,9 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     // The backup is older than what the homeserver holds, so an import from it is complete only when Ring doesn't
-    // share the key the homeserver's copy is read with. It is outdated unless the homeserver's answer is final.
-    private suspend fun read(contacts: ContactList, kept: Result<PaykitLegacyBackup>): Source {
+    // share the key the homeserver's copy is read with. It is outdated unless the homeserver's answer is final, or the
+    // wait [isOver]: then what can't be read counts as nothing.
+    private suspend fun read(contacts: ContactList, kept: Result<PaykitLegacyBackup>, isOver: Boolean): Source {
         val publicKey = contacts.publicKey
         val generation = keychain.loadString("${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey")?.toULongOrNull()
         val current = contacts.secretKey()?.let {
@@ -266,13 +277,14 @@ class PaykitLegacyImport @Inject constructor(
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
-        val exported = readExport(kept.getOrThrow(), publicKey)
-        if (exported == null) current?.getOrThrow()
+        val export = kept.mapCatching { readExport(it, publicKey) }
+        if (!isOver && export.getOrThrow() == null) current?.getOrThrow()
+        val hasNothing = current?.isSuccess == true && export.getOrNull() == null && generation == null
         return Source(
-            exported,
+            export.getOrNull(),
             publicKey,
-            isComplete = current == null || (exported == null && generation == null),
-            isOutdated = current?.exceptionOrNull()?.isFinal() == false,
+            isComplete = export.isSuccess && (current == null || hasNothing),
+            isOutdated = !isOver && current?.exceptionOrNull()?.isFinal() == false,
         )
     }
 
