@@ -1058,6 +1058,7 @@ class PubkyRepo @Inject constructor(
                     stopPaykitWallet()
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
+                    endRingSignIn()
                     clearLocalState()
                 }
                 _adoptedSourceLost.update { true }
@@ -1071,7 +1072,8 @@ class PubkyRepo @Inject constructor(
      * Adopts the Ring identity [pubky]. [knownProfile] is read once sign-in completes, and a profile it returns that
      * matches the signed-in key is used instead of resolving the profile again; it must return only a profile that was
      * found, never the result of a failed or empty lookup. Like iOS, it needs no identity in the app: one that is
-     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out.
+     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out; one that stays
+     * needs [completeRingAdoption].
      */
     suspend fun adoptRingIdentity(
         pubky: String,
@@ -1080,14 +1082,19 @@ class PubkyRepo @Inject constructor(
         identityChange {
             // One lock from the checks through the profile load, so nothing else runs between them, and a failure
             // clears what the adoption left before anything else reads it.
-            val (hasProfile, signIn) = withInitializedLock { adoptLocked(pubky, knownProfile) }
-            // A later restore finds the identity signed in and loads nothing, so the removal runs once adopted.
-            removeLegacyPaymentEndpointsIfPending(signIn)
-            hasProfile
+            withInitializedLock { adoptLocked(pubky, knownProfile) }
         }
     }
 
-    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Pair<Boolean, PubkySignIn> {
+    /** For an adoption Ring can't take back any more, see [abandonRingIdentity]: removes its Paykit v0.1 endpoints. */
+    suspend fun completeRingAdoption(): Result<Unit> = withContext(ioDispatcher) {
+        identityChange {
+            val signIn = currentSignIn() ?: return@identityChange
+            removeLegacyPaymentEndpointsIfPending(signIn)
+        }
+    }
+
+    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
         ensureServiceInitialized()
         check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
         val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
@@ -1139,7 +1146,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
                 .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
             completed = true
-            return hasProfile to signIn
+            return hasProfile
         } finally {
             try {
                 if (!completed) abandonAdoption()
@@ -1149,9 +1156,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. */
-    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Unit> = identityChange {
-        withInitializedLock { if (isCurrent(signIn)) abandonAdoption() }
+    /**
+     * Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. False when that
+     * sign-in has ended, so nothing of it is left to undo.
+     */
+    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Boolean> = identityChange {
+        withInitializedLock { isCurrent(signIn).also { if (it) abandonAdoption() } }
     }
 
     private suspend fun abandonAdoption() = withContext(NonCancellable + ioDispatcher) {
@@ -3820,10 +3830,11 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Whether Bitkit keeps the signed-in identity's contacts itself, instead of its Paykit wallet's allow list: a Ring
-     * identity's, until the wallet first opened here.
+     * identity's, until the wallet first opened here. An app that cannot be read counts as opened, so no contact shows
+     * as gone.
      */
     suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !isWalletOpen() &&
-        !runSuspendCatching { paykitWalletService.canOpen() }.getOrDefault(false)
+        !runSuspendCatching { withContext(ioDispatcher) { paykitWalletService.canOpen() } }.getOrDefault(true)
 
     // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
     private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L

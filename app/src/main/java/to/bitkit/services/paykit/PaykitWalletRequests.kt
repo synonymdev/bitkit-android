@@ -361,7 +361,10 @@ class PaykitWalletRequests internal constructor(
     suspend fun destinations(id: RequestId, held: PaymentRefusal?): List<PaykitDestination> =
         withContext(ioDispatcher) {
             val wallet = openWallet()
-            preview(PaykitPreview(), isPublic = false, confirmed = listOfNotNull(held)) {
+            val key = PaykitIncomingRequest.key(id)
+            val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+            val hasRates = request?.conversion != null
+            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
             }
         }
@@ -806,14 +809,18 @@ class PaykitWalletRequests internal constructor(
         val isRefused = error is WalletException && !mayHaveSent(error)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
-            val activity = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
+            // The kept requests and the sends under way are read in one go: a twin has its record or is still sending.
+            val (activity, saved) = runSuspendCatching {
+                activityOfWholeFeed(wallet)?.let { activity ->
+                    synchronized(ordersLock) { orders.load().takeUnless { hasTwinInFlight(order, it) } }
+                        ?.let { activity to it }
+                }
+            }.onFailure {
                 Logger.warn(
                     "Failed to look up a Paykit request's send: '${PaykitWalletService.describe(it)}'",
                     context = TAG,
                 )
-            }.getOrNull()
-            val saved = synchronized(ordersLock) { orders.load() }
-            if (activity == null || hasTwinInFlight(order, saved)) return order
+            }.getOrNull() ?: return order
             recordOf(order, activity.records, saved)?.let { return link(order, it, wallet) }
             if (!activity.isComplete) return order
         }
@@ -898,10 +905,11 @@ class PaykitWalletRequests internal constructor(
         val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
         return records.firstOrNull { record ->
             val hash = record.requestHash?.toHex()
-            val payloads = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty().map { it.payload }
+            val bitcoin = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty()
+                .filter { it.identifier != PaykitUsdtProfile.IDENTIFIER }.map { it.payload }
             hash != null && hash !in linked && !record.recurring && record.paymentReference == reference &&
                 record.payer.contentEquals(peer) && record.amount == amount &&
-                payloads.containsAll(listOfNotNull(order.invoice, order.address))
+                bitcoin.toSet() == setOfNotNull(order.invoice, order.address)
         }
     }
 
