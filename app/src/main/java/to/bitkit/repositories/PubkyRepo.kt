@@ -2959,10 +2959,13 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    // A wake registration is signed with Bitkit's own key only, never with one Pubky Ring shares.
-    private suspend fun wakeSecretKeyFor(publicKey: String): String? =
-        keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+    // A wake registration is signed with Bitkit's own key only, never with one Pubky Ring shares, nor for a Ring
+    // identity with a key of Bitkit's own that was left beside it.
+    private suspend fun wakeSecretKeyFor(publicKey: String): String? {
+        if (keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)) return null
+        return keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
             ?.takeIf { it.isNotEmpty() && pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
+    }
 
     // endregion
 

@@ -2036,6 +2036,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a key left beside a Ring identity signs no wake registration`() = test {
+        val bareKey = VALID_SELF_KEY.removePrefix("pubky")
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(bareKey)
+        whenever(pubkyService.signWakeRegistration("local_secret", "message")).thenReturn("local_signature")
+        whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
+
+        assertNull(sut.wakeIdentity().getOrThrow())
+        assertTrue(sut.signWakeRegistration("pk:$bareKey", "message").isFailure)
+        verify(pubkyService, never()).signWakeRegistration(any(), any())
+    }
+
+    @Test
     fun `localIdentityPublicKey needs a saved session and a stored key without a Ring source`() = test {
         whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(true)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
