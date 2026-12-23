@@ -36,7 +36,6 @@ import kotlin.time.Duration.Companion.seconds
 @Singleton
 class RingSignInRepo @Inject constructor(
     private val pubkyRepo: PubkyRepo,
-    private val lightningRepo: LightningRepo,
     private val paykitWalletService: PaykitWalletService,
     private val sharedPubkyClient: SharedPubkyClient,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -99,7 +98,7 @@ class RingSignInRepo @Inject constructor(
                 val mustAsk = paykitWalletService.ringSignIn.isOpenFor(pubky) || isManagedByRing()
                 // The identity may have signed out, or another signed in, before the wallet answered.
                 if (!mustAsk || paykitWalletService.ringPubky() != pubky) return@runSuspendCatching
-                if (askRing(pubky)) paykitWalletService.startIfNodeRunning()
+                if (askRing(pubky)) paykitWalletService.startIfInUse()
             }
         }
     }
@@ -142,7 +141,7 @@ class RingSignInRepo @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) return
         // Another identity signed in meanwhile replaced it. The same one asked Ring in a retry.
         if (!PubkyPublicKeyFormat.matches(paykitWalletService.ringPubky(), pubky)) return ringSignIn.cancel()
-        if (awaitApproval()) paykitWalletService.startIfNodeRunning()
+        if (awaitApproval()) paykitWalletService.startIfInUse()
     }
 
     // Whether the identity just adopted was signed out again, as Ring has to approve Bitkit for it first; null when
@@ -156,8 +155,7 @@ class RingSignInRepo @Inject constructor(
 
     // Opens the wallet to find out. No answer in time, or a wallet that can't open now, counts as no: it opens later.
     private suspend fun isManagedByRing(): Boolean =
-        lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
-            withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
+        withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
 
     private suspend fun askRing(pubky: String): Boolean {
         openRing(pubky).getOrThrow()
@@ -181,7 +179,7 @@ class RingSignInRepo @Inject constructor(
         if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         pubkyRepo.completeRingAdoption()
-        paykitWalletService.startIfNodeRunning()
+        paykitWalletService.startIfInUse()
         return hasProfile
     }
 }

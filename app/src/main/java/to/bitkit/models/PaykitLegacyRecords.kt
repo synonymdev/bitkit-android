@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import to.bitkit.di.json
+import to.bitkit.repositories.OnchainSendAttempt
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -151,11 +152,15 @@ object PaykitLegacyRecords {
 
 /**
  * This copy with every entry only [other] holds, so nothing either one recorded is lost. An entry both hold stays as
- * this copy has it, but for a payment that got further in the other. The on-chain send guard stays this copy's.
+ * this copy has it, but for a payment that got further in the other. The on-chain send guard stays this copy's, as does
+ * the proof of [sending], this phone's send still under way, which settles that proof itself.
  */
-fun PaykitPaymentStateBackup.mergedWith(other: PaykitPaymentStateBackup): PaykitPaymentStateBackup = copy(
+fun PaykitPaymentStateBackup.mergedWith(
+    other: PaykitPaymentStateBackup,
+    sending: OnchainSendAttempt? = null,
+): PaykitPaymentStateBackup = copy(
     subscriptions = subscriptionRule.merge(JsonObject(subscriptions), JsonObject(other.subscriptions)).jsonObject,
-    pendingProofs = proofRule.merge(JsonArray(pendingProofs), JsonArray(other.pendingProofs)).jsonArray,
+    pendingProofs = proofRule(sending).merge(JsonArray(pendingProofs), JsonArray(other.pendingProofs)).jsonArray,
     usdt = usdtRule.mergeNullable(usdt, other.usdt),
     acceptedOneTimeRequests = idsRule.mergeNullable(acceptedOneTimeRequests, other.acceptedOneTimeRequests),
     allowances = allowanceRule.mergeNullable(allowances, other.allowances),
@@ -202,9 +207,9 @@ private fun union(vararg by: String, inBoth: MergeRule? = null) = MergeRule { ow
 
 private val furtherPayment = MergeRule { own, other -> if (journalStage(other) > journalStage(own)) other else own }
 
-/** A send of this phone still under way is settled here, so its started on-chain proof never makes way for another. */
-private val furtherProof = MergeRule { own, other ->
-    if (proofStage(other) > proofStage(own) && !ActiveOnchainAttemptBackup.needsItsSend(own, json)) other else own
+private fun furtherProof(sending: OnchainSendAttempt? = null) = MergeRule { own, other ->
+    val isSettledHere = sending != null && ActiveOnchainAttemptBackup.isSettledBy(sending, own, json)
+    if (proofStage(other) > proofStage(own) && !isSettledHere) other else own
 }
 
 private val greater = MergeRule { own, other ->
@@ -218,9 +223,10 @@ private val greater = MergeRule { own, other ->
 }
 
 private val idsRule = perKey(union())
-private val proofRule = union("identity", "requestId", inBoth = furtherProof)
+private fun proofRule(sending: OnchainSendAttempt?) =
+    union("identity", "requestId", inBoth = furtherProof(sending))
 private val usdtRule = fields(
-    "attempts" to union("wallet", "quoteId", inBoth = furtherProof),
+    "attempts" to union("wallet", "quoteId", inBoth = furtherProof()),
     "receipts" to union("wallet", "paymentId"),
 )
 private val subscriptionRule = perKey(

@@ -22,7 +22,6 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.sharedpubky.SharedPubkyClient
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletService
@@ -48,11 +47,9 @@ class RingSignInRepoTest : BaseUnitTest() {
     private var ending: PaykitRingSignInResult? = null
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-    private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
     private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
     private val sharedPubkyClient = mock<SharedPubkyClient>()
-    private val sut = RingSignInRepo(pubkyRepo, lightningRepo, paykitWalletService, sharedPubkyClient, testDispatcher)
+    private val sut = RingSignInRepo(pubkyRepo, paykitWalletService, sharedPubkyClient, testDispatcher)
 
     @Before
     fun setUp() = test {
@@ -90,9 +87,9 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertEquals(true, sut.signIn(PUBKY).getOrThrow())
         verify(paykitWalletService, times(1)).start()
 
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        // Stubbed without a call, which would wait as the one above.
+        doReturn(false).whenever(paykitWalletService).start()
         assertEquals(true, sut.signIn(PUBKY).getOrThrow())
-        verify(paykitWalletService, times(1)).start()
 
         verify(sharedPubkyClient, never()).openRing(any())
         verify(pubkyRepo, never()).abandonRingIdentity(any())
@@ -120,7 +117,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertEquals(true, result.await().getOrThrow())
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(pubkyRepo).completeRingAdoption()
-        verify(paykitWalletService).startIfNodeRunning()
+        verify(paykitWalletService).startIfInUse()
         assertFalse(sut.isWaitingForRing.value)
     }
 
@@ -134,7 +131,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertNull(sut.signIn(PUBKY).getOrThrow())
 
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
     }
 
     @Test
@@ -148,7 +145,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(sharedPubkyClient, never()).openRing(any())
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
     }
 
     @Test
@@ -165,7 +162,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
             assertNull(assertIs<RingSignInError>(sut.signIn(PUBKY).exceptionOrNull()).message)
         }
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
         assertFalse(sut.isWaitingForRing.value)
     }
 
@@ -246,7 +243,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
-        verify(paykitWalletService).startIfNodeRunning()
+        verify(paykitWalletService).startIfInUse()
         verify(sharedPubkyClient, never()).openRing(any())
     }
 
@@ -268,7 +265,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
-        verify(paykitWalletService).startIfNodeRunning()
+        verify(paykitWalletService).startIfInUse()
         verify(sharedPubkyClient, times(1)).openRing(LINK)
     }
 
@@ -309,12 +306,12 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
         verify(sharedPubkyClient).openRing(LINK)
         assertTrue(sut.isWaitingForRing.value)
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
 
         approval.complete(PaykitRingSignInResult.Approved("session"))
 
         assertTrue(result.await().isSuccess)
-        verify(paykitWalletService).startIfNodeRunning()
+        verify(paykitWalletService).startIfInUse()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)
@@ -331,7 +328,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         ending = PaykitRingSignInResult.Refused
         assertIs<RingSignInError>(sut.retryPaykitWallet().exceptionOrNull())
 
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
     }
 
     @Test
@@ -349,7 +346,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         }
 
         verify(sharedPubkyClient, never()).openRing(any())
-        verify(paykitWalletService, never()).startIfNodeRunning()
+        verify(paykitWalletService, never()).startIfInUse()
     }
 
     @Test
@@ -365,7 +362,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         approval.complete(PaykitRingSignInResult.Approved("session"))
         runCurrent()
 
-        verify(paykitWalletService).startIfNodeRunning()
+        verify(paykitWalletService).startIfInUse()
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 

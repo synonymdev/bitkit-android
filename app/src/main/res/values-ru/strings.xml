@@ -622,6 +622,7 @@
     <string name="other__shop__intro__description">Переведите свою жизнь на стандарт Bitcoin. Тратьте Bitcoin на цифровые подарочные карты, eSIM, пополнение телефона и многое другое.</string>
     <string name="other__shop__intro__title">Магазин</string>
     <string name="other__swipe">Подтвердить</string>
+    <string name="other__try_again">Пожалуйста, попробуйте снова.</string>
     <string name="other__update_button">Обновить</string>
     <string name="other__update_critical_button">Обновить Bitkit</string>
     <string name="other__update_critical_nav_title">Критическое Обновление</string>
@@ -1693,7 +1694,16 @@
     <string name="profile__auth_approval_before_continue">Прежде чем продолжить</string>
     <string name="profile__auth_approval_permissions">Запрашиваемые разрешения</string>
     <string name="profile__auth_approval_service">Сервис запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%1$s&lt;/accent&gt; и их изменение.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; запрашивает разрешение запрашивать платежи от вашего имени. Он не может тратить ваши средства.</string>
+    <string name="profile__auth_approval_service_finishing">Это занимает немного больше времени. Bitkit завершит всё сам.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%2$s&lt;/accent&gt; и их изменение.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Читать ваши контакты</string>
+    <string name="profile__auth_approval_service_permission_received">Отмечать полученные платежи</string>
+    <string name="profile__auth_approval_service_permission_request">Запрашивать платежи</string>
+    <string name="profile__auth_approval_service_sign_in_again">Пожалуйста, войдите из сервиса снова.</string>
+    <string name="profile__auth_approval_service_success">Вы авторизовались с pubky &lt;accent&gt;%1$s&lt;/accent&gt; и дали &lt;accent&gt;%2$s&lt;/accent&gt; разрешение запрашивать платежи от вашего имени.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Проверьте сервис. Если вы не подключены, войдите из него снова.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Авторизация Не Подтверждена</string>
     <string name="profile__auth_approval_service_unknown">Неизвестный сервис</string>
     <string name="profile__auth_approval_services_separator">" и "</string>
     <string name="profile__auth_approval_share_usdt">Поделиться моим адресом USDT</string>
@@ -1775,6 +1785,7 @@
     <string name="pubky_auth__loading_identity_desc">Запрос на вход откроется, когда ваш профиль будет готов.</string>
     <string name="pubky_auth__no_identity">Требуется Идентификатор Pubky</string>
     <string name="pubky_auth__no_identity_desc">Создайте идентификатор Pubky в своём профиле, чтобы одобрять запросы авторизации.</string>
+    <string name="pubky_auth__service_other_signer">Этим pubky управляет другое приложение или устройство. Подтвердите запрос там.</string>
     <string name="pubky_auth__signup_description">Создайте новый идентификатор Pubky на этом домашнем сервере. Продолжайте, только если доверяете ему.</string>
     <string name="pubky_auth__use_ring">Использовать Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit не может прочитать ключ этого pubky из Pubky Ring. Откройте Pubky Ring, чтобы одобрить этот запрос.</string>
@@ -1811,11 +1822,13 @@
     <string name="settings__quickpay__settings__daily_label">Дневной лимит QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Платите до ${limit} в день без ввода PIN-кода. После этого подтверждайте каждый платёж.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
     <string name="subscriptions__review_and_subscribe">Проверить и Подписаться</string>
     <string name="subscriptions__subscription">Подписка</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Проведите для Подписки и Оплаты</string>
+    <string name="subscriptions__title">Подписки</string>
     <string name="wallet__activity_details_unavailable">Детали транзакции недоступны.</string>
     <string name="wallet__lnurl_pay__error_max__description">Сумма превышает максимум для этого счёта.</string>
     <string name="wallet__lnurl_pay__error_max__title">Слишком Большая Сумма</string>

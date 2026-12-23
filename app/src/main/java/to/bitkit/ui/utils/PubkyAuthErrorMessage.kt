@@ -2,10 +2,15 @@ package to.bitkit.ui.utils
 
 import android.content.Context
 import com.synonym.bitkitcore.PubkyException
+import com.synonym.paykit.WalletException
 import to.bitkit.R
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
+import to.bitkit.services.paykit.PaykitWalletClosedError
+
+/** How Paykit names each part of an app's sign-in link that it refuses. */
+private const val APP_LINK_FIELD = "sign-in link"
 
 /** Characters shown from each end of the pubky a request names. */
 private const val SIGNER_EDGE_LENGTH = 4
@@ -29,6 +34,14 @@ fun Throwable.localizedPubkyAuthMessage(context: Context): String? {
     return context.getString(R.string.common__error_body)
 }
 
+/** Whether Paykit doesn't use an app's sign-in link, as one whose relay isn't public. */
+private fun WalletException.isInvalidAppLink() =
+    this is WalletException.InvalidInput && field.startsWith(APP_LINK_FIELD)
+
+/** Whether Paykit refused an app's sign-in link for good, so that authorizing it again can't help. */
+fun Throwable.isRefusedAppLink() =
+    this is WalletException.ApprovalRefused || this is WalletException && isInvalidAppLink()
+
 private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyRingAuthTimeoutError -> R.string.profile__auth_error_timeout
     is PubkyAuthRequestError.InvalidUrl -> R.string.profile__auth_error_invalid_url
@@ -39,7 +52,12 @@ private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyAuthRequestError.UnsupportedBitkitClaim -> R.string.profile__auth_error_unsupported_claim
     PubkyAuthRequestError.InvalidBitkitClaimCapabilities -> R.string.profile__auth_error_invalid_capabilities
     is PubkyException.SignupCodeRejected -> R.string.profile__auth_error_signup_code_rejected
-    is PubkyException.Transport -> R.string.pubky_auth__identity_unavailable_desc
+    is WalletException.NotSigner -> R.string.pubky_auth__service_other_signer
+    is PubkyException.Transport, is PaykitWalletClosedError -> R.string.pubky_auth__identity_unavailable_desc
+    is WalletException.ApprovalRefused -> R.string.profile__auth_approval_service_sign_in_again
+    is WalletException if isInvalidAppLink() -> R.string.profile__auth_error_invalid_url
+    is WalletException -> R.string.pubky_auth__identity_unavailable_desc
+
     is WatchOnlyAccountError.AuthorizationAccountMissing -> R.string.watch_only_accounts__setup_not_finished
     is WatchOnlyAccountError.InvalidAccountName -> R.string.watch_only_accounts__error_invalid_name
     is WatchOnlyAccountError.InvalidExtendedPublicKey -> R.string.watch_only_accounts__error_invalid_xpub

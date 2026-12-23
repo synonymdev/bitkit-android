@@ -17,7 +17,7 @@ in the foreground unless a step says otherwise.
   list's Request Payment, which opens the Receive sheet on the recipient picker. Amount, then details
   (note up to 256 characters, expiry, the accepted rails), then Send Request and the Sent screen,
   whose card follows the request's status: Queued for delivery, Waiting for payment, Proof submitted,
-  Paid. While it is queued the screen says it will send automatically. Savings is offered only from the 546-sat dust limit; Spending only when Lightning can receive.
+  Paid. While it is queued the screen says it will send automatically. Savings is offered only from 547 sats, above the dust limit; Spending only when Lightning can receive.
 - A payable incoming request opens Send on its confirmation (`PaymentRequestConfirm`) by itself, once
   per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
   every requests change once the Paykit wallet has read its feed, so one that arrives while the app is
@@ -61,8 +61,8 @@ with large text.
 
 `request-note-too-long.xml` checks that a note is cut at 256 characters and the request then sends.
 
-`minimum-onchain-amount.xml` checks that Savings is offered only from the 546-sat dust limit and that a
-request too small to be paid on-chain says the minimum.
+`minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats, the least a payer can send
+on-chain.
 
 `public-node-lightning-endpoint.xml` requires a regtest Lightning node with announced channels
 that reach Bitkit's graph through the regtest RGS server, and an issuer that can send that node's

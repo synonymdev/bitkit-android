@@ -72,6 +72,7 @@ class SparkExitRepo @Inject constructor(
     private val clock: Clock,
     private val sparkExitTip: SparkExitTip,
     private val cacheStore: CacheStore,
+    private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
 ) {
     /** Spark reads the node's chain, so a savings payment, which goes out on it, reaches the exit. */
     internal var sharesNodeChain: () -> Boolean = { Env.sparkSharesNodeChain }
@@ -570,7 +571,8 @@ class SparkExitRepo @Inject constructor(
             if (sparkRepo.needsSettling()) _state.update { it.copy(isSettling = true) }
             sparkRepo.settleForExit().also { _state.update { it.copy(isSettling = false) } }.getOrThrow()
             val feeRate = maxOf(1uL, sparkService.fastestFeeRate())
-            val destination = _state.value.pending?.destination ?: lightningRepo.newAddress().getOrThrow()
+            val destination = _state.value.pending?.destination
+                ?: addressReservationRepo.nextSavingsAddress().getOrThrow()
             // Leaves an earlier exit lost to an older state stay listed by the operators, but cannot be exited.
             val lost = reportedLostLeafIds() + _state.value.record?.lostLeaves?.map { it.leafId }.orEmpty()
             val quote = recovering.prepareAll(quoteRequest(feeRate, destination), lost)

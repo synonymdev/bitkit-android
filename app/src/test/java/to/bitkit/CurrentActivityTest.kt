@@ -2,6 +2,7 @@ package to.bitkit
 
 import android.app.Activity
 import org.junit.Test
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,7 +16,7 @@ class CurrentActivityTest {
     @Test
     fun `foreground callback runs once each time the first activity becomes visible`() {
         var starts = 0
-        val tracker = CurrentActivity { starts++ }
+        val tracker = CurrentActivity(onForeground = { starts++ })
         val other = mock<Activity>()
 
         tracker.onActivityStarted(activity)
@@ -25,6 +26,23 @@ class CurrentActivityTest {
         tracker.onActivityStopped(other)
         tracker.onActivityStarted(activity)
         assertEquals(2, starts)
+    }
+
+    @Test
+    fun `background callback runs once the last visible activity stops, unless it is only replaced`() {
+        var stops = 0
+        val tracker = CurrentActivity(onBackground = { stops++ })
+        val replaced = mock<Activity> { on { isChangingConfigurations } doReturn true }
+
+        tracker.onActivityStarted(replaced)
+        tracker.onActivityStopped(replaced)
+        assertEquals(0, stops)
+        tracker.onActivityStarted(activity)
+        tracker.onActivityStarted(mock())
+        tracker.onActivityStopped(activity)
+        assertEquals(0, stops)
+        tracker.onActivityStopped(activity)
+        assertEquals(1, stops)
     }
 
     @Test
