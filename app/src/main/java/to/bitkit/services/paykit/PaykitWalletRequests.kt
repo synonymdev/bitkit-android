@@ -797,7 +797,7 @@ class PaykitWalletRequests internal constructor(
                     refusal = (it.decision as? PaymentDecision.Error)?.let { refused -> refusalCode(refused.error) }
                 }
             }
-            keepIfSentOut(key, payment.result)
+            keepIfSentOut(key, payment)
             // Nothing was reviewed that could be gone: the payee offers no invoice this wallet can pay now.
             if (refusal == UNSUPPORTED_ENDPOINT) return@withContext PaykitAutomaticPayResult.REFUSED
             automaticResult(payment.result)
@@ -939,8 +939,8 @@ class PaykitWalletRequests internal constructor(
                 PaykitOutcomeRank.of(result.outcome) != PaykitOutcomeRank.FAILED &&
                     PaykitOutcomeRank.attemptId(result.outcome) !in failedAttempts
 
-            // The payment's own attempt can say that nothing went out, as when the wallet closed first or its failure was
-            // handled already. Without one, or while none can be read, it may have.
+            // The payment's own attempt can say that nothing went out, as when the wallet closed first or its failure
+            // was handled already. Without one, or while none can be read, it may have.
             is PaykitPayResult.Pending -> payment.attempt?.let {
                 it.state != PaykitMethodAttempt.State.FAILED && it.attemptId !in failedAttempts
             } ?: true
