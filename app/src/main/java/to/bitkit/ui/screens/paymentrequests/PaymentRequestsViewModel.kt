@@ -91,15 +91,20 @@ class PaymentRequestsViewModel @Inject constructor(
         ),
         ListPart(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
-            read = { requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() } to openChecks() },
-            change = { (periods, checks) ->
-                copy(incoming = incoming(incoming.filter { it.period == null }, periods), checks = checks)
+            // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
+            read = {
+                val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
+                val sent = requests.sentRequests().filter { it.frequency == null }
+                Triple(periods, sent, pubkyRepo.legacyPayments()) to openChecks()
             },
-        ),
-        ListPart(
-            read = { requests.sentRequests().filter { it.frequency == null } to pubkyRepo.legacyPayments() },
-            change = { (sent, legacyPayments) ->
-                copy(sent = sent.toImmutableList(), legacyPayments = legacyPayments.toImmutableMap())
+            change = { (lists, checks) ->
+                val (periods, sent, legacyPayments) = lists
+                copy(
+                    incoming = incoming(incoming.filter { it.period == null }, periods),
+                    sent = sent.toImmutableList(),
+                    legacyPayments = legacyPayments.toImmutableMap(),
+                    checks = checks,
+                )
             },
         ),
     )
