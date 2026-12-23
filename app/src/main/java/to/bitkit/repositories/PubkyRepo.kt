@@ -2109,19 +2109,19 @@ class PubkyRepo @Inject constructor(
     // region Contact management
 
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
-        val known = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
-        val (saved, new) = withoutDeleted(signIn, keys).partition { it in known }
+        // One in the list needs no write, and another device may have deleted them since the list was read.
+        val listed = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
         // Before each seller is added, what the user deleted on another device must be known: without it none is added.
-        addSellers(signIn, saved) + new.flatMap {
+        withoutDeleted(signIn, keys).filterNot { it in listed }.flatMap {
             readStoredDeletedContacts(signIn)
-            addSellers(signIn, listOf(it))
+            addSeller(signIn, it)
         }
     }
 
-    private suspend fun addSellers(signIn: PubkySignIn, publicKeys: List<String>): List<String> =
+    private suspend fun addSeller(signIn: PubkySignIn, publicKey: String): List<String> =
         contactWriteMutex.withLock {
             requireContactWritable(signIn)
-            val sellers = withoutDeleted(signIn, publicKeys)
+            val sellers = withoutDeleted(signIn, listOf(publicKey))
             when {
                 sellers.isEmpty() -> emptyList()
                 keepsRingContacts() -> addRingContacts(signIn, sellers)

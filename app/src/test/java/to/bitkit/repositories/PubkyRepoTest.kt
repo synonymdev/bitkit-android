@@ -4035,6 +4035,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import doesn't add back a listed seller another device deleted`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        stubContacts()
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val added = mutableListOf<String>()
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { call ->
+            call.getArgument<List<String>>(0).also { added += it }
+        }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isSuccess)
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), added)
+    }
+
+    @Test
     fun `a sign-out during the read of deleted contacts keeps them out`() = test {
         val store = stubGatedPubkyStore()
         whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
