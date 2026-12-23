@@ -286,7 +286,7 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
-    // The wallet whose last read left more of the feed, which the next one goes on with.
+    // The wallet whose last read left more of the feed, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
 
@@ -1385,7 +1385,7 @@ class PaykitWalletRequests internal constructor(
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
-            behind = wallet.takeIf { report.more && !report.stopped }
+            behind = wallet.takeIf { report.more || report.stopped }
             if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
         }
 
