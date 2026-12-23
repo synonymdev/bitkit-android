@@ -109,7 +109,7 @@ class PaykitWalletPaymentMethodTest {
         scope: CoroutineScope = this.scope,
         clock: Clock = Clock.System,
         onUsdtReceived: (String, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
-        onVerified: (String, List<String>) -> Unit = { _, _ -> },
+        onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
         isUsdtEnabled: () -> Boolean = { true },
     ) = PaykitWalletPaymentMethod(
         rails = rails,
@@ -1959,8 +1959,11 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `verify tells what the payment it confirms is known by, and nothing while it confirms none`() = runTest {
         val usdt = FakeUsdt()
-        val verified = mutableListOf<Pair<String, List<String>>>()
-        val sut = method(usdt, onVerified = { attemptId, payments -> verified += attemptId to payments })
+        val verified = mutableListOf<Triple<String, List<String>, PaykitUsdtReceived?>>()
+        val sut = method(
+            usdt,
+            onVerified = { attemptId, payments, transfer -> verified += Triple(attemptId, payments, transfer) },
+        )
         val amount = PaykitBitcoin.amount(1_000uL)
         val preimage = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
         val lightning = methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "lightning", preimage)
@@ -1978,7 +1981,11 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
         assertEquals(9_000uL, sut.verify(usdtProof(1_000_000uL)))
         assertEquals(
-            listOf("lightning" to listOf(HASH), "a" to listOf(TXID), "usdt" to listOf("0xab:17")),
+            listOf(
+                Triple("lightning", listOf(HASH), null),
+                Triple("a", listOf(TXID), null),
+                Triple("usdt", listOf("0xab:17"), PaykitUsdtReceived("0xab:17", 1_000_000uL, 9_000L)),
+            ),
             verified,
         )
     }

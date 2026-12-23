@@ -15,7 +15,12 @@ import coil3.SingletonImageLoader
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.appwidget.AppWidgetRefreshReason
@@ -33,7 +38,6 @@ import to.bitkit.services.RustlsInit
 import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -142,19 +146,22 @@ class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifec
     var value: Activity? = null
         private set
 
-    private val startedCount = AtomicInteger(0)
+    private val startedCount = MutableStateFlow(0)
 
     /**
      * Whether any activity is started (visible), including one paused behind a system dialog. Use this, not
      * `ProcessLifecycleOwner`, which never initializes here: the manifest removes androidx.startup's
      * `InitializationProvider`.
      */
-    val hasStartedActivity: Boolean get() = startedCount.get() > 0
+    val hasStartedActivity: Boolean get() = startedCount.value > 0
+
+    /** Follows [hasStartedActivity]. */
+    val isOnScreen: Flow<Boolean> = startedCount.map { it > 0 }.distinctUntilChanged()
 
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
         this.value = activity
-        if (startedCount.incrementAndGet() == 1) onForeground()
+        if (startedCount.updateAndGet { it + 1 } == 1) onForeground()
     }
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
