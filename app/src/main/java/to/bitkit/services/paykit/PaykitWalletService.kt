@@ -112,8 +112,8 @@ class PaykitWalletService @Inject constructor(
 
         /**
          * Whether [error], from enrolling Bitkit's app with an identity's key, says that Bitkit doesn't manage the
-         * identity: its record names another signer, or its Dispatch account is there and this device didn't make it.
-         * Any other error, as when a server doesn't answer, tells nothing.
+         * identity: its record names another signer, or its Dispatch account is there and this wallet saved no signer.
+         * Any other error, as when a server doesn't answer or the signer restore is used up, tells nothing.
          *
          * Trying it takes no identity from Pubky Ring. An account is only created when the Dispatch confirms it absent,
          * and the signer is only restored while the record names the one Bitkit saved. The call that takes signing over
@@ -162,8 +162,14 @@ class PaykitWalletService @Inject constructor(
             is AccountEvent.ClockSkew -> "clock_skew" to false
             is AccountEvent.PeerEquivocation -> "peer_equivocation" to false
             is AccountEvent.DenyListChangeRefused -> "deny_list_change_refused" to false
-            is AccountEvent.ListsUnverified -> "lists_unverified" to false
-            is AccountEvent.ListsDiffer -> "lists_differ" to false
+            is AccountEvent.ListsUnverified ->
+                "lists_unverified kept=${event.kept} replies=${event.replies} contributed=${event.contributed} " +
+                    "left_out=${event.leftOut}" to true
+
+            is AccountEvent.ListsDiffer ->
+                "lists_differ added=${event.added} unverified_kept_peers=${event.unverifiedKeptPeers} " +
+                    "withdrawn_codes=${event.withdrawnCodes}" to true
+
             is AccountEvent.Other -> "other" to false
         }
 
@@ -251,6 +257,7 @@ class PaykitWalletService @Inject constructor(
                 is WalletException.Recovery -> describe("recovery", error.failure)
             }
 
+            is PaykitSignerRestoreUsed -> "signer_restore_used"
             is StorageException -> "storage ${storageName(error)}"
             is HomeserverException -> when (error) {
                 is HomeserverException.Refused -> "homeserver refused"
@@ -340,7 +347,8 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * The app was launched or a new sign-in begins, so its enrollment may restore the signer once. No retry restores it
-     * again, one the user asks for neither, so none takes signing back from a device that took it over since.
+     * again, one the user asks for neither, so none takes signing back from a device that took it over since. Only a
+     * restore that failed in a way Paykit can safely repeat is allowed again.
      */
     fun allowSignerRestore() = isSignerRestoreAllowed.set(true)
 
@@ -842,7 +850,9 @@ class PaykitWalletService @Inject constructor(
                 walletBackup = walletBackup,
                 clientId = PubkyService.clientId,
             )
-            return flow.enroll(identity, identitySecret, dispatchOrigin) { mayRestoreSigner(isCurrent) }
+            return flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
+                mayRestoreSigner(isCurrent)
+            }
         } finally {
             identitySecret.fill(0)
         }
