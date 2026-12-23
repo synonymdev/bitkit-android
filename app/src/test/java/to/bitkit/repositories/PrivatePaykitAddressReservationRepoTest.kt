@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
@@ -43,6 +44,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     companion object {
@@ -56,6 +58,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val lightningRepo = mock<LightningRepo>()
     private val cacheStore = mock<CacheStore>()
+    private val backupRepo = mock<BackupRepo>()
     private val keychain = mock<Keychain>()
     private val keychainValues = mutableMapOf<String, String>()
     private val cacheData = MutableStateFlow(AppCacheData())
@@ -110,6 +113,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         cacheStore = cacheStore,
         keychain = keychain,
+        backupRepo = { backupRepo },
     )
 
     private suspend fun PrivatePaykitAddressReservationRepo.restoreFrom(backup: WalletBackupV1) = restoreBackup(
@@ -605,6 +609,31 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(listOf("nativeSegwit", "nestedSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
     }
 
+    @Test
+    fun `a type counts as held for an address shown in public before, which is kept without its index`() = test {
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"))
+        sut.quarantinePublicAddress("bcrt1ppublic")
+
+        sut.stopWatching(setOf("taproot", "legacy"))
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
+        assertEquals(setOf("taproot"), sut.reservedAddressTypes())
+    }
+
+    @Test
+    fun `a merged address another phone showed in public has its type watched, once`() = test {
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+        val exposed = setOf("bcrt1ppublic")
+
+        assertTrue(sut.mergeBackup(emptyMap(), exposed, emptyMap()).getOrThrow())
+        assertEquals(listOf("nativeSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
+
+        // One switched off since then stays off.
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+        assertFalse(sut.mergeBackup(emptyMap(), exposed, emptyMap()).getOrThrow())
+        assertEquals(listOf("nativeSegwit"), settingsData.value.addressTypesToMonitor)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a type stays watched when unused ones are removed right before a merge saves its addresses`() = test {
@@ -981,6 +1010,62 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertTrue(sut.nextSavingsAddress().isFailure)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a Savings address waits for the reservations another phone's backup brings, but not for long`() = test {
+        stubDerivation()
+        var isImportStuck = false
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer {
+            if (isImportStuck) awaitCancellation()
+            delay(1.seconds)
+            sut.mergeBackup(mapOf("nativeSegwit" to 7), emptySet(), emptyMap()).getOrThrow()
+            Unit
+        }
+        assertEquals("bcrt1q8", sut.nextSavingsAddress().getOrThrow())
+
+        isImportStuck = true
+        val before = testScheduler.currentTime
+        assertEquals("bcrt1q9", sut.nextSavingsAddress().getOrThrow())
+        assertEquals(2_000, testScheduler.currentTime - before)
+    }
+
+    @Test
+    fun `an address taken while the wallet is wiped isn't recorded in the next wallet`() = test {
+        stubDerivation()
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qnode"))
+        val allocations = listOf<suspend () -> Any>(
+            { sut.newContactAddress(CONTACT_KEY) },
+            { sut.nextSavingsAddress() },
+            { sut.nextReusableReceiveAddress() },
+            { sut.currentOrRotatedPublicAddress(CONTACT_KEY) },
+        )
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            sut.clear()
+            Result.success(AddressDerivationInfo("bcrt1qold", 1))
+        }
+        for ((index, allocate) in allocations.withIndex()) {
+            allocate()
+
+            assertEquals(PrivatePaykitReservationData(), reservationData.value, "$index")
+        }
+    }
+
+    @Test
+    fun `the case of a legacy address counts, that of a SegWit address doesn't`() = test {
+        val legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignmentHistory = mapOf(
+                CONTACT_KEY to listOf(PaykitGivenAddress("legacy", 1, legacy)),
+                OTHER_CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1, "bcrt1qlist")),
+            ),
+        )
+
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(legacy)))
+        assertNull(sut.contact(forAddresses = listOf(legacy.replace('F', 'f'))))
+        assertEquals(OTHER_CONTACT_KEY, sut.contact(forAddresses = listOf("BCRT1QLIST")))
+    }
+
     @Test
     fun `a Savings address doesn't keep Receive from showing its own while the node is off`() = test {
         stubDerivation()
@@ -1037,9 +1122,9 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
 
-        assertEquals(setOf("bcrt1q0"), sut.usedAddresses(addresses))
+        assertEquals(mapOf("bcrt1q0" to true, "bcrt1q1" to false, "bcrt1p2" to false), sut.areUsed(addresses))
         assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
-        assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+        assertEquals(emptyMap(), sut.areUsed(emptyList()))
     }
 
     @Test
@@ -1059,7 +1144,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val addresses = List(50) { "bcrt1qlist$it" }
         whenever(coreService.getAddressUsage(addresses)).thenReturn(addresses.associateWith { Result.success(false) })
 
-        assertEquals(emptySet(), sut.usedAddresses(addresses))
+        assertEquals(addresses.associateWith { false }, sut.areUsed(addresses))
 
         verify(lightningRepo, never()).getAddressBalance(any())
     }
@@ -1128,15 +1213,18 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val given = listOf(PaykitGivenAddress("nativeSegwit", 1))
         reservationData.value = PrivatePaykitReservationData(contactAssignmentHistory = mapOf(CONTACT_KEY to given))
         whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        var restoredVersion = 0L
         whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
             sut.clear()
             sut.restoreBackup(null, givenAddresses = mapOf(OTHER_CONTACT_KEY to given)).getOrThrow()
+            restoredVersion = sut.backupStateVersion.value
             Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1))
         }
 
         assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
 
         assertEquals(mapOf(OTHER_CONTACT_KEY to given), sut.givenAddressesSnapshot())
+        assertEquals(restoredVersion, sut.backupStateVersion.value, "Nothing to back up")
     }
 
     @Test

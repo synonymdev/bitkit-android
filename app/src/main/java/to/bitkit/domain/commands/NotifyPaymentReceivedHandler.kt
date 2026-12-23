@@ -119,8 +119,13 @@ class NotifyPaymentReceivedHandler @Inject constructor(
         val settings = settingsStore.data.first()
         if (command.isConfirmedOnly) {
             if (command.details.amountSats <= 0) return false
-            if (!canShowConfirmedOnly(command, settings)) return false
+            historyReason(command, settings)?.let {
+                Logger.debug("Skipping confirmed-only receive '${command.txid}' $it", context = TAG)
+                return false
+            }
+            // Also for one too old to show: with the app closed, only this event tells which address was paid.
             applyConfirmationIfMissing(command)
+            if (!isRecentlyConfirmed(command)) return false
         } else {
             activityRepo.handleOnchainTransactionReceived(command.txid, command.details)
             if (command.details.amountSats <= 0) return false
@@ -152,31 +157,29 @@ class NotifyPaymentReceivedHandler @Inject constructor(
         activityRepo.handleOnchainTransactionConfirmed(command.txid, command.details)
     }
 
-    private suspend fun canShowConfirmedOnly(
-        command: NotifyPaymentReceived.Command.Onchain,
-        settings: SettingsData,
-    ): Boolean {
-        val skipReason = confirmedOnlySkipReason(command, settings) ?: return true
-        Logger.debug("Skipping confirmed-only receive '${command.txid}' $skipReason", context = TAG)
-        return false
-    }
-
-    private suspend fun confirmedOnlySkipReason(
+    private suspend fun historyReason(
         command: NotifyPaymentReceived.Command.Onchain,
         settings: SettingsData,
     ): String? {
-        val confirmationTime = command.confirmationTime ?: return "without a confirmation time"
         val blockHeight = command.blockHeight ?: return "without a block height"
-        val age = nowMillis(clock).milliseconds - confirmationTime.toLong().seconds
         return when {
+            command.confirmationTime == null -> "without a confirmation time"
             blockHeight.toLong() <= settings.restoreSyncedBlockHeight ->
                 "at height '$blockHeight', scanned by the restore"
             backupRepo.isRestoring.value -> "during restore"
             migrationService.isShowingMigrationLoading.value || migrationService.needsPostMigrationSync() ->
                 "during migration"
-            age.absoluteValue > MAX_CONFIRMED_ONLY_AGE -> "confirmed at '$confirmationTime'"
             else -> null
         }
+    }
+
+    private fun isRecentlyConfirmed(command: NotifyPaymentReceived.Command.Onchain): Boolean {
+        val confirmationTime = command.confirmationTime?.toLong()?.seconds ?: return false
+        val isRecent = (nowMillis(clock).milliseconds - confirmationTime).absoluteValue <= MAX_CONFIRMED_ONLY_AGE
+        if (!isRecent) {
+            Logger.debug("Skipping receive '${command.txid}' confirmed at '$confirmationTime'", context = TAG)
+        }
+        return isRecent
     }
 
     private suspend fun markAsSeen(command: NotifyPaymentReceived.Command) {
