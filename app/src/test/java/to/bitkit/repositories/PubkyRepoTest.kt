@@ -4232,7 +4232,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `whom the user adds is no contact of 3_2 any more once the wallet keeps them`() = test {
+    fun `whom the user adds is no contact of 3_2 any more before the wallet keeps them`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val added = PubkyProfile.placeholder(VALID_CONTACT_KEY_A)
 
@@ -4243,10 +4243,12 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val calls = inOrder(paykitLegacyImport, paykitWalletService)
         listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
-            calls.verify(paykitWalletService).keepContacts(listOf(it))
+            // The other way round, a sign-out in between would leave them as one.
             calls.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(it))
+            calls.verify(paykitWalletService).keepContacts(listOf(it))
         }
         verify(paykitLegacyImport, times(2)).forget(any(), any())
+        verify(paykitLegacyImport, never()).remember(any(), any())
     }
 
     @Test
@@ -4257,13 +4259,17 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
 
         assertTrue(sut.addContact(failed.publicKey, existingProfile = failed).isFailure)
-        verify(paykitLegacyImport, never()).forget(any(), any())
+        verify(paykitLegacyImport).remember(VALID_SELF_KEY, setOf(failed.publicKey))
 
         // An import that fails on the way saved the first of them.
         whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(setOf(saved.publicKey), emptySet()))
         assertTrue(sut.importContacts(listOf(saved, failed)).isFailure)
-        verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(saved.publicKey))
-        verify(paykitLegacyImport, times(1)).forget(any(), any())
+        verify(paykitLegacyImport, times(2)).remember(VALID_SELF_KEY, setOf(failed.publicKey))
+
+        // Whether the wallet has them can't be told, so what the user chose counts.
+        whenever { paykitWalletService.peers() }.thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.addContact(failed.publicKey, existingProfile = failed).isFailure)
+        verify(paykitLegacyImport, times(2)).remember(any(), any())
     }
 
     @Test

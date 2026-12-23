@@ -173,6 +173,21 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `whom the user added since is no contact of 3_2, whichever phone says so`() {
+        val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
+        val added = named.withLegacyAdded(identity, setOf("a", "b"))
+
+        assertEquals(
+            """{"legacyImport":{"$identityHex":{"names":{"a":"Alice"},"added":{"a":true,"b":true}}}}""",
+            Json.encodeToString(added),
+        )
+        assertEquals(emptyMap(), added.legacyNames(identity))
+        assertEquals(emptyMap(), (added + named).legacyNames(identity))
+        assertEquals(emptyMap(), (named + added).legacyNames(identity))
+        assertEquals(named, added.withoutLegacyAdded(identity, setOf("a", "b")))
+    }
+
+    @Test
     fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
         fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
         val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))

@@ -3760,19 +3760,16 @@ class PubkyRepo @Inject constructor(
             return
         }
         val added = chosen - _contacts.value.mapTo(mutableSetOf()) { it.publicKey }
-        val result = runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }
-        // After a failure only whom the wallet has: the others keep the name they had on 3.2.
-        val saved = if (result.isSuccess) added else added.intersect(savedContacts())
-        if (saved.isNotEmpty()) paykitLegacyImport.forget(key, saved)
-        // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
-        result.onFailure {
+        if (added.isNotEmpty()) paykitLegacyImport.forget(key, added)
+        runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
+            // Whom the wallet surely doesn't have keeps the name from 3.2.
+            val unsaved = runSuspendCatching { added - paykitWalletService.peers().contacts }.getOrDefault(emptySet())
+            if (unsaved.isNotEmpty()) paykitLegacyImport.remember(key, unsaved)
+            // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
             requireCurrentAfterFailure(signIn)
             throw it
         }
     }
-
-    private suspend fun savedContacts(): Set<String> =
-        runSuspendCatching { paykitWalletService.peers().contacts }.getOrDefault(emptySet())
 
     // A placeholder's name is its key, kept blank so the contact's profile name shows once it is found.
     private fun PubkyProfile.ringName(): String =

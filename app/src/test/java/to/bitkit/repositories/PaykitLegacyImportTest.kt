@@ -468,6 +468,52 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `another phone's copy doesn't make whom the user added here a contact of 3_2 again`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+        val copy = walletBackup.load()
+        sut.forget(ACCOUNT, setOf(REMOVED))
+        walletBackup.update { it + copy }
+        assertEquals(setOf(SAVED), names().keys)
+
+        sut = createSut()
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+    }
+
+    @Test
+    fun `whom the user couldn't add after all is a contact of 3_2 again, with the name from there`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        sut.forget(ACCOUNT, setOf(REMOVED))
+        assertEquals(setOf(SAVED), names().keys)
+        sut.remember(ACCOUNT, setOf(REMOVED))
+
+        assertEquals(mapOf(SAVED to "Alex", REMOVED to "Robin"), names())
+    }
+
+    @Test
+    fun `once the import is done only whom it took over is noted as added by the user`() = test {
+        reader.server = { CURRENT }
+        sut.run(list)
+        val done = walletBackup.load()
+
+        sut.forget(ACCOUNT, setOf(BLOCKED))
+        assertEquals(done, walletBackup.load())
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+        assertEquals(emptyMap(), names())
+    }
+
+    @Test
     fun `whom the user adds while an import is about to save them isn't counted as taken over`() = test {
         reader.server = { CURRENT }
         list.beforeChange = { if (it == BLOCKED) sut.forget(ACCOUNT, setOf(SAVED)) }

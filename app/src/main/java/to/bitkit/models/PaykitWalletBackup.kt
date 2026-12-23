@@ -33,6 +33,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val SENT_REQUESTS = "sentRequests"
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
+        private const val ADDED = "added"
         private const val ROWS = "rows"
         private const val KIND = "kind"
         private const val PENDING = "pending"
@@ -76,10 +77,14 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun sentRequests(identity: ByteArray): Map<String, JsonElement> =
         ((parts[SENT_REQUESTS] as? JsonObject)?.get(identity.toHex()) as? JsonObject).orEmpty()
 
-    /** The contacts [identity] had in Bitkit 3.2 that were taken over, each with its name there, `""` for none. */
-    fun legacyNames(identity: ByteArray): Map<String, String> =
-        (legacyImport(identity)[NAMES] as? JsonObject).orEmpty()
+    /**
+     * The contacts [identity] had in Bitkit 3.2 that were taken over, each with its name there, `""` for none. Whom the
+     * user added since is none of them.
+     */
+    fun legacyNames(identity: ByteArray): Map<String, String> = legacyImport(identity).let { saved ->
+        ((saved[NAMES] as? JsonObject).orEmpty() - saved.added.keys)
             .mapNotNull { (contact, name) -> name.text?.let { contact to it } }.toMap()
+    }
 
     /** Whether all of what Bitkit 3.2 kept for [identity] was taken over, so it is never read again. */
     fun isLegacyImportDone(identity: ByteArray): Boolean =
@@ -92,6 +97,18 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             val all = JsonObject(known.namedBy(names.mapValues { JsonPrimitive(it.value) }) - blocked)
             if (all.isEmpty()) saved - NAMES else saved + (NAMES to all)
         }
+
+    /** Notes that the user added [contacts] since, whatever another phone's copy still says they were on Bitkit 3.2. */
+    fun withLegacyAdded(identity: ByteArray, contacts: Set<String>) =
+        withLegacyImport(identity) { it.withAdded(it.added + contacts.associateWith { JsonPrimitive(true) }) }
+
+    fun withoutLegacyAdded(identity: ByteArray, contacts: Set<String>) =
+        withLegacyImport(identity) { it.withAdded(it.added - contacts) }
+
+    private val JsonObject.added: Map<String, JsonElement> get() = (this[ADDED] as? JsonObject).orEmpty()
+
+    private fun JsonObject.withAdded(added: Map<String, JsonElement>) =
+        if (added.isEmpty()) this - ADDED else this + (ADDED to JsonObject(added))
 
     /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
     fun legacyRows(identity: ByteArray): Map<String, JsonElement> =

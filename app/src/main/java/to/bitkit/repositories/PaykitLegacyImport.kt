@@ -7,7 +7,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -125,9 +124,6 @@ class PaykitLegacyImport @Inject constructor(
     private var blockedOpen = 0L
     private var finishedOpen = 0L
 
-    // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
-    private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
-
     /**
      * Whether the people deleted on 3.2 are blocked and the contacts' names are saved. Until then a Shop import could
      * bring the first back, and take the names from the others.
@@ -146,7 +142,6 @@ class PaykitLegacyImport @Inject constructor(
      * under way saves nothing after that, so the wiped wallet leaves nothing for the next one.
      */
     suspend fun resetForWipe() = saving.withLock {
-        addedHere.update { emptySet() }
         _endedPlans.value = null
     }
 
@@ -157,23 +152,34 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /**
-     * The user of [publicKey] added [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
-     * names they had there. Called once they are saved, before an import can block anyone else. A closed wallet may be
-     * one that is being wiped, for which nothing is saved any more.
+     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called before they are saved, so nothing that ends in between leaves them as contacts of
+     * 3.2, and while no import can block anyone.
      */
-    suspend fun forget(publicKey: String, contacts: Set<String>) = saving.withLock<Unit> {
-        if (wallet.openToken.value == 0L) return@withLock
-        addedHere.update { all -> all + contacts.map { publicKey to it } }
-        runSuspendCatching {
-            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
-            walletBackup.update { it.withLegacyNames(identity, emptyMap(), blocked = contacts) }
-        }.onFailure {
-            Logger.warn("Failed to forget contacts of 3.2: '${describe(it)}'", context = TAG)
-        }
+    suspend fun forget(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
+        val isDone = saved.isLegacyImportDone(identity)
+        val added = if (isDone) contacts intersect saved.legacyNames(identity).keys else contacts
+        saved.withLegacyAdded(identity, added)
     }
 
-    private fun addedHere(publicKey: String): Set<String> =
-        addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
+    /** The [contacts] the user of [publicKey] was adding could not be saved, so they stay what they were on 3.2. */
+    suspend fun remember(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
+        saved.withoutLegacyAdded(identity, contacts)
+    }
+
+    private suspend fun changeAdded(
+        publicKey: String,
+        change: (PaykitWalletBackup, ByteArray) -> PaykitWalletBackup,
+    ) = saving.withLock {
+        // A closed wallet may be one that is being wiped, for which nothing is saved any more.
+        if (wallet.openToken.value == 0L) return@withLock
+        runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+            walletBackup.update { change(it, identity) }
+        }.onFailure {
+            Logger.warn("Failed to save whom the user adds: '${describe(it)}'", context = TAG)
+        }
+    }
 
     /**
      * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
@@ -293,7 +299,7 @@ class PaykitLegacyImport @Inject constructor(
         isSaving: Boolean,
     ): Boolean {
         // Read anew each time: the user can add someone meanwhile.
-        fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
+        fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty()
         source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
@@ -303,8 +309,7 @@ class PaykitLegacyImport @Inject constructor(
             if (!isSaving) return@whileOpen
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
-                it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
-                    .withLegacyRows(identity, rows)
+                it.withLegacyNames(identity, wanted, blocked = before.blocked).withLegacyRows(identity, rows)
             }
             if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
