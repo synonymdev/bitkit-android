@@ -5492,6 +5492,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the name of a blocked ring contact is not remembered when its profile can't be looked up`() = test {
+        val contacts = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        var stored = PubkyStoreData(ringContacts = mapOf(VALID_SELF_KEY to contacts))
+        val remembered = mutableSetOf<String>()
+        whenever(pubkyStore.data).thenAnswer { flowOf(stored) }
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
+            remembered += stored.contactNames.keys
+            Unit
+        }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        // The wallet leaves out the contact it blocks.
+        stubContacts(VALID_CONTACT_KEY_A)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(any())).thenAnswer { throw TestAppError("offline") }
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(stored.ringContacts.isEmpty())
+        assertEquals(setOf(VALID_CONTACT_KEY_A), remembered)
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `contacts the wallet failed to take stay kept and move with a later contact load`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)

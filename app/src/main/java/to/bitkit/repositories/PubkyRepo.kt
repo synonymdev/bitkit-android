@@ -2181,6 +2181,12 @@ class PubkyRepo @Inject constructor(
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
                     paykitWalletService.importContacts(contacts.map { it.publicKey })
+                    // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
+                    val kept = if (unresolved.isEmpty()) {
+                        emptySet()
+                    } else {
+                        paykitWalletService.contacts().mapTo(mutableSetOf()) { it.ensurePubkyPrefix() }
+                    }
                     val moved = contacts.mapTo(mutableSetOf()) { it.publicKey }
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
@@ -2192,7 +2198,7 @@ class PubkyRepo @Inject constructor(
                             ringContacts = data.withRingContacts(key, left),
                             contactEdits = data.withEdits(key, unedited + data.contactEdits[key].orEmpty()),
                             contactNames = data.contactNames +
-                                unresolved.filterKeys { data.contactNames[it].isNullOrBlank() },
+                                unresolved.filterKeys { it in kept && data.contactNames[it].isNullOrBlank() },
                         )
                     }
                     requireCurrent(signIn)
