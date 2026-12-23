@@ -74,6 +74,8 @@ class PaykitAutomaticPayments internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
+    /** When they were last switched on, see `SettingsStore.allowancesEnabledAtMs`. */
+    private val enabledAtMs: Flow<Long>,
     /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
     private val reconciliation: (NativeWallet) -> PaykitReconciliation,
     private val isAppOnScreen: Flow<Boolean>,
@@ -148,6 +150,7 @@ class PaykitAutomaticPayments internal constructor(
         lightning = LightningPayingWallet(lightningRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
+        enabledAtMs = settingsStore.allowancesEnabledAtMs,
         reconciliation = { walletService.get().reconciliation(it) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
     )
@@ -292,7 +295,8 @@ class PaykitAutomaticPayments internal constructor(
         val kept = journal.read() ?: return PaykitCoveredRequests()
         val active = wallet()?.let { activeAllowances(it) }.orEmpty()
         val paying = active.filter { kept.startOf(it) != null }
-        val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
+        val sinceMs = enabledAtMs.first()
+        val covered = incoming.filter { isUnanswered(it, tried, kept, active, sinceMs) && paying.anyCovers(it) }
         val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
@@ -315,7 +319,9 @@ class PaykitAutomaticPayments internal constructor(
         tried: Set<String>,
         kept: PaykitAllowanceState,
         active: List<PaykitAllowance>,
+        sinceMs: Long,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
+        request.createdAtMs >= sinceMs &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
         refusedUnder[request.key] != active.ids && !active.anyStartedAfter(request, kept)
 
@@ -325,7 +331,8 @@ class PaykitAutomaticPayments internal constructor(
     ): List<PaykitIncomingRequest> {
         val tried = requests().triedRequests()
         val kept = journal.load()
-        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, active) }
+        val sinceMs = enabledAtMs.first()
+        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, active, sinceMs) }
     }
 
     private val List<PaykitAllowance>.ids: Set<String> get() = map { it.id }.toSet()
