@@ -123,6 +123,9 @@ data class PaymentRequestItem(
             else -> "+"
         }
 
+    /** Whether it says that a payment of it may already have been made. */
+    val needsCheck: Boolean get() = statusRes == R.string.wallet__payment_request_needs_check
+
     val railColor: Color
         get() = when (paidWith) {
             PaykitMethodAttempt.Rail.USDT -> Colors.Usdt

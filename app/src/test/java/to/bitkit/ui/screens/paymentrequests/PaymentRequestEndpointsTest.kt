@@ -84,17 +84,17 @@ class PaymentRequestEndpointsTest {
     }
 
     @Test
-    fun `savings is offered for a bitcoin amount only from the dust limit up`() {
+    fun `savings is offered for a bitcoin amount only above the dust limit, as payers refuse the limit itself`() {
         fun available(asset: PaykitAsset, atomic: ULong) =
             PaymentRequestEndpoints.available(PaykitAmount(asset, atomic), listOf(LIGHTNING, ONCHAIN))
 
-        assertEquals(listOf(LIGHTNING), available(PaykitAsset.BTC, 545uL))
-        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, 546uL))
+        assertEquals(listOf(LIGHTNING), available(PaykitAsset.BTC, 546uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, 547uL))
         assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.USD, 545uL))
     }
 
     @Test
-    fun `savings is offered for a dollar amount only when its quote reaches the dust limit`() {
+    fun `savings is offered for a dollar amount only when its quote is above the dust limit`() {
         val rate = PaykitExchangeRate(price = "100000", timestampMillis = 0)
         fun available(cents: ULong) = PaymentRequestEndpoints.available(
             PaykitAmount(PaykitAsset.USD, cents),

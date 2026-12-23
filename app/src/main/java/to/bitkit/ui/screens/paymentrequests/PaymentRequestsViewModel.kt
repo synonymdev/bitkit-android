@@ -1,9 +1,11 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -24,11 +26,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import to.bitkit.R
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentChecks
@@ -36,6 +40,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -43,6 +48,7 @@ import kotlin.time.Clock
 /** The requests this identity received and sent, reloaded when they change. */
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
     private val checks: PaykitPaymentChecks,
@@ -141,7 +147,12 @@ class PaymentRequestsViewModel @Inject constructor(
         return try {
             val declined = runSuspendCatching { requests.decline(request.id) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
-                ToastEventBus.send(it)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.common__error),
+                    description = it.toastDescription(context)?.takeIf { text -> text.isNotBlank() }
+                        ?: context.getString(R.string.common__error_body),
+                )
             }
             load()
             declined.isSuccess
@@ -167,6 +178,9 @@ data class PaymentRequestsUiState(
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
+    /** Whether the list shows only its loading state. */
+    val isLoadingScreen: Boolean get() = !isIdentityChecked || !hasLoaded && items.isEmpty()
+
     val items: ImmutableList<PaymentRequestItem>
         get() = (
             incoming.map {

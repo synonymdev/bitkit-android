@@ -197,9 +197,6 @@ class PaykitLivePaymentRails @Inject constructor(
         )
     }
 
-    /** The Lightning payment hash a swap-routed on-chain attempt shows as in the activity, null for others. */
-    fun swapHoldHash(attemptId: String): String? = spending.holdHash(attemptId)
-
     /** What is kept of an on-chain attempt's send, null for others and for one that can't be read. */
     fun onchainRecord(attemptId: String): PaykitRailOnchainSend? = spending.record(attemptId)
 
@@ -307,8 +304,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 throw PaykitRailNotSent("invoice amount differs", PaykitPaymentFailure.INVOICE_MISMATCH)
 
             invoiceMsats != null -> null
-            amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
-            else -> amountMsats / MSATS_PER_SAT
+            // The rails take whole sats here, so a fraction is rounded up, as the review showed it.
+            else -> PaykitBitcoin.satsRoundedUp(amountMsats)
         }
         val paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         labelled(paymentHash, tags) { setLabels ->
@@ -430,6 +427,8 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
             checks++
+            // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
+            if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
             if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
@@ -460,6 +459,11 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(refusal ?: error))
         }
         throw error
+    }
+
+    private suspend fun isSparkSendOpen(paymentHash: String): Boolean {
+        val send = lightningRepo.get().sparkLightningSend(paymentHash)
+        return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
     }
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {

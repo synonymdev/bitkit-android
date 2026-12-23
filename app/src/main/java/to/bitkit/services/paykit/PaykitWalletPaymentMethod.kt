@@ -353,12 +353,13 @@ class PaykitWalletPaymentMethod(
      * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
      */
     private val onVerified: (attemptId: String, payments: List<String>) -> Unit = { _, _ -> },
+    /** Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail. */
+    private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
         private const val UNREVIEWED = "needs the user"
         private const val SIGNED_FOR_ANOTHER = "signed transaction pays something else"
-        private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
 
         val LIGHTNING_POLL = 1.seconds
@@ -573,7 +574,6 @@ class PaykitWalletPaymentMethod(
                 rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats, plan)
                 else -> payOnchain(
                     attempt = attempt,
-                    msats = msats,
                     note = PaykitPaymentReference.note(payment.paymentReference.orEmpty()),
                     plan = plan,
                 )
@@ -594,6 +594,8 @@ class PaykitWalletPaymentMethod(
 
     // The last word before money leaves.
     private fun ensurePayable(request: PaykitReviewedRequest?) {
+        // Preparing a payment goes on after its wallet closed.
+        if (!isWalletOpen()) throw PaykitRailNotSent("wallet closed")
         request?.refusal?.let { throw PaykitRailNotSent("request ended", it) }
     }
 
@@ -660,13 +662,12 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun payOnchain(
         attempt: PaykitMethodAttempt,
-        msats: ULong,
         note: String,
         plan: PaykitPaymentPlan,
     ): MethodOutcome {
-        if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
-        val sats = msats / MSATS_PER_SAT
+        // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
+        val sats = plan.amountSats
         val signed = attempt.signedTransaction
         if (signed?.pays(attempt.payload, sats) == false) return markFailed(attempt, SIGNED_FOR_ANOTHER)
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.

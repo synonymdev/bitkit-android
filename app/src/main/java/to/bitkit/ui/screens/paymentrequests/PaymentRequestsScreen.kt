@@ -234,13 +234,13 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                !uiState.isIdentityChecked -> LoadingState(
+                uiState.isLoadingScreen -> LoadingState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding)
                 )
 
-                uiState.hasLoaded && items.isEmpty() -> EmptyState(
+                items.isEmpty() -> EmptyState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
@@ -432,7 +432,7 @@ internal fun PaymentRequestCard(
                     BodyS(
                         text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
                         color = Colors.White64,
-                        maxLines = 1,
+                        maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

@@ -9,7 +9,6 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
-import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -360,43 +359,21 @@ class PaykitPaymentPlans {
 
 /**
  * The note travels as Paykit's payment reference, which must be 1 to 256 characters. A request with no note carries a
- * short generated reference instead, which reads back as no note.
+ * short generated reference instead, which reads back as no note. A typed note that looks like one gets a space at its
+ * end, so it still reads back as the note.
  */
 object PaykitPaymentReference {
     private const val GENERATED_PREFIX = "bitkit-"
     private const val GENERATED_LENGTH = 8
     private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
 
-    fun of(note: String, orderId: String): String =
-        note.ifEmpty { GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase() }
+    fun of(note: String, orderId: String): String = when {
+        note.isEmpty() -> GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
+        generated.matches(note) -> "$note "
+        else -> note
+    }
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
-}
-
-/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
-object PaykitRecordReadOwed {
-    const val ATTEMPTS = 3
-    private const val CODE = "record_read_owed"
-
-    suspend fun <T> retrying(receive: suspend () -> Unit, call: suspend () -> T): T {
-        var attempt = 1
-        while (true) {
-            try {
-                return call()
-            } catch (error: WalletException) {
-                if (attempt >= ATTEMPTS || !isRecordReadOwed(error)) throw error
-                attempt++
-                receive()
-            }
-        }
-    }
-
-    fun isRecordReadOwed(error: Throwable): Boolean = when (error) {
-        is WalletException.RetryLater -> error.failure.code() == CODE
-        is WalletException.NeedsUser -> error.failure.code() == CODE
-        is WalletException.NotSent -> error.failure.code() == CODE
-        else -> false
-    }
 }
 
 /**

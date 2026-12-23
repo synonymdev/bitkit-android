@@ -26,6 +26,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -133,7 +134,7 @@ class AddContactViewModel @Inject constructor(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),
                         // The sign-in error's message is internal; its localized title says enough.
-                        description = it.message.takeUnless { _ -> it == PubkyContactError.SignInChanged },
+                        description = if (it == PubkyContactError.SignInChanged) null else it.toastDescription(context),
                     )
                 }
         }

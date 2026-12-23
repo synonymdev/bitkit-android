@@ -67,7 +67,6 @@ fun ReceiveSheet(
     // The request's ViewModels are this presentation's, cleared once the sheet is gone.
     requestViewModelStoreOwner: ViewModelStoreOwner = rememberViewModelStoreOwner("receive:$presentationId"),
     createRequestViewModel: CreatePaymentRequestViewModel = hiltViewModel(requestViewModelStoreOwner),
-    requestAmountViewModel: AmountInputViewModel = hiltViewModel(requestViewModelStoreOwner),
 ) {
     val wallet = requireNotNull(walletViewModel)
     val navController = rememberNavController()
@@ -204,30 +203,23 @@ fun ReceiveSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestAmount> {
+                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestAmount> { entry ->
                     @Suppress("ViewModelForwarding")
                     PaymentRequestAmountScreen(
                         viewModel = createRequestViewModel,
-                        amountInputViewModel = requestAmountViewModel,
+                        // Its own input, so an edit the user goes back from changes nothing on the step before.
+                        amountInputViewModel = hiltViewModel(requestViewModelStoreOwner, key = entry.id),
                         onBack = {
                             if (!navController.popBackStack()) appViewModel.hideSheet()
                         },
-                        onContinue = {
-                            if (!navController.popBackStack<ReceiveRoute.PaymentRequestDetails>(inclusive = false)) {
-                                navController.navigateTo(ReceiveRoute.PaymentRequestDetails)
-                            }
-                        },
+                        onContinue = navController::showPaymentRequestDetails,
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.PaymentRequestDetails> {
                     PaymentRequestDetailsScreen(
                         viewModel = createRequestViewModel,
                         onBack = { navController.popBackStack() },
-                        onEditAmount = {
-                            if (!navController.popBackStack<ReceiveRoute.PaymentRequestAmount>(inclusive = false)) {
-                                navController.navigateTo(ReceiveRoute.PaymentRequestAmount())
-                            }
-                        },
+                        onEditAmount = navController::editPaymentRequestAmount,
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.PaymentRequestSent> {
@@ -372,3 +364,12 @@ internal fun ReceiveRoute.rootRoute(): ReceiveRoute = if (this is ReceiveRoute.D
 internal fun NavController.navigateToReceiveStart(startRoute: ReceiveRoute) {
     if (startRoute != startRoute.rootRoute()) navigateTo(startRoute)
 }
+
+/** Goes on from a new request's amount: to its details, or back to them when only the amount was edited. */
+internal fun NavController.showPaymentRequestDetails() {
+    if (popBackStack<ReceiveRoute.PaymentRequestDetails>(inclusive = false)) return
+    navigateTo(ReceiveRoute.PaymentRequestDetails)
+}
+
+/** Opens a new request's amount on top of its details, so going back keeps them. */
+internal fun NavController.editPaymentRequestAmount() = navigateTo(ReceiveRoute.PaymentRequestAmount())
