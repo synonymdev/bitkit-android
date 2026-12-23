@@ -3,12 +3,14 @@ package to.bitkit.repositories
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -183,6 +185,22 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `opening ring again asks with the open request only, and ends none`() = test {
+        whenever(ringSignIn.openLink(PUBKY)).thenReturn(LINK)
+        whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.failure(AppError("not installed")))
+        assertEquals("not installed", sut.reopenRing(PUBKY).exceptionOrNull()?.message)
+        verify(sharedPubkyClient).openRing(LINK)
+
+        // It ended before the tap.
+        whenever(ringSignIn.openLink(PUBKY)).thenReturn(null)
+        assertTrue(sut.reopenRing(PUBKY).isSuccess)
+
+        verify(sharedPubkyClient, times(1)).openRing(any())
+        verify(pubkyRepo, never()).ringSignInLink(any())
+        verify(ringSignIn, never()).cancel()
+    }
+
+    @Test
     fun `leaving keeps the request open, and choosing the identity again goes on with it`() = test {
         whenever(paykitWalletService.start()).thenReturn(true)
         val left = async { sut.signIn(PUBKY) }
@@ -214,6 +232,25 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(pubkyRepo).abandonRingIdentity(adopted)
         verify(sharedPubkyClient, never()).openRing(any())
+    }
+
+    @Test
+    fun `ring doesn't open once the user left while its link was made`() = test {
+        val link = CompletableDeferred<String>()
+        whenever(paykitWalletService.start()).thenReturn(true)
+        whenever(pubkyRepo.ringSignInLink(PUBKY)).doSuspendableAnswer {
+            withContext(NonCancellable) { Result.success(link.await()) }
+        }
+        val left = async { sut.signIn(PUBKY) }
+        runCurrent()
+
+        left.cancel()
+        link.complete(LINK)
+        left.join()
+
+        verify(pubkyRepo).ringSignInLink(PUBKY)
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(ringSignIn, never()).await()
     }
 
     @Test

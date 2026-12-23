@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,11 +106,11 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
-    /** Opens Ring for the sign-in with [pubky], with the same request while it is open. */
-    suspend fun openRing(pubky: String): Result<Unit> = withContext(ioDispatcher) {
+    /** Opens Ring again for the request [signIn] waits with. It makes no new one and ends none. */
+    suspend fun reopenRing(pubky: String): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val link = pubkyRepo.ringSignInLink(pubky).getOrThrow() ?: return@runSuspendCatching
-            sharedPubkyClient.openRing(link).onFailure { paykitWalletService.ringSignIn.cancel() }.getOrThrow()
+            val link = paykitWalletService.ringSignIn.openLink(pubky) ?: return@runSuspendCatching
+            sharedPubkyClient.openRing(link).getOrThrow()
         }
     }
 
@@ -160,7 +162,12 @@ class RingSignInRepo @Inject constructor(
             withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
 
     private suspend fun askRing(pubky: String): Boolean {
-        openRing(pubky).getOrThrow()
+        // Null when Ring has approved already.
+        pubkyRepo.ringSignInLink(pubky).getOrThrow()?.let { link ->
+            // The caller may have stopped during a step that is whole once started. Ring opens for none that left.
+            currentCoroutineContext().ensureActive()
+            sharedPubkyClient.openRing(link).onFailure { paykitWalletService.ringSignIn.cancel() }.getOrThrow()
+        }
         _isWaitingForRing.update { true }
         return try {
             awaitApproval()

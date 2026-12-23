@@ -488,7 +488,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
             isWaitingForRing.value = true
             approval.await()
         }
-        whenever(ringSignInRepo.openRing(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever(ringSignInRepo.reopenRing(RING_PUBKY)).thenReturn(Result.success(Unit))
         createSut()
         sut.onIdentityClick(RING_PUBKY)
         advanceUntilIdle()
@@ -499,7 +499,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         sut.onIdentityClick(OTHER_RING_PUBKY)
         advanceUntilIdle()
 
-        verify(ringSignInRepo, times(1)).openRing(any())
+        verify(ringSignInRepo, times(1)).reopenRing(any())
         verify(ringSignInRepo, times(1)).signIn(any(), any())
         assertEquals(RING_PUBKY, sut.uiState.value.adoptingPubky)
     }

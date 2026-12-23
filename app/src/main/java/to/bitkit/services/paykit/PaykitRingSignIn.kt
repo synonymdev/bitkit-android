@@ -251,6 +251,9 @@ class PaykitRingSignIn<W>(
     /** Whether Ring has approved [identity], so its app can be installed. */
     fun isApprovedFor(identity: String): Boolean =
         signInStore.load()?.let { it.isFor(identity) && it.sessionSecret != null } == true
+    /** The link of the sign-in of [identity] that still waits for Ring, to open it with again. */
+    fun openLink(identity: String): String? = signInStore.load()?.takeIf { it.isOpenFor(identity) }?.ringLink()
+
 
     /**
      * Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. When

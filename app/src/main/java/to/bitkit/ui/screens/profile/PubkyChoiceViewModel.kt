@@ -127,7 +127,7 @@ class PubkyChoiceViewModel @Inject constructor(
 
     private fun openRing(pubky: String) {
         viewModelScope.launch {
-            ringSignInRepo.openRing(pubky).onFailure {
+            ringSignInRepo.reopenRing(pubky).onFailure {
                 Logger.error("Failed to open Ring again", it, context = TAG)
                 showAuthError(it)
             }
