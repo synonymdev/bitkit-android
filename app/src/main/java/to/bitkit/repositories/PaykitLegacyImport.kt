@@ -1,5 +1,7 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.LegacyPaykitBackup
+import com.synonym.bitkitcore.LegacyPaykitBackupException
 import dagger.Lazy
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,8 +26,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.services.paykit.LegacyPaykitBackup
-import to.bitkit.services.paykit.LegacyPaykitBackupException
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitUsdtContacts

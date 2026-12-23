@@ -1,5 +1,9 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.LegacyPaykitBackup
+import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
+import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
+import com.synonym.bitkitcore.LegacyPaykitReceipt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.models.PubkyPublicKeyFormat

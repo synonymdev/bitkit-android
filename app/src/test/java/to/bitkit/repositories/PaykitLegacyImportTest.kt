@@ -1,5 +1,11 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.LegacyPaykitBackup
+import com.synonym.bitkitcore.LegacyPaykitBackupException
+import com.synonym.bitkitcore.LegacyPaykitContact
+import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
+import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
+import com.synonym.bitkitcore.LegacyPaykitReceipt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -30,14 +36,8 @@ import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.services.paykit.LegacyPaykitBackup
-import to.bitkit.services.paykit.LegacyPaykitBackupException
-import to.bitkit.services.paykit.LegacyPaykitContact
 import to.bitkit.services.paykit.LegacyPaykitPayment
-import to.bitkit.services.paykit.LegacyPaykitPaymentAttempt
-import to.bitkit.services.paykit.LegacyPaykitPaymentOutcome
 import to.bitkit.services.paykit.LegacyPaykitReader
-import to.bitkit.services.paykit.LegacyPaykitReceipt
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitUsdtContacts

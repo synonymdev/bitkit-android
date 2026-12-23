@@ -1,5 +1,9 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
+import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
+import com.synonym.bitkitcore.LegacyPaykitReceipt
+
 /** A payment as bitkit-core reads it from the state of Bitkit 3.2; [period] is a subscription's start and end. */
 internal fun legacyAttempt(
     id: String,
