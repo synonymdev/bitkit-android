@@ -1037,17 +1037,24 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Null when nothing is left to withdraw, or no session to withdraw with. Loading only reads the store, so the time
-    // limit doesn't end it: a wallet left behind halfway would keep the store's writer.
+    // Null when nothing of the signed-in identity is left to withdraw, or no session to withdraw with. Loading only
+    // reads the store, so the time limit doesn't end it: a wallet left behind halfway would keep the store's writer.
     private suspend fun openForWithdrawal(): NativeWallet? = withContext(NonCancellable) {
         runSuspendCatching {
             if (publicEndpoints.get().isTakenDown) return@runSuspendCatching null
             val enrollment = installedEnrollment() ?: return@runSuspendCatching null
             val identity = enrollment.identity ?: return@runSuspendCatching null
-            if (homeserverSession(identity, enrollment) == null) return@runSuspendCatching null
+            if (!isSignedIn(identity) || homeserverSession(identity, enrollment) == null) return@runSuspendCatching null
             loadInstalled(enrollment)
         }.onFailure { Logger.warn("Failed to open Paykit for a withdrawal: '${describe(it)}'", context = TAG) }
             .getOrNull()
+    }
+
+    // A sign-out keeps the enrollment, so it can be that of an identity that left before. Bitkit's own identity is
+    // signed in while its session lives; one of Ring's may have only the session Ring granted.
+    private fun isSignedIn(identity: String): Boolean {
+        val ringPubky = ringPubky() ?: return pubkyService.sessionSecret(identity) != null
+        return PubkyPublicKeyFormat.matches(ringPubky, identity)
     }
 
     private suspend fun removeStore(remove: () -> Unit) {

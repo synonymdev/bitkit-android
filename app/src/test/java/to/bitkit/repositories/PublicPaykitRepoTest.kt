@@ -12,6 +12,7 @@ import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +20,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -383,6 +386,24 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a teardown withdraws although an earlier withdrawal still waits for its signing`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+        sut.syncIfOwed(wallet)
+
+        sut.withdraw(wallet)
+
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
+    }
+
+    @Test
     fun `an open after a pending change offers afresh`() = test {
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
             .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
@@ -603,6 +624,52 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal waits for a pass that is still ending after its feed was stopped`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        val making = CompletableDeferred<Unit>()
+        val ended = CompletableDeferred<Unit>()
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            withContext(NonCancellable) {
+                making.complete(Unit)
+                ended.await()
+            }
+            Result.success(INVOICE)
+        }
+        val feed = launch { sut.syncIfOwed(wallet) }
+        making.await()
+        feed.cancel()
+        val withdrawal = launch { sut.withdraw(wallet) }
+        yield()
+        try {
+            verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
+        } finally {
+            ended.complete(Unit)
+        }
+        withdrawal.join()
+
+        assertTrue(held.isEmpty())
+    }
+
+    @Test
+    fun `a withdrawal whose time ran out before it began still drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        val published = held
+        val opened = CompletableDeferred<Unit>()
+        val teardown = launch {
+            withContext(NonCancellable) { opened.await() }
+            sut.withdraw(wallet)
+        }
+        yield()
+        teardown.cancel()
+        opened.complete(Unit)
+        teardown.join()
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        assertEquals(published, held)
+        assertFalse(sut.isTakenDown)
+    }
+
+    @Test
     fun `a withdrawal that gives up still stops publishing and drops the invoice`() = test {
         sut.syncIfOwed(wallet)
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
@@ -677,6 +744,57 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         now += 30.minutes
         sut.syncIfOwed(wallet)
         assertEquals(listOf(address), held)
+    }
+
+    @Test
+    fun `an invoice paid while its replacement fails goes down`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        val paid = mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() }
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            nodeEvents.emit(paid)
+            Result.failure(AppError("no channel"))
+        }
+
+        now += 23.hours + 31.minutes
+        sut.syncIfOwed(wallet)
+
+        assertEquals(listOf(PublicEndpoint(ONCHAIN, ADDRESS)), held)
+        job.cancel()
+    }
+
+    @Test
+    fun `an invoice that cannot be dropped from the settings holds back no other option`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        val changes = listOf<Pair<String, () -> Unit>>(
+            "lightning switched off" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = false) }
+            },
+            "nothing to receive with" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = true) }
+                whenever(lightningRepo.canReceive()).thenReturn(false)
+            },
+        )
+        for ((name, change) in changes) {
+            settings.update { it.copy(publicPaykitBolt11 = INVOICE) }
+            held = listOf(
+                PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+                address,
+                PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+            )
+            change()
+            sut.requestSync()
+            whenever { settingsStore.update(any()) }.thenAnswer { throw AppError("disk full") }
+
+            sut.syncIfOwed(wallet)
+            assertEquals(listOf(address), held, name)
+
+            whenever { settingsStore.update(any()) }.thenAnswer {
+                settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+            }
+            sut.syncIfOwed(wallet)
+            assertEquals("", settings.value.publicPaykitBolt11, name)
+        }
     }
 
     @Test
