@@ -22,7 +22,7 @@ Create a fresh wallet and a matching Pubky identity, save a contact, and link a 
 3. Schedule a reminder, then move the clock backward before it is due. It must not announce that payment is due while the device's current time is before that billing boundary.
 4. Restore the correct clock and verify reminders still work. On Android, WorkManager delivery is best effort and may be delayed by retry backoff or OS scheduling; this check does not require exact delivery to the second.
 5. While a payment request is temporarily unavailable and presentation is retrying, move the clock forward and backward. Retry intervals should remain short, while actual payment expiry and approval continue to use absolute timestamps.
-6. Tap a due subscription reminder with Bitkit open, then repeat with Bitkit closed before the tap. After unlock the tap opens the confirmation (`PaymentRequestConfirm`) of that exact unpaid period. Record tap-to-screen timing separately from wallet open and unlock.
+6. Tap a due subscription reminder with Bitkit open, then repeat with Bitkit closed before the tap. After unlock the tap opens the confirmation (`PaymentRequestConfirm`) of that exact unpaid period, also when tapped the moment the period starts, and never says that the request is unavailable. Record tap-to-screen timing separately from wallet open and unlock.
 7. Pay that period, then verify its reminder is gone and the next one is scheduled for the following billing boundary. Cancel the subscription and verify no further reminder is posted.
 8. Open a due period whose payment cannot be made (insufficient balance). Send must show the failure without reopening itself, and the period must stay payable from Subscriptions' Payments tab.
 

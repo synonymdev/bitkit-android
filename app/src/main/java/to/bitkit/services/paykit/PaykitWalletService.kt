@@ -899,16 +899,21 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun signOut() = endSignIn {
         closeLocked()
-        allowances.get().reset()
+        forgetAllowances()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = endSignIn {
         closeLocked()
-        allowances.get().reset()
+        forgetAllowances()
         allowSignerRestore()
         deleteStore()
+    }
+
+    private fun forgetAllowances() {
+        allowances.get().reset()
+        automaticPayments.get().reset()
     }
 
     private suspend fun closeLocked() {

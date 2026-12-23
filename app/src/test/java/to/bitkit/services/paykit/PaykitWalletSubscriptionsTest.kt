@@ -854,6 +854,66 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `the lists are told of a period that starts between two of their reads`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            assertTrue(sut.duePayments().isEmpty())
+
+            // Another list reads as the period starts, before the reload set by the first read.
+            nowMs = DAY
+            repeat(2) { assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period }) }
+
+            assertEquals(1, changes)
+        }
+    }
+
+    @Test
+    fun `the lists are told at once of a period that started while they were read`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            whenever(wallet.payments()).doSuspendableAnswer {
+                nowMs = DAY
+                emptyList()
+            }
+
+            assertTrue(sut.duePayments().isEmpty())
+            runCurrent()
+
+            assertEquals(1, changes)
+        }
+    }
+
+    @Test
+    fun `subscriptions that can't be read once still tell the lists when a period starts`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            sut.duePayments()
+            whenever(wallet.payments()).thenAnswer { throw WalletException.Closed() }
+            assertFailsWith<WalletException.Closed> { sut.duePayments() }
+
+            nowMs = DAY
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+
+            assertEquals(1, changes)
+        }
+    }
+
+    @Test
     fun `no start wakes the lists for a subscription that asks for no payment then`() = runTest {
         withDays {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -878,15 +938,33 @@ class PaykitWalletSubscriptionsTest {
     fun `a subscription of a blocked payee is listed only while one of its payments may have gone out`() = runTest {
         withDays {
             nowMs = 1
-            val blocked = subscription().copy(status = RecurringRequestStatus.BLOCKED)
-            whenever(wallet.recurringRequests()).thenReturn(listOf(blocked))
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            val payment = paymentEntry(day(0), PaymentStage.PAYING)
+            // Paykit marks only a running one as blocked: one a restore holds keeps that status.
+            for (status in listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.HELD)) {
+                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(status = status)))
+                whenever(wallet.payments()).thenReturn(emptyList())
+
+                assertTrue(sut.recurringRequests().isEmpty(), "$status")
+                assertTrue(sut.duePayments().isEmpty(), "$status")
+
+                whenever(wallet.payments()).thenReturn(listOf(payment))
+                assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
+            }
+        }
+    }
+
+    @Test
+    fun `a canceled subscription leaves the lists while its payee is blocked`() = runTest {
+        withDays {
+            nowMs = 1
+            val canceled = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.CANCELLED)
+            whenever(wallet.recurringRequests()).thenReturn(listOf(canceled))
+            assertEquals(1, sut.recurringRequests().single().paidPayments().size)
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
 
             assertTrue(sut.recurringRequests().isEmpty())
-            assertTrue(sut.duePayments().isEmpty())
-
-            val payment = paymentEntry(day(0), PaymentStage.PAYING)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
-            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status)
         }
     }
 

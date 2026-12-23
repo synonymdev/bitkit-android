@@ -1,6 +1,8 @@
 package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
@@ -12,8 +14,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -44,6 +48,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import java.io.OutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -102,6 +107,19 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         targetsRepo = targetsRepo,
         receivingMethodsRepo = receivingMethodsRepo,
     )
+
+    /** Android's decoder gives a bitmap that compresses to one byte. */
+    private inline fun withIcon(block: () -> Unit) {
+        val bitmap = mock<Bitmap> {
+            on { compress(any(), any(), any()) } doAnswer {
+                it.getArgument<OutputStream>(2).write(1)
+                true
+            }
+        }
+        val source = mock<ImageDecoder.Source>()
+        mockStatic(ImageDecoder::class.java) { if (it.method.name == "decodeBitmap") bitmap else source }
+            .use { block() }
+    }
 
     @Test
     fun `the ways to be paid follow the wallet`() = test {
@@ -241,6 +259,26 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         }
         assertEquals(listOf(true, false), answers)
         assertFalse(sut.uiState.value.isCreating)
+    }
+
+    @Test
+    fun `an icon is uploaded only in the sign-in its proposal was begun in, which else ends quietly`() = test {
+        whenever(context.contentResolver).thenReturn(mock())
+        val begunIn = PubkySignIn("alice", generation = 1L)
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(begunIn))
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(begunIn)))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        withIcon { sut.loadIcon(mock()) }
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        verify(pubkyRepo).uploadAvatar(any(), anyOrNull(), eq(begunIn))
+        verify(requests, never()).sendSubscription(any(), any(), any())
     }
 
     @Test

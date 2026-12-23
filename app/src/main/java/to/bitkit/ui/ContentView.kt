@@ -713,7 +713,7 @@ fun ContentView(
                             ),
                             initialRoute = sheet.route,
                             onClose = { appViewModel.hideSheet() },
-                            onPay = { appViewModel.openPaymentRequest(it) },
+                            onPay = { appViewModel.openFirstPayment(it, from = sheet) },
                             onLockChange = { isPaymentSheetLocked = it },
                         )
 
