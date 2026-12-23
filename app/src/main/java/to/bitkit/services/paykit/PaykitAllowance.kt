@@ -199,6 +199,11 @@ data class PaykitAllowanceState(
     val paying: Set<String> = emptySet(),
     /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
     val manualRequests: Set<String> = emptySet(),
+    /**
+     * When each Allowance in [paying] started, by its ID, if Paykit couldn't open some requests then: one that turns
+     * up later may be from before it.
+     */
+    val startedAtMs: Map<String, Long> = emptyMap(),
 )
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */

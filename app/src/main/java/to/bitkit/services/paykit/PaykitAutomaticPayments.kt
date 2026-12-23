@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
@@ -80,6 +81,9 @@ class PaykitAutomaticPayments internal constructor(
 
         /** How long a request that waits for its contact's payment details stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
+
+        /** How far a payee's clock may be ahead of this phone's: Paykit's own tolerance. */
+        private val CLOCK_TOLERANCE = 5.minutes
 
         /** The requests that are over: none of them is paid any more. */
         private val ENDED = setOf(
@@ -189,7 +193,7 @@ class PaykitAutomaticPayments internal constructor(
      * contact that are already there stay the user's: they may have been shown for a decision. While the Allowances
      * can't be read nothing is noted, or the ones that paid before would count as new after it. For the same reason one
      * that is missing hasn't ended, and a missing request is still whose it was: Paykit may only be unable to open its
-     * record right now.
+     * record right now. One that turns up later is the user's as well when it was made before the Allowance started.
      */
     private suspend fun review(): List<PaykitAllowance> {
         val listed = listedAllowances()
@@ -198,15 +202,30 @@ class PaykitAutomaticPayments internal constructor(
         journal.update { it.copy(paying = if (stopped == null) emptySet() else it.paying - stopped) }
         // Until the feed is read whole, a request from before the Allowance could still turn up.
         if (!requests().isSynced) return emptyList()
-        val (ended, open) = requests().receivedRequests().partition { it.status in ENDED }
+        val received = requests().receivedRequests()
+        val (ended, open) = received.requests.partition { it.status in ENDED }
+        val nowMs = clock.nowMs()
         journal.update { kept ->
             val started = active.filter { it.id !in kept.paying }
-            val earlier = open.filter { request -> started.any { it.isFrom(request) } }.map { it.key }
-            val manualRequests = kept.manualRequests - ended.map { it.key }.toSet() + earlier
-            kept.copy(paying = kept.paying + active.ids, manualRequests = manualRequests)
+            val startedAtMs = kept.startedAtMs.filterKeys { it in active.ids } + started.ids.associateWith { nowMs }
+            val earlier = open.filter { request ->
+                started.any { it.isFrom(request) } || active.anyStartedAfter(request, startedAtMs)
+            }.map { it.key }
+            kept.copy(
+                paying = kept.paying + active.ids,
+                manualRequests = kept.manualRequests - ended.map { it.key }.toSet() + earlier,
+                startedAtMs = if (received.hasUnread) startedAtMs else emptyMap(),
+            )
         }
         return active
     }
+
+    // The payee's clock says when a request was made, so one from just after the start counts as earlier too.
+    private fun List<PaykitAllowance>.anyStartedAfter(
+        request: PaykitIncomingRequest,
+        startedAtMs: Map<String, Long>,
+    ): Boolean = filter { it.isFrom(request) }.mapNotNull { startedAtMs[it.id] }
+        .any { request.createdAtMs < it + CLOCK_TOLERANCE.inWholeMilliseconds }
 
     /** The Allowances as last read, null while this wallet pays under none of them. */
     private suspend fun listedAllowances(): List<PaykitAllowance>? {
@@ -262,7 +281,7 @@ class PaykitAutomaticPayments internal constructor(
         active: List<PaykitAllowance>,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != active.ids
+        refusedUnder[request.key] != active.ids && !active.anyStartedAfter(request, kept.startedAtMs)
 
     private val List<PaykitAllowance>.ids: Set<String> get() = map { it.id }.toSet()
 
@@ -270,7 +289,7 @@ class PaykitAutomaticPayments internal constructor(
         val tried = requests().triedRequests()
         val kept = journal.load()
         // Allowances pay only bitcoin amounts.
-        val unanswered = requests().receivedRequests()
+        val unanswered = requests().receivedRequests().requests
             .filter { !it.isUnread && isUnanswered(it, tried, kept, active) }
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false

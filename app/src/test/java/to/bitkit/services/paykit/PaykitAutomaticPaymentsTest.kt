@@ -62,6 +62,7 @@ class PaykitAutomaticPaymentsTest {
         private val OTHER_PAYEE = checkNotNull(PubkyPublicKeyFormat.fromBytes(OTHER_PAYEE_BYTES))
         private const val ALLOWANCE = "0303"
         private const val PER_PAYMENT = 5_000uL
+        private const val MINUTE = 60_000L
     }
 
     @get:Rule
@@ -701,6 +702,46 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request from before the allowance that Paykit opens only later stays the user's, also after a restart`() =
+        runTest {
+            nowMs = 60 * MINUTE
+            leftOut = 1uL
+            startPaying()
+            val restarted = createSut()
+
+            nowMs += MINUTE
+            val earlier = receive(1, createdAtMs = 10 * MINUTE)
+            assertLeftToUser(earlier)
+            restarted.afterReceive()
+            leftOut = 0uL
+            val lastEarlier = receive(2, createdAtMs = 65 * MINUTE - 1)
+            restarted.afterReceive()
+            restarted.afterReceive()
+
+            listOf(earlier, lastEarlier).forEach { assertLeftToUser(it) }
+            assertEquals(emptyList(), paid)
+        }
+
+    @Test
+    fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
+        runTest {
+            nowMs = 60 * MINUTE
+            leftOut = 1uL
+            startPaying()
+
+            val later = receive(1, createdAtMs = 65 * MINUTE)
+            sut.afterReceive()
+            assertEquals(listOf(later), paid.map { it.first })
+
+            // Once everything was read nothing earlier can turn up, whatever its payee's clock says.
+            leftOut = 0uL
+            sut.afterReceive()
+            val dated = receive(2, createdAtMs = 0L)
+            sut.afterReceive()
+            assertEquals(listOf(later, dated), paid.map { it.first })
+        }
+
+    @Test
     fun `requests that came while the wallet was closed are paid once it is open again`() = runTest {
         whenever(nativeWallet.allowances()).thenReturn(allowanceList(view()))
         var open: NativeWallet? = nativeWallet
@@ -867,6 +908,7 @@ class PaykitAutomaticPaymentsTest {
         amount: Amount = PaykitBitcoin.amount(sats),
         manualOnly: Boolean = false,
         status: OneTimeRequestStatus = OneTimeRequestStatus.OPEN,
+        createdAtMs: Long = 0L,
     ): String {
         val id = RequestId(payee, ByteArray(32) { seed.toByte() })
         received += OneTimeRequest(
@@ -876,7 +918,7 @@ class PaykitAutomaticPaymentsTest {
             paymentReference = "note",
             label = null,
             proposalExpiresAtMs = null,
-            createdAtMs = 0uL,
+            createdAtMs = createdAtMs.toULong(),
             paymentDeadlineMs = null,
             acceptedEndpointIdentifiers = null,
             conversion = null,
