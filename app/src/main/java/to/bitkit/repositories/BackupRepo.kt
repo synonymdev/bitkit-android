@@ -1349,13 +1349,13 @@ class BackupRepo @Inject constructor(
         val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject
         val records = JsonObject((stored[PAYKIT_PAYMENT_STATE] as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
             .readAs<PaykitPaymentStateBackup>() ?: PaykitPaymentStateBackup()
-        // The other device's send isn't applied, and may have ended here, so its proof stays out as well.
-        val proofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(records.pendingProofs, active = null, json)
         val own = legacy.paymentState ?: PaykitPaymentStateBackup()
-        val merged = own.mergedWith(records.copy(pendingProofs = proofs))
+        val merged = own.mergedWith(records.withoutUnsettledSends())
         val updated = legacy.copy(
             // Only v0.1 changes its SDK state, so another one than this device's is newer.
-            paykitSdkBackupState = stored.read<String>(PAYKIT_SDK_STATE) ?: legacy.paykitSdkBackupState,
+            paykitSdkBackupState = stored.read<String>(PAYKIT_SDK_STATE)
+                ?.let { PaykitLegacyRecords.withUsedPaymentLists(it, legacy.paykitSdkBackupState) }
+                ?: legacy.paykitSdkBackupState,
             paymentState = if (merged == own) legacy.paymentState else merged,
         )
         if (updated != legacy) paykitLegacyBackupStore.save(updated)
@@ -1932,15 +1932,28 @@ class BackupRepo @Inject constructor(
         if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         val uploaded = PaykitLegacyBackup.from(
             stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) },
-        )
+        ).let { backup ->
+            backup.copy(
+                paykitSdkBackupState = backup.paykitSdkBackupState?.let {
+                    PaykitLegacyRecords.withUsedPaymentLists(it, localUsedPaymentLists())
+                },
+                paymentState = backup.paymentState?.withoutUnsettledSends(),
+            )
+        }
         val legacy = localPaykitRecords().fold(uploaded) { backup, records ->
             backup.copy(paymentState = records.mergedWith(backup.paymentState ?: PaykitPaymentStateBackup()))
         }
         paykitLegacyBackupStore.save(legacy)
     }
 
+    // The stored copy's send isn't applied here, and may have ended on this device, so its proof stays out as well.
+    private fun PaykitPaymentStateBackup.withoutUnsettledSends() =
+        copy(pendingProofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(pendingProofs, active = null, json))
+
+    private fun localUsedPaymentLists(): String? =
+        readLegacyRecord(legacyPaykitFile(PAYKIT_CACHE_FILE), PaykitLegacyRecords::usedPaymentLists)
+
     private fun localPaykitRecords(): List<PaykitPaymentStateBackup> {
-        val sentReceipts = context.dataStoreFile(PAYKIT_SENT_RECEIPTS_FILE).takeIf { it.exists() }?.readText()
         return listOf(
             keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name) to PaykitLegacyRecords::usdtPayments,
             keychain.loadString(Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS.name) to PaykitLegacyRecords::paymentProofs,
@@ -1949,15 +1962,19 @@ class BackupRepo @Inject constructor(
             keychain.loadString(Keychain.Key.PAYKIT_ACCEPTED_PAYMENT_REQUESTS.name) to
                 PaykitLegacyRecords::acceptedRequests,
             keychain.loadString(Keychain.Key.PAYKIT_ALLOWANCE_STATE.name) to PaykitLegacyRecords::allowances,
-            sentReceipts to PaykitLegacyRecords::sentReceipts,
-        ).mapNotNull { (stored, convert) ->
-            // A record this build can't read must not hold up every wallet backup.
-            stored?.let {
-                runCatching { convert(json.parseToJsonElement(it).jsonObject) }
-                    .onFailure { e -> Logger.warn("Failed to read Paykit v0.1 records", e, context = TAG) }
-                    .getOrNull()
-            }
-        }.filter { it != PaykitPaymentStateBackup() }
+            legacyPaykitFile(PAYKIT_SENT_RECEIPTS_FILE) to PaykitLegacyRecords::sentReceipts,
+        ).mapNotNull { (stored, convert) -> readLegacyRecord(stored, convert) }
+            .filter { it != PaykitPaymentStateBackup() }
+    }
+
+    private fun legacyPaykitFile(name: String): String? =
+        context.dataStoreFile(name).takeIf { it.exists() }?.readText()
+
+    // A record this build can't read must not hold up every wallet backup.
+    private fun <T> readLegacyRecord(stored: String?, convert: (JsonObject) -> T): T? = stored?.let {
+        runCatching { convert(json.parseToJsonElement(it).jsonObject) }
+            .onFailure { e -> Logger.warn("Failed to read Paykit v0.1 records", e, context = TAG) }
+            .getOrNull()
     }
 
     // A reservation that changes while the snapshot is taken makes it take another, as master did.
@@ -2109,7 +2126,7 @@ class BackupRepo @Inject constructor(
                     addressReservations.finishPublicAddressRestoreWithoutMetadata()
                 }
                 metadataResult.onFailure { if (it is PublicAddressRestoreFailed) throw it }
-                restoreUsdtRecovery()
+                val legacyUsdtPayments = restoreUsdtRecovery()
                 performRestore(BackupCategory.SETTINGS, failedCategories) { dataBytes ->
                     val parsed = decodeSettingsBackup(String(dataBytes))
                     connectionSession.restoreSettings(parsed)
@@ -2139,14 +2156,14 @@ class BackupRepo @Inject constructor(
                     var didRestoreWalletBackup = false
                     performRestore(BackupCategory.WALLET) { dataBytes ->
                         didRestoreWalletBackup = true
-                        restoreWalletBackup(dataBytes)
+                        restoreWalletBackup(dataBytes, legacyUsdtPayments)
                     }.getOrThrow()
                     if (!didRestoreWalletBackup) {
                         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
                     }
                 } else {
                     val retained = retainedWalletBackup.toByteArray()
-                    val createdAt = restoreWalletBackup(retained)
+                    val createdAt = restoreWalletBackup(retained, legacyUsdtPayments)
                     // The retained copy is the stored one as read, so the first upload doesn't merge it back in. Its
                     // version is unknown: the digest is what tells the client the copy is held here.
                     vssBackupClient.markSeen(BackupCategory.WALLET.name, retained)
@@ -2189,7 +2206,7 @@ class BackupRepo @Inject constructor(
     suspend fun restoreUsdtRecoveryAfterLegacyMigration(
         connectionSession: WalletConnectionRecovery.Session? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
+        runSuspendCatching<Unit> {
             if (connectionSession == null) {
                 connectionRecovery.withCurrentWallet {
                     restoreUsdtRecoveryAfterLegacyMigration(it).getOrThrow()
@@ -2214,7 +2231,7 @@ class BackupRepo @Inject constructor(
         vssBackupClient.setup().getOrThrow()
     }
 
-    private suspend fun restoreUsdtRecovery(retainWallet: Boolean = true) {
+    private suspend fun restoreUsdtRecovery(retainWallet: Boolean = true): List<JsonObject> {
         val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
         val retained = keychain.loadString(recoveryKey)?.takeIf { it.isNotEmpty() }
             ?: keychain.loadString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
@@ -2227,12 +2244,15 @@ class BackupRepo @Inject constructor(
             }
         }
         val legacy = legacyData?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
-        usdtRecoveryBackup.restore(legacy?.usdtWallet) { usdtRepo.get().restoreBackup(it).getOrThrow() }
+        val legacyPayments = usdtRecoveryBackup.restore(legacy?.usdtWallet) {
+            usdtRepo.get().restoreBackup(it).getOrThrow()
+        }
         keychain.delete(recoveryKey)
         val restoredAt = currentTimeMillis()
         cacheStore.updateBackupStatus(BackupCategory.USDT_RECOVERY) {
             it.copy(running = false, synced = restoredAt, required = restoredAt)
         }
+        return legacyPayments
     }
 
     private suspend fun restoreMetadataBackup(
@@ -2338,7 +2358,7 @@ class BackupRepo @Inject constructor(
         return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed)
     }
 
-    private suspend fun restoreWalletBackup(dataBytes: ByteArray): Long {
+    private suspend fun restoreWalletBackup(dataBytes: ByteArray, legacyUsdtPayments: List<JsonObject>): Long {
         keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, String(dataBytes))
         val parsed = json.decodeFromString<WalletBackupV1>(String(dataBytes))
         var restoredAttempt: OnchainSendAttempt? = null
@@ -2374,7 +2394,12 @@ class BackupRepo @Inject constructor(
         // The node this restore starts watches these types from its first scan on.
         addressReservationRepo.monitorReservedAddressTypes()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
+        // 3.2 uploaded its USDT payments with every recovery record too, so those can be ahead of its wallet backup.
+        val legacy = legacyUsdtPayments.fold(PaykitLegacyBackup.from(parsed)) { backup, usdt ->
+            val payments = backup.paymentState ?: PaykitPaymentStateBackup()
+            backup.copy(paymentState = payments.mergedWith(PaykitPaymentStateBackup(usdt = usdt)))
+        }
+        paykitLegacyBackupStore.save(legacy)
         parsed.paykitWallet?.let { stored -> paykitWalletBackupStore.update { it + stored } }
         addressReservationRepo.reconcileReservedIndexesWithLdk()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
@@ -2686,6 +2711,9 @@ private const val PAYKIT_SDK_STATE = "paykitSdkBackupState"
 
 /** The DataStore file Paykit v0.1 kept the receipts it saw sent in. */
 private const val PAYKIT_SENT_RECEIPTS_FILE = "paykit_outbound_delivery.json"
+
+/** The DataStore file Paykit v0.1 kept each contact's used payment list in. */
+private const val PAYKIT_CACHE_FILE = "private_paykit_cache.json"
 
 /** The WALLET key of the payment state, which carries the on-chain send guard and the Paykit v0.1 fields. */
 private const val PAYKIT_PAYMENT_STATE = "paykitPaymentState"
