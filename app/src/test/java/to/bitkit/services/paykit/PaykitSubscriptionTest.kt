@@ -216,13 +216,16 @@ class PaykitSubscriptionTest {
         val subscription = assertNotNull(
             request.copy(
                 paidPeriods = listOf(PERIOD),
-                paidEndpoints = mapOf(PERIOD to MethodId.Bolt11.rawValue),
+                periodsPaidWith = mapOf(PERIOD to PaykitMethodAttempt.Rail.LIGHTNING),
             ).toSubscription()
         )
 
         assertEquals("Gym", subscription.note)
         assertNull(request.copy(note = "").toSubscription()?.note)
-        assertEquals(mapOf(PERIOD.toPaykitBillingPeriod() to MethodId.Bolt11), subscription.paymentMethods)
+        assertEquals(
+            mapOf(PERIOD.toPaykitBillingPeriod() to PaykitMethodAttempt.Rail.LIGHTNING),
+            subscription.paidWith,
+        )
         assertTrue(subscription.wasAccepted)
     }
 

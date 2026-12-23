@@ -76,8 +76,8 @@ data class PaykitIncomingRequest(
     val isSubscribed: Boolean = false,
     /** A recurring request's Billing Periods already paid. */
     val paidPeriods: List<BillingPeriod> = emptyList(),
-    /** The endpoint this wallet paid a period to, by period. */
-    val paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
+    /** How this wallet paid each of [paidPeriods], where it knows. */
+    val periodsPaidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
     /** When the user subscribed, also after the subscription ended; null for one never accepted. */
     val acceptedAtMs: Long? = null,
     /** The periods that started since the user subscribed and are neither paid nor dismissed, oldest first. */
@@ -201,7 +201,7 @@ data class PaykitIncomingRequest(
             nowMs: Long,
             dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
-            paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
+            paidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
         ): PaykitIncomingRequest {
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
@@ -245,7 +245,7 @@ data class PaykitIncomingRequest(
                 periodDeadlineS = request.periodDeadlineS,
                 isSubscribed = isSubscribed,
                 paidPeriods = paidPeriods,
-                paidEndpoints = paidEndpoints,
+                periodsPaidWith = paidWith,
                 acceptedAtMs = acceptedAtMs,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
@@ -369,7 +369,7 @@ data class PaykitIncomingRequest(
         createdAtMs = of.startsAt.toLong(),
         period = of,
         expiresAtMs = payableUntilMs(of, periodDeadlineS),
-        paidWith = paidEndpoints[of]?.let(PaykitWalletPaymentMethod::rail),
+        paidWith = periodsPaidWith[of],
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
         attemptedPeriods = emptySet(),

@@ -106,6 +106,7 @@ class PaykitWalletSubscriptionsTest {
         /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
         private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
         private const val DAY = 86_400_000L
+        private const val ATTEMPT_ID = "attempt"
     }
 
     @get:Rule
@@ -1212,17 +1213,45 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `a paid period says which way it was paid`() = runTest {
+    fun `a paid period says which way it was paid, whatever was tried after`() = runTest {
         withDays {
             nowMs = DAY + 1
             whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
-            val payment = paymentEntry(day(0), PaymentStage.FINISHED)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, isPaid = true)
+            val failed = paymentEntry(day(0), PaymentStage.FINISHED, endpoint = PaykitUsdtProfile.IDENTIFIER)
+            whenever(wallet.payments()).thenReturn(listOf(payment, failed))
 
             val paid = sut.recurringRequests().single().paidPayments().single()
 
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    @Test
+    fun `a period paid to an address from spending says spending`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            val address = PaykitBitcoin.onchainIdentifiers().first()
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, endpoint = address, isPaid = true)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = address,
+                    payload = "address",
+                    amountValue = "1",
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0,
+                    state = PaykitMethodAttempt.State.PAID,
+                    viaSpending = true,
+                )
+            )
+
+            val paid = sut.recurringRequests().single().paidPayments().single()
+
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
         }
     }
@@ -1419,14 +1448,21 @@ class PaykitWalletSubscriptionsTest {
             allowance = null,
         )
 
-    private fun paymentEntry(period: BillingPeriod, stage: PaymentStage, requestHash: ByteArray = HASH) =
-        mock<PaymentEntry> {
-            on { payee } doReturn PAYER_BYTES
-            on { this.requestHash } doReturn requestHash
-            on { this.period } doReturn period
-            on { this.stage } doReturn stage
-            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
-        }
+    private fun paymentEntry(
+        period: BillingPeriod,
+        stage: PaymentStage,
+        requestHash: ByteArray = HASH,
+        endpoint: String = PaykitBitcoin.LIGHTNING_BOLT11,
+        isPaid: Boolean = false,
+    ) = mock<PaymentEntry> {
+        on { attemptId } doReturn ATTEMPT_ID
+        on { payee } doReturn PAYER_BYTES
+        on { this.requestHash } doReturn requestHash
+        on { this.period } doReturn period
+        on { this.stage } doReturn stage
+        on { this.endpoint } doReturn endpoint
+        on { paidByMethod } doReturn isPaid
+    }
 
     private fun subscription(
         paid: List<BillingPeriod> = emptyList(),

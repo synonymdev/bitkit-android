@@ -116,7 +116,7 @@ data class PaykitSubscription(
     /** What the payer says is paid; [paidPeriods] are those this wallet confirmed, for one this identity created. */
     val submittedPeriods: List<PaykitBillingPeriod> = paidPeriods,
     /** How this wallet paid each period, where it knows. */
-    val paymentMethods: Map<PaykitBillingPeriod, MethodId> = emptyMap(),
+    val paidWith: Map<PaykitBillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
 ) {
     enum class State { PROPOSED, ACTIVE, CANCELED, ENDED, REJECTED, PROPOSAL_EXPIRED }
 
@@ -211,9 +211,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         isHeldAfterRestore = held != null,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods.map { it.toPaykitBillingPeriod() },
-        paymentMethods = paidEndpoints.entries.mapNotNull { (period, endpoint) ->
-            MethodId.fromRawValue(endpoint)?.let { period.toPaykitBillingPeriod() to it }
-        }.toMap(),
+        paidWith = periodsPaidWith.mapKeys { (period, _) -> period.toPaykitBillingPeriod() },
     )
 }
 

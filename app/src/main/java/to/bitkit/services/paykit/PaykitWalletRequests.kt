@@ -452,6 +452,7 @@ class PaykitWalletRequests internal constructor(
         val blocked = blockedPeers(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
         val payments = wallet.payments().filter { it.period != null }
+        val rails = paymentRails(payments)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val requests = listed.mapNotNull { request ->
             val payee = PubkyPublicKeyFormat.fromBytes(request.id.payee) ?: return@mapNotNull null
@@ -466,8 +467,9 @@ class PaykitWalletRequests internal constructor(
                 nowMs = nowMs,
                 dismissedPeriods = dismissedPeriods[key].orEmpty(),
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
-                paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
-                    .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
+                paidWith = request.periods.mapNotNull { view ->
+                    rails[PaykitIncomingRequest.key(request.id, view.billingPeriod)]?.let { view.billingPeriod to it }
+                }.toMap(),
             ).takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
@@ -565,17 +567,18 @@ class PaykitWalletRequests internal constructor(
 
     private class VerifiedPayment(val payments: List<String>, val usdt: PaykitUsdtReceived?)
 
-    // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
-    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
+    // How each request and Billing Period was paid, by key. The endpoint of an on-chain payment from spending says
+    // savings, so the wallet's own attempt goes first.
+    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail> {
         // Without the attempts the endpoint still tells the way of every other payment.
         val fromSpending = runCatching { journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet() }
             .onFailure { Logger.warn("Failed to read the payments from spending", it, context = TAG) }
             .getOrDefault(emptySet())
         return payments.filter { it.paidByMethod }.mapNotNull { payment ->
-            val requestHash = payment.requestHash ?: return@mapNotNull null
+            val id = RequestId(payment.payee, payment.requestHash ?: return@mapNotNull null)
             val rail = PaykitMethodAttempt.Rail.LIGHTNING.takeIf { payment.attemptId in fromSpending }
-                ?: PaykitWalletPaymentMethod.rail(payment.endpoint)
-            PaykitIncomingRequest.key(RequestId(payment.payee, requestHash)) to rail
+                ?: PaykitWalletPaymentMethod.rail(payment.endpoint) ?: return@mapNotNull null
+            (payment.period?.let { PaykitIncomingRequest.key(id, it) } ?: PaykitIncomingRequest.key(id)) to rail
         }.toMap()
     }
 
