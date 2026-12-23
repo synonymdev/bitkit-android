@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
@@ -89,11 +91,13 @@ class PaykitWalletStarter @Inject constructor(
                     return@collectLatest
                 }
                 wasReady = true
+                val wasNodeRunning = isNodeRunning.first()
                 open(paykitWalletService)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns, the app comes back or the node starts, a few times; a newer sign-in takes over.
                 val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
-                val nodeStarts = isNodeRunning.drop(1).filter { it }
+                // Also a start during the open, which failed without the node.
+                val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 merge(reconnects.map {}, foregrounds, nodeStarts.map {})
                     .filter { paykitWalletService.nativeWallet == null }
                     .take(START_RETRIES)

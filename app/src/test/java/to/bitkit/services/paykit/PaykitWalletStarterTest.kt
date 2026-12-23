@@ -184,6 +184,19 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit wallet open that failed while the node started is retried`() = test {
+        started()
+        whenever(paykitWalletService.start()).doSuspendableAnswer {
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        }
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
     fun `a failed paykit wallet open is retried when the node starts`() = test {
         started()
         sut.onForeground()
