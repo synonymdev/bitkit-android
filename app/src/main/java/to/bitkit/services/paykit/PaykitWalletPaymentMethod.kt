@@ -429,7 +429,8 @@ class PaykitWalletPaymentMethod(
                 rail == null -> "unsupported endpoint"
                 plan == null -> UNREVIEWED
                 rail == PaykitMethodAttempt.Rail.USDT -> usdtFailure(candidate, amount, plan)
-                rail == PaykitMethodAttempt.Rail.ONCHAIN && !isAddress(candidate.identifier, candidate.payload) ->
+                rail == PaykitMethodAttempt.Rail.ONCHAIN &&
+                    !PaykitBitcoin.isAddress(candidate.identifier, candidate.payload) ->
                     "invalid address"
 
                 else -> bitcoinFailure(rail, candidate.payload, sats, plan, balances)
@@ -483,7 +484,7 @@ class PaykitWalletPaymentMethod(
             PaykitMethodAttempt.Rail.LIGHTNING ->
                 lightningRefusal(candidate.identifier, candidate.payload, amount) == null
 
-            PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
+            PaykitMethodAttempt.Rail.ONCHAIN -> PaykitBitcoin.isAddress(candidate.identifier, candidate.payload)
             PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
             null -> false
         }
@@ -499,9 +500,6 @@ class PaykitWalletPaymentMethod(
             amountMsats = amount?.let(PaykitBitcoin::msats).takeIf { rails.preview()?.judgesAmount != false },
         )
     }
-
-    private fun isAddress(identifier: String, payload: String): Boolean =
-        PaykitBitcoin.onchainIdentifier(payload) == identifier && PaykitBitcoin.script(payload) != null
 
     private fun bitcoinFailure(
         rail: PaykitMethodAttempt.Rail,
@@ -687,7 +685,7 @@ class PaykitWalletPaymentMethod(
         plan: PaykitPaymentPlan,
     ): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
-        if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
+        if (!PaykitBitcoin.isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
         val sats = msats / MSATS_PER_SAT
         val signed = attempt.signedTransaction
         if (signed?.pays(attempt.payload, sats) == false) return markFailed(attempt, SIGNED_FOR_ANOTHER)

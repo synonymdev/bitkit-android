@@ -209,6 +209,23 @@ class PaykitBitcoinTest {
     }
 
     @Test
+    fun `an address counts only for the endpoint its script is of`() {
+        val p2wpkh = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        val p2wsh = "bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt"
+        val p2tr = "bcrt1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sj9hjuh"
+        val otherV1 = listOf(
+            "bcrt1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnrp2g38",
+            "bcrt1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0jqgfzyvjz2f382z2f0u",
+        )
+        fun kinds(address: String) = PaykitBitcoin.onchainIdentifiers(Network.REGTEST)
+            .filter { PaykitBitcoin.isAddress(it, address, Network.REGTEST) }
+
+        assertEquals(listOf("btc-regtest-p2wpkh"), kinds(p2wpkh))
+        assertEquals(listOf("btc-regtest-p2tr"), kinds(p2tr))
+        (otherV1 + p2wsh + p2tr.dropLast(1)).forEach { assertEquals(emptyList(), kinds(it), it) }
+    }
+
+    @Test
     fun `a script is read only from an address of the network`() {
         val regtest = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 
