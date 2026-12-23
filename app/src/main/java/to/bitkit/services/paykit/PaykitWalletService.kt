@@ -320,6 +320,13 @@ class PaykitWalletService @Inject constructor(
     var nativeWallet: NativeWallet? = null
         private set
 
+    // The installed wallet while it is open for a withdrawal alone.
+    @Volatile
+    private var withdrawingWallet: NativeWallet? = null
+
+    /** Whether the wallet the contacts' payment lists belong to is open, be it only to withdraw them. */
+    internal val canWriteLists: Boolean get() = nativeWallet != null || withdrawingWallet != null
+
     private val opens = AtomicLong(0L)
     private val _openToken = MutableStateFlow(0L)
 
@@ -695,9 +702,11 @@ class PaykitWalletService @Inject constructor(
     private suspend fun withdrawLocked() {
         nativeWallet?.let { return withdrawLists(it) }
         val wallet = openForWithdrawal() ?: return
+        withdrawingWallet = wallet
         try {
             withdrawLists(wallet)
         } finally {
+            withdrawingWallet = null
             withContext(NonCancellable) {
                 runSuspendCatching { wallet.shutdown() }.onFailure {
                     Logger.warn("Failed to shut down Paykit after a withdrawal: '${describe(it)}'", context = TAG)

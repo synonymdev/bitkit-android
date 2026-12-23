@@ -116,7 +116,7 @@ class PaykitContactLists internal constructor(
             store.file(FILE),
             PaykitContactListsRecord.serializer(),
             store = store,
-            canWrite = { walletService.get().nativeWallet != null },
+            canWrite = { walletService.get().canWriteLists },
         ) { PaykitContactListsRecord() },
         addressReservationRepo = addressReservationRepo,
         lightningRepo = lightningRepo,

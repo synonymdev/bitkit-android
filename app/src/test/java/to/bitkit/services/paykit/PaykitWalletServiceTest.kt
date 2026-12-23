@@ -48,7 +48,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -105,6 +107,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val CAROL = checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES))
         private val RING_PUBKY = ALICE.removePrefix("pubky")
     }
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
@@ -471,6 +476,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             assertNull(service.nativeWallet)
         }
+    }
+
+    @Test
+    fun `the lists an installed wallet withdrew are forgotten`() = test {
+        whenever(store.file(any())).thenReturn(folder.root.resolve("lists.json"))
+        whenever(store.writeFile(any())).thenAnswer { it.getArgument<() -> Unit>(0)() }
+        val list = PaykitContactList(address = "bcrt1qaddress1", madeAtMs = 0, isSent = true)
+        folder.root.resolve("lists.json").writeText(
+            Json.encodeToString(PaykitContactListsRecord(lists = mapOf(ALICE to list)))
+        )
+        lateinit var service: PaykitWalletService
+        val lists = PaykitContactLists(
+            store = store,
+            walletService = Lazy { service },
+            addressReservationRepo = Lazy { mock() },
+            lightningRepo = Lazy { mock() },
+            sparkRepo = Lazy { mock() },
+            activityRepo = Lazy { mock() },
+            backupRepo = Lazy { mock() },
+            requests = Lazy { requests },
+        )
+        service = createSut(testDispatcher, lists)
+        val wallet = installedWallet(service)
+        assertTrue(lists.hasListsToWithdraw)
+
+        service.signOut()
+
+        verify(wallet).withdrawListFrom(ALICE_BYTES)
+        lists.reload()
+        assertFalse(lists.hasListsToWithdraw)
     }
 
     @Test
@@ -1560,7 +1595,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
-    private fun createSut(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
+    private fun createSut(
+        ioDispatcher: CoroutineDispatcher,
+        contactLists: PaykitContactLists = this.contactLists,
+    ) = PaykitWalletService(
         store = store,
         pubkyService = pubkyService,
         keychain = keychain,
