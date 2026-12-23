@@ -1,8 +1,6 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
-import com.synonym.paykit.ReconciliationFinish
-import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -43,6 +41,16 @@ sealed interface PaykitAllowanceEvent {
 
     /** The request is above what the Allowance still pays, so it asks. */
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
+}
+
+/** Whether Paykit has accounted for what was paid before a wallet opened, as before a restore. */
+enum class PaykitReconciliation {
+    /** A later read goes on with it. */
+    PENDING,
+    DONE,
+
+    /** Paykit can't tell what was paid, so every request asks the user. */
+    UNABLE,
 }
 
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
@@ -167,22 +175,13 @@ class PaykitAutomaticPayments internal constructor(
     // When each request whose contact's payment details are still on their way was first tried, by key.
     private val waitingSince = ConcurrentHashMap<String, Instant>()
 
-    /** After each `receive`: Paykit first settles what a restore left open, which can take several, then pays. */
-    suspend fun afterReceive() {
-        withContext(ioDispatcher) { passMutex.withLock { finishReconciliation() } }
-        pay()
-    }
-
-    private suspend fun finishReconciliation() {
-        val wallet = wallet()?.takeIf { it !== reconciled } ?: return
-        val finish = runSuspendCatching { wallet.finishReconciliation() }
-        val error = finish.exceptionOrNull()?.also {
-            Logger.warn("Failed to finish reconciling: '${PaykitWalletService.describe(it)}'", context = TAG)
+    /** After each `receive` of [wallet] pays what it can, once what a restore left open is settled. */
+    suspend fun afterReceive(wallet: NativeWallet, reconciliation: PaykitReconciliation) {
+        passMutex.withLock {
+            reconciled = wallet.takeIf { reconciliation == PaykitReconciliation.DONE }
+            unreconciled = wallet.takeIf { reconciliation == PaykitReconciliation.UNABLE }
         }
-        val needsUser = finish.getOrNull() is ReconciliationFinish.NeedsUser ||
-            error != null && error !is WalletException.RetryLater
-        reconciled = wallet.takeIf { finish.getOrNull() is ReconciliationFinish.Done }
-        unreconciled = wallet.takeIf { needsUser }
+        pay()
     }
 
     private suspend fun pay() = withContext(ioDispatcher) {

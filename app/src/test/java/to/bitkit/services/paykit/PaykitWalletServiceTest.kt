@@ -73,6 +73,7 @@ import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -2228,15 +2229,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 { ReconciliationFinish.Later },
                 { throw WalletException.RetryLater(mock<WalletFailure>()) },
                 { ReconciliationFinish.NeedsUser(needs) },
+                { throw WalletException.Permanent(mock<WalletFailure>()) },
                 { ReconciliationFinish.Done(reconciliation()) },
             ),
         )
         whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
 
-        repeat(6) { sut.readFeedOnce(wallet) }
+        repeat(7) { sut.readFeedOnce(wallet) }
 
-        verifyBlocking(wallet, times(6)) { receive() }
-        verifyBlocking(wallet, times(4)) { finishReconciliation() }
+        verifyBlocking(wallet, times(7)) { receive() }
+        verifyBlocking(wallet, times(5)) { finishReconciliation() }
+        // The automatic payments go by the same answers.
+        val told = argumentCaptor<PaykitReconciliation>()
+        verifyBlocking(automaticPayments, times(7)) { afterReceive(eq(wallet), told.capture()) }
+        val answered = List(2) { PaykitReconciliation.PENDING } + List(2) { PaykitReconciliation.UNABLE } +
+            List(3) { PaykitReconciliation.DONE }
+        assertEquals(answered, told.allValues)
     }
 
     @Test

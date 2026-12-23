@@ -1362,23 +1362,27 @@ class PaykitWalletService @Inject constructor(
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
      * Where nothing was restored it is done at once.
      */
-    private suspend fun finishReconciliation(wallet: NativeWallet) {
-        if (reconciledWallet === wallet) return
-        runSuspendCatching {
+    private suspend fun finishReconciliation(wallet: NativeWallet): PaykitReconciliation {
+        if (reconciledWallet === wallet) return PaykitReconciliation.DONE
+        return runSuspendCatching {
             when (val finish = wallet.finishReconciliation()) {
                 is ReconciliationFinish.Done -> {
                     requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
                     reconciledWallet = wallet
+                    PaykitReconciliation.DONE
                 }
 
-                is ReconciliationFinish.Later -> Unit
-                is ReconciliationFinish.NeedsUser ->
+                is ReconciliationFinish.Later -> PaykitReconciliation.PENDING
+                is ReconciliationFinish.NeedsUser -> {
                     Logger.warn("Kept Paykit payments held after a restore: '${finish.needs.cause}'", context = TAG)
+                    PaykitReconciliation.UNABLE
+                }
             }
-        }.onFailure {
+        }.getOrElse {
             // A wallet shut down under it has no feed left to read.
             if (it is WalletException.Closed) throw it
             Logger.warn("Failed to finish the Paykit reconciliation: '${describe(it)}'", context = TAG)
+            if (it is WalletException.RetryLater) PaykitReconciliation.PENDING else PaykitReconciliation.UNABLE
         }
     }
 
@@ -1388,7 +1392,7 @@ class PaykitWalletService @Inject constructor(
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
-        finishReconciliation(wallet)
+        val reconciliation = finishReconciliation(wallet)
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
         if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)
@@ -1409,7 +1413,7 @@ class PaykitWalletService @Inject constructor(
             contactLists.get().afterReceive()
         }
         // Paykit pays nothing before its records are listed, as after an enrollment.
-        if (isListed) automaticPayments.get().afterReceive()
+        if (isListed) automaticPayments.get().afterReceive(wallet, reconciliation)
         wallet.flush()
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
