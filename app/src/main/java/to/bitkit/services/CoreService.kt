@@ -685,6 +685,18 @@ class ActivityService(
         ).mapNotNull { (it as? Activity.Onchain)?.v1 }
             .filter { it.channelId == channelId && it.txType == PaymentType.RECEIVED }
 
+    /** Whether the activity, a hardware wallet's too, shows a sent transaction that pays [address]. */
+    suspend fun hasSentOnchainTo(address: String): Boolean =
+        get(walletId = null, filter = ActivityFilter.ONCHAIN, txType = PaymentType.SENT)
+            .mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .any { it.doesExist && paysAddress(it, address) }
+
+    // A restored or watched payment's activity can lack the address, which its stored transaction holds.
+    private suspend fun paysAddress(activity: OnchainActivity, address: String): Boolean =
+        activity.address.equals(address, ignoreCase = true) ||
+            getTransactionDetails(activity.txId, activity.walletId)?.outputs.orEmpty()
+                .any { it.scriptpubkeyAddress.equals(address, ignoreCase = true) }
+
     suspend fun hasOnchainActivityForTxid(txid: String): Boolean =
         getOnchainActivityByTxId(txid) != null
 
@@ -2637,6 +2649,17 @@ class OnchainService {
                 electrumUrl = electrumUrl,
                 network = network?.toCoreNetwork(),
             ).utxos
+        }
+    }
+
+    /** Whether a transaction in a block or the mempool ever involved [address], as [electrumUrl] lists them. */
+    suspend fun isUsed(address: String, electrumUrl: String, network: Network?): Boolean {
+        return ServiceQueue.CORE.background {
+            onchainGetAddressInfo(
+                address = address,
+                electrumUrl = electrumUrl,
+                network = network?.toCoreNetwork(),
+            ).transfers > 0u
         }
     }
 

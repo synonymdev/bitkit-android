@@ -201,6 +201,23 @@ class PaykitPaymentPlans {
         this.attemptId = attemptId
     }
 
+    /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
+    @Volatile
+    var isPreviewing: Boolean = false
+        private set
+
+    /** Runs [body], which previews a payment, while no other payment or preview runs. */
+    suspend fun <T> previewing(body: suspend () -> T): T = mutex.withLock {
+        withContext(NonCancellable) {
+            isPreviewing = true
+            try {
+                body()
+            } finally {
+                isPreviewing = false
+            }
+        }
+    }
+
     /**
      * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
      * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.

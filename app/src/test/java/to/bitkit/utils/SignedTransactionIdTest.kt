@@ -23,6 +23,17 @@ class SignedTransactionIdTest {
     }
 
     @Test
+    fun `reads every output's script and amount`() {
+        assertEquals(
+            listOf(
+                SignedTransaction.Output("0014f066a63663b0d464b31a7a88619beae011c3fb7b", 96_577uL),
+                SignedTransaction.Output("001483ea855bb508cb08ed9e8cf9152d8927871c19aa", 1_000uL),
+            ),
+            SignedTransactionId.decode(fixture()).outputs,
+        )
+    }
+
+    @Test
     fun `rejects truncated or trailing transaction data before persistence`() {
         assertFailsWith<IllegalArgumentException> { SignedTransactionId.fromHex(fixture().dropLast(2)) }
         assertFailsWith<IllegalArgumentException> { SignedTransactionId.fromHex(fixture() + "00") }

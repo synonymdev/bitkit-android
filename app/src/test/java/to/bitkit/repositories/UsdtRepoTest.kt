@@ -44,7 +44,8 @@ class UsdtRepoTest : BaseUnitTest() {
     private val wallet: UsdtWallet = mock()
     private val transfer: UsdtTransfer = mock()
 
-    private fun quote(expiresAt: ULong = ULong.MAX_VALUE): UsdtQuote = mock {
+    private fun quote(expiresAt: ULong = ULong.MAX_VALUE, id: String = "quote"): UsdtQuote = mock {
+        on { this.id }.thenReturn(id)
         on { this.expiresAt }.thenReturn(expiresAt)
     }
 
@@ -396,6 +397,26 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a quote is known by its id until it has expired and another one is given`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        whenever(service.wallet()).thenReturn(wallet)
+        val short = quote(expiresAt = 1_800_000_060uL, id = "short")
+        val long = quote(id = "long")
+        whenever(wallet.quoteMaxTransfer("recipient", UsdtDestination.ARBITRUM)).thenReturn(short, long)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        assertNull(repo.quoted("short"))
+        repo.quoteMaximum("recipient", UsdtDestination.ARBITRUM).getOrThrow()
+        assertEquals(short, repo.quoted("short"))
+
+        now += 61.seconds
+        repo.quoteMaximum("recipient", UsdtDestination.ARBITRUM).getOrThrow()
+        assertNull(repo.quoted("short"))
+        assertEquals(long, repo.quoted("long"))
+    }
+
+    @Test
     fun `failed quoted send publishes its durably queued transfer and preserves the error`() = test {
         val error = UsdtException.BackupUnavailable()
         val queued = incoming("queued").copy(
@@ -403,12 +424,13 @@ class UsdtRepoTest : BaseUnitTest() {
             status = UsdtTransferStatus.PENDING,
             txHash = null,
         )
-        whenever(service.send("quote-id", null)).thenAnswer { throw error }
+        val deadline = Instant.fromEpochSeconds(1_800_000_000)
+        whenever(service.send("quote-id", deadline)).thenAnswer { throw error }
         whenever(service.wallet()).thenReturn(wallet)
         whenever(wallet.history()).thenReturn(listOf(queued))
         val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
 
-        assertEquals(error, repo.sendQuoted("quote-id").exceptionOrNull())
+        assertEquals(error, repo.sendQuoted("quote-id", deadline).exceptionOrNull())
         assertEquals(listOf(queued), repo.state.value.transfers)
     }
 

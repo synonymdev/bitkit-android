@@ -1283,6 +1283,7 @@
     <string name="wallet__payment_request_status_proof_submitted">تم تقديم الإثبات</string>
     <string name="wallet__payment_request_status_rejected">مرفوض</string>
     <string name="wallet__payment_request_status_unavailable">غير متاح</string>
+    <string name="wallet__payment_request_unavailable">لم يعد طلب الدفع متاحًا.</string>
     <string name="wallet__payment_request_waiting">في انتظار الدفع</string>
     <string name="wallet__payment_requests">طلبات الدفع</string>
     <string name="wallet__payment_requests_earlier">سابقًا</string>

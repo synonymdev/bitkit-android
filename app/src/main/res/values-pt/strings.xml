@@ -1061,6 +1061,7 @@
     <string name="wallet__payment_request_status_proof_submitted">Comprovativo enviado</string>
     <string name="wallet__payment_request_status_rejected">Rejeitado</string>
     <string name="wallet__payment_request_status_unavailable">Indisponível</string>
+    <string name="wallet__payment_request_unavailable">O pedido de pagamento já não está disponível.</string>
     <string name="wallet__payment_request_waiting">A aguardar pagamento</string>
     <string name="wallet__payment_requests">Pedidos de pagamento</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>

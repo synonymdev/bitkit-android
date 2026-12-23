@@ -1197,6 +1197,7 @@
     <string name="wallet__payment_request_status_proof_submitted">Przesłano dowód</string>
     <string name="wallet__payment_request_status_rejected">Odrzucone</string>
     <string name="wallet__payment_request_status_unavailable">Niedostępne</string>
+    <string name="wallet__payment_request_unavailable">Żądanie płatności nie jest już dostępne.</string>
     <string name="wallet__payment_request_waiting">Oczekiwanie na płatność</string>
     <string name="wallet__payment_requests">Żądania płatności</string>
     <string name="wallet__payment_requests_earlier">Wcześniej</string>

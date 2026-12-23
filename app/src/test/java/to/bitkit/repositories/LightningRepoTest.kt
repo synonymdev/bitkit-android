@@ -2440,16 +2440,27 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(1, submissionChecks)
     }
 
+    /** Answers a node send as the node's queue does: its last check runs once the send's turn comes. */
+    private suspend fun stubQueuedNodeSend(whileQueued: () -> Unit = {}, onChecked: suspend (Boolean) -> Unit = {}) {
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            whileQueued()
+            val isAuthorized = it.getArgument<suspend () -> Boolean>(4)()
+            onChecked(isAuthorized)
+            if (!isAuthorized) throw AppError(ServiceError.PaymentStoppedAtSubmission())
+            "hash"
+        }
+    }
+
     @Test
     fun `a node send checks its authorization again where it is submitted`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).thenReturn("hash")
-        val isAuthorizedAtSubmission = { false }
+        val checks = mutableListOf<Boolean>()
+        stubQueuedNodeSend { checks += it }
 
-        sut.payInvoiceAuthorizedAtSubmission("bolt11", 1_000uL, isAuthorizedAtSubmission) { true }
+        sut.payInvoiceAuthorizedAtSubmission("bolt11", 1_000uL, { false }) { true }
 
-        verify(lightningService).send(eq("bolt11"), eq(1_000uL), anyOrNull(), anyOrNull(), eq(isAuthorizedAtSubmission))
+        assertEquals(listOf(false), checks)
     }
 
     @Test
@@ -2489,14 +2500,11 @@ class LightningRepoTest : BaseUnitTest() {
     fun `a payment request's node send stops at submission when its authorization lapses`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("hash")
         var isAllowed = true
+        // The authorization lapses while the send waits in the node's queue.
+        stubQueuedNodeSend(whileQueued = { isAllowed = false })
 
-        val result = sut.payInvoiceRecheckedAtSubmission(
-            "bolt11",
-            1_000uL,
-            null
-        ) { isAllowed.also { isAllowed = false } }
+        val result = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed }
 
         assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
@@ -2508,6 +2516,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
         var isAllowed = true
 
         sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
@@ -2523,6 +2532,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
         var isAllowed = true
 
         val result =
@@ -2538,6 +2548,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
         var isAllowed = true
 
         sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
@@ -2552,10 +2563,7 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         val releaseSend = CompletableDeferred<Unit>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            releaseSend.await()
-            "payment-id"
-        }
+        stubQueuedNodeSend { if (it) releaseSend.await() }
         val refusal = CompletableDeferred<Unit>()
         var checks = 0
         val refused = async {
@@ -3975,6 +3983,7 @@ class LightningRepoTest : BaseUnitTest() {
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
+            connectionRecovery = connectionRecoveryFixture(settingsStore),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -5807,6 +5816,28 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment refused while its broadcast is queued is released unsent`() = test {
+        val (repo, store) = feeReviewRepo()
+        var broadcasts = 0
+        var releases = 0
+        var isPayable = true
+        val prepared = feeReviewPrepared(discard = { releases++ }, whileQueued = { isPayable = false }) { broadcasts++ }
+        whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+            .thenReturn(prepared)
+
+        val result = repo.sendOnChain(
+            "address",
+            1_000uL,
+            recheckBeforeSubmission = { if (!isPayable) throw AppError("request ended") },
+        )
+
+        assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
+        assertEquals(0, broadcasts)
+        assertEquals(1, releases)
+        assertNull(store.current(), "It holds back no later payment")
+    }
+
+    @Test
     fun `an approved review keeps the prepared send for its broadcast`() = test {
         val (repo, _) = feeReviewRepo()
         var releases = 0
@@ -5850,6 +5881,7 @@ class LightningRepoTest : BaseUnitTest() {
     private fun feeReviewPrepared(
         isCurrent: () -> Boolean = { true },
         discard: () -> Unit = {},
+        whileQueued: () -> Unit = {},
         onBroadcast: () -> Unit,
     ): PreparedOnchainSend {
         val txid = "ab".repeat(32)
@@ -5864,7 +5896,8 @@ class LightningRepoTest : BaseUnitTest() {
             isCurrent = isCurrent,
             discard = discard,
         ) { beforeDispatch ->
-            beforeDispatch()
+            whileQueued()
+            runSuspendCatching { beforeDispatch() }.getOrElse { throw PreparedOnchainSendRefused(it) }
             onBroadcast()
             OnchainSendOutcome.Accepted(txid)
         }
