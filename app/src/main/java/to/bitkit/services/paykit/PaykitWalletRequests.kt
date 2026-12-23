@@ -355,7 +355,7 @@ class PaykitWalletRequests internal constructor(
      * being paid from the start, as the user has nothing to decide; one it can't pay yet stays payable meanwhile.
      */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
-        val received = receivedRequests().requests
+        val received = receivedRequests()
         runSuspendCatching { withAutomaticPayments(received) }.getOrElse {
             Logger.warn("Failed to read which requests are paid automatically", it, context = TAG)
             received
@@ -379,7 +379,7 @@ class PaykitWalletRequests internal constructor(
      * The one-time requests, without the open and the ended ones of payees this identity blocked, as on Bitkit 3.2.
      * One being paid, or that a payment may have gone out for, reads as being paid.
      */
-    suspend fun receivedRequests(): PaykitReceivedRequests = withContext(ioDispatcher) {
+    suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         val list = wallet.requests()
@@ -395,7 +395,7 @@ class PaykitWalletRequests internal constructor(
             }
         }.filterNot { it.isOver && it.id.payee.toHex() in blocked }
         incomingExpiry.schedule(requests.filter { it.isOpen }.mapNotNull { it.expiresAtMs }, nowMs)
-        PaykitReceivedRequests(withPaymentRails(requests, wallet), hasUnread = list.leftOut > 0uL)
+        withPaymentRails(requests, wallet)
     }
 
     /**
@@ -531,7 +531,7 @@ class PaykitWalletRequests internal constructor(
     /** The note of the request [payment] paid, or the name of its subscription; empty when it has none. */
     suspend fun paidNote(payment: PaymentEntry): String {
         val requestHash = payment.requestHash ?: return ""
-        val requests = if (payment.period == null) receivedRequests().requests else recurringRequests()
+        val requests = if (payment.period == null) receivedRequests() else recurringRequests()
         return requests.firstOrNull {
             it.id.requestHash.contentEquals(requestHash) && it.id.payee.contentEquals(payment.payee)
         }?.note.orEmpty()

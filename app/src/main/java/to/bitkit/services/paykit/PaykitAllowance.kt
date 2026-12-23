@@ -195,15 +195,13 @@ data class PaykitAllowanceState(
     val limits: Map<String, PaykitAllowanceLimits> = emptyMap(),
     /** The offers this wallet accepts by itself that the user wasn't told about yet. */
     val unannouncedOffers: Set<String> = emptySet(),
-    /** The Allowances this wallet pays under. */
-    val paying: Set<String> = emptySet(),
-    /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
-    val manualRequests: Set<String> = emptySet(),
     /**
-     * When each Allowance in [paying] started, by its ID, if Paykit couldn't open some requests then: one that turns
-     * up later may be from before it.
+     * The Allowances this wallet pays under, by ID, and since when: since it first read each as accepted, or since the
+     * user last resumed it.
      */
     val startedAtMs: Map<String, Long> = emptyMap(),
+    /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
+    val manualRequests: Set<String> = emptySet(),
 )
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */

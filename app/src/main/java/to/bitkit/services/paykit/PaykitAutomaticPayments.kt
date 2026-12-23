@@ -87,9 +87,6 @@ class PaykitAutomaticPayments internal constructor(
         /** How long a request that waits for its contact's payment details or the end of the feed stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
 
-        /** How far a payee's clock may be ahead of this phone's: Paykit's own tolerance. */
-        private val CLOCK_TOLERANCE = 5.minutes
-
         /** The requests that are over: none of them is paid any more. */
         private val ENDED = setOf(
             PaykitIncomingRequest.Status.PAID,
@@ -211,7 +208,7 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun awaitEnd(active: List<PaykitAllowance>) =
-        unanswered(requests().receivedRequests().requests, active).filter { active.anyCovers(it) }.forEach(::startWait)
+        unanswered(requests().receivedRequests(), active).filter { active.anyCovers(it) }.forEach(::startWait)
 
     private fun isReconciled(wallet: NativeWallet) = reconciliation(wallet) == PaykitReconciliation.DONE
 
@@ -235,42 +232,34 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * The Allowances this wallet pays under now. When one starts to pay, or goes on after a pause, the requests of its
-     * contact that are already there stay the user's: they may have been shown for a decision. While the Allowances
-     * can't be read nothing is noted, or the ones that paid before would count as new after it. For the same reason one
-     * that is missing hasn't ended, and a missing request is still whose it was: Paykit may only be unable to open its
-     * record right now. One that turns up later is the user's as well when it was made before the Allowance started.
+     * contact that are already there stay the user's: they may have been shown for a decision. So does any made before
+     * then that turns up later. While the Allowances can't be read nothing is noted, or the ones that paid before would
+     * count as new after it. For the same reason one that is missing hasn't ended, and a missing request is still whose
+     * it was: Paykit may only be unable to open its record right now.
      */
     private suspend fun review(): List<PaykitAllowance> {
         val listed = listedAllowances()
         val active = listed.orEmpty().active()
         val stopped = listed?.let { it.ids - active.ids }
-        journal.update { it.copy(paying = if (stopped == null) emptySet() else it.paying - stopped) }
+        journal.update { it.copy(startedAtMs = if (stopped == null) emptyMap() else it.startedAtMs - stopped) }
         // Until the feed is read whole, a request from before the Allowance could still turn up.
         if (!requests().isSynced) return emptyList()
-        val received = requests().receivedRequests()
-        val (ended, open) = received.requests.partition { it.status in ENDED }
+        val (ended, open) = requests().receivedRequests().partition { it.status in ENDED }
         val nowMs = clock.nowMs()
         journal.update { kept ->
-            val started = active.filter { it.id !in kept.paying }
-            val startedAtMs = kept.startedAtMs.filterKeys { it in active.ids } + started.ids.associateWith { nowMs }
-            val earlier = open.filter { request ->
-                started.any { it.isFrom(request) } || active.anyStartedAfter(request, startedAtMs)
-            }.map { it.key }
-            kept.copy(
-                paying = kept.paying + active.ids,
-                manualRequests = kept.manualRequests - ended.map { it.key }.toSet() + earlier,
-                startedAtMs = if (received.hasUnread) startedAtMs else emptyMap(),
-            )
+            val started = active.filter { it.id !in kept.startedAtMs }
+            val earlier = open.filter { request -> started.any { it.isFrom(request) } }.map { it.key }
+            val manualRequests = kept.manualRequests - ended.map { it.key }.toSet() + earlier
+            val startedAtMs = kept.startedAtMs + started.ids.associateWith { nowMs }
+            kept.copy(startedAtMs = startedAtMs, manualRequests = manualRequests)
         }
         return active
     }
 
-    // The payee's clock says when a request was made, so one from just after the start counts as earlier too.
     private fun List<PaykitAllowance>.anyStartedAfter(
         request: PaykitIncomingRequest,
-        startedAtMs: Map<String, Long>,
-    ): Boolean = filter { it.isFrom(request) }.mapNotNull { startedAtMs[it.id] }
-        .any { request.createdAtMs < it + CLOCK_TOLERANCE.inWholeMilliseconds }
+        kept: PaykitAllowanceState,
+    ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startedAtMs[it.id] }.any { request.createdAtMs < it }
 
     /** The Allowances as last read, null while this wallet pays under none of them. */
     private suspend fun listedAllowances(): List<PaykitAllowance>? {
@@ -300,7 +289,7 @@ class PaykitAutomaticPayments internal constructor(
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {
         val kept = journal.load()
         val active = listedAllowances().orEmpty().active()
-        val paying = active.filter { it.id in kept.paying }
+        val paying = active.filter { it.id in kept.startedAtMs }
         val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
         val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }
@@ -326,7 +315,7 @@ class PaykitAutomaticPayments internal constructor(
         active: List<PaykitAllowance>,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != active.ids && !active.anyStartedAfter(request, kept.startedAtMs)
+        refusedUnder[request.key] != active.ids && !active.anyStartedAfter(request, kept)
 
     private suspend fun unanswered(
         requests: List<PaykitIncomingRequest>,
@@ -341,7 +330,7 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun payCovered(active: List<PaykitAllowance>, wallet: NativeWallet) {
         // Allowances pay only bitcoin amounts.
-        val unanswered = unanswered(requests().receivedRequests().requests, active)
+        val unanswered = unanswered(requests().receivedRequests(), active)
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {

@@ -719,7 +719,7 @@ class PaykitAutomaticPaymentsTest {
             assertLeftToUser(earlier)
             restarted.afterReceive()
             leftOut = 0uL
-            val lastEarlier = receive(2, createdAtMs = 65 * MINUTE - 1)
+            val lastEarlier = receive(2, createdAtMs = 60 * MINUTE - 1)
             restarted.afterReceive()
             restarted.afterReceive()
 
@@ -750,22 +750,50 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
-    fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
+    fun `a request made during a pause that arrives after it stays the user's`() = runTest {
+        nowMs = 60 * MINUTE
+        startPaying()
+        entries.value = listOf(allowance(isPaused = true))
+        sut.afterReceive()
+        nowMs = 120 * MINUTE
+        entries.value = listOf(allowance())
+        sut.afterReceive()
+
+        val paused = receive(1, createdAtMs = 120 * MINUTE - 1)
+        val later = receive(2, createdAtMs = 120 * MINUTE)
+        sut.afterReceive()
+
+        assertLeftToUser(paused)
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a request made before the allowance that arrives after it stays the user's, also after a restart`() =
         runTest {
             nowMs = 60 * MINUTE
+            startPaying()
+            val restarted = createSut()
+
+            nowMs += MINUTE
+            val earlier = receive(1, createdAtMs = 60 * MINUTE - 1)
+            assertLeftToUser(earlier)
+            val later = receive(2, createdAtMs = 60 * MINUTE)
+            repeat(2) { restarted.afterReceive() }
+
+            assertLeftToUser(earlier)
+            assertEquals(listOf(later), paid.map { it.first })
+        }
+
+    @Test
+    fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
+        runTest {
             leftOut = 1uL
             startPaying()
 
-            val later = receive(1, createdAtMs = 65 * MINUTE)
+            val later = receive(1)
             sut.afterReceive()
-            assertEquals(listOf(later), paid.map { it.first })
 
-            // Once everything was read nothing earlier can turn up, whatever its payee's clock says.
-            leftOut = 0uL
-            sut.afterReceive()
-            val dated = receive(2, createdAtMs = 0L)
-            sut.afterReceive()
-            assertEquals(listOf(later, dated), paid.map { it.first })
+            assertEquals(listOf(later), paid.map { it.first })
         }
 
     @Test
@@ -1099,7 +1127,7 @@ class PaykitAutomaticPaymentsTest {
         amount: Amount = PaykitBitcoin.amount(sats),
         manualOnly: Boolean = false,
         status: OneTimeRequestStatus = OneTimeRequestStatus.OPEN,
-        createdAtMs: Long = 0L,
+        createdAtMs: Long = nowMs,
     ): String {
         val id = RequestId(payee, ByteArray(32) { seed.toByte() })
         received += OneTimeRequest(

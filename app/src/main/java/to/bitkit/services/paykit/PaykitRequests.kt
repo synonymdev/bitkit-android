@@ -375,13 +375,6 @@ data class PaykitIncomingRequest(
     )
 }
 
-/** The one-time requests of one read. */
-data class PaykitReceivedRequests(
-    val requests: List<PaykitIncomingRequest>,
-    /** Whether Paykit can't open some right now, so one never read before may be missing. */
-    val hasUnread: Boolean,
-)
-
 /**
  * What Paykit last listed, by [key]. A record it can't open right now is left out of its list: one listed before then
  * stays as last read, as it would look lost otherwise. That holds until all can be opened again, or the wallet closes.

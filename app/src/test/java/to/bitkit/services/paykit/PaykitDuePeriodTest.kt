@@ -192,7 +192,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         paymentReference = "note",
         label = null,
         proposalExpiresAtMs = null,
-        createdAtMs = startsAt,
+        createdAtMs = nowMillis().toULong(),
         paymentDeadlineMs = null,
         acceptedEndpointIdentifiers = null,
         conversion = null,
