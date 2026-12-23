@@ -1091,7 +1091,7 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(activities.single())
         whenever(coreService.activity.update(eq("row"), any())).thenThrow(RuntimeException("Core write failed"))
 
-        assertTrue(sut.keepHardwareContacts(contacts).isFailure)
+        assertTrue(sut.keepHardwareContacts(contacts, removed = emptySet()).isFailure)
         assertEquals<List<Activity>>(
             activities,
             sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow(),
@@ -1105,9 +1105,26 @@ class ActivityRepoTest : BaseUnitTest() {
         val row = baseOnchainActivity.copy(id = "own", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
         stubActivities(listOf(Activity.Onchain(row)))
 
-        sut.keepHardwareContacts(mapOf(own to "theirs", waiting to "theirs")).getOrThrow()
+        sut.keepHardwareContacts(mapOf(own to "theirs", waiting to "theirs"), removed = emptySet()).getOrThrow()
 
-        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE, waiting to "theirs"))
+        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE, waiting to "theirs"), removed = emptySet())
+    }
+
+    @Test
+    fun `a contact removed on another device is kept no longer, but one a payment shows here stays`() = test {
+        val ids = listOf("own", "waiting", "other").map { scopedActivityId(HARDWARE_WALLET_ID, it) }
+        val (own, waiting) = ids
+        val row = baseOnchainActivity.copy(id = "own", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        stubActivities(listOf(Activity.Onchain(row)))
+        whenever(cacheStore.data)
+            .thenReturn(flowOf(AppCacheData(hwActivityContacts = ids.associateWith { PAYEE })))
+        val unknown = scopedActivityId(HARDWARE_WALLET_ID, "unknown")
+
+        sut.keepHardwareContacts(emptyMap(), removed = setOf(own, waiting, unknown)).getOrThrow()
+        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE), removed = setOf(waiting))
+
+        sut.keepHardwareContacts(emptyMap(), removed = setOf(unknown)).getOrThrow()
+        verify(cacheStore, times(1)).keepHwActivityContacts(any(), any())
     }
 
     @Test

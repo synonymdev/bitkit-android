@@ -1142,13 +1142,18 @@ class ActivityRepo @Inject constructor(
     /**
      * Sets [contacts], as [getHardwareContacts] gives them, on the hardware payments without one, and keeps those of
      * payments still to be shown. A contact the user set or removed here stays that way, also once its payment is
-     * stored anew.
+     * stored anew. One the user [removed] on another device is kept no longer unless its payment shows it here.
      */
-    suspend fun keepHardwareContacts(contacts: Map<String, String>): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun keepHardwareContacts(
+        contacts: Map<String, String>,
+        removed: Set<String>,
+    ): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
-            if (contacts.isEmpty()) return@runSuspendCatching
-            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts }
-            cacheStore.keepHwActivityContacts(contacts + shown.contacts())
+            val gone = removed intersect cacheStore.data.first().hwActivityContacts.keys
+            if (contacts.isEmpty() && gone.isEmpty()) return@runSuspendCatching
+            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts || it.scopedId() in gone }
+            val own = shown.contacts()
+            cacheStore.keepHwActivityContacts(contacts + own, removed = gone - own.keys)
             linkKeptContacts(shown).getOrThrow()
             Unit
         }.onFailure {

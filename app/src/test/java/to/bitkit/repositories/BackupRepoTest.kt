@@ -285,7 +285,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.contactProfileOverrides(anyOrNull()) }.thenReturn(null)
         whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
-        whenever { activityRepo.keepHardwareContacts(any()) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.keepHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -4160,9 +4160,11 @@ class BackupRepoTest : BaseUnitTest() {
         val contacts = mapOf("$HARDWARE_WALLET_ID:row" to RING_CONTACT)
         whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(contacts))
         val theirs = mapOf("$HARDWARE_WALLET_ID:other" to RING_IDENTITY)
+        val removed = setOf("$HARDWARE_WALLET_ID:removed")
         whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
             .doSuspendableAnswer {
-                val stored = metadataEnvelope(cache = AppCacheData(hwActivityContacts = theirs)).toByteArray()
+                val cache = AppCacheData(hwActivityContacts = theirs, detachedActivityContacts = removed)
+                val stored = metadataEnvelope(cache = cache).toByteArray()
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
                 val build = it.getArgument<suspend () -> ByteArray>(3)
                 vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
@@ -4174,7 +4176,7 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
         val payload = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString())
         assertEquals(contacts, payload.cache.hwActivityContacts)
-        verifyBlocking(activityRepo) { keepHardwareContacts(theirs) }
+        verifyBlocking(activityRepo) { keepHardwareContacts(theirs, removed) }
     }
 
     @Test
