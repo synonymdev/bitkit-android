@@ -5,12 +5,20 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitStoreBackupStore
+import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
@@ -21,7 +29,10 @@ import javax.inject.Singleton
 
 /** Has the store of the open Paykit wallet backed up when it changed. The backup repo uploads it. */
 @Singleton
-class PaykitStoreBackups @Inject constructor(private val remote: PaykitStoreBackupStore) {
+class PaykitStoreBackups @Inject constructor(
+    private val remote: PaykitStoreBackupStore,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+) {
     companion object {
         private const val TAG = "PaykitStoreBackups"
     }
@@ -30,6 +41,9 @@ class PaykitStoreBackups @Inject constructor(private val remote: PaykitStoreBack
     private data class Cursor(val appId: String, val generation: ULong, val sequence: ULong)
 
     private class Read(val wallet: NativeWallet, val appId: ByteArray, val cursor: Cursor)
+
+    private val scope = appScope(ioDispatcher, TAG)
+    private val uploadMutex = Mutex()
 
     private val _changes = MutableStateFlow(0L)
 
@@ -76,6 +90,12 @@ class PaykitStoreBackups @Inject constructor(private val remote: PaykitStoreBack
      */
     suspend fun upload() {
         isPayScreenOpen.first { !it }
+        // It goes on when its caller ends, as at a reset, whose own last upload then waits for it. It keeps the
+        // caller's context, which holds it to the wallet whose backup this is.
+        scope.async(currentCoroutineContext().minusKey(Job)) { uploadMutex.withLock { uploadStore() } }.await()
+    }
+
+    private suspend fun uploadStore() {
         val read = lastRead ?: return
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)

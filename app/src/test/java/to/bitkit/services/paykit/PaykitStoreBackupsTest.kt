@@ -8,15 +8,19 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHeldMessages
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitStoreBackupStore
@@ -36,7 +40,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     private val remote = mock<PaykitStoreBackupStore>()
-    private val sut = PaykitStoreBackups(remote)
+    private val sut = PaykitStoreBackups(remote, testDispatcher)
 
     private suspend fun wallet(appId: ByteArray = APP_ID) = mock<NativeWallet>().also {
         whenever(it.appId()).thenReturn(appId)
@@ -195,6 +199,30 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         whenever(remote.save(any(), any())).thenAnswer { throw AppError("offline") }
 
         assertFailsWith<AppError> { sut.upload() }
+    }
+
+    @Test
+    fun `an upload whose caller ended goes on, and the next one waits for it`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(4uL))
+        val underWay = CompletableDeferred<Unit>()
+        var ended = 0
+        whenever(remote.save(any(), any())).doSuspendableAnswer {
+            underWay.await()
+            ended += 1
+        }
+        val first = launch { sut.upload() }
+        runCurrent()
+        first.cancelAndJoin()
+
+        val last = launch { sut.upload() }
+        runCurrent()
+        verifyBlocking(wallet, times(1)) { backup() }
+
+        underWay.complete(Unit)
+        last.join()
+        assertEquals(2, ended)
+        verifyBlocking(wallet, times(2)) { backup() }
     }
 
     @Test
