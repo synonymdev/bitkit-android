@@ -82,7 +82,7 @@ class PaykitWalletStarter @Inject constructor(
     fun onForeground() {
         isOnScreen.update { true }
         foregrounds.tryEmit(Unit)
-        scope.launch { appsRepo.get().resumeApprovalsIfDue() }
+        scope.launch { appsRepo.get().resumeIfDue() }
     }
 
     /** No screen of the app is left. */
@@ -179,6 +179,6 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun open(paykitWalletService: PaykitWalletService) {
         if (isOnScreen.value && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
         paykitWalletService.start()
-        appsRepo.get().resumeApprovals()
+        appsRepo.get().resume()
     }
 }

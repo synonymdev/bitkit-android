@@ -753,10 +753,16 @@ private fun ShopPermissionsSection() {
         title = stringResource(R.string.profile__auth_approval_permissions),
         modifier = Modifier.testTag("PubkyAuthShopPermissions")
     ) {
-        ShopPermissionRow(R.string.profile__auth_approval_service_permission_request)
-        ShopPermissionRow(R.string.profile__auth_approval_service_permission_contacts)
-        ShopPermissionRow(R.string.profile__auth_approval_service_permission_received)
+        ShopPermissionRows()
     }
+}
+
+/** What a shop may do once it has joined, a row for each. */
+@Composable
+internal fun ShopPermissionRows() {
+    ShopPermissionRow(R.string.profile__auth_approval_service_permission_request)
+    ShopPermissionRow(R.string.profile__auth_approval_service_permission_contacts)
+    ShopPermissionRow(R.string.profile__auth_approval_service_permission_received)
 }
 
 @Composable

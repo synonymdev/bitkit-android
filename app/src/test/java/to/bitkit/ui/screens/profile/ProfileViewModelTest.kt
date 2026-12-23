@@ -11,6 +11,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -24,6 +25,7 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
@@ -45,6 +47,7 @@ private val SIGN_IN = PubkySignIn(publicKey = "pubkyalice", generation = 0)
 class ProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { canListApps() } doReturn false }
 
     @Test
     fun `saved public profile is shown without enabling edits while restoration waits`() = test {
@@ -456,6 +459,26 @@ class ProfileViewModelTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `authorized apps are offered only while signed in with a wallet that can list them`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(SIGN_IN)
+        val sut = createSut(profile = createProfile(), signIn = signIn)
+
+        sut.uiState.test {
+            advanceUntilIdle()
+            assertFalse(expectMostRecentItem().showsAuthorizedApps)
+
+            whenever { paykitAppsRepo.canListApps() }.thenReturn(true)
+            signIn.value = PubkySignIn(publicKey = "pubkybob", generation = 1)
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().showsAuthorizedApps)
+
+            signIn.value = null
+            advanceUntilIdle()
+            assertFalse(expectMostRecentItem().showsAuthorizedApps)
+        }
+    }
+
     private fun createSut(
         profile: PubkyProfile? = null,
         profileFlow: MutableStateFlow<PubkyProfile?> = MutableStateFlow(profile),
@@ -491,6 +514,7 @@ class ProfileViewModelTest : BaseUnitTest() {
         return ProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            paykitAppsRepo = paykitAppsRepo,
         )
     }
 

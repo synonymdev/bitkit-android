@@ -67,6 +67,7 @@ import to.bitkit.ui.components.TagButton
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.settings.SettingsButtonRow
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
@@ -86,6 +87,7 @@ fun ProfileScreen(
     viewModel: ProfileViewModel,
     onBackClick: () -> Unit,
     onEditProfile: () -> Unit = {},
+    onAuthorizedApps: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -105,6 +107,7 @@ fun ProfileScreen(
         onClickCopy = { viewModel.copyPublicKey() },
         onClickShare = { uiState.publicKey?.let { shareText(context, it) } },
         onClickSignOut = { viewModel.showSignOutConfirmation() },
+        onClickAuthorizedApps = onAuthorizedApps,
         onDismissSignOutDialog = { viewModel.dismissSignOutDialog() },
         onConfirmSignOut = { viewModel.signOut() },
         onClickRetry = { viewModel.loadProfile() },
@@ -124,6 +127,7 @@ private fun Content(
     onClickCopy: () -> Unit,
     onClickShare: () -> Unit,
     onClickSignOut: () -> Unit,
+    onClickAuthorizedApps: () -> Unit,
     onDismissSignOutDialog: () -> Unit,
     onConfirmSignOut: () -> Unit,
     onClickRetry: () -> Unit,
@@ -150,12 +154,14 @@ private fun Content(
                 profile = currentProfile,
                 canEdit = uiState.canEdit,
                 isLoading = uiState.isLoading || uiState.isSigningOut,
+                showsAuthorizedApps = uiState.showsAuthorizedApps,
                 onClickEdit = onClickEdit,
                 onClickCopy = onClickCopy,
                 onClickShare = onClickShare,
                 onClickAddTag = onClickAddTag,
                 onRemoveTag = onRemoveTag,
                 onClickSignOut = onClickSignOut,
+                onClickAuthorizedApps = onClickAuthorizedApps,
                 onClickRetry = onClickRetry,
             )
             topBar(Modifier.background(TopBarGradient))
@@ -234,12 +240,14 @@ private fun ProfileBody(
     profile: PubkyProfile,
     canEdit: Boolean,
     isLoading: Boolean,
+    showsAuthorizedApps: Boolean,
     onClickEdit: () -> Unit,
     onClickCopy: () -> Unit,
     onClickShare: () -> Unit,
     onClickAddTag: () -> Unit,
     onRemoveTag: (String) -> Unit,
     onClickSignOut: () -> Unit,
+    onClickAuthorizedApps: () -> Unit,
     onClickRetry: () -> Unit,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -326,6 +334,13 @@ private fun ProfileBody(
 
             VerticalSpacer(32.dp)
             HorizontalDivider()
+            if (showsAuthorizedApps) {
+                SettingsButtonRow(
+                    title = stringResource(R.string.authorized_apps__title),
+                    onClick = onClickAuthorizedApps,
+                    modifier = Modifier.testTag("ProfileAuthorizedApps")
+                )
+            }
 
             profile.links.forEachIndexed { index, link ->
                 LinkRow(label = link.label, value = link.url, linkIndex = index)
@@ -554,6 +569,7 @@ private fun PreviewCached() {
             onClickCopy = {},
             onClickShare = {},
             onClickSignOut = {},
+            onClickAuthorizedApps = {},
             onDismissSignOutDialog = {},
             onConfirmSignOut = {},
             onClickRetry = {},
@@ -581,12 +597,14 @@ private fun Preview() {
                     tags = listOf("Founder", "Bitcoin"),
                     status = null,
                 ),
+                showsAuthorizedApps = true,
             ),
             onBackClick = {},
             onClickEdit = {},
             onClickCopy = {},
             onClickShare = {},
             onClickSignOut = {},
+            onClickAuthorizedApps = {},
             onDismissSignOutDialog = {},
             onConfirmSignOut = {},
             onClickRetry = {},

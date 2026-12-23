@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">ID de aplicación</string>
+    <string name="authorized_apps__app_id_short">ID de aplicación %1$s</string>
+    <string name="authorized_apps__calls_itself">Se identifica como</string>
+    <string name="authorized_apps__cannot_spend">No puede gastar sus fondos.</string>
+    <string name="authorized_apps__details_title">Detalles de la aplicación</string>
+    <string name="authorized_apps__disconnect">Desconectar</string>
+    <string name="authorized_apps__disconnect_error_title">No se pudo desconectar la aplicación</string>
+    <string name="authorized_apps__disconnect_pending">Desconectada. Bitkit terminará de retirar su acceso solo.</string>
+    <string name="authorized_apps__disconnect_service">%1$s ya no podrá solicitar pagos en su nombre y sus solicitudes abiertas ya no podrán pagarse. Conservará lo que ya haya compartido. Para volver a conectarla, inicie sesión desde el servicio.</string>
+    <string name="authorized_apps__disconnect_title">Desconectar aplicación</string>
+    <string name="authorized_apps__disconnect_wallet">Esta aplicación ya no podrá pagar ni solicitar pagos con este pubky.</string>
+    <string name="authorized_apps__disconnected">Desconectada</string>
+    <string name="authorized_apps__empty">Todavía no hay aplicaciones conectadas a este pubky.</string>
+    <string name="authorized_apps__expired">Caducada</string>
+    <string name="authorized_apps__expires">Caduca</string>
+    <string name="authorized_apps__load_error_title">No se pudieron cargar las aplicaciones</string>
+    <string name="authorized_apps__other_signer">Otra aplicación o dispositivo gestiona este pubky. Sus aplicaciones aparecen allí.</string>
+    <string name="authorized_apps__permissions">Permisos</string>
+    <string name="authorized_apps__permissions_unavailable">Permisos no disponibles</string>
+    <string name="authorized_apps__this_device">Este dispositivo</string>
+    <string name="authorized_apps__title">Aplicaciones autorizadas</string>
+    <string name="authorized_apps__try_again">Inténtelo de nuevo.</string>
+    <string name="authorized_apps__unnamed">Aplicación %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Solicitar pagos, pagar desde su propio monedero y gestionar sus contactos.</string>
     <string name="btcpay__missing_mnemonic">Bitkit no pudo leer tu frase de recuperación.</string>
     <string name="cards__backupSeedPhrase__description">Guarda tu bitcoin</string>
     <string name="cards__backupSeedPhrase__title">Copia de seguridad</string>
@@ -1890,6 +1914,7 @@
     <string name="pubky_auth__loading_identity_desc">Su solicitud de inicio de sesión se abrirá cuando su perfil esté listo.</string>
     <string name="pubky_auth__no_identity">Se requiere una identidad Pubky</string>
     <string name="pubky_auth__no_identity_desc">Cree una identidad Pubky en su perfil para aprobar solicitudes de autenticación.</string>
+    <string name="pubky_auth__service_label_taken">Ya hay otra aplicación conectada con este nombre. Desconéctela en Aplicaciones autorizadas y vuelva a iniciar sesión desde el servicio.</string>
     <string name="pubky_auth__service_other_signer">Otra aplicación o dispositivo gestiona este pubky. Apruebe la solicitud allí.</string>
     <string name="pubky_auth__signup_description">Cree una nueva identidad Pubky en este servidor principal. Continúe solo si confía en él.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>

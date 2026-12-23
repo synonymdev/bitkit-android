@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">Αναγνωριστικό εφαρμογής</string>
+    <string name="authorized_apps__app_id_short">Αναγνωριστικό εφαρμογής %1$s</string>
+    <string name="authorized_apps__calls_itself">Αυτοαποκαλείται</string>
+    <string name="authorized_apps__cannot_spend">Δεν μπορεί να ξοδέψει τα χρήματά σου.</string>
+    <string name="authorized_apps__details_title">Λεπτομέρειες εφαρμογής</string>
+    <string name="authorized_apps__disconnect">Αποσύνδεση</string>
+    <string name="authorized_apps__disconnect_error_title">Δεν ήταν δυνατή η αποσύνδεση της εφαρμογής</string>
+    <string name="authorized_apps__disconnect_pending">Αποσυνδέθηκε. Το Bitkit θα ολοκληρώσει μόνο του την κατάργηση της πρόσβασής της.</string>
+    <string name="authorized_apps__disconnect_service">Η εφαρμογή %1$s δεν θα μπορεί πλέον να ζητά πληρωμές για εσένα και τα ανοιχτά αιτήματά της δεν θα μπορούν πλέον να πληρωθούν. Κρατά όσα έχεις ήδη μοιραστεί μαζί της. Για να τη συνδέσεις ξανά, συνδέσου από την υπηρεσία.</string>
+    <string name="authorized_apps__disconnect_title">Αποσύνδεση εφαρμογής</string>
+    <string name="authorized_apps__disconnect_wallet">Αυτή η εφαρμογή δεν θα μπορεί πλέον να πληρώνει ή να ζητά πληρωμές με αυτό το pubky.</string>
+    <string name="authorized_apps__disconnected">Αποσυνδέθηκε</string>
+    <string name="authorized_apps__empty">Καμία εφαρμογή δεν είναι ακόμη συνδεδεμένη με αυτό το pubky.</string>
+    <string name="authorized_apps__expired">Έληξε</string>
+    <string name="authorized_apps__expires">Λήγει</string>
+    <string name="authorized_apps__load_error_title">Δεν ήταν δυνατή η φόρτωση των εφαρμογών</string>
+    <string name="authorized_apps__other_signer">Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Οι εφαρμογές του εμφανίζονται εκεί.</string>
+    <string name="authorized_apps__permissions">Δικαιώματα</string>
+    <string name="authorized_apps__permissions_unavailable">Μη διαθέσιμα δικαιώματα</string>
+    <string name="authorized_apps__this_device">Αυτή η συσκευή</string>
+    <string name="authorized_apps__title">Εξουσιοδοτημένες εφαρμογές</string>
+    <string name="authorized_apps__try_again">Δοκίμασε ξανά.</string>
+    <string name="authorized_apps__unnamed">Εφαρμογή %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Αίτηση πληρωμών, πληρωμή από το δικό της πορτοφόλι και διαχείριση των επαφών σου.</string>
     <string name="btcpay__missing_mnemonic">Το Bitkit δεν μπόρεσε να διαβάσει τη φράση ανάκτησής σου.</string>
     <string name="cards__backupSeedPhrase__description">Αποθήκευσε τα bitcoin σου</string>
     <string name="cards__backupSeedPhrase__title">Αντίγραφο ασφαλείας</string>
@@ -1887,6 +1911,7 @@
     <string name="pubky_auth__loading_identity_desc">Το αίτημα σύνδεσης θα ανοίξει μόλις το προφίλ σου είναι έτοιμο.</string>
     <string name="pubky_auth__no_identity">Απαιτείται ταυτότητα Pubky</string>
     <string name="pubky_auth__no_identity_desc">Δημιούργησε μια ταυτότητα Pubky στο προφίλ σου για να εγκρίνεις αιτήματα εξουσιοδότησης.</string>
+    <string name="pubky_auth__service_label_taken">Μια άλλη εφαρμογή είναι ήδη συνδεδεμένη με αυτό το όνομα. Αποσύνδεσέ την στις Εξουσιοδοτημένες εφαρμογές και συνδέσου ξανά από την υπηρεσία.</string>
     <string name="pubky_auth__service_other_signer">Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Έγκρινε το αίτημα εκεί.</string>
     <string name="pubky_auth__signup_description">Δημιούργησε μια νέα ταυτότητα Pubky σε αυτόν τον homeserver. Συνέχισε μόνο αν τον εμπιστεύεσαι.</string>
     <string name="pubky_auth__use_ring">Χρήση Pubky Ring</string>

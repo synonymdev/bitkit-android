@@ -199,6 +199,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `security/forgot-pin-nav-bar-inset.xml` | not ported — Android-only fix (synonymdev/bitkit-android#1572): the Android sheet host adds no navigation-bar inset, so each sheet screen pads itself. iOS sheets keep their content inside the bottom safe area |
 | `deeplinks/pubky-contact.xml` | ported — same contact routing and unlock behavior |
 | `security/wallet-reset-recovery-pin.xml` | Android only. The restricted PIN prompt for an interrupted wallet reset has no equivalent in iOS profile removal. |
+| `pubky-auth/authorized-apps.xml` | ported — same file, journey name, steps and element ids |
 | `pubky-auth/signin-cold-start.xml` | `pubky-auth/open-signin-link.xml`, adapted — iOS opens the same sign-in link on a terminated app through `bitkit://pubky-auth/signin`. Android only: the raw `pubkyauth` scheme, the "Loading Your Pubky Profile" toast while the session restores, and Authorize through to `PubkyAuthOK` |
 | `pubky-auth/signin-expected-pubky.xml` | ported — same file, journey name and steps; iOS opens the same query through `bitkit://pubky-auth/signin` and its toasts carry the ids `PubkyAuthOtherPubkyToast` and `PubkyAuthInvalidRequestToast` |
 | `pubky-auth/signin-unreadable-app-request.xml` | same file, journey name and steps — iOS opens the same query through `bitkit://pubky-auth/signin` and its toast carries the id `PubkyAuthInvalidRequestToast` |

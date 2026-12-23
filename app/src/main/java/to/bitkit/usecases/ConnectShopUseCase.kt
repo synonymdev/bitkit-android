@@ -90,7 +90,7 @@ class ConnectShopUseCase @Inject constructor(
     suspend operator fun invoke(request: PubkyAuthRequest, choice: ShopChoice): Result<AppApprovalOutcome> =
         runSuspendCatching {
             val shop = checkNotNull(request.shop) { "Not a shop's link" }
-            val wallet = paykitAppsRepo.open(request.rawUrl, choice.seller).getOrThrow()
+            val wallet = paykitAppsRepo.open(request.rawUrl, shop, request.clientId, choice.seller).getOrThrow()
             request.bitkitClaim?.let { share(request, it, shop, wallet, choice) }
             paykitAppsRepo.approve(request.rawUrl, shop, wallet).getOrThrow()
         }

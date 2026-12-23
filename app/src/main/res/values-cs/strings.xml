@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">ID aplikace</string>
+    <string name="authorized_apps__app_id_short">ID aplikace %1$s</string>
+    <string name="authorized_apps__calls_itself">Uvádí se jako</string>
+    <string name="authorized_apps__cannot_spend">Nemůže utratit vaše prostředky.</string>
+    <string name="authorized_apps__details_title">Podrobnosti aplikace</string>
+    <string name="authorized_apps__disconnect">Odpojit</string>
+    <string name="authorized_apps__disconnect_error_title">Aplikaci se nepodařilo odpojit</string>
+    <string name="authorized_apps__disconnect_pending">Odpojeno. Bitkit dokončí odebrání přístupu sám.</string>
+    <string name="authorized_apps__disconnect_service">%1$s už pro vás nebude moci požadovat platby a otevřené požadavky už nepůjde zaplatit. Co jste už sdíleli, zůstane službě k dispozici. Chcete-li ji znovu připojit, přihlaste se ze služby.</string>
+    <string name="authorized_apps__disconnect_title">Odpojit aplikaci</string>
+    <string name="authorized_apps__disconnect_wallet">Tato aplikace už nebude moci s tímto pubky platit ani požadovat platby.</string>
+    <string name="authorized_apps__disconnected">Odpojeno</string>
+    <string name="authorized_apps__empty">K tomuto pubky zatím nejsou připojeny žádné aplikace.</string>
+    <string name="authorized_apps__expired">Vypršelo</string>
+    <string name="authorized_apps__expires">Platí do</string>
+    <string name="authorized_apps__load_error_title">Aplikace se nepodařilo načíst</string>
+    <string name="authorized_apps__other_signer">Tento pubky spravuje jiná aplikace nebo zařízení. Jeho aplikace jsou uvedeny tam.</string>
+    <string name="authorized_apps__permissions">Oprávnění</string>
+    <string name="authorized_apps__permissions_unavailable">Oprávnění nejsou k dispozici</string>
+    <string name="authorized_apps__this_device">Toto zařízení</string>
+    <string name="authorized_apps__title">Autorizované aplikace</string>
+    <string name="authorized_apps__try_again">Zkuste to prosím znovu.</string>
+    <string name="authorized_apps__unnamed">Aplikace %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Požadovat platby, platit z vlastní peněženky a spravovat vaše kontakty.</string>
     <string name="btcpay__missing_mnemonic">Bitkit nemohl přečíst vaši frázi pro obnovení.</string>
     <string name="cards__backupSeedPhrase__description">Uložte si svůj bitcoin</string>
     <string name="cards__backupSeedPhrase__title">Zálohování</string>
@@ -1897,6 +1921,7 @@
     <string name="pubky_auth__loading_identity_desc">Váš požadavek na přihlášení se otevře, až bude profil připraven.</string>
     <string name="pubky_auth__no_identity">Je vyžadována identita Pubky</string>
     <string name="pubky_auth__no_identity_desc">Pro schvalování požadavků na ověření si ve svém profilu vytvořte identitu Pubky.</string>
+    <string name="pubky_auth__service_label_taken">Pod tímto názvem je už připojena jiná aplikace. Odpojte ji v Autorizovaných aplikacích a pak se ze služby přihlaste znovu.</string>
     <string name="pubky_auth__service_other_signer">Tento pubky spravuje jiná aplikace nebo zařízení. Schvalte požadavek tam.</string>
     <string name="pubky_auth__signup_description">Vytvořte si na tomto homeserveru novou identitu Pubky. Pokračujte, jen pokud mu důvěřujete.</string>
     <string name="pubky_auth__use_ring">Použít Pubky Ring</string>

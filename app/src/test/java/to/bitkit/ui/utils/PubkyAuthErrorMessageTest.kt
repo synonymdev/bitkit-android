@@ -11,6 +11,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.AppLabelTakenError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.test.BaseUnitTest
@@ -45,6 +46,7 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             PubkyCompanionClaimException.InvalidClaim("x") to R.string.profile__auth_approval_service_sign_in_again,
             PubkyCompanionClaimException.RelayDeliveryFailure("x") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
+            AppLabelTakenError() to R.string.pubky_auth__service_label_taken,
             WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.Recovery(stopped) to R.string.pubky_auth__identity_unavailable_desc,
         )

@@ -62,6 +62,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectShopUseCaseTest : BaseUnitTest() {
     companion object {
+        private const val CLIENT_ID = "paykit.test"
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
@@ -114,7 +115,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         assertEquals(AppApprovalOutcome.COMPLETED, sut(request(), ShopChoice("paykit server")).getOrThrow())
 
         inOrder(paykitAppsRepo, accountRepo, pubkyService) {
-            verifyBlocking(paykitAppsRepo) { open(LINK, null) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID, null) }
             verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, null) }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(accountRepo) { shareWith(eq(ACCOUNT_SHOP), eq("account"), any()) }
@@ -129,8 +130,9 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `the pubky the seller saw is the one that is asked and approves`() = test {
         val seen = "pubky$SELLER"
-        whenever(paykitAppsRepo.open(LINK, seen)).thenReturn(Result.success(wallet))
-        whenever(paykitAppsRepo.open(LINK, null)).thenReturn(Result.failure(PubkyAuthRequestError.RequesterChanged))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, seen)).thenReturn(Result.success(wallet))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null))
+            .thenReturn(Result.failure(PubkyAuthRequestError.RequesterChanged))
 
         sut(request(), ShopChoice("paykit server", seller = seen)).getOrThrow()
 
@@ -148,7 +150,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky prepares nothing`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK, null)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, sut(request(), ShopChoice("paykit server")).exceptionOrNull())
 
@@ -527,7 +529,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private fun openIn(wallet: PaykitSigningWallet) {
         openWallet = wallet
-        whenever { paykitAppsRepo.open(LINK, null) }.thenReturn(Result.success(wallet))
+        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null) }.thenReturn(Result.success(wallet))
         whenever { paykitAppsRepo.approve(LINK, SHOP, wallet) }
             .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
     }
@@ -548,7 +550,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private fun request(claim: PubkyAuthClaim? = PubkyAuthClaim.WatchOnlyAccount) = PubkyAuthRequest(
         rawUrl = LINK,
-        clientId = "paykit.test",
+        clientId = CLIENT_ID,
         relay = "",
         capabilities = "",
         permissions = emptyList(),

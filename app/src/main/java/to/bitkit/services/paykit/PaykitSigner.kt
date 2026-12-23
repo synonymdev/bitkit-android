@@ -2,10 +2,12 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.GrantApprover
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
+import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.WalletHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -15,24 +17,38 @@ import kotlin.time.Duration.Companion.seconds
 
 /** The calls of Paykit's `WalletHost` that sign with the identity's key, so the approvals run against fakes. */
 interface PaykitSigner {
+    /** The identity's apps, as this device's own records show them. */
+    suspend fun apps(): List<AppSummaryView>
+
     /** Checks that the app behind [link] can be approved here. It signs and sends nothing. */
     suspend fun reviewApp(link: String): ReviewedApp
 
     /** Approves [app] once the user said yes. Paykit takes that once for each review. */
     suspend fun approveApp(app: ReviewedApp): AppApprovalOutcome
     suspend fun resumeAppApprovals(): ResumedAppApprovals
+    suspend fun revokeApp(appId: ByteArray): RevokedApp
+
+    /** Ends every homeserver grant of the identity whose rights name [path]. */
+    suspend fun endGrants(path: String)
 }
 
 class PaykitSdkSigner(
     private val host: WalletHost,
     private val identitySecret: ByteArray,
     private val grants: GrantApprover,
+    private val endGrantsFor: suspend (path: String) -> Unit,
 ) : PaykitSigner {
+    override suspend fun apps() = host.apps(identitySecret)
+
     override suspend fun reviewApp(link: String) = host.reviewApp(identitySecret, link)
 
     override suspend fun approveApp(app: ReviewedApp) = app.approve(identitySecret, grants)
 
     override suspend fun resumeAppApprovals() = host.resumeAppApprovals(identitySecret, grants)
+
+    override suspend fun revokeApp(appId: ByteArray) = host.revokeApp(identitySecret, appId)
+
+    override suspend fun endGrants(path: String) = endGrantsFor(path)
 }
 
 /**

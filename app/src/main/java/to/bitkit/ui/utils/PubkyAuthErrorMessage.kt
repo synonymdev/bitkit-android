@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.WalletException
 import to.bitkit.R
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.AppLabelTakenError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -42,7 +43,8 @@ private fun WalletException.isInvalidAppLink() =
 
 /** Whether an app's sign-in link was refused for good, so that authorizing it again can't help. */
 fun Throwable.isRefusedAppLink() =
-    isBeforeSending() || this is WalletException.ApprovalRefused || this is WalletException && isInvalidAppLink()
+    this is AppLabelTakenError || isBeforeSending() || this is WalletException.ApprovalRefused ||
+        this is WalletException && isInvalidAppLink()
 
 private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyRingAuthTimeoutError -> R.string.profile__auth_error_timeout
@@ -53,6 +55,7 @@ private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyAuthRequestError.UnsupportedBitkitClaim -> R.string.profile__auth_error_unsupported_claim
     PubkyAuthRequestError.InvalidBitkitClaimCapabilities -> R.string.profile__auth_error_invalid_capabilities
     is PubkyException.SignupCodeRejected -> R.string.profile__auth_error_signup_code_rejected
+    is AppLabelTakenError -> R.string.pubky_auth__service_label_taken
     is WalletException.NotSigner -> R.string.pubky_auth__service_other_signer
     is WalletException if isInvalidAppLink() -> R.string.profile__auth_error_invalid_url
     is WalletException.ApprovalRefused -> R.string.profile__auth_approval_service_sign_in_again

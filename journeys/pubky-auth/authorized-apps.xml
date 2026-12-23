@@ -1,0 +1,12 @@
+<journey name="review and disconnect an authorized app">
+  <description>Use a build with Paykit on, an onboarded wallet with a Pubky identity created in Bitkit, and a Paykit Server on Paykit v0.2 that runs on regtest and was approved from this phone. Disconnecting is final: the server needs a new sign-in link afterwards.</description>
+  <actions>
+    <action>Open Profile. Verify the row "Authorized Apps" (id "ProfileAuthorizedApps") is under the edit, copy and share buttons, and tap it</action>
+    <action>Verify the list starts with "Bitkit" and "This device", and that the server's own name is below it with "App ID" and a shortened ID</action>
+    <action>Tap Bitkit. Verify App Details shows its client ID, the full App ID and its permissions, and has no Disconnect. Close it</action>
+    <action>Tap the server. Verify App Details shows its name, the full App ID, three permissions followed by "It cannot spend your funds." and an expiry date</action>
+    <action>Tap Disconnect (id "AuthorizedAppDisconnect"). Verify the confirmation names the server, then tap Cancel and verify the server is still listed without a state</action>
+    <action>Tap Disconnect again and confirm. Verify the details close and the server leaves the list</action>
+    <action>Request a payment from the server. Verify no payment request arrives in Bitkit</action>
+  </actions>
+</journey>
