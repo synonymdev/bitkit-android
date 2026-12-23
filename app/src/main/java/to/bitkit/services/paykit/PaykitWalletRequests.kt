@@ -1625,7 +1625,8 @@ class PaykitWalletRequests internal constructor(
     // their requests are kept for the names of their payers.
     private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> {
         val (own, services) = wallet.payeeActivity().partition { it.label == null }
-        keepServiceRecords(services)
+        // Until a read reaches the end they can be short, and a name shown already would go again.
+        if (behind !== wallet) keepServiceRecords(services)
         return own
     }
 

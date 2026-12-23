@@ -1776,7 +1776,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment to a shop's or a Locks request names its payer until the store is deleted`() = runTest {
+    fun `a payment to a shop's or a Locks request names its payer until a whole read lists it no more`() = runTest {
         val reader = ByteArray(32) { 6 }
         fun service(payer: ByteArray, address: String, reference: String) =
             payee(PayeeStatus.REQUESTED, label = "service").copy(
@@ -1809,8 +1809,28 @@ class PaykitWalletRequestsTest {
         assertEquals(setOf("shop", "locks"), sut.serviceRecords().map { it.requestHash?.decodeToString() }.toSet())
         assertEquals(emptyList(), orders.load())
 
-        sut.forgetPayments()
+        // While more waits the list can be short.
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        for (part in listOf(receiveReport(more = true), receiveReport(recordsUnlisted = "listing"))) {
+            sut.onRead(wallet, part)
+            sut.followOrders(wallet)
+            assertEquals(setOf(PAYER), payers("shop"))
+            assertEquals(2, sut.serviceRecords().size)
+        }
+        sut.onRead(wallet, receiveReport())
+        sut.followOrders(wallet)
         assertTrue(payers("shop").isEmpty())
+        assertEquals(emptyList(), sut.serviceRecords())
+    }
+
+    @Test
+    fun `the requests a connected service sent are gone with the store`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED, label = "shop")))
+        sut.followOrders(wallet)
+        assertEquals(1, sut.serviceRecords().size)
+
+        sut.forgetPayments()
+
         assertEquals(emptyList(), sut.serviceRecords())
     }
 
