@@ -130,6 +130,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.profile__auth_approval_service_unknown)).thenReturn("Unknown service")
         whenever(context.getString(R.string.profile__auth_approval_services_separator)).thenReturn(" and ")
         whenever(context.getString(R.string.profile__auth_error_title)).thenReturn("Authorization failed")
+        whenever(context.getString(R.string.profile__auth_approval_authorizing)).thenReturn("Authorizing")
+        whenever(context.getString(R.string.profile__auth_approval_service_finishing)).thenReturn("Bitkit finishes")
         whenever(
             context.getString(R.string.profile__auth_approval_watch_only_account_default_name, "paykit")
         ).thenReturn("paykit server")
@@ -205,11 +207,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
             sut.load(currentAuthUrl)
             advanceUntilIdle()
-            sut.requestAuthorize(currentAuthUrl)
-            runCurrent()
             val currentState = sut.uiState.value
             assertEquals(currentAuthUrl, currentState.authUrl)
-            assertEquals(ApprovalState.Authenticating, currentState.state)
+            assertEquals(ApprovalState.Authorize, currentState.state)
 
             approvalResult.complete(Result.failure(error))
             advanceUntilIdle()
@@ -1036,6 +1036,87 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         outcome.complete(Result.success(AppApprovalOutcome.COMPLETED))
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `authorizing another link while an approval runs says so and stays possible`() = test {
+        val otherUrl = "pubkyauth://signin?caps=/pub/other/:rw"
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        whenever(pubkyRepo.parseAuthUrl(otherUrl)).thenReturn(Result.success(authRequest(otherUrl, "/pub/other/:rw")))
+        whenever(pubkyRepo.approveAuth(otherUrl, "/pub/other/:rw", clientId)).thenReturn(Result.success(Unit))
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load(otherUrl)
+        runCurrent()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                sut.requestAuthorize(otherUrl)
+                runCurrent()
+                expectNoEvents()
+            }
+            assertEquals("Authorizing", awaitItem().title)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+            outcome.complete(Result.success(AppApprovalOutcome.UNCONFIRMED))
+            assertEquals("Not confirmed", awaitItem().title)
+        }
+
+        sut.requestAuthorize(otherUrl)
+        sut.confirmAuthorize(otherUrl)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `an approval that starts while another link asks for the PIN leaves that link's sheet at authorize`() = test {
+        val otherUrl = "pubkyauth://signin?caps=/pub/other/:rw"
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyRepo.parseAuthUrl(otherUrl)).thenReturn(Result.success(authRequest(otherUrl, "/pub/other/:rw")))
+        val sut = createSut()
+        sut.load(otherUrl)
+        advanceUntilIdle()
+        sut.requestAuthorize(otherUrl)
+        assertEquals(ApprovalState.Authenticating, sut.uiState.value.state)
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load(otherUrl)
+        runCurrent()
+        sut.requestAuthorize(otherUrl)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(otherUrl)
+            assertEquals("Authorizing", awaitItem().title)
+        }
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a shop's approval that fails behind another link's sheet is told and leaves that sheet as it is`() = test {
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        stubOtherLink()
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load("pubkyauth://other")
+        runCurrent()
+        val other = sut.uiState.value
+
+        ToastEventBus.events.test {
+            outcome.complete(Result.failure(PaykitWalletClosedError()))
+            assertEquals("Authorization failed", awaitItem().title)
+        }
+
+        assertEquals(other, sut.uiState.value)
+        verifyBlocking(paykitAppsRepo, never()) { markTold(any()) }
     }
 
     @Test

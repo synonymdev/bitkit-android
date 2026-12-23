@@ -280,6 +280,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     fun requestAuthorize(authUrl: String) {
         val state = _uiState.value
         if (state.authUrl != authUrl || state.state != ApprovalState.Authorize || !state.canAuthorize) return
+        if (inFlightAuthorization.get() != null) {
+            tellBusy()
+            return
+        }
         if (!_uiState.compareAndSet(state, state.copy(state = ApprovalState.Authenticating))) return
         viewModelScope.launch {
             _effects.emit(PubkyAuthApprovalEffect.RequestLocalAuth(authUrl))
@@ -359,7 +363,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     fun confirmAuthorize(authUrl: String) {
         val authorization = InFlightAuthorization(authUrl)
-        if (!inFlightAuthorization.compareAndSet(null, authorization)) return
+        if (!inFlightAuthorization.compareAndSet(null, authorization)) {
+            val state = _uiState.value
+            if (state.authUrl != authUrl || !state.state.isBeforeAuthorizing) return
+            cancelLocalAuth(authUrl)
+            tellBusy()
+            return
+        }
         val authorizingState = transitionToAuthorizing(authUrl)
         if (authorizingState == null) {
             inFlightAuthorization.compareAndSet(authorization, null)
@@ -373,6 +383,17 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             } finally {
                 inFlightAuthorization.compareAndSet(authorization, null)
             }
+        }
+    }
+
+    // One link is authorized at a time, and the one before can go on behind another link's sheet.
+    private fun tellBusy() {
+        viewModelScope.launch {
+            ToastEventBus.send(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.profile__auth_approval_authorizing),
+                description = context.getString(R.string.profile__auth_approval_service_finishing),
+            )
         }
     }
 
@@ -436,7 +457,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         showAnswer(request)
         val outcome = result.getOrElse {
-            handleApprovalFailure(it, authUrl)
+            handleApprovalFailure(it, authUrl, isShop = true)
             if (it.isRefusedAppLink()) {
                 dismiss(authUrl)
                 return
@@ -563,12 +584,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
-    private suspend fun handleApprovalFailure(error: Throwable, authUrl: String) {
+    // A shop's approval goes on while another link is open, so its failure is told there too.
+    private suspend fun handleApprovalFailure(error: Throwable, authUrl: String, isShop: Boolean = false) {
         // A Paykit error was logged where it came up, without the text a service sent with it.
         if (error !is PubkyAlreadySignedInError && error !is WalletException) {
             Logger.error("Auth approval failed", error, context = TAG)
         }
-        if (_uiState.value.authUrl != authUrl) return
+        if (_uiState.value.authUrl != authUrl && !isShop) return
         if (error is PubkyAlreadySignedInError) {
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
