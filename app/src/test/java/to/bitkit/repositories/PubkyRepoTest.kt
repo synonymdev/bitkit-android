@@ -4409,6 +4409,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a Ring identity's wallet is pending, until it first opened`() = test {
+        val pending = mutableListOf<Boolean>()
+        backgroundScope.launch { sut.isRingWalletPending().collect { pending.add(it) } }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        advanceUntilIdle()
+        assertEquals(listOf(false), pending)
+
+        stubAdoptedRingSource()
+        walletOpenToken.value = 1L
+        advanceUntilIdle()
+        assertEquals(listOf(false), pending)
+
+        walletOpenToken.value = 0L
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), pending)
+
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        walletOpenToken.value = 2L
+        walletOpenToken.value = 0L
+        advanceUntilIdle()
+        assertEquals(listOf(false, true, false), pending)
+    }
+
+    @Test
     fun `a return from Ring during a wallet wipe changes nothing`() = test {
         val link = "bitkit://paykit-ring/success?nonce=nonce"
         val finishWipe = CompletableDeferred<Unit>()

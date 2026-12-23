@@ -323,6 +323,7 @@ private fun Content(
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
                 isPayLoading = uiState.isPayLoading,
+                isRequestAvailable = uiState.isRequestAvailable,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
@@ -362,6 +363,7 @@ private fun ContactBody(
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
     isPayLoading: Boolean,
+    isRequestAvailable: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
@@ -410,7 +412,7 @@ private fun ContactBody(
                     isLoading = isPayLoading,
                     modifier = Modifier.testTag("ContactPay")
                 )
-            } else {
+            } else if (isRequestAvailable) {
                 val requestDescription = stringResource(R.string.wallet__payment_request_request)
                 ActionButton(
                     onClick = onClickRequest,
