@@ -13855,6 +13855,118 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertLinkOwnsSend()
     }
 
+    @Test
+    fun `a savings fee asked for an earlier payment never lands on a link opened meanwhile`() = test {
+        for (late in listOf(Result.success(900uL), Result.failure(AppError("no fee")))) {
+            val link = stubOnchainAmountScan(amountSats = 10_000u)
+            val fee = CompletableDeferred<Result<ULong>>()
+            whenever { lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()) }
+                .thenReturn(Result.success(100uL))
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            whenever { lightningRepo.calculateTotalFeeAtRate(any(), eq(2_000uL), any(), anyOrNull()) }
+                .doSuspendableAnswer { fee.await() }
+            confirmCurrentPayment()
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+            advanceUntilIdle()
+            clearInvocations(toastManager)
+            val reviewed = sut.sendUiState.value
+
+            fee.complete(late)
+            advanceUntilIdle()
+
+            assertLinkOwnsSend()
+            assertEquals(reviewed.onchainFeeUi, sut.sendUiState.value.onchainFeeUi)
+            verify(toastManager, never()).enqueue(any())
+            verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+        }
+    }
+
+    @Test
+    fun `a balance picked for an earlier request never opens a review over the next one`() = test {
+        val bolt11 = "lnbcrt1afterswitch"
+        val quote = CompletableDeferred<PaykitSpendingQuote>()
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.doSuspendableAnswer { quote.await() }
+        openRequest(
+            incomingRequest(Amount("usd", "10.00")),
+            onchainDestination(10_000u),
+            usdtDestination(10_000_000u),
+        )
+        assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        openRequest(incomingRequest(id = 2), lightningDestination(bolt11))
+
+        sut.sendEffect.test {
+            quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(2_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `an earlier payment's failure never opens its error over a link opened meanwhile`() = test {
+        val failures = listOf(PaykitPaymentFailure.EARLIER_SEND_OPEN, PaykitPaymentFailure.BELOW_MINIMUM)
+        for (failure in failures) {
+            val bolt11 = "lnbcrt1failedearlier"
+            val link = stubOnchainAmountScan(amountSats = 10_000u)
+            val answer = CompletableDeferred<Unit>()
+            stubLightningScan(bolt11, 2_000u)
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+            val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING)
+                .copy(failure = failure, minimumSats = 5_000u)
+            val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+            whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer {
+                answer.await()
+                null
+            }
+            whenever { formatMoneyValue(5_000u) }.doSuspendableAnswer {
+                answer.await()
+                "5 000"
+            }
+            confirmCurrentPayment()
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+            advanceUntilIdle()
+
+            sut.sendEffect.test {
+                answer.complete(Unit)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+
+            assertLinkOwnsSend()
+        }
+    }
+
+    @Test
+    fun `a failed hardware payment never opens its error over a link opened meanwhile`() = test {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        val answer = CompletableDeferred<PaykitPayment>()
+        openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
+        val paid = async { sut.payRequestWithHardware(signed) }
+        advanceUntilIdle()
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+            answer.complete(PaykitPayment(failed, paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)))
+            assertEquals(HwRequestPayment.Changed, paid.await())
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertLinkOwnsSend()
+    }
+
     private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: suspend () -> Unit) {
         val link = stubOnchainAmountScan(amountSats = 10_000u)
         val decoded = CompletableDeferred<Unit>()
