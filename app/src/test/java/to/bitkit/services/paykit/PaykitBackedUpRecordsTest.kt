@@ -97,6 +97,10 @@ class PaykitBackedUpRecordsTest {
                 MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
             ) { emptyMap() },
             dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
+            subscriptions = PaykitJsonFile(
+                file("subscriptions.json"),
+                MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+            ) { emptyMap() },
             plans = PaykitPaymentPlans(),
             effects = { null },
             usdtAddress = { "0xabc" },
