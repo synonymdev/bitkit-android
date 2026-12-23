@@ -458,6 +458,24 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription the user pays isn't active once it ended, also when its record contradicts itself`() = runTest {
+        withDays {
+            val running = subscription()
+            val ended = running.copy(status = RecurringRequestStatus.ENDED)
+            listOf(
+                running to true,
+                running.copy(divergent = true) to true,
+                ended to false,
+                ended.copy(divergent = true) to false,
+            ).forEach { (request, isActive) ->
+                whenever(wallet.recurringRequests()).thenReturn(listOf(request))
+
+                assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$request")
+            }
+        }
+    }
+
+    @Test
     fun `a subscription of a blocked payer, which the list leaves out, isn't active`() = runTest {
         orders.save(listOf(created()))
         whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
@@ -773,16 +791,19 @@ class PaykitWalletSubscriptionsTest {
     @Test
     fun `a period being paid stops once its subscription's record contradicts itself`() = runTest {
         withDays {
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
-            val period = PaykitReviewedRequest(duePeriod().key, null)
-            sut.journal.running.start("attempt", period)
-            sut.afterReceive(wallet)
-            assertNull(period.refusal)
+            for (status in listOf(RecurringRequestStatus.SUBSCRIBED, RecurringRequestStatus.ENDED)) {
+                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(status = status)))
+                val period = PaykitReviewedRequest(duePeriod().key, null)
+                sut.journal.running.start("attempt", period)
+                sut.afterReceive(wallet)
+                assertNull(period.refusal, "$status")
 
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(divergent = true)))
-            sut.afterReceive(wallet)
+                whenever(wallet.recurringRequests())
+                    .thenReturn(listOf(subscription().copy(status = status, divergent = true)))
+                sut.afterReceive(wallet)
 
-            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, period.refusal)
+                assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, period.refusal, "$status")
+            }
         }
     }
 
