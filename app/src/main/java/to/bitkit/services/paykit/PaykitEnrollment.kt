@@ -18,6 +18,7 @@ import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
 import java.security.SecureRandom
 
 /**
@@ -231,13 +232,15 @@ class PaykitEnrollmentFlow<W>(
     /**
      * Enrolls [identity], whose key is [identitySecret]. When this device no longer holds its signer, as after a
      * reinstall, on a restored wallet or once another identity was open here, the signer is restored here once, by the
-     * signer ID the wallet backup kept, if [mayRestoreSigner] allows it. Without one nothing tells that this wallet
-     * signed before, so it takes nothing over by itself.
+     * signer ID the wallet backup kept, if [mayRestoreSigner] allows it; if not, this fails with
+     * [PaykitSignerRestoreUsed]. Without one nothing tells that this wallet signed before, so it takes nothing over by
+     * itself. [giveBackSignerRestore] is called when a restore failed that a later start may repeat.
      */
     suspend fun enroll(
         identity: String,
         identitySecret: ByteArray,
         dispatchOrigin: String,
+        giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ): W {
         val state = stateStore.loadFor(identity)
@@ -263,16 +266,34 @@ class PaykitEnrollmentFlow<W>(
         }
         val approval = runSuspendCatching { approve() }.getOrElse {
             if (it !is WalletException.SignerRestoreRequired) throw it
-            val signerId = walletBackup.load().signerId(publicKey)
-            if (signerId == null || !mayRestoreSigner()) throw it
-            saveSignerId(publicKey, steps.restoreOwnSigner(identitySecret, signerId))
-            approve()
+            val signerId = walletBackup.load().signerId(publicKey) ?: throw it
+            if (!mayRestoreSigner()) throw PaykitSignerRestoreUsed()
+            saveSignerId(publicKey, restoreSigner(identitySecret, signerId, giveBackSignerRestore))
+            runSuspendCatching { approve() }.getOrElse { error ->
+                throw if (error is WalletException.SignerRestoreRequired) PaykitSignerRestoreUsed() else error
+            }
         }
         saveSignerId(publicKey, approval.signerId)
         steps.accept(reference, approval.identity, approval.claim)
         return steps.install(state, info.appId, stateStore)
     }
 
+    // None of these errors proves that Paykit sent nothing. Repeating the restore is safe all the same: Paykit finishes
+    // one that took effect, and answers NotSigner, changing nothing, while another installation signs.
+    private suspend fun restoreSigner(
+        identitySecret: ByteArray,
+        signerId: ByteArray,
+        giveBackSignerRestore: () -> Unit,
+    ): ByteArray = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
+        when (it) {
+            is WalletException.NotSent, is WalletException.RetryLater, is WalletException.NotSigner ->
+                giveBackSignerRestore()
+        }
+    }.getOrThrow()
+
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =
         walletBackup.update { it.withSignerId(publicKey, signerId) }
 }
+
+/** Paykit asks for the signer this wallet saved, and the one restore of this launch or sign-in is used up. */
+class PaykitSignerRestoreUsed : AppError("The Paykit signer restore is used up")

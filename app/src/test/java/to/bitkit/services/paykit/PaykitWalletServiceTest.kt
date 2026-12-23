@@ -128,6 +128,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `an error is described by its kind, never by its message`() {
         assertEquals("unexpected", PaykitWalletService.describe(IllegalStateException("secret aa")))
         assertEquals("homeserver timeout", PaykitWalletService.describe(HomeserverException.Timeout()))
+        assertEquals("signer_restore_used", PaykitWalletService.describe(PaykitSignerRestoreUsed()))
     }
 
     @Test
@@ -394,6 +395,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = listOf(
             WalletException.NotSigner() to true,
             WalletException.SignerRestoreRequired() to true,
+            PaykitSignerRestoreUsed() to false,
             WalletException.EnrollmentUnavailable() to false,
             WalletException.EnrollmentConflict() to false,
             WalletException.Closed() to false,
@@ -832,6 +834,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(5.seconds)
 
         assertEquals(2, resumes)
+    }
+
+    @Test
+    fun `a payment paykit left unfinished resumes at each read, until its failure reaches the request flows`() = test {
+        val failed = PaymentOutcome.Failed("attempt", "on-chain send failed")
+        var stage = PaymentStage.PAYING
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(List(5) { report() })
+        stubReads(wallet, left)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        var resumes = 0
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes < 3) return@doSuspendableAnswer emptyList()
+            stage = PaymentStage.FINISHED
+            listOf(failed)
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(left.isEmpty())
+        assertEquals(3, resumes)
+        verify(requests).handleOutcomes(listOf(failed), wallet)
     }
 
     @Test

@@ -3,13 +3,16 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.Test
+import org.mockito.kotlin.mock
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
 import to.bitkit.ext.toHex
@@ -19,7 +22,9 @@ import to.bitkit.test.memoryKeychain
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -41,6 +46,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), json)
     private val steps = FakeSteps()
     private var randomCalls = 0
+    private var mayRestoreSigner = true
     private val sut = PaykitEnrollmentFlow(steps, stateStore, walletBackup, CLIENT_ID) { size ->
         randomCalls++
         ByteArray(size) { randomCalls.toByte() }
@@ -140,7 +146,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     fun `a signer another installation holds is never taken back, and the saved signer id stays`() = test {
         saveSignerId()
         steps.signerRestoreRequired = true
-        steps.isSignedElsewhere = true
+        steps.restoreError = WalletException.NotSigner()
 
         assertFailsWith<WalletException.NotSigner> { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true } }
 
@@ -153,7 +159,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         saveSignerId()
         steps.signerRestoreRequired = true
 
-        assertFailsWith<WalletException.SignerRestoreRequired> {
+        assertFailsWith<PaykitSignerRestoreUsed> {
             sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false }
         }
 
@@ -167,12 +173,77 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         steps.signerRestoreRequired = true
         steps.restoreIsLost = true
 
-        assertFailsWith<WalletException.SignerRestoreRequired> {
+        assertFailsWith<PaykitSignerRestoreUsed> {
             sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
         }
 
         assertEquals(1, steps.signerRestores.size)
         assertEquals(2, steps.approvals)
+    }
+
+    @Test
+    fun `a restore paykit can safely repeat runs again at the next start`() = test {
+        saveSignerId()
+        steps.signerRestoreRequired = true
+        val errors = listOf(
+            WalletException.NotSent(mock<WalletFailure>()) to false,
+            WalletException.RetryLater(mock<WalletFailure>()) to false,
+            WalletException.NotSigner() to true,
+        )
+        for ((error, isManagedElsewhere) in errors) {
+            steps.restoreError = error
+            steps.restoreAttempts = 0
+
+            repeat(3) {
+                val failure = assertNotNull(startAgain().exceptionOrNull())
+                assertEquals<Any>(error::class, failure::class)
+                assertEquals(isManagedElsewhere, PaykitWalletService.isManagedElsewhere(failure))
+            }
+
+            assertEquals(3, steps.restoreAttempts, "$error")
+        }
+        steps.restoreError = null
+        assertEquals("wallet", startAgain().getOrThrow())
+    }
+
+    @Test
+    fun `a restore that failed any other way is used up, which names no other signer`() = test {
+        saveSignerId()
+        steps.signerRestoreRequired = true
+        val errors = listOf(
+            WalletException.OutcomeUnknown(mock<WalletFailure>()),
+            WalletException.Recovery(mock<WalletFailure>()),
+            WalletException.Storage(StorageException.Unavailable()),
+            CancellationException("stopped"),
+        )
+        for (error in errors) {
+            mayRestoreSigner = true
+            steps.restoreError = error
+            steps.restoreAttempts = 0
+
+            assertEquals<Any?>(error::class, startAgain().exceptionOrNull()?.let { it::class })
+            repeat(2) {
+                val failure = assertIs<PaykitSignerRestoreUsed>(startAgain().exceptionOrNull(), "$error")
+                assertFalse(PaykitWalletService.isManagedElsewhere(failure))
+            }
+
+            assertEquals(1, steps.restoreAttempts, "$error")
+        }
+    }
+
+    @Test
+    fun `a restore that went through is used up, also when the approval after it fails`() = test {
+        saveSignerId()
+        steps.signerRestoreRequired = true
+        steps.restoredApprovalError = WalletException.RetryLater(mock<WalletFailure>())
+        assertIs<WalletException.RetryLater>(startAgain().exceptionOrNull())
+
+        // Another device takes signing over, so this one's records are behind.
+        steps.restoredApprovalError = null
+        steps.restoreIsLost = true
+
+        assertIs<PaykitSignerRestoreUsed>(startAgain().exceptionOrNull())
+        assertEquals(1, steps.restoreAttempts)
     }
 
     @Test
@@ -224,6 +295,13 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         )
     }
 
+    // As the wallet service starts it: the restore is taken once, and is there again once it is given back.
+    private suspend fun startAgain(): Result<String> = runCatching {
+        sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN, giveBackSignerRestore = { mayRestoreSigner = true }) {
+            mayRestoreSigner.also { mayRestoreSigner = false }
+        }
+    }
+
     private suspend fun saveSignerId() = walletBackup.update { it.withSignerId(IDENTITY_BYTES, SAVED_SIGNER_ID) }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {
@@ -255,7 +333,9 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         var signerRestoreRequired = false
         var restoreIsLost = false
         var approvalError: WalletException? = null
-        var isSignedElsewhere = false
+        var restoredApprovalError: WalletException? = null
+        var restoreError: Exception? = null
+        var restoreAttempts = 0
         var signerId = SAVED_SIGNER_ID
         val signerRestores = mutableListOf<String>()
         var approvals = 0
@@ -296,6 +376,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             clientKeys += clientKey.toHex()
             authSecrets += authSecret.toHex()
             approvalError?.let { throw it }
+            if (signerRestores.isNotEmpty()) restoredApprovalError?.let { throw it }
             if (signerRestoreRequired && (restoreIsLost || signerRestores.isEmpty())) {
                 throw WalletException.SignerRestoreRequired()
             }
@@ -303,7 +384,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
 
         override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray {
-            if (isSignedElsewhere) throw WalletException.NotSigner()
+            restoreAttempts++
+            restoreError?.let { throw it }
             signerRestores += signerId.toHex()
             this.signerId = NEW_SIGNER_ID
             return NEW_SIGNER_ID
