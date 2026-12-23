@@ -442,7 +442,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         runCurrent()
 
         // It waits for the resume's use of the signer to end.
-        val approving = launch { sut.approve(LINK, SHOP) }
+        val approving = launch { sut.approve(LINK, SHOP, SELLER) }
         runCurrent()
         assertTrue(signer.approved.isEmpty())
         gate.complete(Unit)
