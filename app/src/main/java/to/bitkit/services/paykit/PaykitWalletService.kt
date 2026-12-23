@@ -750,7 +750,7 @@ class PaykitWalletService @Inject constructor(
             requests.get().onUsdtReceived(attemptId, received)
             PubkyPublicKeyFormat.fromBytes(payer)?.let { usdtContacts.get().set(received.transfer, it) }
         },
-        onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
+        onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
     )
 
     // An app Ring approved writes with the session Ring granted it, any other with the identity's own.
