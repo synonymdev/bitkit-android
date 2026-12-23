@@ -3166,6 +3166,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val identity = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         whenever { paykitWalletService.deleteContact(any()) }.thenAnswer { throw TestAppError("Wallet busy") }
+        whenever { paykitWalletService.contacts() }.thenReturn(listOf(VALID_CONTACT_KEY_B))
         val errors = mutableListOf<Throwable?>()
         backgroundScope.launch(testDispatcher) {
             sut.signIn.filterNotNull().collect { errors += sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull() }
