@@ -82,11 +82,10 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     @Test
     fun `with a backup paykit can't use the identity enrolls`() = test {
         val unusable = listOf(
+            WalletException.NeedsUser(failure("backup_unusable")),
             WalletException.InvalidInput("backup"),
-            WalletException.OutcomeUnknown(failure("invalid_data")),
             WalletException.Recovery(failure("backup_naming_key")),
-            WalletException.NotSent(failure("usage")),
-            WalletException.Permanent(failure("not_automatic")),
+            WalletException.NotSent(failure("client_usage")),
         )
         for (error in unusable) {
             steps.restored.clear()
@@ -116,6 +115,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             WalletException.Storage(StorageException.Unavailable()),
             WalletException.RetryLater(failure("not_now")),
             WalletException.OutcomeUnknown(failure("transport")),
+            WalletException.NeedsUser(failure("backup_outdated")),
         )
         for (error in errors) {
             steps.restoreError = error

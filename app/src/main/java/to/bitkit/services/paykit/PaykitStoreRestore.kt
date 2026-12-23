@@ -68,16 +68,13 @@ class PaykitStoreRestore<W>(
 ) {
     companion object {
         private const val TAG = "PaykitStoreRestore"
-        private const val INVALID_DATA = "invalid_data"
+        private const val UNUSABLE_CODE = "backup_unusable"
 
-        // Paykit checks the backup's bytes before it writes or asks anyone, so each refusal is of the bytes: no later
+        // Paykit checks the backup's bytes before it writes or asks anyone, so each of these is of the bytes: no later
         // try with them ends otherwise. A store or runtime that failed says nothing of them.
         private fun isUnusable(error: Throwable): Boolean = when (error) {
-            is WalletException.InvalidInput, is WalletException.NotSent, is WalletException.Permanent,
-            is WalletException.Recovery,
-            -> true
-
-            is WalletException.OutcomeUnknown -> error.failure.code() == INVALID_DATA
+            is WalletException.NeedsUser -> error.failure.code() == UNUSABLE_CODE
+            is WalletException.InvalidInput, is WalletException.NotSent, is WalletException.Recovery -> true
             else -> false
         }
     }
