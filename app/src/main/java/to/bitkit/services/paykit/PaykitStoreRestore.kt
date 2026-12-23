@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
@@ -19,8 +20,8 @@ interface PaykitStoreRestoreSteps<W> {
     suspend fun restore(copy: PaykitStoreCopy): W
 
     /**
-     * Reads the feed once: whether the app was removed from the identity, or left it. Null when it can't tell yet, as
-     * the feed has more to read.
+     * Reads the feed: whether the app was removed from the identity, or left it, also when an earlier read brought
+     * that. Null when it can't tell yet, as the feed has more to read.
      */
     suspend fun isRemoved(wallet: W): Boolean?
 
@@ -40,20 +41,33 @@ class PaykitSdkStoreRestoreSteps(
 
 private const val LEFT = "left"
 
+// As a wake, it reads a few pages at most.
+private const val FIRST_READS = 5
+
+private fun List<WalletEvent>.hasRemoval() = any {
+    val account = it.data as? WalletEventData.Account
+    account?.event is AccountEvent.Removed || account?.event is AccountEvent.Left
+}
+
 internal suspend fun NativeWallet.isAppRemoved(
     onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
-): Boolean? = try {
-    val report = receive()
-    val isRemoved = report.events.any {
-        val account = it.data as? WalletEventData.Account
-        account?.event is AccountEvent.Removed || account?.event is AccountEvent.Left
+): Boolean? {
+    try {
+        // Paykit reports a removal only once, so one that an earlier read brought, such as a wake's, shows only here.
+        if (unacknowledgedEvents().hasRemoval()) return true
+        repeat(FIRST_READS) {
+            val report = receive()
+            if (report.events.hasRemoval()) return true
+            // It may have brought a new receive key, which no later read reports.
+            onRead(this, report)
+            if (report.stopped) return null
+            if (!report.more) return false
+        }
+        return null
+    } catch (e: WalletException.Recovery) {
+        if (e.failure.code() != LEFT) throw e
+        return true
     }
-    // It may have brought a new receive key, which no later read reports.
-    if (!isRemoved) onRead(this, report)
-    isRemoved.takeIf { it || !report.more && !report.stopped }
-} catch (e: WalletException.Recovery) {
-    if (e.failure.code() != LEFT) throw e
-    true
 }
 
 /**
@@ -65,6 +79,8 @@ class PaykitStoreRestore<W>(
     private val stateStore: PaykitEnrollmentStateStore,
     private val deleteStore: suspend () -> Unit,
     private val load: suspend (identity: ByteArray) -> PaykitStoreCopy?,
+    /** The ID of the signer the app was approved with, null when there is none for Bitkit to bring back. */
+    private val signerId: (identity: ByteArray) -> ByteArray?,
 ) {
     companion object {
         private const val TAG = "PaykitStoreRestore"
@@ -86,9 +102,10 @@ class PaykitStoreRestore<W>(
      * The wallet of [identity]'s app, or null when there is no backup Paykit can use, so the identity enrolls. Throws
      * while that can't be found out: the wallet stays closed, and the next open tries again.
      */
-    suspend fun restore(identity: String, isSignerMissing: Boolean): W? {
-        val copy = load(requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" })
-            ?: return null
+    suspend fun restore(identity: String): W? {
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        val copy = load(publicKey) ?: return null
+        val missingSignerId = signerId(publicKey)
         val wallet = runSuspendCatching { steps.restore(copy) }.getOrElse {
             if (!isUnusable(it)) throw it
             Logger.warn("Skipped a Paykit store backup that can't be used: '${describe(it)}'", context = TAG)
@@ -96,7 +113,7 @@ class PaykitStoreRestore<W>(
         }
         // Marked before the first read, so a kill from here on opens this app and never restores over it.
         closeUnlessDone(wallet, steps::close) {
-            stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, isSignerMissing))
+            stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId))
         }
         Logger.info("Restored the Paykit store from its backup", context = TAG)
         return wallet
@@ -108,7 +125,8 @@ class PaykitStoreRestore<W>(
      * fails says nothing, and the next open makes it again.
      */
     suspend fun isStillInstalled(wallet: W): Boolean {
-        val state = stateStore.load()?.takeIf { it.isRestoredUnread } ?: return true
+        val state = closeUnlessDone(wallet, steps::close) { stateStore.load() }?.takeIf { it.isRestoredUnread }
+            ?: return true
         val isRemoved = closeUnlessDone(wallet, steps::close) {
             runSuspendCatching { steps.isRemoved(wallet) }.getOrElse {
                 Logger.warn("Failed to read a restored Paykit app: '${describe(it)}'", context = TAG)

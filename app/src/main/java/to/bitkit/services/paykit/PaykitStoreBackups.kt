@@ -23,6 +23,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -40,7 +41,10 @@ class PaykitStoreBackups @Inject constructor(
     /** Where a read of an app's feed ended. */
     private data class Cursor(val appId: String, val generation: ULong, val sequence: ULong)
 
-    private class Read(val wallet: NativeWallet, val appId: ByteArray, val cursor: Cursor)
+    private class Read(val wallet: NativeWallet, val appId: ByteArray, val cursor: Cursor) {
+        fun isBefore(other: Read?): Boolean = other?.wallet === wallet &&
+            compareValuesBy(cursor, other.cursor, Cursor::generation, Cursor::sequence) < 0
+    }
 
     private val scope = appScope(ioDispatcher, TAG)
     private val uploadMutex = Mutex()
@@ -51,6 +55,8 @@ class PaykitStoreBackups @Inject constructor(
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
     private val isPayScreenOpen = MutableStateFlow(false)
+
+    private val readLock = Any()
 
     // The last read that reached the end of the feed: a backup is told apart from an older one by where that was.
     @Volatile
@@ -67,26 +73,38 @@ class PaykitStoreBackups @Inject constructor(
     suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport) {
         val isRotated = report.events.any { (it.data as? WalletEventData.Key)?.event is KeyEvent.Rotated }
         val isWhole = report.recordsUnlisted == null && !report.more && !report.stopped
-        if (isWhole) {
+        val read = if (isWhole) {
             val appId = lastRead?.takeIf { it.wallet === wallet }?.appId
                 ?: runSuspendCatching { wallet.appId() }.getOrElse {
                     Logger.warn("Failed to read which Paykit app to back up: '${describe(it)}'", context = TAG)
                     return
                 }
-            lastRead = Read(wallet, appId, Cursor(appId.toHex(), report.generation, report.sequence))
+            Read(wallet, appId, Cursor(appId.toHex(), report.generation, report.sequence))
+        } else {
+            null
         }
-        val cursor = lastRead?.cursor
-        if (!isRotated && (!isWhole || cursor == asked)) return
-        asked = cursor
-        onChanged()
+        val isDue = synchronized(readLock) {
+            // Two reads of a wallet can run at once, and the older one can come here last.
+            if (read != null && !read.isBefore(lastRead)) lastRead = read
+            val cursor = lastRead?.cursor
+            (isRotated || isWhole && cursor != asked).also { if (it) asked = cursor }
+        }
+        if (isDue) onChanged()
+    }
+
+    /** The store is gone, so nothing read of it counts for the next one. */
+    fun onStoreDeleted() = synchronized(readLock) {
+        lastRead = null
+        asked = null
     }
 
     /** No backup starts while the Pay screen is open, so none holds a payment up. */
     fun setPayScreenOpen(isOpen: Boolean) = isPayScreenOpen.update { isOpen }
 
     /**
-     * Uploads the store as it is now. When Paykit can't back it up, as once the wallet closed, the stored backup stays
-     * as it is, and the next read or change asks for another; only an upload the server didn't take fails.
+     * Uploads the store as it is now. Fails when Paykit can't back it up now, or the server didn't take it: the change
+     * then still waits for its backup. What is stored stays once the wallet closed, whose next open asks again, and
+     * once its app left or stopped.
      */
     suspend fun upload() {
         isPayScreenOpen.first { !it }
@@ -99,16 +117,17 @@ class PaykitStoreBackups @Inject constructor(
         val read = lastRead ?: return
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)
-            // Later the same call may pass, so the next read asks again also where nothing new was in it.
-            if (isPassing(it)) asked = null
+            when (it) {
+                is WalletException.Closed -> synchronized(readLock) { asked = null }
+                is WalletException.Recovery -> Unit
+                else -> throw PaykitStoreNotBackedUp()
+            }
             return
         }
         val (bytes, identity) = data
         remote.save(identity, PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes))
     }
-
-    private fun isPassing(error: Throwable): Boolean = error is WalletException.Closed ||
-        error is WalletException.RetryLater ||
-        error is WalletException.NotSent ||
-        error is WalletException.OutcomeUnknown
 }
+
+/** Paykit can't back its store up now. A later try may pass. */
+class PaykitStoreNotBackedUp : AppError("Paykit can't back up its store now")

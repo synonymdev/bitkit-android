@@ -767,6 +767,7 @@ class PaykitWalletService @Inject constructor(
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
             store.delete()
+            storeBackups.onStoreDeleted()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
             requests.get().onReset()
@@ -930,10 +931,11 @@ class PaykitWalletService @Inject constructor(
                 deleteStore()
             },
             load = ::loadStoreBackup,
+            signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
         val installed = state?.appId?.let { host.load(it.fromHex()) }
             ?: ringSignIn.install(identity)
-            ?: if (isNew) restore.restore(identity, isSignerMissing = key.ringPubky == null) else null
+            ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             scope.launch { ringSignIn.finish() }
             return installed
@@ -965,20 +967,16 @@ class PaykitWalletService @Inject constructor(
     // The backup of the store doesn't bring back the signer of an identity created in Bitkit. The app works without it,
     // so nothing waits for it, and one that can't be restored now is tried again at a later open.
     private suspend fun restoreMissingSigner(wallet: NativeWallet) {
-        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()?.takeIf { it.isSignerMissing } ?: return
+        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()
+        if (state?.missingSignerId == null) return
         val key = identityKey()?.takeIf { it.ringPubky == null } ?: return
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
-        if (!state.isFor(identity)) return
         val identitySecret = key.secretKeyHex.fromHex()
         try {
-            val isRestored = enrollmentFlow(host(paymentMethod(), state))
-                .restoreSigner(identity, identitySecret, ::allowSignerRestore) {
+            enrollmentFlow(host(paymentMethod(), state))
+                .restoreMissingSigner(identity, identitySecret, ::allowSignerRestore) {
                     mayRestoreSigner { nativeWallet === wallet }
                 }
-            if (!isRestored) return
-            stateStore.save(state.withSigner())
-            Logger.info("Restored the signer of a restored Paykit app", context = TAG)
         } finally {
             identitySecret.fill(0)
         }
