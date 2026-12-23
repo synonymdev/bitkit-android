@@ -64,6 +64,9 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(pubkyRepo.ringSignInLink(PUBKY)).thenReturn(Result.success(LINK))
         whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.success(Unit))
         whenever(ringSignIn.await()).doSuspendableAnswer { ending ?: approval.await() }
+        whenever(ringSignIn.isApprovedFor(PUBKY)).thenAnswer {
+            (ending ?: if (approval.isCompleted) approval.getCompleted() else null) is PaykitRingSignInResult.Approved
+        }
     }
 
     @Test
@@ -112,6 +115,19 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(paykitWalletService).launchStart()
         assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `an approval whose sign-in ended before it was used adopts nothing`() = test {
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        ending = PaykitRingSignInResult.Approved("session")
+        // A wipe or a sign-out ended it.
+        whenever(ringSignIn.isApprovedFor(PUBKY)).thenReturn(false)
+
+        assertNull(sut.signIn(PUBKY).getOrThrow())
+
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).launchStart()
     }
 
     @Test

@@ -147,7 +147,9 @@ class RingSignInRepo @Inject constructor(
             PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()
         }
 
-    private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
+    // Null when the approved sign-in ended before it was used, as in a wipe.
+    private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile?): Boolean? {
+        if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         paykitWalletService.launchStart()
         return hasProfile
