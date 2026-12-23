@@ -1055,7 +1055,18 @@ class ActivityRepoTest : BaseUnitTest() {
             whenever(coreService.activity.getActivity(it.id, HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(it))
         }
 
-        sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+        val linked = listOf(sent.copy(contact = PAYEE), received.copy(contact = PAYEE), removedHere, assignedHere)
+            .map { Activity.Onchain(it) }
+        whenever(
+            coreService.activity.get(
+                eq(HARDWARE_WALLET_ID), eq(ActivityFilter.ONCHAIN), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(linked)
+
+        val result = sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+
+        assertEquals<List<Activity>>(linked, result, "The wallet's list shows the contacts at once")
 
         val ids = argumentCaptor<String>()
         val updated = argumentCaptor<Activity>()
