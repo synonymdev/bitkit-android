@@ -20,6 +20,7 @@ import to.bitkit.data.WatchOnlyAccountData
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
 import to.bitkit.data.markAccountActive
+import to.bitkit.data.markAccountDelivered
 import to.bitkit.data.reserveAccountIndex
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
@@ -64,6 +65,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
             val change = it.getArgument<(List<WatchOnlyAccountRecord>) -> List<WatchOnlyAccountRecord>>(0)
             stored = stored.copy(accounts = change(stored.accounts))
         }
+        onBlocking { markDelivered(any()) } doAnswer { stored = stored.markAccountDelivered(it.getArgument(0)) }
         onBlocking { markActive(any()) } doAnswer { stored = stored.markAccountActive(it.getArgument(0)) }
         onBlocking { reserveAccountIndex(any(), any()) } doAnswer {
             stored.reserveAccountIndex(it.getArgument(0), it.getArgument(1)).also { stored = it.data }.accountIndex
@@ -115,17 +117,37 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an account whose sharing was cut short is finished once its shop joins`() = test {
+    fun `an account whose sharing was cut short stays watched and is finished only once its shop got it`() = test {
         whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }
             .doSuspendableAnswer { awaitCancellation() }
         val connecting = launch { connect(ShopChoice("paykit server")) }
         runCurrent()
         connecting.cancelAndJoin()
-        assertEquals(listOf(WatchOnlyAccountSetupState.Authorizing), stored.accounts.map { it.setupState })
 
+        // As a resume does when the approval of an earlier link of this shop completed.
+        accountRepo.finishSetup(ACCOUNT_SHOP)
+        assertEquals(listOf(WatchOnlyAccountSetupState.Authorizing), stored.accounts.map { it.setupState })
+        assertEquals(listOf(true), stored.accounts.map { it.isTrackingEnabled })
+
+        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }.doSuspendableAnswer { sent++ }
+        connect(ShopChoice("paykit server"))
         accountRepo.finishSetup(ACCOUNT_SHOP)
 
+        assertEquals(1, sent)
         assertEquals(listOf(WatchOnlyAccountSetupState.Active), stored.accounts.map { it.setupState })
+    }
+
+    @Test
+    fun `an earlier approval that completes finishes no account that is still being sent`() = test {
+        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }.doSuspendableAnswer {
+            accountRepo.finishSetup(ACCOUNT_SHOP)
+            throw PubkyCompanionClaimException.InvalidClaim("x")
+        }
+
+        assertTrue(connect(ShopChoice("paykit server")).isFailure)
+
+        assertEquals(listOf(WatchOnlyAccountSetupState.PendingDelivery), stored.accounts.map { it.setupState })
+        assertEquals(listOf(false), stored.accounts.map { it.isTrackingEnabled })
     }
 
     @Test

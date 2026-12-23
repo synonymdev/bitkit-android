@@ -131,12 +131,13 @@ class ConnectShopUseCase @Inject constructor(
                 } else {
                     watchOnlyAccountRepo.trackReusedAccount(account.id)
                 }
-                if (made?.isDelivered == true) return@run
                 // With USDT off now, an answer that names the address is made again without it.
-                val answer = made?.takeUnless { it.sharesUsdt && !usdtPreferences.enabled.first() }
+                val answer = made?.takeIf { it.isDelivered || !it.sharesUsdt || usdtPreferences.enabled.first() }
                     ?: answer(shop, wallet, prepared, usdtAddress)
                 watchOnlyAccountRepo.shareWith(owner, account.id) {
-                    wallet.run { send(request.rawUrl, wallet, key, answer, earlier = made) }
+                    if (!answer.isDelivered) {
+                        wallet.run { send(request.rawUrl, wallet, key, answer, earlier = made) }
+                    }
                 }
             }
         }.onFailure {

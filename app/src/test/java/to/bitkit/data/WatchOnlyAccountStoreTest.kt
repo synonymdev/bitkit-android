@@ -206,10 +206,13 @@ class WatchOnlyAccountStoreTest {
             accounts = listOf(pendingAccount),
             highestAccountIndexByWallet = mapOf("0" to 7),
             pendingAccountIndexByRequest = mapOf(requestKey to 7, "0:other" to 8),
-        )
+        ).markAccountDelivered(pendingAccount.id)
+        assertEquals(setOf(pendingAccount.id), data.deliveredAccountIds)
 
         val activated = data.markAccountActive(pendingAccount.id)
 
+        assertEquals(emptySet(), activated.deliveredAccountIds)
+        assertEquals(activated, activated.markAccountDelivered(pendingAccount.id))
         assertTrue(activated.accounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Active, activated.accounts.single().setupState)
         assertFalse(requestKey in activated.pendingAccountIndexByRequest)

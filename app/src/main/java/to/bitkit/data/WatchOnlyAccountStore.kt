@@ -105,6 +105,12 @@ class WatchOnlyAccountStore @Inject constructor(
         checkNotNull(reservedIndex)
     }
 
+    /** Saves that the shop of the account [id] has it for sure. */
+    suspend fun markDelivered(id: String) = withContext(ioDispatcher) {
+        store.updateData { current -> current.markAccountDelivered(id) }
+        Unit
+    }
+
     suspend fun markActive(id: String) = withContext(ioDispatcher) {
         store.updateData { current -> current.markAccountActive(id) }
         Unit
@@ -130,6 +136,8 @@ data class WatchOnlyAccountData(
     val accountsPendingRemoval: List<WatchOnlyAccountRecord> = emptyList(),
     val highestAccountIndexByWallet: Map<String, Int> = emptyMap(),
     val pendingAccountIndexByRequest: Map<String, Int> = emptyMap(),
+    /** The accounts whose setup hasn't finished though their shop has them. Only this device knows, no backup does. */
+    val deliveredAccountIds: Set<String> = emptySet(),
 )
 
 data class WatchOnlyAccountReconciliationState(
@@ -180,6 +188,11 @@ internal fun WatchOnlyAccountData.reserveAccountIndex(
     )
 }
 
+internal fun WatchOnlyAccountData.markAccountDelivered(id: String): WatchOnlyAccountData {
+    val isUnfinished = accounts.any { it.id == id && it.setupState != WatchOnlyAccountSetupState.Active }
+    return if (isUnfinished) copy(deliveredAccountIds = deliveredAccountIds + id) else this
+}
+
 internal fun WatchOnlyAccountData.markAccountActive(id: String): WatchOnlyAccountData {
     val account = checkNotNull(accounts.firstOrNull { it.id == id }) {
         "Watch-only account '$id' not found"
@@ -195,6 +208,7 @@ internal fun WatchOnlyAccountData.markAccountActive(id: String): WatchOnlyAccoun
     return copy(
         accounts = updatedAccounts,
         pendingAccountIndexByRequest = pendingAccountIndexByRequest - requestKey,
+        deliveredAccountIds = deliveredAccountIds - id,
     )
 }
 

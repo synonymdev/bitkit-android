@@ -59,7 +59,7 @@ A message holds at most 2,008 bytes, what fits the relay's limit once encrypted.
 - Once the wallet of the approval closed, nothing is set up, signed or sent any more, not even a message made before.
 - Bitkit saves a new account, marks it as authorizing and loads it before the message is sent, because the shop can use the account as soon as it has it. An account that was never sent goes back to pending and is unloaded. One the shop may have stays loaded, whatever happens to the approval.
 - The shop is saved with its account right before the message is sent, and any other account it had loses it. If sending fails or is canceled, the accounts get their earlier shops back; only a new account the shop may have stays with it.
-- The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later.
+- The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later. That counts only for an account whose message arrived for sure, and only in the wallet it belongs to: an earlier approval of the shop can end while another account is still being sent.
 - Account registration and address revelation finish before the message is sent. LDK's periodic sync fetches transaction history; a full wallet sync isn't needed.
 - Disabling tracking unloads the account from LDK Node at runtime. It does not delete persisted wallet state, the xpub, or the shop's permissions.
 - LDK Node starts without the accounts; after each start a WorkManager worker loads enabled active or authorizing accounts into the running node, and keeps loading when the app closes. Electrum full scans use a batch size of `100` and stop gap of `1000`.

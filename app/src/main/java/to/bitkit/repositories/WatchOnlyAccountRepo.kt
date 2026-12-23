@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.AddressType
@@ -161,6 +162,7 @@ class WatchOnlyAccountRepo @Inject constructor(
         try {
             share()
             isShared = true
+            store.markDelivered(id)
         } finally {
             if (!isShared) {
                 restoreShops(earlier.filter { it.id != id || it.setupState == WatchOnlyAccountSetupState.Active })
@@ -183,11 +185,18 @@ class WatchOnlyAccountRepo @Inject constructor(
         }
     }
 
-    /** Finishes the setup of the account [shop] got, once that shop has joined. */
+    /**
+     * Finishes the setup of the account [shop] got, once that shop has joined with this wallet. One whose message didn't
+     * arrive for sure isn't the account it joined with, as when an earlier link's approval ends.
+     */
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
-            store.load()
-                .filter { it.shop == shop && it.setupState == WatchOnlyAccountSetupState.Authorizing }
+            val walletIndex = lightningService.currentWalletIndex
+            val current = store.data.first()
+            current.accounts
+                .filter { it.walletIndex == walletIndex && it.shop == shop }
+                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing }
+                .filter { it.id in current.deliveredAccountIds }
                 .forEach { store.markActive(it.id) }
         }
     }
