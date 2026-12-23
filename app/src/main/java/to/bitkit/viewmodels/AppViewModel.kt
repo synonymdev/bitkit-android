@@ -3050,19 +3050,21 @@ class AppViewModel @Inject constructor(
 
     /**
      * With no node start coming, or one that takes longer than [awaitRouteBalances] waits, a request waits for the node
-     * to run: a balance no running node confirmed never tells how it is paid. Spark and USDT need no node.
+     * to run, also when it stops again meanwhile: a balance no running node confirmed never tells how it is paid. Spark
+     * and USDT need no node.
      */
     private suspend fun awaitRunningNode(
         payment: ContactPaymentContext,
         route: PaykitRouteUi,
         walletGeneration: Long?,
     ) {
-        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
         if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
-        val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
-        if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
-        lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
-        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+        while (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
+            val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
+            if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
+            lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
+            waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+        }
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {

@@ -14273,6 +14273,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request waits on when the node stops again before its channels are known`() = test {
+        val bolt11 = "lnbcrt1stoppingnode"
+        val state = stubFailedNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        var isStopping = true
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            if (isStopping) state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        }
+
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, "Nothing tells yet what can pay it")
+
+        isStopping = false
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
     fun `a dollar request that USDT covers opens on USDT though the node failed to start`() = test {
         val bolt11 = "lnbcrt1failednodeusdt"
         stubFailedNode(bolt11)
