@@ -641,20 +641,40 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
     @Test
     fun `an address given here is taken elsewhere once a merged copy reserved up to it or excludes it`() = test {
+        givesAddressesFrom12()
+        sut.mergeBackup(mapOf("nativeSegwit" to 11, "taproot" to 40), emptySet(), emptyMap()).getOrThrow()
+        val given = List(3) { sut.newContactAddress(CONTACT_KEY).getOrThrow() }
+        assertEquals(emptyList(), given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = false) })
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("address14"), emptyMap()).getOrThrow()
+
+        val taken = given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = false) }
+        assertEquals(listOf("address12", "address14"), taken)
+    }
+
+    @Test
+    fun `an address in the backup is taken elsewhere only once another phone gave it to someone else`() = test {
+        givesAddressesFrom12()
+        val given = List(3) { sut.newContactAddress(CONTACT_KEY).getOrThrow() }
+        // The other phone counts the merged addresses among its own, and knows whose they are.
+        val merged = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 12, "address12")))
+        sut.mergeBackup(mapOf("nativeSegwit" to 14), emptySet(), merged).getOrThrow()
+        assertEquals(emptyList(), given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = true) })
+
+        val theirs = mapOf(OTHER_CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 13)))
+        sut.mergeBackup(mapOf("nativeSegwit" to 14), emptySet(), theirs).getOrThrow()
+
+        val taken = given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = true) }
+        assertEquals(listOf("address13"), taken)
+    }
+
+    private suspend fun givesAddressesFrom12() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo(address = "address12", index = 12)),
             Result.success(AddressDerivationInfo(address = "address13", index = 13)),
             Result.success(AddressDerivationInfo(address = "address14", index = 14)),
         )
-        sut.mergeBackup(mapOf("nativeSegwit" to 11, "taproot" to 40), emptySet(), emptyMap()).getOrThrow()
-        val given = List(3) { sut.newContactAddress(CONTACT_KEY).getOrThrow() }
-        assertEquals(emptySet(), sut.addressesTakenElsewhere(given))
-
-        sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("address14"), emptyMap()).getOrThrow()
-
-        assertEquals(setOf("address12", "address14"), sut.addressesTakenElsewhere(given))
-        assertEquals(emptySet(), sut.addressesTakenElsewhere(listOf("address13")))
     }
 
     @Test

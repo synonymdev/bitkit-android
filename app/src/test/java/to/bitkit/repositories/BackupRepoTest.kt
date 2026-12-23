@@ -6369,7 +6369,7 @@ class BackupRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(mapOf("nativeSegwit" to 9), reservations.restoredCeilings())
-        assertEquals(emptySet(), reservations.addressesTakenElsewhere(listOf(address)))
+        assertFalse(reservations.isTakenElsewhere(alice, address, isBackedUp = false))
         assertEquals(listOf("nativeSegwit"), settingsData.value.addressTypesToMonitor)
     }
 

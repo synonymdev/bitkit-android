@@ -263,32 +263,25 @@ class PaykitContactLists internal constructor(
         val unsent = contacts.filter { contact ->
             record().lists[contact]?.isSent == false && sendPauses[contact]?.let { it.endsAtMs <= nowMs } != false
         }
-        backUp(unsent)
-        unsent.forEach { contact -> mutex.withLock { sendList(open, contact) } }
+        // A restore has to know whose each address is. While the server can't be reached they go out all the same.
+        val isUploaded = unsent.any { record().lists[it]?.isBackedUp == false } &&
+            backupRepo.get().backUpWalletBeforeSending()
+        unsent.forEach { contact -> mutex.withLock { sendList(open, contact, isUploaded) } }
     }
 
-    // A list goes out once the backup knows whose its address is, or without it while the server can't be reached.
-    private suspend fun backUp(contacts: List<String>) {
-        val lists = record().lists.filter { (contact, list) -> contact in contacts && !list.isBackedUp }
-        if (lists.isEmpty()) return
-        val isBackedUp = backupRepo.get().backUpWalletBeforeSending()
-        // The backup merged what another phone on this wallet stored, which may have given the same address away.
-        val taken = addressReservationRepo.get().addressesTakenElsewhere(lists.values.map { it.address })
-        change { record ->
-            val (dropped, kept) = lists.filter { (contact, list) -> record.lists[contact] == list }.entries
-                .partition { (_, list) -> list.address in taken }
-            record.copy(
-                lists = record.lists - dropped.map { it.key }.toSet() +
-                    kept.map { (contact, list) -> contact to list.copy(isBackedUp = isBackedUp) },
-            )
+    private suspend fun sendList(open: OpenWallet, contact: String, isUploaded: Boolean) {
+        val kept = record().lists[contact]
+        // Removed meanwhile, or all are being withdrawn.
+        if (kept == null || isHalted()) return
+        // Another phone on this wallet may have given the same address away, as a backup merged since then shows.
+        if (addressReservationRepo.get().isTakenElsewhere(contact, kept.address, kept.isBackedUp)) {
+            Logger.info("Dropped a contact's payment list, as another phone took its address", context = TAG)
+            forget(contact)
+            passes.update { it?.plus(1) }
+            return
         }
-        if (taken.isNotEmpty()) passes.update { it?.plus(1) }
-    }
-
-    private suspend fun sendList(open: OpenWallet, contact: String) {
-        val list = record().lists[contact]
-        // Removed or dropped meanwhile, or all are being withdrawn.
-        if (list == null || isHalted()) return
+        val list = kept.copy(isBackedUp = kept.isBackedUp || isUploaded)
+        change { it.copy(lists = it.lists + (contact to list)) }
         runSuspendCatching { open.native.publishListTo(peer(contact), endpoints(list)) }
             .onSuccess {
                 sendPauses.remove(contact)
