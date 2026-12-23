@@ -29,6 +29,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -411,6 +414,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
             assertFalse(sut.start(DISPATCH_ORIGIN), "$error for bitkit's own identity")
         }
+    }
+
+    @Test
+    fun `a start that waited for another takes its answer that ring manages the identity`() = test {
+        val sut = createSut(testDispatcher)
+        stubRingIdentity()
+        val answer = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).doSuspendableAnswer {
+            answer.await()
+            throw WalletException.NotSigner()
+        }
+
+        val starts = List(2) { async { sut.start(DISPATCH_ORIGIN) } }
+        runCurrent()
+        answer.complete(Unit)
+
+        assertEquals(listOf(true, true), starts.awaitAll())
+        verifyBlocking(pubkyService, times(1)) { publicKeyFromSecret(RING_KEY) }
+
+        // A later one, as of the user's retry, asks again.
+        assertTrue(sut.start(DISPATCH_ORIGIN))
+        verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(RING_KEY) }
     }
 
     @Test
