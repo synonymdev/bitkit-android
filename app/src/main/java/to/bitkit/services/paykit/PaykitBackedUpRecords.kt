@@ -47,8 +47,8 @@ data class PaykitBackedUpRequest(
 ) {
     companion object {
         /**
-         * Null for a subscription, and while its send may still turn out to have failed, which takes the request out of
-         * the list again.
+         * Null while its send may still turn out to have failed, which takes the request out of the list again, and for
+         * a subscription, which is listed again from Paykit's own record.
          */
         fun of(order: PaykitSentRequest, receipt: PaykitReceipt? = null): PaykitBackedUpRequest? {
             if (order.frequency != null) return null

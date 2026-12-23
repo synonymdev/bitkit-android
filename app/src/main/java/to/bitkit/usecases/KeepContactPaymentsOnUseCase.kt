@@ -36,7 +36,7 @@ class KeepContactPaymentsOnUseCase @Inject constructor(
             walletExists = walletRepo.walletExists(),
             isWiping = backupRepo.isWiping.value,
             isRestoring = backupRepo.isRestoreInProgress(),
-            isPaykitUiEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first()),
+            isPaykitUiEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first()),
             // A profile this wallet deleted is set up again before anything is shared.
             isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
                 settingsStore.deletedPubkyProfile.first() != null,

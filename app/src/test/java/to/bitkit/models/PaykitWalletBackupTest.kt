@@ -94,18 +94,21 @@ class PaykitWalletBackupTest {
     @Test
     fun `another phone's records are added one by one and only when missing`() {
         val own = Json.decodeFromString<PaykitWalletBackup>(
-            """{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"""
+            """{"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],""" +
+                """"sentRequests":{"me":{"1":{"note":"mine"}}},"locksReaders":{"me":{"r1":true}}}"""
         )
         val stored = Json.decodeFromString<PaykitWalletBackup>(
-            """{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],""" +
-                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"""
+            """{"usdtContacts":{"me":{"shared":"theirs","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}},""" +
+                """"locksReaders":{"me":{"r2":true},"you":{"r1":true}}}"""
         )
 
         val merged = own + stored
 
         assertEquals(
-            """{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],""" +
-                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}""",
+            """{"usdtContacts":{"me":{"shared":"mine","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}},""" +
+                """"locksReaders":{"me":{"r1":true,"r2":true},"you":{"r1":true}}}""",
             Json.encodeToString(merged),
         )
         assertEquals(merged, merged + stored)
@@ -242,6 +245,17 @@ class PaykitWalletBackupTest {
         assertFalse(finished.isLegacyNoticeShown(identity))
         assertTrue((finished + told).isLegacyNoticeShown(identity))
         assertTrue((told + finished).isLegacyNoticeShown(identity))
+    }
+
+    @Test
+    fun `a handled Locks reader is kept once per seller`() {
+        val one = PaykitWalletBackup().withLocksReader(identity, byteArrayOf(1))
+        val both = one.withLocksReader(identity, byteArrayOf(2))
+
+        assertEquals(setOf("01", "02"), both.locksReaders(identity))
+        assertEquals(emptySet(), both.locksReaders(other))
+        assertEquals(both, both.withLocksReader(identity, byteArrayOf(1)))
+        assertEquals("""{"locksReaders":{"$identityHex":{"01":true,"02":true}}}""", Json.encodeToString(both))
     }
 
     @Test

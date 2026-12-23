@@ -30,6 +30,7 @@ import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.bitkitcore.publishPubkyProfile
 import com.synonym.bitkitcore.uploadPubkyAppAvatar
 import com.synonym.bitkitcore.wakeSignPubkyProof
+import com.synonym.paykit.AppRequestView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,6 +58,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
+import com.synonym.paykit.readAppRequest as paykitReadAppRequest
 
 /**
  * Pubky identity on bitkit-core: the grant session, sign-in and sign-up, auth approval, profile and public reads.
@@ -301,6 +303,9 @@ class PubkyService @Inject constructor(
         parsePubkyAuthUrl(url)
     }
 
+    /** Reads the request of an app that wants to join the identity, or fails unless [url] carries a complete one. */
+    suspend fun readAppRequest(url: String): AppRequestView = pubkyCall { paykitReadAppRequest(url) }
+
     suspend fun validateSignupRequest(authorizationUrl: String?, homeserverPublicKey: String): Unit =
         pubkyCall {
             authorizationUrl?.let { parsePubkyAuthUrl(it) }
@@ -330,6 +335,19 @@ class PubkyService @Inject constructor(
             )
         } ?: throw PubkyRingAuthTimeoutError()
     }
+
+    /**
+     * Makes the homeserver grant of an app that joins the identity. It isn't put in the queue behind other Pubky calls,
+     * because Paykit waits less than a minute for it. Its errors keep their type, and none is logged here: their text
+     * may quote [link], which holds the sign-in secret.
+     */
+    suspend fun approveAppGrant(link: String, clientId: String, capabilities: String, secretKeyHex: String) =
+        pubkyApproveGrantAuth(
+            authUrl = link,
+            expectedCapabilities = capabilities,
+            clientId = clientId,
+            secretKeyHex = secretKeyHex,
+        )
 
     /** Approves a legacy Pubky Ring signup's cookie authorization, which has no grant client to check. */
     suspend fun approveRingAuth(authUrl: String, secretKeyHex: String) = pubkyCall {

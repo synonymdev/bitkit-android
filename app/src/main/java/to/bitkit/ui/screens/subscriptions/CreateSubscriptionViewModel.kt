@@ -30,7 +30,9 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionDraft
@@ -109,9 +111,11 @@ class CreateSubscriptionViewModel @Inject constructor(
     fun create(draft: PaykitSubscriptionDraft, payer: String, onCreated: (PaykitSubscription) -> Unit) {
         if (_uiState.value.isCreating) return
         _uiState.update { it.copy(isCreating = true) }
+        // The user proposes it as the identity signed in now, never as one that signs in meanwhile.
+        val signIn = pubkyRepo.signIn.value
         viewModelScope.launch {
             withContext(NonCancellable) {
-                runSuspendCatching { propose(draft, payer) }
+                runSuspendCatching { propose(draft, payer, signIn) }
                     .onSuccess {
                         when {
                             viewModelScope.isActive -> onCreated(it)
@@ -120,6 +124,10 @@ class CreateSubscriptionViewModel @Inject constructor(
                         }
                     }
                     .onFailure {
+                        if (it == PubkyContactError.SignInChanged) {
+                            Logger.info("Stopped proposing a subscription after a sign-out", context = TAG)
+                            return@onFailure
+                        }
                         Logger.error("Failed to propose a subscription", it, context = TAG)
                         when (it) {
                             is PaykitRequestsError.RecipientUnavailable ->
@@ -136,8 +144,12 @@ class CreateSubscriptionViewModel @Inject constructor(
         }
     }
 
-    private suspend fun propose(draft: PaykitSubscriptionDraft, payer: String): PaykitSubscription {
-        val iconUri = iconBytes?.let { pubkyRepo.uploadAvatar(it, signIn = pubkyRepo.signIn.value).getOrThrow() }
+    private suspend fun propose(
+        draft: PaykitSubscriptionDraft,
+        payer: String,
+        signIn: PubkySignIn?,
+    ): PaykitSubscription {
+        val iconUri = iconBytes?.let { pubkyRepo.uploadAvatar(it, signIn = signIn).getOrThrow() }
         val sent = requests.sendSubscription(
             payer = payer,
             draft = draft.copy(
@@ -145,6 +157,7 @@ class CreateSubscriptionViewModel @Inject constructor(
                 description = draft.description.trim(),
                 iconUri = iconUri,
             ),
+            isCurrent = { pubkyRepo.signIn.value == signIn },
         )
         return checkNotNull(sent.toSubscription())
     }

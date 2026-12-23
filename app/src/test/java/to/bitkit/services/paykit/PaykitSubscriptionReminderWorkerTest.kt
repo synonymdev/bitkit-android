@@ -62,7 +62,21 @@ class PaykitSubscriptionReminderWorkerTest {
         assertTrue(notifications.allNotifications.isEmpty())
     }
 
-    private fun worker(dueAtMs: Long, isGranted: Boolean = true) = PaykitSubscriptionReminderWorker(
+    @Test
+    fun `worker posts nothing once paykit is off`() = runTest {
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+        val worker = worker(dueAtMs = nowMillis() - 1, isSwitchOn = false)
+
+        assertEquals(ListenableWorker.Result.success(), worker.doWork())
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    private fun worker(
+        dueAtMs: Long,
+        isGranted: Boolean = true,
+        isSwitchOn: Boolean = true,
+    ) = PaykitSubscriptionReminderWorker(
         appContext = context,
         params = mock<WorkerParameters> {
             on { inputData } doReturn workDataOf(
@@ -72,6 +86,7 @@ class PaykitSubscriptionReminderWorkerTest {
         },
         settingsStore = mock<SettingsStore> {
             on { data } doReturn flowOf(SettingsData(notificationsGranted = isGranted))
+            on { isPaykitSwitchOn } doReturn flowOf(isSwitchOn)
         },
     )
 }

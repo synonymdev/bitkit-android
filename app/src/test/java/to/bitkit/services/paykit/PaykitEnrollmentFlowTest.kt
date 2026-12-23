@@ -324,6 +324,19 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a signer restored after its wallet closed brings no deleted enrollment back`() = test {
+        restoreApp()
+
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) {
+            stateStore.state = null
+            true
+        }
+
+        assertEquals(1, steps.restoreAttempts)
+        assertNull(stateStore.state)
+    }
+
+    @Test
     fun `a wallet whose enrollment can't be saved is closed, not left open`() = test {
         stateStore.failInstalled = true
 

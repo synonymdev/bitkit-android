@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -133,6 +134,7 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
@@ -190,6 +192,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         private const val EXIT_FUNDING_ADDRESS = "bcrt1qexitfunding"
         private val RELEASE_TXID = "77".repeat(32)
+        private const val SAVINGS_ADDRESS = "bcrt1qsavings"
 
         private val VSS_SCHEMA_V1 = VssItem(key = "vss_schema_version", value = byteArrayOf(1, 0), version = 1)
     }
@@ -212,6 +215,9 @@ class LightningRepoTest : BaseUnitTest() {
     private val electrumProbeService = mock<ElectrumProbeService>()
     private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
     private val nodeStopWork = mock<NodeStopWork>()
+    private var addressReservationRepo = mock<PrivatePaykitAddressReservationRepo> {
+        on { nextSavingsAddress() } doReturn Result.success(SAVINGS_ADDRESS)
+    }
     private val urlValidator = UrlValidator { Result.success(Unit) }
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
@@ -257,6 +263,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
     }
 
@@ -2497,6 +2504,28 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment request's checks are told the rail the send leaves on`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorize = it.getArgument<suspend () -> Boolean>(4)
+            repeat(2) { authorize() }
+            Result.success("hash")
+        }
+        val rails = mutableListOf<LightningRail>()
+
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
+        sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { rails.add(it) }
+        assertEquals(listOf(LightningRail.Ldk, LightningRail.Ldk), rails)
+
+        rails.clear()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        sut.payInvoiceRecheckedAtSubmission("invoice", 1_000uL, null) { rails.add(it) }
+        assertEquals(listOf(LightningRail.Spark, LightningRail.Spark), rails)
+    }
+
+    @Test
     fun `a payment request's node send stops at submission when its authorization lapses`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -3877,6 +3906,7 @@ class LightningRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
         nodeStopWork = nodeStopWork,
+        addressReservationRepo = { addressReservationRepo },
     )
 
     @Test
@@ -4004,6 +4034,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -4089,11 +4120,11 @@ class LightningRepoTest : BaseUnitTest() {
             sut.closeChannel(createChannelDetails()),
             sut.openChannel(mock(), 1000uL),
             sut.bumpFeeByRbf("txid", 1uL),
-            sut.accelerateByCpfp("txid", 1uL, "address"),
+            sut.accelerateByCpfp("txid", 1uL),
         )
         results.forEach { assertIs<WalletBackupRestorePendingError>(it.exceptionOrNull()) }
         assertFailsWith<WalletBackupRestorePendingError> { sut.prepareRelease(pendingSendAttempt()) }
-        verify(lightningService, never()).prepareRelease(any())
+        verify(lightningService, never()).prepareRelease(any(), any())
     }
 
     @Test
@@ -4104,7 +4135,7 @@ class LightningRepoTest : BaseUnitTest() {
             broadcasts++
             OnchainSendOutcome.Accepted("release")
         }
-        whenever(lightningService.prepareRelease(attempt)).thenReturn(native)
+        whenever(lightningService.prepareRelease(attempt, SAVINGS_ADDRESS)).thenReturn(native)
         val prepared = sut.prepareRelease(attempt)
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         repeat(2) {
@@ -5523,6 +5554,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -6140,6 +6172,43 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a release never goes to an address a contact holds`() = test {
+        assertEquals(GivenAddressFixture.PAST_GIVEN, releasedTo(saveError = null))
+    }
+
+    @Test
+    fun `a release still goes out when the reservations can't be saved`() = test {
+        val address = releasedTo(saveError = IOException("disk full"))
+
+        // The node's next address after the one that was found but not reserved.
+        assertEquals("bcrt1q7", address)
+        assertEquals(1, releasesBroadcast)
+    }
+
+    // Releases a stuck send from a node whose next address a contact holds, and tells where its coins went.
+    private suspend fun releasedTo(saveError: Throwable?): String {
+        val (repo, store) = feeReviewRepo()
+        val given = GivenAddressFixture(testDispatcher, repo, saveError)
+        addressReservationRepo = given.reservations
+        whenever(lightningService.newAddress()).doSuspendableAnswer { given.nextAddress().address }
+        whenever(lightningService.newAddressInfoForType(any())).doSuspendableAnswer { given.nextAddress() }
+        whenever(lightningService.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+            given.revealTo(it.getArgument(0))
+        }
+        startNodeForTesting()
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet()
+
+        repo.releaseEndedOnchainSend(attempt, approveRelease = {}).getOrThrow()
+
+        assertNull(store.current())
+        val address = argumentCaptor<String>()
+        verify(lightningService).prepareRelease(any(), address.capture())
+        return address.firstValue
+    }
+
+    @Test
     fun `rejected or unknown release keeps the guard until the wallet sees it`() = test {
         val (repo, store) = feeReviewRepo()
         val outcomes = listOf<(String) -> OnchainSendOutcome>(
@@ -6214,7 +6283,7 @@ class LightningRepoTest : BaseUnitTest() {
     ) {
         whenever(lightningService.walletKnowsNoCandidate(any())).thenReturn(neverReached)
         whenever(lightningService.originalCoinSpentElsewhere(any())).thenReturn(spentElsewhere)
-        whenever(lightningService.prepareRelease(any())).doSuspendableAnswer {
+        whenever(lightningService.prepareRelease(any(), any())).doSuspendableAnswer {
             val attempt = it.getArgument<OnchainSendAttempt>(0)
             releasesPrepared++
             PreparedOnchainSend(
@@ -6323,6 +6392,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6730,6 +6800,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6804,6 +6875,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6889,6 +6961,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -8079,6 +8152,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
@@ -8901,6 +8975,121 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `watchMonitoredTypes adds only the types the settings gained since the node started`() = test {
+        startNodeForTesting()
+        val settings = SettingsData(
+            selectedAddressType = "taproot",
+            addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"),
+        )
+        whenever(settingsStore.data).thenReturn(flowOf(settings))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever { lightningService.listMonitoredAddressTypes() }.thenReturn(
+            listOf(AddressType.P2WPKH),
+            listOf(AddressType.P2WPKH, AddressType.P2PKH),
+        )
+
+        val version = sut.monitoredTypesVersion.value
+
+        repeat(2) { sut.watchMonitoredTypes().getOrThrow() }
+
+        verify(lightningService).addAddressTypeToMonitor(any())
+        verify(lightningService).addAddressTypeToMonitor(AddressType.P2PKH)
+        assertEquals(version + 1, sut.monitoredTypesVersion.value)
+    }
+
+    @Test
+    fun `a type the node doesn't take now stops no other type and is tried again`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = mutableListOf(AddressType.P2WPKH)
+        val asked = mutableListOf<AddressType>()
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            val type = it.getArgument<AddressType>(0)
+            asked += type
+            if (type == AddressType.P2TR && asked.count { a -> a == type } == 1) throw AppError("node busy")
+            watched += type
+            Unit
+        }
+
+        assertTrue(sut.watchMonitoredTypes().isSuccess)
+
+        assertEquals(listOf(AddressType.P2TR, AddressType.P2PKH, AddressType.P2TR), asked)
+    }
+
+    @Test
+    fun `a type the node never takes is told as a failure and stays in the settings for its next start`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer { throw AppError("node refused") }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a wipe that begins between two types keeps the node from taking the next`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer { sut.setWiping(true) }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        verifyBlocking(lightningService, never()) { addAddressTypeToMonitor(AddressType.P2PKH) }
+    }
+
+    @Test
+    fun `a change of one watched type keeps those that came meanwhile, whether it succeeds or fails`() = test {
+        startNodeForTesting()
+        for (isFailing in listOf(false, true)) {
+            val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+            // A merge or a restore adds its types right after this change read the settings, and one more during it.
+            whenever(settingsStore.data).thenReturn(
+                flow {
+                    val read = settings.value
+                    if (read.addressTypesToMonitor.size == 1) {
+                        settings.update { it.copy(addressTypesToMonitor = listOf("nativeSegwit", "legacy")) }
+                    }
+                    emit(read)
+                }
+            )
+            whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
+                settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "nestedSegwit") }
+                if (isFailing) throw AppError("node refused")
+            }
+
+            assertEquals(isFailing, sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+
+            val kept = settings.value.addressTypesToMonitor
+            assertTrue(kept.containsAll(listOf("nativeSegwit", "legacy", "nestedSegwit")), "$isFailing: $kept")
+        }
+    }
+
+    @Test
+    fun `a cancelled change of a watched type ends as cancelled and writes nothing more`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        whenever(lightningService.addAddressTypeToMonitor(any()))
+            .thenAnswer { throw CancellationException("cancelled") }
+
+        assertFailsWith<CancellationException> { sut.setMonitoring(AddressType.P2TR, enabled = true) }
+
+        verifyBlocking(settingsStore, times(1)) { update(any()) }
+    }
+
+    private fun stubSettings(settings: SettingsData): MutableStateFlow<SettingsData> {
+        val stored = MutableStateFlow(settings)
+        whenever(settingsStore.data).thenReturn(stored)
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            stored.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        return stored
+    }
+
+    @Test
     fun `setMonitoring should succeed when disabling when allowed`() = test {
         startNodeForTesting()
         whenever(
@@ -9003,30 +9192,96 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(60_000uL, result)
     }
 
+    private fun MutableStateFlow<SettingsData>.stopWatching(types: Set<String>) =
+        update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor - types) }
+
+    /** The types the node watches, all of them empty, which follow what it is told. */
+    private suspend fun stubEmptyNodeTypes(vararg types: AddressType): MutableSet<AddressType> {
+        val watched = mutableSetOf(*types)
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            watched.add(it.getArgument(0))
+            Unit
+        }
+        whenever(lightningService.removeAddressTypeFromMonitor(any())).thenAnswer {
+            watched.remove(it.getArgument(0))
+            Unit
+        }
+        whenever(lightningService.getBalanceForAddressType(any()))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        return watched
+    }
+
     @Test
     fun `pruneEmptyAddressTypesAfterRestore should remove empty non-selected types`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(
-            flowOf(
-                SettingsData(
-                    selectedAddressType = "nativeSegwit",
-                    addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")
-                )
-            )
-        )
-        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
-            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
-        whenever(lightningService.getBalanceForAddressType(AddressType.P2PKH))
-            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
+
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(setOf(AddressType.P2WPKH), watched)
+    }
+
+    @Test
+    fun `pruneEmptyAddressTypesAfterRestore keeps an empty type someone holds an address of`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it - "taproot") }.isSuccess)
+
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2TR), watched)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2TR)
+    }
+
+    @Test
+    fun `a type a merge adds while the balances are checked after a restore stays on`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR)
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR)).thenAnswer {
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "legacy") }
+            AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL)
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
+
+        assertEquals(listOf("nativeSegwit", "legacy"), settings.value.addressTypesToMonitor)
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2PKH), watched)
+    }
+
+    @Test
+    fun `the node keeps or takes back a type a merge turns on again while empty ones are removed`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = stubEmptyNodeTypes(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
+        whenever(lightningService.removeAddressTypeFromMonitor(AddressType.P2TR)).thenAnswer {
+            watched.remove(AddressType.P2TR)
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + listOf("taproot", "legacy")) }
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore { settings.stopWatching(it) }.isSuccess)
+
+        assertEquals(setOf(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH), watched)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2PKH)
+    }
+
+    @Test
+    fun `a change of the watched address types is announced once the node knows of it`() = test {
+        startNodeForTesting()
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR))
+            .thenThrow(RuntimeException("node refused")).thenReturn(Unit)
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
-
-        assertTrue(result.isSuccess)
-        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2TR)
-        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
-        // Selected type (nativeSegwit/P2WPKH) must not be removed
-        verify(lightningService, times(0)).removeAddressTypeFromMonitor(AddressType.P2WPKH)
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+        assertEquals(0, sut.monitoredTypesVersion.value)
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isSuccess)
+        assertEquals(1, sut.monitoredTypesVersion.value)
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+        assertEquals(2, sut.monitoredTypesVersion.value)
     }
 
     @Test
@@ -9043,7 +9298,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
             .thenReturn(AddressTypeBalance(totalSats = 5_000uL, spendableSats = 5_000uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9063,7 +9318,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2WPKH))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9081,7 +9336,7 @@ class LightningRepoTest : BaseUnitTest() {
             )
         )
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, never()).removeAddressTypeFromMonitor(any())
@@ -9106,7 +9361,7 @@ class LightningRepoTest : BaseUnitTest() {
         scope.async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore {}
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())

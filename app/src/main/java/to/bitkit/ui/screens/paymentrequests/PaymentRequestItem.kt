@@ -113,7 +113,7 @@ data class PaymentRequestItem(
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
-                isUnlisted = request.awaitsAutomaticPayment && !request.isPayable,
+                isUnlisted = request.awaitsAutomaticPayment && !request.isPayable && !needsCheck,
             )
         }
 
@@ -157,6 +157,9 @@ data class PaymentRequestItem(
             isIncoming -> "-"
             else -> "+"
         }
+
+    /** Whether it says that a payment of it may already have been made. */
+    val needsCheck: Boolean get() = statusRes == R.string.wallet__payment_request_needs_check
 
     val railColor: Color
         get() = when (paidWith) {

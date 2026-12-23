@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -236,12 +237,15 @@ class PublicPaykitRepo @Inject constructor(
     /** Runs after each receive: publishes the offer the settings ask for when it is owed or its invoice is due. */
     internal suspend fun syncIfOwed(wallet: NativeWallet) = withContext(ioDispatcher) {
         mutex.withLock {
-            val job = launch(start = CoroutineStart.LAZY) {
-                // Whatever fails, the next pass tries it again.
-                runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+            // Its own scope, so the lock is held until the pass has ended, also when the feed running it is cancelled.
+            coroutineScope {
+                val job = launch(start = CoroutineStart.LAZY) {
+                    // Whatever fails, the next pass tries it again.
+                    runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+                }
+                pass = job
+                job.join()
             }
-            pass = job
-            job.join()
         }
     }
 
@@ -303,15 +307,22 @@ class PublicPaykitRepo @Inject constructor(
      * Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. A [wallet] that
      * isn't [isRunning] was opened for this alone: what its feed brings is left to the next one that runs.
      */
-    internal suspend fun withdraw(wallet: NativeWallet, isRunning: Boolean = true) = withContext(ioDispatcher) {
+    internal suspend fun withdraw(wallet: NativeWallet, isRunning: Boolean = true) {
         // Marked before the pass ends, so none publishes anything back even when this gives up waiting.
         isWithdrawn = true
         isWithdrawalOwed = true
         pass?.cancel()
         try {
-            mutex.withLock { withdrawLocked(wallet, isRunning) }
+            withContext(ioDispatcher) {
+                mutex.withLock {
+                    // An empty offer Paykit held unsigned before goes to it again: this is the last chance to sign it.
+                    pendingOffer = null
+                    withdrawLocked(wallet, isRunning)
+                }
+            }
         } finally {
-            // Dropped even when the withdrawal fails or runs out of time, so no invoice outlives the profile.
+            // Dropped even when the withdrawal fails or its time runs out, also before it began, so no invoice outlives
+            // the profile.
             forgetOffer()
         }
     }
@@ -438,7 +449,7 @@ class PublicPaykitRepo @Inject constructor(
         if (isLightningPaymentOptionEnabled(settings)) {
             publicBolt11(inputs)?.let { endpoints += PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it) }
         } else {
-            clearPublicBolt11()
+            leaveOutPublicBolt11()
         }
         // A withdrawal, wipe or restore while the invoice was made reserves no address for an offer it drops.
         if (isHalted()) return null
@@ -470,8 +481,9 @@ class PublicPaykitRepo @Inject constructor(
         }
     }
 
-    // The published invoice stays while no new one can be made, until it is paid or expires.
+    // The published invoice stays while no new one can be made, until it is paid, its channel changes or it expires.
     private suspend fun publicBolt11(inputs: OfferInputs): String? {
+        val generation = bolt11Generation.get()
         val settings = settingsStore.data.first()
         val stored = settings.publicPaykitBolt11.takeIf {
             it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
@@ -479,7 +491,7 @@ class PublicPaykitRepo @Inject constructor(
         }
         if (!inputs.canReceive) {
             if (!inputs.isNodeRunning) return stored
-            clearPublicBolt11()
+            leaveOutPublicBolt11()
             return null
         }
         return runSuspendCatching {
@@ -489,7 +501,7 @@ class PublicPaykitRepo @Inject constructor(
         }.getOrElse {
             Logger.warn("Failed to make a new public invoice", it, context = TAG)
             requestSync()
-            stored
+            stored.takeIf { bolt11Generation.get() == generation }
         }
     }
 
@@ -536,6 +548,14 @@ class PublicPaykitRepo @Inject constructor(
         return bolt11.takeIf { isCurrent } to isCurrent
     }
 
+    // A store that fails to write holds back no other option: the next pass drops the invoice.
+    private suspend fun leaveOutPublicBolt11() {
+        runSuspendCatching { clearPublicBolt11() }.onFailure {
+            Logger.warn("Failed to drop the public invoice", it, context = TAG)
+            requestSync()
+        }
+    }
+
     private suspend fun clearPublicBolt11() {
         bolt11Generation.incrementAndGet()
         settingsStore.update {
@@ -544,7 +564,7 @@ class PublicPaykitRepo @Inject constructor(
     }
 
     private suspend fun isPaykitUiEnabled(): Boolean =
-        PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+        PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())
 }
 
 private data class OfferInputs(val sharesUsdt: Boolean, val canReceive: Boolean, val isNodeRunning: Boolean)

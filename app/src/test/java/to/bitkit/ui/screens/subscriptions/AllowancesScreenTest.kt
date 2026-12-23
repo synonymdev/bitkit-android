@@ -86,7 +86,7 @@ class AllowancesScreenTest {
         whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
         whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
         whenever { walletAllowances.refresh() }.thenReturn(Result.success(Unit))
-        whenever { walletAllowances.resumeAutomaticPayments() }.thenReturn(Result.success(Unit))
+        whenever { walletAllowances.resumeAutomaticPayments(any()) }.thenReturn(Result.success(Unit))
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(targetsRepo.targets).thenReturn(emptyFlow())
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
@@ -129,12 +129,12 @@ class AllowancesScreenTest {
         click("AllowancesResume")
 
         composeRule.onNodeWithTag("N1").assertExists()
-        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments() }
+        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(any()) }
 
         repeat(Env.PIN_LENGTH) { click("N1") }
 
         composeRule.onNodeWithTag("N1").assertDoesNotExist()
-        verifyBlocking(walletAllowances) { resumeAutomaticPayments() }
+        verifyBlocking(walletAllowances) { resumeAutomaticPayments(any()) }
     }
 
     @Test
@@ -145,7 +145,7 @@ class AllowancesScreenTest {
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
 
         composeRule.onNodeWithTag("N1").assertDoesNotExist()
-        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments() }
+        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(any()) }
         click("AllowancesResume")
         composeRule.onNodeWithTag("N1").assertExists()
     }
@@ -159,7 +159,7 @@ class AllowancesScreenTest {
         composeRule.runOnIdle { isHostShown = true }
 
         composeRule.onNodeWithTag("N1").assertDoesNotExist()
-        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments() }
+        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(any()) }
         click("AllowancesResume")
         composeRule.onNodeWithTag("N1").assertExists()
     }

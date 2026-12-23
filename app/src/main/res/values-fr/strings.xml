@@ -531,6 +531,7 @@
     <string name="other__scanner_status_qr_bluetooth">Scan QR et Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Scan QR et NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Scan QR, NFC et Bluetooth</string>
+    <string name="other__try_again">Veuillez réessayer.</string>
     <string name="other__update_critical_nav_title">Mise à jour critique</string>
     <string name="other__update_critical_title">Mettre à jour\n&lt;accent&gt;Bitkit maintenant&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Il y a une mise à jour critique pour Bitkit. Vous devez la mettre à jour pour continuer à utiliser Bitkit.</string>
@@ -1807,7 +1808,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Autorisations demandées</string>
     <string name="profile__auth_approval_service">Un service demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%1$s&lt;/accent&gt; et de les modifier.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; demande l\'autorisation de demander des paiements pour vous. Il ne peut pas dépenser vos fonds.</string>
+    <string name="profile__auth_approval_service_finishing">Cela prend un peu plus de temps. Bitkit terminera tout seul.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%2$s&lt;/accent&gt; et de les modifier.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Lire vos contacts</string>
+    <string name="profile__auth_approval_service_permission_received">Enregistrer les paiements reçus</string>
+    <string name="profile__auth_approval_service_permission_request">Demander des paiements</string>
+    <string name="profile__auth_approval_service_sign_in_again">Veuillez vous reconnecter depuis le service.</string>
+    <string name="profile__auth_approval_service_success">Vous avez autorisé avec pubky &lt;accent&gt;%1$s&lt;/accent&gt; et donné à &lt;accent&gt;%2$s&lt;/accent&gt; l\'autorisation de demander des paiements pour vous.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Vérifiez le service. Si vous n\'êtes pas connecté, reconnectez-vous depuis celui-ci.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorisation non confirmée</string>
     <string name="profile__auth_approval_service_unknown">Service inconnu</string>
     <string name="profile__auth_approval_services_separator">" et "</string>
     <string name="profile__auth_approval_share_usdt">Partager mon adresse USDT</string>
@@ -1890,6 +1900,7 @@
     <string name="pubky_auth__loading_identity_desc">Votre demande de connexion s\'ouvrira dès que votre profil sera prêt.</string>
     <string name="pubky_auth__no_identity">Identité Pubky requise</string>
     <string name="pubky_auth__no_identity_desc">Créez une identité Pubky dans votre profil pour approuver les demandes d\'authentification.</string>
+    <string name="pubky_auth__service_other_signer">Une autre application ou un autre appareil gère ce pubky. Approuvez-y la demande.</string>
     <string name="pubky_auth__signup_description">Créez une nouvelle identité Pubky sur ce serveur domestique. Ne continuez que si vous lui faites confiance.</string>
     <string name="pubky_auth__use_ring">Utiliser Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit ne peut pas lire la clé de ce pubky depuis Pubky Ring. Ouvrez Pubky Ring pour approuver cette demande.</string>

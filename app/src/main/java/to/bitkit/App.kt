@@ -91,7 +91,10 @@ internal open class App : Application(), Configuration.Provider {
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
         SingletonImageLoader.setSafe { imageLoader }
-        currentActivity = CurrentActivity(wipeCoordinator::retry).also { registerActivityLifecycleCallbacks(it) }
+        currentActivity = CurrentActivity(
+            onForeground = wipeCoordinator::retry,
+            onBackground = { paykitWalletStarter.onBackground() },
+        ).also { registerActivityLifecycleCallbacks(it) }
         appWidgetRefreshScheduler.runInBackground { ensureScheduled(AppWidgetRefreshReason.APP_START) }
         sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
@@ -142,7 +145,10 @@ internal open class App : Application(), Configuration.Provider {
     }
 }
 
-class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifecycleCallbacks {
+class CurrentActivity(
+    private val onForeground: () -> Unit = {},
+    private val onBackground: () -> Unit = {},
+) : ActivityLifecycleCallbacks {
     var value: Activity? = null
         private set
 
@@ -166,8 +172,10 @@ class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifec
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
     override fun onActivityStopped(activity: Activity) = run {
-        startedCount.updateAndGet { maxOf(0, it - 1) }
+        val started = startedCount.updateAndGet { maxOf(0, it - 1) }
         clearIfCurrent(activity)
+        // An activity stopped for a configuration change is replaced at once.
+        if (started == 0 && !activity.isChangingConfigurations) onBackground()
     }
     override fun onActivitySaveInstanceState(activity: Activity, bundle: Bundle) = Unit
     override fun onActivityDestroyed(activity: Activity) = clearIfCurrent(activity)

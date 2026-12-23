@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import app.cash.turbine.test
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -458,6 +460,26 @@ class EditProfileViewModelTest : BaseUnitTest() {
         verify(pubkyRepo, times(2)).profileEditBase()
         verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
         verifyBlocking(pubkyRepo) { signOut(null, true) }
+    }
+
+    @Test
+    fun `a disconnect or save paykit fails shows a retry hint`() = test {
+        val failure = Result.failure<Unit>(WalletException.Storage(StorageException.InUse()))
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(failure)
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).thenReturn(failure)
+        val sut = createSut()
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.disconnectProfile()
+        advanceUntilIdle()
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(List(2) { "Please try again." }, toasts.map { it.description })
+        collectJob.cancel()
     }
 
     @Test

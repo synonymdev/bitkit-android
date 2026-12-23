@@ -168,6 +168,29 @@ class PaykitWalletStoreTest {
         assertFalse(directory.exists())
     }
 
+    @Test
+    fun `a revoked handle leaves the store to the next one and changes nothing in it`() {
+        val store = newStore(tempFolder.newFolder())
+        val closed = PaykitWalletStoreHandle(store)
+        val next = PaykitWalletStoreHandle(store)
+        assertTrue(closed.acquire(NAMESPACE, owner))
+        assertFalse(next.acquire(NAMESPACE, otherOwner))
+
+        closed.revoke()
+
+        assertTrue(next.acquire(NAMESPACE, otherOwner))
+        assertTrue(next.commitIf(NAMESPACE, otherOwner, listOf(put("a", "next"))))
+        assertFalse(closed.commitIf(NAMESPACE, owner, listOf(put("a", "late"))))
+        assertFailsWith<StorageException.Unavailable> { closed.acquire("other", owner) }
+        closed.release(NAMESPACE, owner)
+        assertTrue(next.commitIf(NAMESPACE, otherOwner, listOf(put("b", "next"))))
+        assertContentEquals("next".encodeToByteArray(), next.get(NAMESPACE, key("a")))
+
+        store.delete()
+        assertFailsWith<StorageException.Unavailable> { closed.get(NAMESPACE, key("a")) }
+        assertFalse(store.exists)
+    }
+
     private fun newStore(directory: File = tempFolder.root) = PaykitWalletStore(directory, FakeCipher())
 
     private fun key(value: String) = value.encodeToByteArray()

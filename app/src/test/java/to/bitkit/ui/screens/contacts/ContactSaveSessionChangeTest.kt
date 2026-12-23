@@ -32,6 +32,7 @@ import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyContactEdits
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PubkyRepo
@@ -73,7 +74,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
 
     private var walletIdentity: String? = null
     private val walletContacts = mutableMapOf<String, List<String>>()
-    private var heldOverrideWrite: CompletableDeferred<Unit>? = null
+    private var heldEditWrite: CompletableDeferred<Unit>? = null
 
     private lateinit var repo: PubkyRepo
 
@@ -83,18 +84,17 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         whenever(pubkyStore.data).thenReturn(storeData)
         whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
             val transform = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)
-            // An override write may be held; it applies to the store as it is once released, as the real store does.
-            val held = heldOverrideWrite
-            val current = storeData.value.contactProfileOverrides
-            if (held != null && transform(storeData.value).contactProfileOverrides != current) {
-                heldOverrideWrite = null
+            // The write of an edit may be held; it applies to the store as it is once released, as the real store does.
+            val held = heldEditWrite
+            if (held != null && transform(storeData.value).contactEdits != storeData.value.contactEdits) {
+                heldEditWrite = null
                 held.await()
             }
             storeData.value = transform(storeData.value)
             Unit
         }
         whenever { pubkyStore.reset() }.thenAnswer {
-            storeData.value = PubkyStoreData()
+            storeData.value = storeData.value.signedOut()
             Unit
         }
         whenever(settingsStore.data).thenReturn(settings)
@@ -147,7 +147,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         assertQueuedTagChangesSaveNothingAfterSignIn(nextOwner = OWNER_B, nextOwnerHasContact = false)
     }
 
-    /** Signing straight back in starts a new sign-in, so the changes still stop and write back no cleared override. */
+    /** Signing straight back in starts a new sign-in, so the changes still stop and write no edit. */
     @Test
     fun `tag changes queued before a sign-out save nothing when the same identity signs back in`() = test {
         assertQueuedTagChangesSaveNothingAfterSignIn(nextOwner = OWNER_A, nextOwnerHasContact = true)
@@ -170,7 +170,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
     }
 
     /**
-     * An edit-contact save whose override write is held while the user signs out and another identity, which saved
+     * An edit-contact save whose write is held while the user signs out and another identity, which saved
      * the same contact, signs in: the write lands for neither identity.
      */
     @Test
@@ -186,7 +186,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         )
         advanceUntilIdle()
         val write = CompletableDeferred<Unit>()
-        heldOverrideWrite = write
+        heldEditWrite = write
         screen.onNameChange("Alice edited")
         screen.save()
         advanceUntilIdle()
@@ -257,8 +257,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
     }
 
     private fun observedOutcome(toasts: List<Toast>) = Outcome(
-        overrideTags = storeData.value.contactProfileOverrides.mapValues { it.value.tags },
-        overrideNames = storeData.value.contactProfileOverrides.mapValues { it.value.name },
+        edits = storeData.value.contactEdits,
         rows = repo.contacts.value.map { it.name to it.tags },
         toasts = toasts.map { "${it.type}: ${it.description}" },
     )
@@ -271,8 +270,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
     )
 
     private data class Outcome(
-        val overrideTags: Map<String, List<String>> = emptyMap(),
-        val overrideNames: Map<String, String> = emptyMap(),
+        val edits: PubkyContactEdits = emptyMap(),
         val rows: List<Pair<String, List<String>>>,
         val toasts: List<String> = emptyList(),
     )

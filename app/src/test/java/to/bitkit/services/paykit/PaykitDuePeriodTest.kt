@@ -84,7 +84,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     private val workManager = mock<WorkManager>()
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn flowOf(SettingsData(notificationsGranted = true))
-        on { isPaykitEnabled } doReturn flowOf(true)
+        on { isPaykitSwitchOn } doReturn flowOf(true)
     }
     private val reminders = PaykitSubscriptionReminders(
         settingsStore = settingsStore,
@@ -289,17 +289,19 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         paymentChecks = Lazy { mock() },
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
+        contactLists = Lazy { mock() },
+        locksReaders = Lazy { mock() },
         walletBackup = mock(),
-        backedUpRecords = Lazy { mock() },
-        storeBackups = mock(),
-        storeBackupStore = mock(),
-        settingsStore = settingsStore,
         publicEndpoints = Lazy { mock() },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
+        backedUpRecords = Lazy { mock() },
+        storeBackups = mock(),
+        storeBackupStore = mock(),
+        settingsStore = settingsStore,
         ioDispatcher = testDispatcher,
     )
 
@@ -317,6 +319,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
             isAppOnScreen = isAppOnScreen,
+            reconciliation = { PaykitReconciliation.DONE },
         )
 
     private fun allowances() = PaykitWalletAllowances(

@@ -46,7 +46,7 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settings)
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(true))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
         whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
         whenever(walletRepo.walletExists()).thenReturn(true)

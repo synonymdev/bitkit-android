@@ -440,6 +440,8 @@ class SparkRepoTest : BaseUnitTest() {
         assertNull(store.data.first().sparkHistoryUnseededSince, "spark's own list still seeds the kept hashes")
         assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
         assertTrue(sut.mayLackPayments(), "nor does it show what a pre-restore withdrawal paid")
+        assertTrue(sut.mayLackPayments(madeAt = createdAt))
+        assertFalse(sut.mayLackPayments(madeAt = now.epochSeconds))
         assertFailsWith<SparkError.RestoredInvoiceUnverified> {
             sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
         }
@@ -5533,6 +5535,125 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertTrue(events.none { it is Event.PaymentFailed }, "a send Spark may still finish was reported failed")
         assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+    }
+
+    @Test
+    fun `an unlisted spark send ends only once spark synced after its invoice expired`() = test {
+        val (sut, events) = startUncertainSend()
+
+        // Spark also reports Synced for a partial or skipped sync, which leaves the time of its last one.
+        now += 2.hours
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+        assertTrue(events.isEmpty(), "a list from before the expiry ended the send")
+        assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+
+        stubSyncedAt(now)
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+        assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
+        assertEquals(SparkLightningSend.NotFound, sut.lightningSend("hash"))
+    }
+
+    @Test
+    fun `an earlier try's failure never ends an expired spark send before spark synced again`() = test {
+        val (sut, events) = startUncertainSend()
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        for (listed in listOf(listOf(earlier), emptyList())) {
+            whenever { sparkService.listPayments() }.thenReturn(listed)
+
+            now += 2.hours
+            sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
+            advanceUntilIdle()
+
+            assertTrue(events.isEmpty(), "an earlier try's failure ended the send")
+            assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+        }
+    }
+
+    @Test
+    fun `a list read before spark's sync after the expiry ends no spark send`() = test {
+        val sentAt = now
+        now += 2.hours
+        for (staleReads in 1..4) {
+            stubSyncedAt(sentAt + 1.seconds)
+            var reads = 0
+            whenever { sparkService.listPayments() }.doSuspendableAnswer {
+                reads++
+                // Spark finishes the send in a sync that ends right after its list was read.
+                if (reads == staleReads) stubSyncedAt(now)
+                if (reads > staleReads) listOf(sentPayment(fees = 0).copy(id = "attempt")) else emptyList()
+            }
+            whenever(sparkService.isSupported).thenReturn(true)
+            whenever(sparkService.isConnected).thenReturn(true)
+            val held = AppCacheData(
+                sparkSendHashes = listOf("hash"),
+                sparkSendExpiries = mapOf("hash" to sentAt.epochSeconds + 3_600),
+                sparkUncertainSends = mapOf("hash" to sentAt.epochSeconds),
+                sparkSendAttemptIds = mapOf("hash" to "attempt"),
+            )
+            val sut = createSut(CacheStore(InMemoryDataStore(held), clock))
+            val events = mutableListOf<Event>()
+            backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+
+            sut.start(0).getOrThrow()
+            sparkEvents.emit(SdkEvent.Synced)
+            advanceUntilIdle()
+
+            assertTrue(events.none { it is Event.PaymentFailed }, "read $staleReads failed a send Spark finished")
+        }
+    }
+
+    @Test
+    fun `an expired spark send the activity list has as paid stays pending until spark lists it`() = test {
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        for (listed in listOf(emptyList(), listOf(earlier))) {
+            val (sut, events) = startUncertainSend()
+            whenever { activityRepo.getActivity(eq("hash"), any()) }
+                .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.SUCCEEDED))))
+            whenever { sparkService.listPayments() }.thenReturn(listed)
+            now += 2.hours
+            stubSyncedAt(now)
+
+            // Its success is saved, but the app stopped before its hold ended.
+            sparkEvents.emit(SdkEvent.Synced)
+            advanceUntilIdle()
+            assertTrue(events.isEmpty(), "a paid send was reported failed")
+            assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+
+            // Spark's event ends the hold before its list shows the payment.
+            val paid = sentPayment(fees = 0).copy(id = sentKey())
+            sparkEvents.emit(SdkEvent.PaymentSucceeded(paid))
+            advanceUntilIdle()
+            assertIs<Event.PaymentSuccessful>(events.single())
+            assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+
+            whenever { sparkService.listPayments() }.thenReturn(listed + paid)
+            assertEquals(PaymentStatus.COMPLETED, assertIs<SparkLightningSend.Found>(sut.lightningSend("hash")).status)
+        }
+    }
+
+    /** Sends an invoice that expires in an hour, of which Spark never tells the outcome, though it synced since. */
+    private suspend fun TestScope.startUncertainSend(): Pair<SparkRepo, List<Event>> {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        sut.start(0).getOrThrow()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        stubSyncedAt(now + 1.seconds)
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+        advanceUntilIdle()
+        return sut to events
+    }
+
+    private suspend fun stubSyncedAt(time: Instant) {
+        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = time.epochSeconds.toULong()))
     }
 
     private fun info(balanceSats: ULong) = GetInfoResponse(

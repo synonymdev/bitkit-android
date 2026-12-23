@@ -2,6 +2,8 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -13,6 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import java.io.File
@@ -21,6 +24,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class PaykitPaymentOutcomesTest {
+    private companion object {
+        val IDENTITY = requireNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 4 }))
+        val KEY = ByteArray(32) { 4 }.toHex()
+    }
+
     @get:Rule
     val folder = TemporaryFolder()
 
@@ -241,7 +249,15 @@ class PaykitPaymentOutcomesTest {
             checks,
             linkContact = { _, activity -> linked += activity },
             notify = { _, _ -> },
-            swapHoldHash = { if (it == "a1") "holdhash" else null },
+            onchainSend = {
+                PaykitRailOnchainSend(
+                    route = PaykitRailOnchainSend.Route.SWAP,
+                    address = "bcrt1qpayee",
+                    sats = 1_000uL,
+                    startedAtMs = 1,
+                    holdHash = "holdhash",
+                ).takeIf { _ -> it == "a1" }
+            },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -261,6 +277,43 @@ class PaykitPaymentOutcomesTest {
         effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
         val hold: PaykitAppOutcomeEffects.Activity = PaykitAppOutcomeEffects.Activity.Wallet("holdhash")
         assertEquals(listOf(hold), linked)
+    }
+
+    @Test
+    fun `a savings payment nobody answered for is checked on the transaction that may have gone out`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            onchainSend = {
+                PaykitRailOnchainSend(
+                    route = PaykitRailOnchainSend.Route.SAVINGS,
+                    address = "bcrt1qpayee",
+                    sats = 1_000uL,
+                    startedAtMs = 1,
+                    candidateTxid = "prepared",
+                )
+            },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = "btc-regtest-p2wpkh",
+            payload = "bcrt1qpayee",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.ONCHAIN,
+            createdAtMs = 1,
+        )
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt)
+        assertTrue(checks.all().single().isFor("prepared"))
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt.copy(txid = "sent"))
+        assertTrue(checks.all().single().isFor("sent"))
     }
 
     @Test
@@ -303,20 +356,20 @@ class PaykitPaymentOutcomesTest {
 
     @Test
     fun `a restore adds a backup's usdt contacts and keeps the ones this wallet has`() = runTest {
-        fun contacts() = PaykitUsdtContacts(
-            PaykitJsonFile(
-                File(folder.root, "usdt-contacts.json"),
-                MapSerializer(String.serializer(), String.serializer()),
-            ) { emptyMap() },
-        )
+        val file = File(folder.root, "usdt-contacts.json")
+        fun contacts() = usdtContacts(file)
         val sut = contacts()
         sut.set("transfer-1", "newer")
 
-        sut.restore(mapOf("transfer-1" to "older", "transfer-2" to "restored"))
+        val restored = mapOf("transfer-1" to "older", "transfer-2" to "restored")
+        sut.restore(mapOf(KEY to restored, "other" to mapOf("transfer-1" to "theirs"), "none" to emptyMap()))
 
-        val expected = mapOf("transfer-1" to "newer", "transfer-2" to "restored")
+        val expected = mapOf(
+            KEY to mapOf("transfer-1" to "newer", "transfer-2" to "restored"),
+            "other" to mapOf("transfer-1" to "theirs"),
+        )
         assertEquals(expected, sut.backup())
-        assertEquals(expected, sut.contacts.take(1).toList().single())
+        assertEquals(expected[KEY], sut.contacts(flowOf(IDENTITY)).first())
         assertEquals(expected, contacts().backup())
         sut.restore(emptyMap())
         assertEquals(expected, sut.backup())
@@ -329,9 +382,7 @@ class PaykitPaymentOutcomesTest {
             PaykitJsonFile(checksFile, ListSerializer(PaykitPaymentCheck.serializer())) { emptyList() },
         )
         val contactsFile = File(folder.root, "usdt-contacts.json")
-        val contacts = PaykitUsdtContacts(
-            PaykitJsonFile(contactsFile, MapSerializer(String.serializer(), String.serializer())) { emptyMap() },
-        )
+        val contacts = usdtContacts(contactsFile)
         checks.save(PaykitPaymentCheck(attemptId = "a1"))
         contacts.set("quote-1", "pk1")
 
@@ -341,7 +392,7 @@ class PaykitPaymentOutcomesTest {
         contacts.reload()
 
         assertEquals(listOf(emptyList<PaykitPaymentCheck>()), checks.checks.take(1).toList())
-        assertEquals(listOf(emptyMap<String, String>()), contacts.contacts.take(1).toList())
+        assertEquals(emptyMap(), contacts.contacts(flowOf(IDENTITY)).first())
     }
 
     @Test
@@ -358,9 +409,14 @@ class PaykitPaymentOutcomesTest {
         assertEquals(PaykitAppOutcomeEffects.Activity.Usdt("quote-1"), PaykitAppOutcomeEffects.activity(attempt))
 
         val file = File(folder.root, "usdt-contacts.json")
-        val serializer = MapSerializer(String.serializer(), String.serializer())
-        PaykitUsdtContacts(PaykitJsonFile(file, serializer) { emptyMap() }).set("quote-1", "pk1")
+        usdtContacts(file).set("quote-1", "pk1")
+        assertFailsWith<PaykitWalletClosedError>("Nothing says whose it is") {
+            usdtContacts(file, identity = null).set("quote-2", "pk2")
+        }
 
-        assertEquals("pk1", PaykitUsdtContacts(PaykitJsonFile(file, serializer) { emptyMap() }).contact("quote-1"))
+        assertEquals(mapOf(KEY to mapOf("quote-1" to "pk1")), usdtContacts(file).backup())
     }
+
+    private fun usdtContacts(file: File, identity: String? = IDENTITY) =
+        PaykitUsdtContacts(PaykitJsonFile(file, PaykitUsdtContacts.serializer) { emptyMap() }, { identity })
 }

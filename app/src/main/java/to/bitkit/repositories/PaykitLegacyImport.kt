@@ -23,6 +23,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -175,11 +176,13 @@ class PaykitLegacyImport @Inject constructor(
     private fun addedHere(publicKey: String): Set<String> =
         addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
-    /** The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. */
+    /**
+     * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
+     * no server; none until the open wallet knows who is blocked, which then tells the request lists to reload.
+     */
     suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
+        val blocked = wallet.blockedPeers ?: return emptyMap()
         val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
-        if (rows.isEmpty()) return emptyMap()
-        val blocked = wallet.peers().blocked
         return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
             .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
             .toMap()
@@ -326,7 +329,7 @@ class PaykitLegacyImport @Inject constructor(
             Logger.warn("Failed to decode the USDT payments of 3.2: '${describe(e)}'", context = TAG)
             return
         }
-        usdtContacts.restore(contacts)
+        PubkyPublicKeyFormat.toBytes(publicKey)?.let { usdtContacts.restore(mapOf(it.toHex() to contacts)) }
     }
 
     /**

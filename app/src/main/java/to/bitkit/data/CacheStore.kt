@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.data.serializers.AppCacheSerializer
+import to.bitkit.ext.ofWallet
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
@@ -76,11 +77,60 @@ class CacheStore internal constructor(
         store.updateData { it.copy(onchainAddress = address) }
     }
 
-    suspend fun setActivityContactDetached(activityId: String, walletId: String, detached: Boolean) {
+    /**
+     * Records the [contact] set on a payment, or with null its removal by the user, which no other device's contact
+     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew.
+     */
+    suspend fun setActivityContact(activityId: String, walletId: String, contact: String?) {
         val id = scopedActivityId(walletId, activityId)
         store.updateData {
-            val contacts = it.detachedActivityContacts
-            it.copy(detachedActivityContacts = if (detached) contacts + id else contacts - id)
+            val detached = it.detachedActivityContacts
+            val kept = it.hwActivityContacts
+            it.copy(
+                detachedActivityContacts = if (contact == null) detached + id else detached - id,
+                hwActivityContacts = when {
+                    contact == null -> kept - id
+                    id in kept -> kept + (id to contact)
+                    else -> kept
+                },
+            )
+        }
+    }
+
+    /**
+     * Keeps [contacts], by scoped activity ID, for hardware wallets' payments still to be shown. One already kept, or
+     * whose contact the user removed here, stays as it is.
+     */
+    suspend fun keepHwActivityContacts(contacts: Map<String, String>) {
+        if (contacts.isEmpty()) return
+        store.updateData {
+            val added = contacts - it.detachedActivityContacts
+            it.copy(hwActivityContacts = added + it.hwActivityContacts)
+        }
+    }
+
+    /**
+     * Moves the contacts kept for [walletId] to [toWalletId], where the contacts its payments have, [shown], and those
+     * already kept win. Returns whether there were any.
+     */
+    suspend fun moveHwActivityContacts(walletId: String, toWalletId: String, shown: Map<String, String>): Boolean {
+        var isMoved = false
+        store.updateData {
+            val moving = it.hwActivityContacts.ofWallet(walletId)
+            isMoved = moving.isNotEmpty() && walletId != toWalletId
+            if (!isMoved) return@updateData it
+            val moved = moving.ofWallet(walletId, toWalletId) - it.detachedActivityContacts
+            val added = moved.mapValues { (id, contact) -> shown[id] ?: contact }
+            it.copy(hwActivityContacts = added + (it.hwActivityContacts - moving.keys))
+        }
+        return isMoved
+    }
+
+    /** Replaces the contacts kept for [walletId] with [contacts], which win over those kept for the same payments. */
+    suspend fun replaceHwActivityContacts(walletId: String, contacts: Map<String, String>) {
+        store.updateData {
+            val left = it.hwActivityContacts - it.hwActivityContacts.ofWallet(walletId).keys
+            it.copy(hwActivityContacts = left + (contacts - it.detachedActivityContacts))
         }
     }
 
@@ -451,6 +501,12 @@ data class AppCacheData(
     val backupStatuses: Map<BackupCategory, BackupItemStatus> = mapOf(),
     val deletedActivities: List<String> = listOf(),
     val detachedActivityContacts: Set<String> = emptySet(),
+    /**
+     * Contacts of hardware wallets' payments by scoped activity ID, kept for payments a wallet has yet to show. The
+     * backup carries those of the shown ones here too, as it leaves their activities out. Shared with bitkit-ios, which
+     * spells the key the same way.
+     */
+    val hwActivityContacts: Map<String, String> = emptyMap(),
     val pendingBoostActivities: List<PendingBoostActivity> = listOf(),
     val backgroundReceive: NewTransactionSheetDetails? = null,
     val addressSearchLastUsedReceiveIndexes: Map<String, Int> = mapOf(),

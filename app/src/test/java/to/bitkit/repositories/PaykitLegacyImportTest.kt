@@ -12,8 +12,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -196,9 +194,10 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(wallet.openToken).thenReturn(openToken)
         whenever { wallet.peers() }.thenAnswer { list.peers() }
+        whenever(wallet.blockedPeers).thenAnswer { list.blocked }
         keep(export = false)
-        val serializer = MapSerializer(String.serializer(), String.serializer())
-        usdtContacts = PaykitUsdtContacts(PaykitJsonFile(folder.root.resolve("usdt.json"), serializer) { emptyMap() })
+        val usdtFile = PaykitJsonFile(folder.root.resolve("usdt.json"), PaykitUsdtContacts.serializer) { emptyMap() }
+        usdtContacts = PaykitUsdtContacts(usdtFile, identity = { ACCOUNT })
         sut = createSut()
     }
 
@@ -710,6 +709,18 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the payments are listed without asking the server, once the wallet knows who is blocked`() = test {
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        whenever { wallet.peers() }.thenAnswer { error("offline") }
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+
+        whenever(wallet.blockedPeers).thenReturn(null)
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+    }
+
+    @Test
     fun `a payment of a kind this version doesn't know is kept and not shown`() = test {
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
         val later = Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"later"}""")
@@ -928,7 +939,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertTrue(sut.run(list))
 
-        assertEquals(mapOf("here" to BLOCKED, "Quote" to SAVED, "0xab:1" to REMOVED), usdtContacts.backup())
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val contacts = mapOf("here" to BLOCKED, "Quote" to SAVED, "0xab:1" to REMOVED)
+        assertEquals(mapOf(identity to contacts), usdtContacts.backup())
     }
 
     @Test

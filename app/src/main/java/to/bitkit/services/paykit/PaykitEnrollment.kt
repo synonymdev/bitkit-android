@@ -321,7 +321,8 @@ class PaykitEnrollmentFlow<W>(
             if (it !is WalletException.NotSigner) throw it
             Logger.info("Left the signer of a restored Paykit app to another installation", context = TAG)
         }
-        stateStore.save(state.withSigner())
+        // The marker of a wallet closed meanwhile may be gone, or another identity's.
+        if (stateStore.load()?.reference == state.reference) stateStore.save(state.withSigner())
     }
 
     private suspend fun restoreSigner(

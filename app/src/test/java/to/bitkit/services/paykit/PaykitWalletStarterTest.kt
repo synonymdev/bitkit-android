@@ -8,12 +8,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -22,16 +24,24 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInRepo
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.WipeStep
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletStarterTest : BaseUnitTest() {
@@ -39,23 +49,40 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val online = MutableStateFlow(ConnectivityState.CONNECTED)
     private val paykitWalletService = mock<PaykitWalletService>()
-    private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
+    private val appsRepo = mock<PaykitAppsRepo>()
+    private val recoveryMode = MutableStateFlow(false)
+    private val monitoredTypes = MutableStateFlow(0L)
+    private val lightningRepo = mock<LightningRepo> {
+        on { lightningState } doReturn nodeState
+        on { isRecoveryMode } doReturn recoveryMode
+        on { monitoredTypesVersion } doReturn monitoredTypes
+    }
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
+    private val ringSignInRepo = mock<RingSignInRepo>()
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val signerIdMerges = MutableStateFlow(0)
     private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
-    private val ringSignInRepo = mock<RingSignInRepo>()
+    private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
+    private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
+    private val backupRepo = mock<BackupRepo> {
+        onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
+    }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
             { pubkyRepo },
             { connectivityRepo },
             { paykitWalletService },
+            { addressReservationRepo },
+            { ringSignInRepo },
+            { appsRepo },
             { settingsStore },
             { backedUpRecords },
-            { ringSignInRepo },
+            { wipeCoordinator },
+            { backupRepo },
             testDispatcher,
         )
 
@@ -74,9 +101,13 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("pubky", pubkyRepo),
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
+            lazy("reservations", addressReservationRepo),
+            lazy("ring", ringSignInRepo),
+            lazy("apps", appsRepo),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
-            lazy("ring", ringSignInRepo),
+            lazy("wipe", wipeCoordinator),
+            lazy("backup", backupRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -84,13 +115,34 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet", "settings", "ring"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe", "settings"), resolved.toSet())
         verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
         runCurrent()
         assertTrue("connectivity" in resolved)
+    }
+
+    @Test
+    fun `each node start and each change of watched types reveals the reserved addresses, also signed out`() = test {
+        started()
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, never()) { reconcileReservedIndexesWithLdk() }
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(1)) { reconcileReservedIndexesWithLdk() }
+
+        monitoredTypes.value++
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(2)) { reconcileReservedIndexesWithLdk() }
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(3)) { reconcileReservedIndexesWithLdk() }
     }
 
     @Test
@@ -115,7 +167,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
         isPaykitSwitchOn.value = false
         advanceUntilIdle()
-        verifyBlocking(paykitWalletService) { shutdown() }
+        verifyBlocking(paykitWalletService) { close() }
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
         sut.onForeground()
         advanceUntilIdle()
         verifyBlocking(paykitWalletService) { start() }
@@ -160,6 +213,209 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
         verifyBlocking(paykitWalletService, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `pending approvals are followed only while the wallet can be open`() = test {
+        val followed = mutableListOf<String>()
+        whenever { appsRepo.followPendingApprovals() }.doSuspendableAnswer {
+            followed += "followed"
+            try {
+                awaitCancellation()
+            } finally {
+                followed += "ended"
+            }
+        }
+        started()
+        advanceUntilIdle()
+        assertTrue(followed.isEmpty())
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        assertEquals(listOf("followed"), followed)
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        assertEquals(listOf("followed", "ended"), followed)
+    }
+
+    @Test
+    fun `on screen the paykit wallet opens before the node runs, and stays open while the node starts and stops`() =
+        test {
+            started()
+            sut.onForeground()
+            pubkySignIn.value = PubkySignIn("pubky-key", 1)
+            advanceUntilIdle()
+            verifyBlocking(paykitWalletService) { start() }
+            verify(paykitWalletService).allowSignerRestore()
+            verify(paykitWalletService).isInUse = true
+            whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            advanceUntilIdle()
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+            advanceUntilIdle()
+
+            verifyBlocking(paykitWalletService, times(1)) { start() }
+            verifyBlocking(paykitWalletService, never()) { shutdown() }
+        }
+
+    @Test
+    fun `the paykit wallet shuts down off screen only once the node is off too`() = test {
+        started()
+        sut.onForeground()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+
+        sut.onBackground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { shutdown() }
+
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `in recovery the paykit wallet stays closed on screen`() = test {
+        recoveryMode.value = true
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, never()) { start() }
+    }
+
+    @Test
+    fun `behind the wipe gate the paykit wallet closes and stays closed until the gate is down`() = test {
+        started()
+        sut.onForeground()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        wipe.value = WipeState.Running
+        advanceUntilIdle()
+        // The wipe takes the payment lists back, so it must not find the wallet only shut down.
+        verifyBlocking(paykitWalletService) { close() }
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+        // A wipe that failed keeps the gate up, on screen and with the node stopped or still running.
+        wipe.value = WipeState.Failed(WipeStep.LDK_STORAGE, AppError("locked"))
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
+
+        wipe.value = WipeState.Idle
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `a wipe has the open store backed up before the paykit wallet closes`() = test {
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+
+        wipe.value = WipeState.Running
+        advanceUntilIdle()
+
+        inOrder(backupRepo, paykitWalletService) {
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { close() }
+        }
+    }
+
+    @Test
+    fun `a wipe's last backup that never ends keeps the paykit wallet open for seconds only`() = test {
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { awaitCancellation() }
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        wipe.value = WipeState.Running
+        runCurrent()
+        advanceTimeBy(5.seconds)
+        verifyBlocking(paykitWalletService, never()) { close() }
+
+        runCurrent()
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `a sign-out and a switch-off close the paykit wallet without a last backup`() = test {
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        pubkySignIn.value = PubkySignIn("pubky-key", 2)
+        advanceUntilIdle()
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(2)) { close() }
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+    }
+
+    @Test
+    fun `leaving the app before a sign-in is seen here still closes the paykit wallet`() = test {
+        started()
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { close() }
+
+        // The sign-in's own start may have read the app as on screen.
+        sut.onBackground()
+        advanceUntilIdle()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, never()) { start() }
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `a paykit wallet open that failed while the node started is retried`() = test {
+        started()
+        whenever(paykitWalletService.start()).doSuspendableAnswer {
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            false
+        }
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `a failed paykit wallet open is retried when the node starts`() = test {
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test
@@ -233,6 +489,28 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         online.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(7)) { start() }
+    }
+
+    @Test
+    fun `app approvals resume once the wallet has started and, if due, when the app comes back`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verify(appsRepo, never()).resumeApprovals()
+
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        inOrder(paykitWalletService, appsRepo) {
+            verifyBlocking(paykitWalletService) { start() }
+            verify(appsRepo).resumeApprovals()
+        }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        sut.onForeground()
+        advanceUntilIdle()
+        verify(appsRepo, times(1)).resumeApprovals()
+        verify(appsRepo).resumeApprovalsIfDue()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 
     @Test

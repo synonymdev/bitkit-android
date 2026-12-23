@@ -163,7 +163,7 @@ class PaykitSubscriptionReminders internal constructor(
             if (expected != null && expected != generation) return
             generation
         }
-        val isEnabled = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+        val isEnabled = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())
         // Bitkit's notification setting and the system's both allow them.
         val isAllowed = settingsStore.data.first().notificationsGranted && areNotificationsEnabled()
         val wanted = if (isEnabled && isAllowed) reminders(requests, nowMs) else emptyList()
@@ -245,8 +245,9 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
         if (nowMillis() < inputData.getLong(PaykitSubscriptionReminders.KEY_DUE_AT, 0L)) return Result.retry()
         // On screen, the subscriptions already show the due period.
         if (App.currentActivity?.hasStartedActivity == true) return Result.success()
-        // Notifications turned off while the wallet was closed leave a reminder queued: it posts nothing.
+        // Notifications or Paykit turned off while the wallet was closed leave a reminder queued: it posts nothing.
         if (!settingsStore.data.first().notificationsGranted) return Result.success()
+        if (!PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())) return Result.success()
         applicationContext.pushNotification(
             title = applicationContext.getString(R.string.subscriptions__payment_due_title),
             text = applicationContext.getString(R.string.subscriptions__payment_due_description),

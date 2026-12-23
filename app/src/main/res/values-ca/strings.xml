@@ -611,6 +611,7 @@
     <string name="other__shop__intro__description">Viu amb l\'estàndard Bitcoin. Gasta els teus Bitcoin en targetes regal digitals, eSIMs, recàrregues mòbils i més.</string>
     <string name="other__shop__intro__title">Botiga</string>
     <string name="other__swipe">Desplaça per confirmar</string>
+    <string name="other__try_again">Torna-ho a provar.</string>
     <string name="other__update_button">Actualització</string>
     <string name="other__update_critical_button">Actualitza Bitkit</string>
     <string name="other__update_critical_nav_title">Actualització crítica</string>
@@ -1804,7 +1805,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Permisos sol·licitats</string>
     <string name="profile__auth_approval_service">Un servei sol·licita permís per accedir a les teves dades de &lt;accent&gt;%1$s&lt;/accent&gt; i editar-les.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; demana permís per sol·licitar pagaments en nom teu. No pot gastar els teus fons.</string>
+    <string name="profile__auth_approval_service_finishing">Això està trigant una mica més. Bitkit ho acabarà tot sol.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; sol·licita permís per accedir a les teves dades de &lt;accent&gt;%2$s&lt;/accent&gt; i editar-les.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Llegir els teus contactes</string>
+    <string name="profile__auth_approval_service_permission_received">Registrar els pagaments rebuts</string>
+    <string name="profile__auth_approval_service_permission_request">Sol·licitar pagaments</string>
+    <string name="profile__auth_approval_service_sign_in_again">Torna a iniciar la sessió des del servei.</string>
+    <string name="profile__auth_approval_service_success">Has autoritzat amb pubky &lt;accent&gt;%1$s&lt;/accent&gt; i has donat permís a &lt;accent&gt;%2$s&lt;/accent&gt; per sol·licitar pagaments en nom teu.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Comprova el servei. Si no hi estàs connectat, torna a iniciar la sessió des d\'allà.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorització sense confirmar</string>
     <string name="profile__auth_approval_service_unknown">Servei desconegut</string>
     <string name="profile__auth_approval_services_separator">" i "</string>
     <string name="profile__auth_approval_share_usdt">Compartir l\'adreça USDT</string>
@@ -1888,6 +1898,7 @@
     <string name="pubky_auth__loading_identity_desc">La teva sol·licitud d\'inici de sessió s\'obrirà quan el teu perfil estigui a punt.</string>
     <string name="pubky_auth__no_identity">Cal una identitat Pubky</string>
     <string name="pubky_auth__no_identity_desc">Crea una identitat Pubky al teu perfil per aprovar sol·licituds d\'autenticació.</string>
+    <string name="pubky_auth__service_other_signer">Una altra aplicació o dispositiu gestiona aquest pubky. Aprova-hi la sol·licitud.</string>
     <string name="pubky_auth__signup_description">Crea una nova identitat Pubky en aquest homeserver. Continua només si hi confies.</string>
     <string name="pubky_auth__use_ring">Utilitzar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit no pot llegir la clau d\'aquest pubky des de Pubky Ring. Obre Pubky Ring per aprovar aquesta sol·licitud.</string>

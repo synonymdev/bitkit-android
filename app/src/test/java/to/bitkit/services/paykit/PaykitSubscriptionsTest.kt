@@ -279,7 +279,7 @@ class PaykitSubscriptionsTest {
     private var paykitEnabled: Flow<Boolean> = flowOf(true)
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn settings
-        on { isPaykitEnabled } doAnswer { paykitEnabled }
+        on { isPaykitSwitchOn } doAnswer { paykitEnabled }
     }
     private val reminders = PaykitSubscriptionReminders(
         settingsStore = settingsStore,

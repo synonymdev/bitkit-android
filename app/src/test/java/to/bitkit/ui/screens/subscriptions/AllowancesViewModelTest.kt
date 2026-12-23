@@ -35,15 +35,18 @@ import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -301,17 +304,37 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `resuming automatic payments asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.resumeAutomaticPayments()).thenReturn(Result.success(Unit))
+        whenever(walletAllowances.resumeAutomaticPayments(any())).thenReturn(Result.success(Unit))
+
+        val shown = listOf(mock<PaykitPausedAllowance>())
+        whenever(walletAllowances.paused).thenReturn(shown)
 
         sut.resumeAutomaticPayments()
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
-        verify(walletAllowances, never()).resumeAutomaticPayments()
+        verify(walletAllowances, never()).resumeAutomaticPayments(any())
+        // Read while the user confirms what they saw before.
+        whenever(walletAllowances.paused).thenReturn(listOf(mock<PaykitPausedAllowance>()))
 
         sut.onAuthorized()
 
-        verify(walletAllowances).resumeAutomaticPayments()
+        verify(walletAllowances).resumeAutomaticPayments(shown)
         assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `a yes given after another identity signed in does nothing`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+        assertNotNull(loadedState().authorization)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("bob", generation = 2L))
+
+        sut.onAuthorized()
+
+        verify(walletAllowances, never()).propose(any(), any(), any())
+        assertNull(loadedState().authorization)
+        assertFalse(loadedState().isWorking)
     }
 
     @Test
