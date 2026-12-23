@@ -24,6 +24,7 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
@@ -228,6 +229,7 @@ class PaykitContactLists internal constructor(
     private suspend fun pass(open: OpenWallet) {
         lightningRepo.get().lightningState.first { it.hasSyncedSavings }
         if (isHalted()) return
+        forgetListsOfAnotherApp(open.native.appId().toHex())
         val allowed = currentAllowList(open.native)
         open.contactsVersion = allowed.version
         val contacts = allowed.list.contacts()
@@ -235,6 +237,11 @@ class PaykitContactLists internal constructor(
         val due = dueContacts(open, contacts, hasNewActivities = activities != open.checkedActivities)
         open.checkedActivities = activities.takeIf { makeLists(open, due) }
         send(open, contacts)
+    }
+
+    // An app of the identity installed since, as after Pubky Ring removed the one before, has sent nobody a list.
+    private fun forgetListsOfAnotherApp(appId: String) = change {
+        if (it.appId == appId) it else it.copy(appId = appId, lists = emptyMap())
     }
 
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
@@ -470,6 +477,8 @@ class PaykitContactLists internal constructor(
 /** What [PaykitContactLists] keeps, each by the contact's public key. */
 @Serializable
 data class PaykitContactListsRecord(
+    /** The identity's app that sent the lists. */
+    val appId: String? = null,
     /** The list each contact holds now. */
     val lists: Map<String, PaykitContactList> = emptyMap(),
     /** The payment hashes of the invoices each contact got, the latest last, kept after their list is gone. */

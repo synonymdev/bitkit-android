@@ -100,6 +100,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
     private var hasRouteHints = true
+    private var appId = byteArrayOf(1)
     private var channels: List<String>? = listOf("channel")
     private var isInvoiceFailing = false
     private var isUsdtEnabled = false
@@ -188,6 +189,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private suspend fun wallet(): NativeWallet {
         val wallet = mock<NativeWallet>()
+        whenever(wallet.appId()).thenReturn(appId)
         whenever(wallet.allowList()).thenAnswer {
             AllowList(peers = peers.toList(), deny = denied.toList(), flagged = emptyList(), inviteCodes = emptyList())
         }
@@ -493,6 +495,17 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sparkState.update { SparkState(isReady = false) }
         runCurrent()
         assertEquals(1, seen().size)
+    }
+
+    @Test
+    fun `an app of the identity starts without the lists another one sent`() = test {
+        close(open())
+        seen()
+        appId = byteArrayOf(2)
+
+        open(createSut())
+
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test
