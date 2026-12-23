@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PeriodView
@@ -34,9 +35,11 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -200,14 +203,26 @@ class PaykitSubscriptionsTest {
     fun `a subscription whose record is divergent is unavailable and isn't reminded`() = withDays {
         val now = (START + DAY / 2uL).toLong()
 
-        val divergent = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
-        val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now, acceptedAtMs = 0L)
+        fun subscribed(isDivergent: Boolean) = incoming(
+            status = RecurringRequestStatus.SUBSCRIBED,
+            paid = emptyList(),
+            nowMs = now,
+            acceptedAtMs = 0L,
+            isDivergent = isDivergent,
+        )
+        val statusOnly = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
 
-        assertEquals(true, divergent.toSubscription()?.isUnavailable)
-        assertEquals(false, running.toSubscription()?.isUnavailable)
-        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
-        assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
-        assertTrue(divergent.isRunning)
+        assertEquals(false, subscribed(isDivergent = false).toSubscription()?.isUnavailable)
+        // Paykit keeps the status of one that was accepted.
+        for (divergent in listOf(subscribed(isDivergent = true), statusOnly)) {
+            assertEquals(true, divergent.toSubscription()?.isUnavailable)
+            assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
+            assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
+            assertTrue(divergent.isRunning)
+        }
+        // One that reached its end leaves periods Paykit pays no more either.
+        val ended = incoming(RecurringRequestStatus.ENDED, emptyList(), now, acceptedAtMs = 0L, isDivergent = true)
+        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), ended.duePayments().map { it.status })
     }
 
     @Test
@@ -336,6 +351,44 @@ class PaykitSubscriptionsTest {
             reminders.schedule(listOf(incoming(RecurringRequestStatus.SUBSCRIBED, paid, later)), later)
             verify(workManager).cancelUniqueWork("paykit-subscription-${running.key}@${day(1uL).startsAt}")
         }
+    }
+
+    @Test
+    fun `a reminder an earlier process left stays only while its period is due`() = withDays {
+        runTest {
+            val later = (START + DAY + 1uL).toLong()
+            val due = incoming(RecurringRequestStatus.SUBSCRIBED, listOf(day(0uL)), later, acceptedAtMs = 0L)
+            fun name(index: ULong) = "paykit-subscription-${due.key}@${day(index).startsAt}"
+            val infos = listOf(name(0uL), name(1uL), name(2uL)).map {
+                WorkInfo(UUID.randomUUID(), WorkInfo.State.ENQUEUED, setOf(PaykitSubscriptionReminders.WORK_TAG, it))
+            }
+            val done = setOf(PaykitSubscriptionReminders.WORK_TAG, "paykit-subscription-done")
+            val ran = WorkInfo(UUID.randomUUID(), WorkInfo.State.SUCCEEDED, done)
+            whenever(workManager.getWorkInfosByTagFlow(PaykitSubscriptionReminders.WORK_TAG))
+                .thenReturn(flowOf(infos + ran))
+
+            reminders.schedule(listOf(due), later)
+
+            verify(workManager, never()).cancelAllWorkByTag(any())
+            verify(workManager, never()).cancelUniqueWork(name(1uL))
+            verify(workManager).cancelUniqueWork(name(0uL))
+            verify(workManager, never()).enqueueUniqueWork(eq(name(1uL)), any(), any<OneTimeWorkRequest>())
+            val works = argumentCaptor<OneTimeWorkRequest>()
+            verify(workManager).enqueueUniqueWork(eq(name(2uL)), eq(ExistingWorkPolicy.REPLACE), works.capture())
+            assertTrue(name(2uL) in works.firstValue.tags)
+        }
+    }
+
+    @Test
+    fun `a reminder says until when its period can be paid`() = withDays {
+        val now = START.toLong()
+        val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now)
+
+        val open = PaykitSubscriptionReminders.reminders(listOf(running), now).first()
+        val limited = PaykitSubscriptionReminders.reminders(listOf(running.copy(periodDeadlineS = 60uL)), now).first()
+
+        assertNull(open.untilMs)
+        assertEquals((day(1uL).startsAt + 60_000uL).toLong(), limited.untilMs)
     }
 
     @Test
@@ -488,6 +541,7 @@ class PaykitSubscriptionsTest {
         acceptedAtMs: Long = nowMs,
         attempted: Set<BillingPeriod> = emptySet(),
         mayBePaid: List<BillingPeriod> = emptyList(),
+        isDivergent: Boolean = false,
     ) =
         PaykitIncomingRequest.from(
             RecurringRequest(
@@ -508,7 +562,7 @@ class PaykitSubscriptionsTest {
                 stoppedBy = null,
                 held = null,
                 manualOnly = true,
-                divergent = false,
+                divergent = isDivergent,
                 receipt = null,
                 recurrence = recurrence,
                 destination = RequestDestination.Any,

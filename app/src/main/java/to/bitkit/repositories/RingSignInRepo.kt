@@ -93,19 +93,23 @@ class RingSignInRepo @Inject constructor(
     /**
      * Opens the wallet of the signed-in Ring identity again, on the user's tap. When Ring manages the identity, it is
      * asked as in [signIn], and the identity stays signed in meanwhile. One that Ring removed Bitkit from signs in
-     * again once Ring approved.
+     * again once Ring approved. False when the wallet couldn't open, though Ring needn't be asked.
      */
-    suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun retryPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            requestWallet()
-            Unit
+            var isOpening = false
+            val isApproved = requestWallet {
+                isOpening = true
+                paykitWalletService.startIfInUse()
+            }
+            !isApproved || isOpening || paykitWalletService.nativeWallet != null
         }
     }
 
     /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
     suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            paykitWalletService.isRemovedByRing().also { if (it) requestWallet() }
+            paykitWalletService.isRemovedByRing().also { if (it) requestWallet { paykitWalletService.startIfInUse() } }
         }
     }
 
@@ -128,9 +132,7 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
-    private suspend fun requestWallet(
-        open: suspend () -> Unit = { paykitWalletService.startIfInUse() },
-    ): Boolean = signInMutex.withLock {
+    private suspend fun requestWallet(open: suspend () -> Unit): Boolean = signInMutex.withLock {
         resuming?.cancelAndJoin()
         val pubky = paykitWalletService.ringPubky() ?: return@withLock true
         val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)

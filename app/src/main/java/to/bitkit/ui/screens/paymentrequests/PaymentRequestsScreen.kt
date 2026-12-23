@@ -432,7 +432,12 @@ internal fun PaymentRequestCard(
                     BodyS(
                         text = subtitle ?: paymentRequestNote(request),
                         color = Colors.White64,
-                        maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
+                        // Only the warning is shown whole, not the note of a paid one.
+                        maxLines = if (request.needsCheck && subtitle == stringResource(request.statusRes)) {
+                            Int.MAX_VALUE
+                        } else {
+                            1
+                        },
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

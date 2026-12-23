@@ -294,6 +294,7 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = TimedReload()
     private val dueChange = TimedReload()
     private val sentExpiry = TimedReload()
+    private val readRetry = ReadRetry()
     private val ordersLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
@@ -450,11 +451,15 @@ class PaykitWalletRequests internal constructor(
         val wallet = openWallet()
         val list = wallet.recurringRequests()
         val listed = listedRecurring.complete(list.entries, list.leftOut, wallet)
-        if (listed.entries.isEmpty()) return@reading emptyList()
-        val blocked = blockedPeers(wallet)
         val nowMs = clock.nowMs()
+        if (listed.entries.isEmpty()) {
+            dueChange.schedule(emptyList(), nowMs)
+            return@reading emptyList()
+        }
+        val blocked = blockedPeers(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
         val payments = wallet.payments().filter { it.period != null }
+        val rails = paymentRails(payments)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val requests = listed.entries.mapNotNull { request ->
             val payee = PubkyPublicKeyFormat.fromBytes(request.id.payee) ?: return@mapNotNull null
@@ -469,8 +474,9 @@ class PaykitWalletRequests internal constructor(
                 nowMs = nowMs,
                 dismissedPeriods = dismissedPeriods[key].orEmpty(),
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
-                paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
-                    .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
+                paidWith = request.periods.mapNotNull { view ->
+                    rails[PaykitIncomingRequest.key(request.id, view.billingPeriod)]?.let { view.billingPeriod to it }
+                }.toMap(),
             ).copy(isUnread = isWalletPaused || key in listed.unread)
                 .takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
         }
@@ -559,17 +565,18 @@ class PaykitWalletRequests internal constructor(
 
     private class VerifiedPayment(val payments: List<String>, val usdt: PaykitUsdtReceived?)
 
-    // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
-    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
+    // How each request and Billing Period was paid, by key. The endpoint of an on-chain payment from spending says
+    // savings, so the wallet's own attempt goes first.
+    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail> {
         // Without the attempts the endpoint still tells the way of every other payment.
         val fromSpending = runCatching { journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet() }
             .onFailure { Logger.warn("Failed to read the payments from spending", it, context = TAG) }
             .getOrDefault(emptySet())
         return payments.filter { it.paidByMethod }.mapNotNull { payment ->
-            val requestHash = payment.requestHash ?: return@mapNotNull null
+            val id = RequestId(payment.payee, payment.requestHash ?: return@mapNotNull null)
             val rail = PaykitMethodAttempt.Rail.LIGHTNING.takeIf { payment.attemptId in fromSpending }
-                ?: PaykitWalletPaymentMethod.rail(payment.endpoint)
-            PaykitIncomingRequest.key(RequestId(payment.payee, requestHash)) to rail
+                ?: PaykitWalletPaymentMethod.rail(payment.endpoint) ?: return@mapNotNull null
+            (payment.period?.let { PaykitIncomingRequest.key(id, it) } ?: PaykitIncomingRequest.key(id)) to rail
         }.toMap()
     }
 
@@ -578,17 +585,22 @@ class PaykitWalletRequests internal constructor(
     private inner class TimedReload {
         private var job: Job? = null
         private var nextMs: Long? = null
+        private var hasFailed = false
 
         fun schedule(changesMs: List<Long>, nowMs: Long) {
             val isDue = synchronized(this) {
-                // A list read before that moment lacks the change, and this read ends its reload: it is told now.
-                val isDue = job?.isActive == true && nextMs?.let { it <= nowMs } == true
+                // A list read before that moment lacks the change, and this read ends its reload: it is told now. So is
+                // the first one that works after a failed read, which would wait for the next try otherwise.
+                val isDue = hasFailed || job?.isActive == true && nextMs?.let { it <= nowMs } == true
+                if (hasFailed) readRetry.cancel()
+                hasFailed = false
                 job?.cancel()
                 nextMs = changesMs.filter { it > nowMs }.minOrNull()
                 job = nextMs?.let {
                     scope.launch {
                         // From now, as reading the list can take a while.
                         delay((it - clock.nowMs()).milliseconds)
+                        readRetry.onChangeDue()
                         notifyChanged()
                     }
                 }
@@ -599,21 +611,48 @@ class PaykitWalletRequests internal constructor(
 
         /** Reads a list that shows the change. */
         suspend fun <T> reading(read: suspend () -> T): T = withContext(ioDispatcher) {
-            runSuspendCatching { read() }.onFailure { onReadFailed() }.getOrThrow()
+            runSuspendCatching { read() }
+                // The lists are read again once a wallet opens.
+                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed() }
+                .getOrThrow()
         }
 
-        // Once that moment came, a list that couldn't be read still lacks the change, so the lists are told again:
-        // after a while, or as soon as a read works.
-        private fun onReadFailed() {
-            synchronized(this) {
-                val changeMs = nextMs ?: return
-                if (job?.isActive == true && changeMs > clock.nowMs()) return
-                job?.cancel()
+        private fun onReadFailed() = synchronized(this) {
+            if (nextMs?.let { it <= clock.nowMs() } == true) readRetry.onChangeDue()
+            hasFailed = readRetry.start() || hasFailed
+        }
+
+        fun reset() = synchronized(this) {
+            job?.cancel()
+            nextMs = null
+            hasFailed = false
+        }
+    }
+
+    // Once a moment came, a list that can't be read may lack its change. The screens read the lists together, so when
+    // one can't be read none is shown, and all are told again after a while.
+    private inner class ReadRetry {
+        private var job: Job? = null
+        private var hasChangeCome = false
+
+        fun onChangeDue() = synchronized(this) { hasChangeCome = true }
+
+        /** Has the lists told again after a while, and returns whether they will be. */
+        fun start(): Boolean = synchronized(this) {
+            if (hasChangeCome && job?.isActive != true) {
                 job = scope.launch {
                     delay(READ_RETRY_DELAY)
                     notifyChanged()
                 }
             }
+            hasChangeCome
+        }
+
+        fun cancel() = synchronized(this) { job?.cancel() }
+
+        fun reset() = synchronized(this) {
+            job?.cancel()
+            hasChangeCome = false
         }
     }
 
@@ -1078,17 +1117,20 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
-        val key = PaykitIncomingRequest.key(request.id)
         // Accepted all the same when that can't be read: the payment then waits in the list.
-        val subscription = runSuspendCatching {
-            recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-        }.onFailure {
+        val requests = runSuspendCatching { recurringRequests() }.onFailure {
             Logger.warn(
                 "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-        }.getOrNull()
-        subscription?.duePayments()?.firstOrNull { it.isPayable }
+        }.getOrNull() ?: return@withContext null
+        val key = PaykitIncomingRequest.key(request.id)
+        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        // As last read, it doesn't show the acceptance yet.
+        if (subscription?.isUnread == true) return@withContext null
+        // One Paykit pays nothing of is no success.
+        if (subscription?.isRenewing != true) throw PaykitRequestsError.Unavailable()
+        subscription.duePayments().firstOrNull { it.isPayable }
             ?.let { due -> PaykitFirstPayment(due, destinations.takeIf { due.period == request.period }) }
     }
 
@@ -1180,7 +1222,8 @@ class PaykitWalletRequests internal constructor(
     private suspend fun closeEndedPeriods(wallet: NativeWallet) {
         if (beingPaid().none { PaykitIncomingRequest.isPeriod(it.key) }) return
         val requests = wallet.recurringRequests().entries
-        val stopped = requests.filter { it.status in STOPPED }.map { PaykitIncomingRequest.key(it.id) }
+        val stopped = requests.filter { it.status in STOPPED || PaykitIncomingRequest.isUnavailable(it) }
+            .map { PaykitIncomingRequest.key(it.id) }
         val paid = requests.flatMap { request ->
             request.periods.filter { it.paid }.map { PaykitIncomingRequest.key(request.id, it.billingPeriod) }
         }.toSet()
@@ -1705,6 +1748,7 @@ class PaykitWalletRequests internal constructor(
             }
         // A confirmation leaves the records read above stale.
         val current = if (isStale) ownActivity(wallet) else records
+        keepPeriodReceipts(current)
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
         if (isChanged) notifyChanged()
@@ -1816,6 +1860,20 @@ class PaykitWalletRequests internal constructor(
             }
         }
     }
+
+    // A Billing Period's record names the attempt that paid it only in its receipt. A receipt that couldn't be kept
+    // stays for the next pass.
+    private fun keepPeriodReceipts(records: List<PayeeRequest>) =
+        records.flatMap { it.periods }.mapNotNull { it.receipt }.forEach { receipt ->
+            runCatching {
+                verifiedPayments[receipt.attemptId]?.let { receipts.add(receipt.messageId, it.payments) }
+            }.onSuccess {
+                verifiedPayments.remove(receipt.attemptId)
+                usdtTransfers.remove(receipt.attemptId)
+            }.onFailure {
+                Logger.warn("Failed to keep the receipt of a subscription's period", it, context = TAG)
+            }
+        }
 
     // The payment is credited and its receipt sent already when it is kept, so one that couldn't be is asked for again:
     // Paykit then checks the payment once more and names the receipt it sent.
@@ -1955,9 +2013,8 @@ class PaykitWalletRequests internal constructor(
         behind = null
         verifiedPayments.clear()
         usdtTransfers.clear()
-        incomingExpiry.schedule(emptyList(), nowMs = 0)
-        dueChange.schedule(emptyList(), nowMs = 0)
-        sentExpiry.schedule(emptyList(), nowMs = 0)
+        listOf(incomingExpiry, dueChange, sentExpiry).forEach { it.reset() }
+        readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
     }
@@ -1980,6 +2037,7 @@ interface PaykitOutcomeEffects {
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
+    class Unavailable : PaykitRequestsError("The payment request can't be paid any more")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")

@@ -296,6 +296,13 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
+/** Shows [route] in place of the confirmation there is, so Back never returns to its stale terms. */
+internal fun NavController.replaceSendConfirmation(route: SendRoute) {
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
+}
+
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     navigateTo(SendRoute.Amount) {
@@ -508,14 +515,7 @@ fun SendSheet(
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
                         is SendEffect.NavigateToConfirm -> navController.navigateTo(SendRoute.Confirm)
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
-                        is SendEffect.ShowPaykitConfirmation -> {
-                            // Replace the other asset's confirmation, so Back never returns to its stale terms.
-                            val replaced = when (it.route) {
-                                SendRoute.Confirm -> SendRoute.UsdtReview
-                                else -> SendRoute.Confirm
-                            }
-                            navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
-                        }
+                        is SendEffect.ShowPaykitConfirmation -> navController.replaceSendConfirmation(it.route)
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.

@@ -141,6 +141,7 @@ class ProfileViewModel @Inject constructor(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__auth_error_title),
                         description = it.toastDescription(context),
+                        waitsForUnlock = true,
                     )
                 }
         }

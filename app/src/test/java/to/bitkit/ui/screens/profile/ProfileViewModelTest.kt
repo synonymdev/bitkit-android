@@ -30,6 +30,7 @@ import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -170,6 +171,21 @@ class ProfileViewModelTest : BaseUnitTest() {
         sut.retry()
         advanceUntilIdle()
         verify(pubkyRepo).loadProfile()
+    }
+
+    @Test
+    fun `how asking ring again failed is told once the app is unlocked`() = test {
+        val sut = createSut(createProfile())
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.failure(RingSignInError()))
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        advanceUntilIdle()
+
+        sut.retry()
+        advanceUntilIdle()
+
+        assertTrue(toasts.single().waitsForUnlock)
+        collectJob.cancel()
     }
 
     @Test

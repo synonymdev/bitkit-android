@@ -53,6 +53,16 @@ class PaykitSubscriptionReminderWorkerTest {
     }
 
     @Test
+    fun `worker posts nothing once the billing period can't be paid any more`() = runTest {
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+        val worker = worker(dueAtMs = nowMillis() - 2, payableUntilMs = nowMillis() - 1)
+
+        assertEquals(ListenableWorker.Result.success(), worker.doWork())
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
     fun `worker posts nothing once notifications are off`() = runTest {
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
@@ -74,6 +84,7 @@ class PaykitSubscriptionReminderWorkerTest {
 
     private fun worker(
         dueAtMs: Long,
+        payableUntilMs: Long = Long.MAX_VALUE,
         isGranted: Boolean = true,
         isSwitchOn: Boolean = true,
     ) = PaykitSubscriptionReminderWorker(
@@ -81,6 +92,7 @@ class PaykitSubscriptionReminderWorkerTest {
         params = mock<WorkerParameters> {
             on { inputData } doReturn workDataOf(
                 PaykitSubscriptionReminders.KEY_DUE_AT to dueAtMs,
+                PaykitSubscriptionReminders.KEY_PAYABLE_UNTIL to payableUntilMs,
                 PaykitSubscriptionReminders.KEY_PAYMENT to PAYMENT,
             )
         },

@@ -90,7 +90,6 @@ class PaykitSubscriptionTest {
         val proposed = mapOf(
             PaykitIncomingRequest.Status.PAYABLE to State.PROPOSED,
             PaykitIncomingRequest.Status.HELD to State.PROPOSED,
-            PaykitIncomingRequest.Status.UNAVAILABLE to State.PROPOSED,
             PaykitIncomingRequest.Status.DECLINED to State.REJECTED,
             PaykitIncomingRequest.Status.EXPIRED to State.PROPOSAL_EXPIRED,
             PaykitIncomingRequest.Status.CANCELLED to State.CANCELED,
@@ -164,6 +163,33 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a price in USDT is supported only in USDT, also with a rate for bitcoin`() {
+        val usdt = request.copy(
+            amount = PaykitUsdtProfile.amount(1_000_000uL),
+            conversion = RequestConversion.Fixed(listOf(ConversionRate("btc", "0.00001"))),
+        )
+        fun isSupported(endpoint: MethodId) = usdt.copy(acceptedEndpointIdentifiers = listOf(endpoint.rawValue))
+            .toSubscription(isUsdtEnabled = true)?.isAmountSupported
+
+        assertEquals(false, isSupported(MethodId.Bolt11))
+        assertEquals(false, isSupported(MethodId.P2wpkh))
+        assertEquals(true, isSupported(MethodId.UsdtArbitrum))
+    }
+
+    @Test
+    fun `endpoints for all periods are supported only if one of them can be paid again`() {
+        fun isSupported(vararg endpoints: MethodId, isUsdtEnabled: Boolean = true) = request.copy(
+            sharedEndpoints = endpoints.map { it.rawValue },
+            conversion = RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))),
+        ).toSubscription(isUsdtEnabled)?.isAmountSupported
+
+        assertEquals(false, isSupported(MethodId.Bolt11, MethodId.P2wpkh))
+        assertEquals(true, isSupported(MethodId.Bolt11, MethodId.Lnurl))
+        assertEquals(true, isSupported(MethodId.P2wpkh, MethodId.UsdtArbitrum))
+        assertEquals(false, isSupported(MethodId.P2wpkh, MethodId.UsdtArbitrum, isUsdtEnabled = false))
+    }
+
+    @Test
     fun `an amount none of the accepted ways takes is not supported`() {
         val usdtOnly = request.copy(acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue))
         val unknown = request.copy(acceptedEndpointIdentifiers = listOf("btc-ark-address"))
@@ -173,13 +199,25 @@ class PaykitSubscriptionTest {
     }
 
     @Test
-    fun `a proposal held after a restore can be answered, a blocked or unrecorded one can't`() {
+    fun `a proposal held after a restore is shown, one that takes no answer isn't until the user is subscribed`() {
         val held = request.copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>())
         val unavailable = request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE)
 
         val shown = assertNotNull(held.toSubscription())
-        assertTrue(shown.isAnswerable && shown.isHeldAfterRestore)
-        assertEquals(false, unavailable.toSubscription()?.isAnswerable)
+        assertTrue(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)) && shown.isHeldAfterRestore)
+        assertNull(unavailable.toSubscription())
+        val subscribed = assertNotNull(unavailable.copy(isSubscribed = true).toSubscription())
+        assertEquals(State.ACTIVE, subscribed.state)
+        assertTrue(subscribed.isUnavailable)
+    }
+
+    @Test
+    fun `a proposal another phone goes on with, or that is unread, stays shown but takes no answer`() {
+        val shown = assertNotNull(request.copy(isUnread = true).toSubscription())
+
+        assertTrue(shown.isProposalVisible(Instant.fromEpochMilliseconds(0)))
+        assertFalse(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)))
+        assertTrue(assertNotNull(request.toSubscription()).isProposalActionable(Instant.fromEpochMilliseconds(0)))
     }
 
     @Test
@@ -187,13 +225,16 @@ class PaykitSubscriptionTest {
         val subscription = assertNotNull(
             request.copy(
                 paidPeriods = listOf(PERIOD),
-                paidEndpoints = mapOf(PERIOD to MethodId.Bolt11.rawValue),
+                periodsPaidWith = mapOf(PERIOD to PaykitMethodAttempt.Rail.LIGHTNING),
             ).toSubscription()
         )
 
         assertEquals("Gym", subscription.note)
         assertNull(request.copy(note = "").toSubscription()?.note)
-        assertEquals(mapOf(PERIOD.toPaykitBillingPeriod() to MethodId.Bolt11), subscription.paymentMethods)
+        assertEquals(
+            mapOf(PERIOD.toPaykitBillingPeriod() to PaykitMethodAttempt.Rail.LIGHTNING),
+            subscription.paidWith,
+        )
         assertTrue(subscription.wasAccepted)
     }
 

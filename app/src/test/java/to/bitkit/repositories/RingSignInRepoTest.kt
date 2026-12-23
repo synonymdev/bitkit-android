@@ -381,9 +381,12 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).start()
 
         whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
-        assertTrue(sut.retryPaykitWallet().isSuccess)
+        assertEquals(false, sut.retryPaykitWallet().getOrThrow(), "The wallet couldn't open")
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
         verify(sharedPubkyClient, never()).openRing(any())
 
+        whenever(paykitWalletService.nativeWallet).thenReturn(null)
         whenever(paykitWalletService.start()).thenReturn(true)
         val result = async { sut.retryPaykitWallet() }
         runCurrent()
@@ -393,7 +396,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         approval.complete(PaykitRingSignInResult.Approved("session"))
 
-        assertTrue(result.await().isSuccess)
+        assertEquals(true, result.await().getOrThrow())
         verify(paykitWalletService).startIfInUse()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
@@ -423,7 +426,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.start()).thenReturn(true)
 
         ending = PaykitRingSignInResult.Cancelled
-        assertTrue(sut.retryPaykitWallet().isSuccess)
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
 
         ending = PaykitRingSignInResult.Refused
         assertIs<RingSignInError>(sut.retryPaykitWallet().exceptionOrNull())

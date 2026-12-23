@@ -119,6 +119,8 @@
     <string name="contacts__edit_contact_title">Editar contacto</string>
     <string name="contacts__edit_public_note">Ten en cuenta que la información de los contactos se guarda en archivos públicos. Los cambios que hagas en un contacto en Bitkit no actualizarán su perfil.</string>
     <string name="contacts__edit_save_error">No se pudo guardar el contacto</string>
+    <string name="contacts__error_loading">No se pudieron cargar los contactos</string>
+    <string name="contacts__error_unavailable">Los contactos no están disponibles en este momento. Inténtelo de nuevo más tarde.</string>
     <string name="contacts__import_all">Importar todo</string>
     <string name="contacts__import_from_pubky">Importar desde Pubky</string>
     <string name="contacts__import_overview_headline">Encontrados\n&lt;accent&gt;perfil y contactos&lt;/accent&gt;</string>

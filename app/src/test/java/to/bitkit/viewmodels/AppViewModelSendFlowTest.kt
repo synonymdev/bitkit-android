@@ -33,6 +33,7 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
+import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
@@ -237,6 +238,7 @@ import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
@@ -248,12 +250,14 @@ import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
+import to.bitkit.ui.utils.showToast
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
@@ -1294,6 +1298,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val toasts = if (message == null) never() else times(1)
             verify(toastManager, toasts).enqueue(check { assertEquals(message, it.description) })
         }
+    }
+
+    @Test
+    fun `how a shop's approval ended is told once the app is unlocked, and only its last word`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_authorizing)).thenReturn("Authorizing")
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+
+        AppApprovalOutcome.PENDING.showToast(context)
+        AppApprovalOutcome.COMPLETED.showToast(context)
+        ToastEventBus.send(type = Toast.ToastType.INFO, title = "Any other")
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("Any other", it.title) })
+
+        clearInvocations(toastManager)
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("Authorized", it.title) })
     }
 
     @Test
@@ -14281,6 +14304,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request waits on when the node stops again before its channels are known`() = test {
+        val bolt11 = "lnbcrt1stoppingnode"
+        val state = stubFailedNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        var isStopping = true
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            if (isStopping) state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        }
+
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, "Nothing tells yet what can pay it")
+
+        isStopping = false
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
     fun `a dollar request that USDT covers opens on USDT though the node failed to start`() = test {
         val bolt11 = "lnbcrt1failednodeusdt"
         stubFailedNode(bolt11)
@@ -14629,16 +14676,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PaykitIncomingRequest.Status.EXPIRED to "PaymentRequestExpiredToast",
             PaykitIncomingRequest.Status.CANCELLED to "PaymentRequestUnavailableToast",
             PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestUnavailableToast",
+            // No longer listed at all.
+            null to "PaymentRequestUnavailableToast",
         )
+        var listed = { listOf(request) }
+        var listedKeys: Set<String>? = null
+        whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { listed() }
+        whenever { paykitRequests.listedKeys() }.doSuspendableAnswer { listedKeys }
         for ((status, testTag) in ends) {
             clearInvocations(toastManager)
-            whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(request))
+            listed = { listOf(request) }
             openRequest(request, lightningDestination(bolt11))
             requestChanges.emit(Unit)
             advanceUntilIdle()
             assertIs<Sheet.Send>(sut.currentSheet.value)
 
-            whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(request.copy(status = status)))
+            listed = { throw PaykitWalletClosedError() }
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertIs<Sheet.Send>(sut.currentSheet.value, "A list that can't be read closes nothing")
+
+            listedKeys = null
+            listed = { emptyList() }
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertIs<Sheet.Send>(sut.currentSheet.value, "Paykit can't open some records, and one may be this one's")
+
+            listedKeys = emptySet()
+            listed = { listOfNotNull(status?.let { request.copy(status = it) }) }
             requestChanges.emit(Unit)
             advanceUntilIdle()
 

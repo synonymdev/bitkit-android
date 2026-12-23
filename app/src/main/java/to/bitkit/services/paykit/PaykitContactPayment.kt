@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import com.synonym.paykit.WalletException
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.utils.Logger
 
 /** The contact keeps no details for this wallet, so only its public ones are left to pay it at. */
 private val WITHOUT_DETAILS = setOf("waiting_for_list", "no_destination")
@@ -18,18 +19,27 @@ sealed interface PaykitContactPayment {
     data class Failure(@StringRes val message: Int) : PaykitContactPayment
 
     companion object {
+        private const val TAG = "PaykitContactPayment"
+
         /**
          * Asks for the details [publicKey] keeps for this wallet. Only a contact without any is paid at its public
          * ones: a read that failed, or a phone whose clock is behind, says nothing about what it keeps.
          */
         suspend fun resolve(requests: PaykitWalletRequests, publicKey: String): PaykitContactPayment {
             val kept = runSuspendCatching { destinations(requests, publicKey, isPublic = false) }
-            val failure = kept.fold(onSuccess = { return Open(it) }, onFailure = requests::failureMessage)
-            if (failure != R.string.slashtags__error_pay_empty_msg) return Failure(failure)
+            val refusal = kept.exceptionOrNull() ?: return Open(kept.getOrThrow())
+            if (requests.failureMessage(refusal) != R.string.slashtags__error_pay_empty_msg) {
+                return failure(requests, refusal)
+            }
             return runSuspendCatching { destinations(requests, publicKey, isPublic = true) }.fold(
                 onSuccess = { Open(it) },
-                onFailure = { Failure(requests.failureMessage(it)) },
+                onFailure = { failure(requests, it) },
             )
+        }
+
+        private fun failure(requests: PaykitWalletRequests, error: Throwable): Failure {
+            Logger.warn("A contact can't be paid now: '${PaykitWalletService.describe(error)}'", context = TAG)
+            return Failure(requests.failureMessage(error))
         }
 
         /** Whether [publicKey] lists public details this wallet may pay. */

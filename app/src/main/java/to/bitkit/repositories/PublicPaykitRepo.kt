@@ -10,9 +10,12 @@ import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -120,6 +123,8 @@ class PublicPaykitRepo @Inject constructor(
         }
     }
 
+    private val nodeScope = CoroutineScope(ioDispatcher + SupervisorJob())
+
     private val mutex = Mutex()
 
     private val isSyncOwed = AtomicBoolean(true)
@@ -146,6 +151,10 @@ class PublicPaykitRepo @Inject constructor(
     // publishes again.
     @Volatile
     private var publishedNodeRunning: Boolean? = null
+
+    // Whether Spark was exiting when the last offer was published: it takes no payment then, so its invoice goes down.
+    @Volatile
+    private var publishedSparkExiting: Boolean? = null
 
     // Whether the last offer was made with sharing on and the profile set up: a remote profile deletion sets the
     // profile back to setup, so a change to either publishes again and withdraws.
@@ -299,7 +308,8 @@ class PublicPaykitRepo @Inject constructor(
         val isDue = wasOwed || shares != publishedShares ||
             (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
             inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
-            inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning
+            inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning ||
+            inputs.isSparkExiting != publishedSparkExiting
         if (!isDue) return
         // A withdrawal goes out whether the v0.1 endpoints are gone or not.
         if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
@@ -317,6 +327,7 @@ class PublicPaykitRepo @Inject constructor(
                 publishedAddressTypes = addressTypes
                 publishedCanReceive = it.canReceive
                 publishedNodeRunning = it.isNodeRunning
+                publishedSparkExiting = it.isSparkExiting
                 publishedShares = shares
             }
             .onFailure {
@@ -358,6 +369,7 @@ class PublicPaykitRepo @Inject constructor(
         publishedAddressTypes = null
         publishedCanReceive = null
         publishedNodeRunning = null
+        publishedSparkExiting = null
         publishedShares = null
         isSyncOwed.set(true)
         withContext(NonCancellable) { clearPublicBolt11() }
@@ -403,6 +415,7 @@ class PublicPaykitRepo @Inject constructor(
         sharesUsdt = isUsdtPaymentOptionEnabled(settings, usdtRepo.state.value),
         canReceive = lightningRepo.canReceive(),
         isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning(),
+        isSparkExiting = lightningRepo.isSparkExiting(),
     )
 
     // The inputs the published offer was made from, or null when nothing was published.
@@ -415,13 +428,27 @@ class PublicPaykitRepo @Inject constructor(
         var used = inputs
         val desired = if (shares && isPaykitUiEnabled()) {
             used = readInputs(settings)
-            offer(wallet, settings, used) ?: return null
+            stillShared(offer(wallet, settings, used) ?: return null)
         } else {
             emptyList()
         }
         // A withdrawal that gave up waiting for this pass still wins over it, as a wipe or restore begun since does.
         if (isHalted()) return null
         return used.takeIf { publish(wallet, desired) }
+    }
+
+    // An option switched off or an invoice paid while the offer was made isn't published once more.
+    private suspend fun stillShared(offer: List<PublicEndpoint>): List<PublicEndpoint> {
+        val settings = settingsStore.data.first()
+        if (!settings.sharesPublicPaykitEndpoints || !isPaykitUiEnabled()) return emptyList()
+        return offer.filter {
+            when (it.identifier) {
+                PaykitBitcoin.LIGHTNING_BOLT11 ->
+                    isLightningPaymentOptionEnabled(settings) && it.payload == settings.publicPaykitBolt11
+                PaykitUsdtProfile.IDENTIFIER -> isUsdtPaymentOptionEnabled(settings, usdtRepo.state.value)
+                else -> isOnchainPaymentOptionEnabled(settings)
+            }
+        }
     }
 
     /**
@@ -463,16 +490,21 @@ class PublicPaykitRepo @Inject constructor(
         if (isHalted()) return null
         if (isOnchainPaymentOptionEnabled(settings)) endpoints += publicAddress(wallet, inputs.isNodeRunning)
         if (inputs.sharesUsdt) {
-            runSuspendCatching { usdtRail.get().ownAddress() }
-                .onSuccess { endpoints += PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, it) }
-                // Left out until the address reads again, as in 3.2.0.
-                .onFailure {
-                    Logger.warn("Deferred USDT endpoint preparation", it, context = TAG)
-                    requestSync()
-                }
+            // The published address stays until its own reads again.
+            endpoints += runSuspendCatching {
+                listOf(PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, usdtRail.get().ownAddress()))
+            }.getOrElse {
+                Logger.warn("Deferred USDT endpoint preparation", it, context = TAG)
+                requestSync()
+                wallet.ownPublicEndpoints().filter { held -> held.identifier == PaykitUsdtProfile.IDENTIFIER }
+            }
         }
         return endpoints
     }
+
+    // The node's calls run one after another, and a sync can hold them up. A pass that a withdrawal ends leaves its
+    // call to finish by itself, so the withdrawal has its time.
+    private suspend fun <T> onNode(call: suspend () -> T): T = nodeScope.async { call() }.await()
 
     // The published address stays until the node can check it.
     private suspend fun publicAddress(wallet: NativeWallet, isNodeRunning: Boolean): List<PublicEndpoint> {
@@ -480,7 +512,7 @@ class PublicPaykitRepo @Inject constructor(
         if (!isNodeRunning) return published
         return runSuspendCatching {
             val identity = requireNotNull(PubkyPublicKeyFormat.fromBytes(wallet.identity())) { "Invalid identity" }
-            val address = addressReservationRepo.currentOrRotatedPublicAddress(identity).getOrThrow()
+            val address = onNode { addressReservationRepo.currentOrRotatedPublicAddress(identity) }.getOrThrow()
             listOfNotNull(PaykitBitcoin.onchainIdentifier(address)?.let { PublicEndpoint(it, address) })
         }.getOrElse {
             Logger.warn("Kept the public address, which could not be checked", it, context = TAG)
@@ -495,7 +527,8 @@ class PublicPaykitRepo @Inject constructor(
         val settings = settingsStore.data.first()
         val stored = settings.publicPaykitBolt11.takeIf {
             it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
-                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis && hasLightningRouteHints(it)
+                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis && hasLightningRouteHints(it) &&
+                !(inputs.isSparkExiting && lightningRepo.isSparkInvoice(it, settings.publicPaykitBolt11PaymentHash))
         }
         if (!inputs.canReceive) {
             if (!inputs.isNodeRunning) return stored
@@ -526,12 +559,14 @@ class PublicPaykitRepo @Inject constructor(
 
     private suspend fun makePublicBolt11(): Pair<String?, Boolean> {
         val generation = bolt11Generation.get()
-        val bolt11 = lightningRepo.createInvoice(
-            amountSats = null,
-            description = "",
-            expirySeconds = PUBLIC_BOLT11_EXPIRY.inWholeSeconds.toUInt(),
-            isContactEndpoint = true,
-        ).getOrThrow()
+        val bolt11 = onNode {
+            lightningRepo.createInvoice(
+                amountSats = null,
+                description = "",
+                expirySeconds = PUBLIC_BOLT11_EXPIRY.inWholeSeconds.toUInt(),
+                isContactEndpoint = true,
+            )
+        }.getOrThrow()
         val invoice = requireNotNull((coreService.decode(bolt11) as? Scanner.Lightning)?.invoice) {
             "Invalid public invoice"
         }
@@ -575,7 +610,12 @@ class PublicPaykitRepo @Inject constructor(
         PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())
 }
 
-private data class OfferInputs(val sharesUsdt: Boolean, val canReceive: Boolean, val isNodeRunning: Boolean)
+private data class OfferInputs(
+    val sharesUsdt: Boolean,
+    val canReceive: Boolean,
+    val isNodeRunning: Boolean,
+    val isSparkExiting: Boolean,
+)
 
 sealed class PublicPaykitError(message: String) : AppError(message) {
     class PaykitDisabled : PublicPaykitError("Paykit is disabled")

@@ -113,6 +113,7 @@ class PaykitSubscriptionReminders internal constructor(
         const val WORK_TAG = "paykit-subscription-reminders"
         private const val WORK_PREFIX = "paykit-subscription-"
         const val KEY_DUE_AT = "dueAtMs"
+        const val KEY_PAYABLE_UNTIL = "payableUntilMs"
         const val KEY_PAYMENT = "paymentKey"
         const val MAX_REMINDERS = 32
 
@@ -128,12 +129,15 @@ class PaykitSubscriptionReminders internal constructor(
             .sortedBy { it.atMs }
             .take(MAX_REMINDERS)
 
-        private fun reminder(subscription: PaykitIncomingRequest, period: BillingPeriod) =
-            Reminder(PaykitIncomingRequest.key(subscription.id, period), period.startsAt.toLong())
+        private fun reminder(subscription: PaykitIncomingRequest, period: BillingPeriod) = Reminder(
+            paymentKey = PaykitIncomingRequest.key(subscription.id, period),
+            atMs = period.startsAt.toLong(),
+            untilMs = PaykitIncomingRequest.payableUntilMs(period, subscription.periodDeadlineS),
+        )
     }
 
-    /** [paymentKey] names the due payment the reminder opens. */
-    data class Reminder(val paymentKey: String, val atMs: Long) {
+    /** [paymentKey] names the due payment the reminder opens, which can be paid until [untilMs] when that is set. */
+    data class Reminder(val paymentKey: String, val atMs: Long, val untilMs: Long?) {
         val name: String get() = WORK_PREFIX + paymentKey
     }
 
@@ -159,9 +163,9 @@ class PaykitSubscriptionReminders internal constructor(
     private suspend fun scheduleLocked(requests: List<PaykitIncomingRequest>, nowMs: Long, expected: Long?) {
         // A removal or newer reschedule since [requests] were read leaves them unscheduled: they may be stale or a
         // signed-out identity's.
-        val before = synchronized(lock) {
+        val (before, isFirst) = synchronized(lock) {
             if (expected != null && expected != generation) return
-            generation
+            generation to (enqueued == null)
         }
         val isEnabled = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())
         // Bitkit's notification setting and the system's both allow them.
@@ -170,21 +174,39 @@ class PaykitSubscriptionReminders internal constructor(
         // A period that began since keeps its reminder, which may still be about to run.
         val due = requests.filter { isEnabled && isAllowed && it.isRenewing }
             .flatMap { subscription -> subscription.duePeriods.map { reminder(subscription, it).name } }
+        val left = if (isFirst) waiting() else null
         // Changes them only once its reads are done, so a failed or cancelled read leaves them as they were.
         synchronized(lock) {
             if (generation != before) return
-            val kept = enqueued?.intersect(wanted.map { it.name } + due)
-            if (kept == null) cancelAll() else enqueued.orEmpty().minus(kept).forEach { cancel(it) }
-            val added = wanted.filter { it.name !in kept.orEmpty() }.filter { enqueue(it, nowMs) }.map { it.name }
-            enqueued = kept.orEmpty() + added
+            // Those an earlier process left are enqueued anew, except one that is due.
+            val known = left ?: enqueued.orEmpty()
+            val kept = known intersect (if (left == null) wanted.map { it.name } + due else due).toSet()
+            if (left != null && kept.isEmpty()) cancelAll() else known.minus(kept).forEach(::cancel)
+            val added = wanted.filter { it.name !in kept }.filter { enqueue(it, nowMs) }.map { it.name }
+            enqueued = kept + added
         }
     }
+
+    // The reminders that haven't run yet, also those an earlier process enqueued.
+    private suspend fun waiting(): Set<String> = runSuspendCatching {
+        workManager().getWorkInfosByTagFlow(WORK_TAG).first().filterNot { it.state.isFinished }
+            .flatMapTo(mutableSetOf()) { info -> info.tags.filter { it.startsWith(WORK_PREFIX) && it != WORK_TAG } }
+    }.onFailure {
+        Logger.warn("Failed to read the subscription reminders", it, context = TAG)
+    }.getOrDefault(emptySet())
 
     private fun enqueue(reminder: Reminder, nowMs: Long): Boolean {
         val work = OneTimeWorkRequestBuilder<PaykitSubscriptionReminderWorker>()
             .setInitialDelay(reminder.atMs - nowMs, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(KEY_DUE_AT to reminder.atMs, KEY_PAYMENT to reminder.paymentKey))
+            .setInputData(
+                workDataOf(
+                    KEY_DUE_AT to reminder.atMs,
+                    KEY_PAYABLE_UNTIL to (reminder.untilMs ?: Long.MAX_VALUE),
+                    KEY_PAYMENT to reminder.paymentKey,
+                )
+            )
             .addTag(WORK_TAG)
+            .addTag(reminder.name)
             .build()
         return runCatching { workManager().enqueueUniqueWork(reminder.name, ExistingWorkPolicy.REPLACE, work) }
             .onFailure { Logger.warn("Failed to schedule subscription reminder '${reminder.name}'", it, context = TAG) }
@@ -243,6 +265,10 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         // A clock moved back since scheduling runs the work early: it waits, retrying, for the billing boundary.
         if (nowMillis() < inputData.getLong(PaykitSubscriptionReminders.KEY_DUE_AT, 0L)) return Result.retry()
+        // Run late, as after days with the phone off, it reminds of nothing that can't be paid any more.
+        if (nowMillis() >= inputData.getLong(PaykitSubscriptionReminders.KEY_PAYABLE_UNTIL, Long.MAX_VALUE)) {
+            return Result.success()
+        }
         // On screen, the subscriptions already show the due period.
         if (App.currentActivity?.hasStartedActivity == true) return Result.success()
         // Notifications or Paykit turned off while the wallet was closed leave a reminder queued: it posts nothing.

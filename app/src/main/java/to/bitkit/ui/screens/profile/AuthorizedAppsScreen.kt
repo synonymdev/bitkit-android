@@ -144,7 +144,7 @@ private fun AppRow(app: PaykitAuthorizedApp, onClick: () -> Unit) {
     }
     SettingsButtonRow(
         title = app.displayName(),
-        subtitle = app.name()?.let { stringResource(R.string.authorized_apps__app_id_short, app.shortAppId()) },
+        subtitle = app.name()?.let { stringResource(R.string.authorized_apps__app_id_short, shortAppId(app.appId)) },
         value = status?.let { SettingsButtonValue.StringValue(it) } ?: SettingsButtonValue.None,
         onClick = onClick,
         modifier = Modifier.testTag("AuthorizedApp_${app.appId}")
@@ -307,12 +307,14 @@ private fun PaykitAuthorizedApp.shownClientId() = clientId?.asLiteralRequestText
 
 private fun PaykitAuthorizedApp.name() = if (status == Status.THIS_DEVICE) OWN_APP_NAME else shownClientId()
 
-private fun PaykitAuthorizedApp.shortAppId() =
+private fun shortAppId(appId: String) =
     "${appId.take(APP_ID_EDGE_LENGTH)}…${appId.takeLast(APP_ID_EDGE_LENGTH)}"
 
 @Composable
-private fun PaykitAuthorizedApp.displayName() =
-    name() ?: stringResource(R.string.authorized_apps__unnamed, shortAppId())
+private fun PaykitAuthorizedApp.displayName() = name() ?: unnamedAppTitle(appId)
+
+@Composable
+internal fun unnamedAppTitle(appId: String) = stringResource(R.string.authorized_apps__unnamed, shortAppId(appId))
 
 private val previewShop = PaykitAuthorizedApp(
     appId = "3f2a0c5e7b9d1f3a5c7e9b0d2f4a9c1d",

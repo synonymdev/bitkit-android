@@ -148,12 +148,22 @@ class ContactsViewModel @Inject constructor(
     fun retryWallet() {
         walletRetry?.cancel()
         walletRetry = viewModelScope.launch {
-            ringSignInRepo.retryPaykitWallet().onFailure {
+            ringSignInRepo.retryPaykitWallet().onSuccess { isOpening ->
+                if (isOpening) return@onSuccess
+                Logger.warn("Failed to open the wallet of a Ring identity", context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.contacts__error_loading),
+                    description = context.getString(R.string.contacts__error_unavailable),
+                    waitsForUnlock = true,
+                )
+            }.onFailure {
                 Logger.error("Failed to open the wallet of a Ring identity", it, context = TAG)
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.profile__auth_error_title),
                     description = it.toastDescription(context),
+                    waitsForUnlock = true,
                 )
             }
         }

@@ -104,7 +104,7 @@ data class PaykitSubscription(
     val isDelivered: Boolean = true,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
-    /** Whether Paykit takes an answer to it: not from a blocked contact, nor while its record is still owed. */
+    /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
     val isAnswerable: Boolean = true,
     /** Whether Paykit pays nothing of it for now, though it still runs: its record needs a check first. */
     val isUnavailable: Boolean = false,
@@ -118,7 +118,7 @@ data class PaykitSubscription(
     /** What the payer says is paid; [paidPeriods] are those this wallet confirmed, for one this identity created. */
     val submittedPeriods: List<PaykitBillingPeriod> = paidPeriods,
     /** How this wallet paid each period, where it knows. */
-    val paymentMethods: Map<PaykitBillingPeriod, MethodId> = emptyMap(),
+    val paidWith: Map<PaykitBillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
 ) {
     enum class State { PROPOSED, ACTIVE, CANCELED, ENDED, REJECTED, PROPOSAL_EXPIRED }
 
@@ -182,9 +182,13 @@ data class PaykitSubscription(
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }
 
-/** Null for a one-time request, and for an amount Bitkit can't show. */
+/**
+ * Null for a one-time request, for an amount Bitkit can't show, and for a proposal Paykit takes no answer to, as one
+ * that contradicts another or whose record is still owed.
+ */
 fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnabled): PaykitSubscription? {
     val recurrence = recurrence ?: return null
+    if (!isSubscribed && status == PaykitIncomingRequest.Status.UNAVAILABLE) return null
     return PaykitSubscription(
         id = PaykitIncomingRequest.key(id),
         counterparty = payee,
@@ -210,21 +214,26 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         isHeldAfterRestore = held != null,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods.map { it.toPaykitBillingPeriod() },
-        paymentMethods = paidEndpoints.entries.mapNotNull { (period, endpoint) ->
-            MethodId.fromRawValue(endpoint)?.let { period.toPaykitBillingPeriod() to it }
-        }.toMap(),
+        paidWith = periodsPaidWith.mapKeys { (period, _) -> period.toPaykitBillingPeriod() },
     )
 }
 
-/** Whether one of the ways to pay the payee takes is Bitkit's and reaches the amount. */
+/** Whether one of the ways to pay the payee takes is Bitkit's and reaches the amount, in every period. */
 private fun PaykitIncomingRequest.isAmountSupported(isUsdtEnabled: Boolean): Boolean =
     PaykitWalletPaymentMethod.endpoints(isUsdtEnabled).map { it.identifier }
         .filter { acceptedEndpointIdentifiers.isEmpty() || it in acceptedEndpointIdentifiers }
+        .filter { endpoint -> sharedEndpoints?.let { endpoint in it && isPaidAgain(endpoint) } != false }
         .any(::isPricedFor)
 
-// In the asset asked for, or in another at a rate the payee gives: Paykit never takes a market rate.
+// An invoice is paid once, and Bitkit pays an address for one period only.
+private fun isPaidAgain(endpoint: String): Boolean =
+    endpoint != PaykitBitcoin.LIGHTNING_BOLT11 && !PaykitBitcoin.isOnchain(endpoint)
+
+// In the asset asked for, or in another at a rate the payee gives: Paykit never takes a market rate. Bitkit pays a
+// price in USDT only in USDT.
 private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
     val (asset, rail) = endpoint.split('-')
+    if (isUsdt && asset != amount.asset) return false
     val isRated = when (val terms = conversion) {
         is RequestConversion.Fixed -> terms.rates.any { it.asset == asset || it.asset == "$asset-$rail" }
         // Each period then comes with its own rates.

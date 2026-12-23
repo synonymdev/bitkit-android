@@ -1991,7 +1991,10 @@ class LightningRepo @Inject constructor(
 
     /** While Spark receives in the node's place, an invoice the node made can't be paid and needs one from Spark. */
     suspend fun needsSparkInvoice(bolt11: String, paymentHash: String): Boolean =
-        isReceivedOnSparkBeforeNodeRuns() && !sparkRepo.madeInvoice(bolt11, paymentHash)
+        isReceivedOnSparkBeforeNodeRuns() && !isSparkInvoice(bolt11, paymentHash)
+
+    suspend fun isSparkInvoice(bolt11: String, paymentHash: String): Boolean =
+        sparkRepo.madeInvoice(bolt11, paymentHash)
 
     private suspend fun <T> executeWithoutNode(
         operationName: String,
@@ -3616,6 +3619,9 @@ class LightningRepo @Inject constructor(
 
     /** Whether Spark can receive, which it does without the node. */
     fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
+
+    /** Whether Spark is being left for good, so that its invoices can't be paid any more. */
+    fun isSparkExiting(): Boolean = sparkRepo.state.value.isExiting
 
     /**
      * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs while it is starting, stopping or has a start queued,

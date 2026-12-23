@@ -119,6 +119,8 @@
     <string name="contacts__edit_contact_title">تعديل جهة الاتصال</string>
     <string name="contacts__edit_public_note">يرجى ملاحظة أن معلومات جهات الاتصال مخزنة في ملفات عامة. التغييرات التي تجريها على جهة اتصال في Bitkit لن تحدّث ملفها الشخصي.</string>
     <string name="contacts__edit_save_error">فشل حفظ جهة الاتصال</string>
+    <string name="contacts__error_loading">فشل تحميل جهات الاتصال</string>
+    <string name="contacts__error_unavailable">جهات الاتصال غير متاحة حاليًا. يُرجى المحاولة مرة أخرى لاحقًا.</string>
     <string name="contacts__import_all">استيراد الكل</string>
     <string name="contacts__import_from_pubky">استيراد من Pubky</string>
     <string name="contacts__import_overview_headline">تم العثور على\n&lt;accent&gt;ملف شخصي وجهات اتصال&lt;/accent&gt;</string>

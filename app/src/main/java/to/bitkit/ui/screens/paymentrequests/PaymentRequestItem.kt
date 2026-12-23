@@ -120,7 +120,7 @@ data class PaymentRequestItem(
         fun from(request: PaykitSentRequest, nowMs: Long): PaymentRequestItem {
             val isActive = PaymentRequestDisplay.isActive(request, nowMs)
             val isUnconfirmed = request.status == PaykitSentRequest.Status.PROOF_RECEIVED
-            val usdtResult = request.usdtResult.takeIf { request.paidWith == null }
+            val usdtResult = request.usdtResult
             return PaymentRequestItem(
                 key = request.id,
                 tagId = request.id,
@@ -136,7 +136,7 @@ data class PaymentRequestItem(
                 amountStatusRes = usdtResult?.let(::usdtStatusRes)
                     ?: R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
                 receivedUsdtUnits = request.usdtReceived?.units?.takeIf { usdtResult != null },
-                paidWith = request.paidWith ?: PaykitMethodAttempt.Rail.USDT.takeIf { usdtResult != null },
+                paidWith = PaykitMethodAttempt.Rail.USDT.takeIf { usdtResult != null } ?: request.paidWith,
                 stopReason = request.stopReason,
             )
         }

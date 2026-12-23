@@ -300,6 +300,26 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that can't open again says so`() = test {
+        whenever(context.getString(R.string.contacts__error_loading)).thenReturn("Failed to load contacts")
+        whenever(context.getString(R.string.contacts__error_unavailable)).thenReturn("Try again later")
+        whenever { ringSignInRepo.retryPaykitWallet() }.thenReturn(Result.success(true), Result.success(false))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.retryWallet()
+        advanceUntilIdle()
+        assertTrue(toasts.isEmpty())
+
+        sut.retryWallet()
+        advanceUntilIdle()
+
+        assertEquals("Failed to load contacts", toasts.single().title)
+        assertEquals("Try again later", toasts.single().description)
+    }
+
+    @Test
     fun `going on to another screen ends the retry, which then opens no ring over it`() = test {
         var isRetrying = false
         whenever { ringSignInRepo.retryPaykitWallet() }.doSuspendableAnswer {

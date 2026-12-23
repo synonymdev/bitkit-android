@@ -4,6 +4,7 @@ import com.synonym.paykit.AcceptOptions
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
+import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeRequest
@@ -16,6 +17,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
+import com.synonym.paykit.Receipt
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
@@ -29,6 +31,7 @@ import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +87,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -102,6 +106,7 @@ class PaykitWalletSubscriptionsTest {
         /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
         private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
         private const val DAY = 86_400_000L
+        private const val ATTEMPT_ID = "attempt"
     }
 
     @get:Rule
@@ -126,6 +131,14 @@ class PaykitWalletSubscriptionsTest {
     }
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
+
+    private val receipts by lazy {
+        PaykitReceipts(
+            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
+                emptyList()
+            },
+        )
+    }
 
     @Before
     fun setUp() {
@@ -167,11 +180,7 @@ class PaykitWalletSubscriptionsTest {
         effects = { null },
         usdtAddress = { "0xabc" },
         orderPayments = orderPayments,
-        receipts = PaykitReceipts(
-            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
-                emptyList()
-            },
-        ),
+        receipts = receipts,
         rails = { mock() },
         ioDispatcher = ioDispatcher,
         clock = clock,
@@ -254,6 +263,24 @@ class PaykitWalletSubscriptionsTest {
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(received))
         val proposal = sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)
         assertEquals(true, proposal?.isAmountSupported)
+    }
+
+    @Test
+    fun `only endpoints that serve every period have to be ones that can be paid again`() = runTest {
+        val invoice = RequestDestination.Endpoints(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbc1")))
+        val proposal = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+        suspend fun isSupported(destination: RequestDestination, perPeriodEndpoints: Boolean): Boolean? {
+            whenever(wallet.recurringRequests()).thenReturn(
+                recurringRequestList(
+                    proposal.copy(destination = destination, perPeriodEndpoints = perPeriodEndpoints),
+                ),
+            )
+            return sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)?.isAmountSupported
+        }
+
+        assertEquals(false, isSupported(invoice, perPeriodEndpoints = false))
+        assertEquals(true, isSupported(invoice, perPeriodEndpoints = true))
+        assertEquals(true, isSupported(RequestDestination.Any, perPeriodEndpoints = false))
     }
 
     @Test
@@ -360,6 +387,35 @@ class PaykitWalletSubscriptionsTest {
         verify(wallet).confirmPayment(periodRecord, null)
         verify(wallet, never()).confirmPayment(RECORD, null)
         assertTrue(storeChanges > 0, "The credited period asks for a backup of the store")
+    }
+
+    @Test
+    fun `the payment of a credited period shows its receipt`() = runTest {
+        val period = periodView(BillingPeriod(0uL, 10uL))
+        val receipt = Receipt(
+            record = RECORD,
+            payee = IDENTITY,
+            requestHash = HASH,
+            period = period.billingPeriod,
+            attemptId = ATTEMPT_ID,
+            messageId = "receipt",
+            acceptedAtMs = null,
+            paymentReference = null,
+            metadataJson = null,
+        )
+        val credited = period.copy(credited = true, receipt = receipt)
+        whenever(wallet.payeeActivity()).thenReturn(
+            activityList(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(period))),
+            activityList(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(credited))),
+        )
+        whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer {
+            sut.onPaymentVerified(ATTEMPT_ID, listOf("HASH"))
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENDING), receipts.statuses.first())
     }
 
     @Test
@@ -689,12 +745,15 @@ class PaykitWalletSubscriptionsTest {
 
     @Test
     fun `subscribing to one held after a restore confirms that refusal and no other`() = runTest {
-        val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+        withDays {
+            val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
 
-        sut.subscribe(proposal(day(0)).copy(held = held))
+            sut.subscribe(proposal(day(0)).copy(held = held))
 
-        val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
-        verify(wallet).acceptSubscription(any(), eq(acceptance))
+            val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
+            verify(wallet).acceptSubscription(any(), eq(acceptance))
+        }
     }
 
     @Test
@@ -722,6 +781,22 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `an accepted subscription Paykit pays nothing of is no success`() = runTest {
+        withDays {
+            val answers = listOf(
+                recurringRequestList(),
+                recurringRequestList(subscription().copy(divergent = true)),
+                recurringRequestList(subscription().copy(status = RecurringRequestStatus.CANCELLED)),
+            )
+            for (listed in answers) {
+                whenever(wallet.recurringRequests()).thenReturn(listed)
+
+                assertFailsWith<PaykitRequestsError.Unavailable> { sut.subscribe(proposal(day(0))) }
+            }
+        }
+    }
+
+    @Test
     fun `a subscription Paykit accepted is no failure when its first payment can't be read`() = runTest {
         whenever(wallet.recurringRequests()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
 
@@ -731,12 +806,27 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription Paykit can't open right after it accepted it is no failure`() = runTest {
+        withDays {
+            val proposed = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposed))
+            assertFalse(sut.recurringRequests().single().isSubscribed)
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+
+            assertNull(sut.subscribe(proposal(day(0))))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+        }
+    }
+
+    @Test
     fun `a subscription whose caller is gone once it was accepted still tells screens and reminders`() = runTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = {
             yield()
             reschedules++
         })
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
         val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
 
         val subscribing = launch(start = CoroutineStart.UNDISPATCHED) { sut.subscribe(proposal(day(0))) }
@@ -764,6 +854,22 @@ class PaykitWalletSubscriptionsTest {
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
         assertNull(other.refusal)
+    }
+
+    @Test
+    fun `a period being paid stops once its subscription's record contradicts itself`() = runTest {
+        withDays {
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val period = PaykitReviewedRequest(duePeriod().key, null)
+            sut.journal.running.start("attempt", period)
+            sut.afterReceive(wallet)
+            assertNull(period.refusal)
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription().copy(divergent = true)))
+            sut.afterReceive(wallet)
+
+            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, period.refusal)
+        }
     }
 
     @Test
@@ -1006,6 +1112,26 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `the lists aren't told of a period whose subscription is gone`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            assertTrue(sut.duePayments().isEmpty())
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+            assertTrue(sut.duePayments().isEmpty())
+            nowMs = DAY
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+
+            assertEquals(0, changes)
+        }
+    }
+
+    @Test
     fun `subscriptions that can't be read once still tell the lists when a period starts`() = runTest {
         withDays {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -1078,6 +1204,64 @@ class PaykitWalletSubscriptionsTest {
             advanceTimeBy(DAY.milliseconds)
 
             assertEquals(1, changes)
+        }
+    }
+
+    @Test
+    fun `a read that ends after the wallet closed doesn't have the lists told again and again`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var openWallet: NativeWallet? = wallet
+            sut = createSut(ioDispatcher = dispatcher, openWallet = { openWallet })
+            nowMs = DAY / 2
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            val payments = CompletableDeferred<List<PaymentEntry>>()
+            whenever(wallet.payments()).doSuspendableAnswer { payments.await() }
+            val read = async(dispatcher) { sut.duePayments() }
+
+            openWallet = null
+            sut.onReset()
+            payments.complete(emptyList())
+            read.await()
+            var changes = 0
+            backgroundScope.launch(dispatcher) {
+                sut.changes.collect {
+                    changes++
+                    assertFailsWith<PaykitWalletClosedError> { sut.duePayments() }
+                }
+            }
+            nowMs = DAY
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+            val changesAtStart = changes
+            advanceTimeBy(5.minutes)
+
+            assertEquals(changesAtStart, changes)
+        }
+    }
+
+    @Test
+    fun `lists are told again when another of them can't be read as a period starts`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            nowMs = DAY / 2
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            sut.duePayments()
+            nowMs = DAY
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+            assertEquals(1, changes)
+
+            // The screens read the lists together, so the due payment isn't shown when the second read fails.
+            whenever(wallet.requests()).thenAnswer { throw WalletException.Closed() }
+            for (told in 1..3) {
+                assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period })
+                assertFailsWith<WalletException.Closed> { sut.incomingRequests() }
+                assertEquals(told, changes)
+                advanceTimeBy(31.seconds)
+                assertEquals(told + 1, changes)
+            }
         }
     }
 
@@ -1185,17 +1369,45 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `a paid period says which way it was paid`() = runTest {
+    fun `a paid period says which way it was paid, whatever was tried after`() = runTest {
         withDays {
             nowMs = DAY + 1
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
-            val payment = paymentEntry(day(0), PaymentStage.FINISHED)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, isPaid = true)
+            val failed = paymentEntry(day(0), PaymentStage.FINISHED, endpoint = PaykitUsdtProfile.IDENTIFIER)
+            whenever(wallet.payments()).thenReturn(listOf(payment, failed))
 
             val paid = sut.recurringRequests().single().paidPayments().single()
 
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    @Test
+    fun `a period paid to an address from spending says spending`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            val address = PaykitBitcoin.onchainIdentifiers().first()
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, endpoint = address, isPaid = true)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = address,
+                    payload = "address",
+                    amountValue = "1",
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0,
+                    state = PaykitMethodAttempt.State.PAID,
+                    viaSpending = true,
+                )
+            )
+
+            val paid = sut.recurringRequests().single().paidPayments().single()
+
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
         }
     }
@@ -1393,14 +1605,21 @@ class PaykitWalletSubscriptionsTest {
             allowance = null,
         )
 
-    private fun paymentEntry(period: BillingPeriod, stage: PaymentStage, requestHash: ByteArray = HASH) =
-        mock<PaymentEntry> {
-            on { payee } doReturn PAYER_BYTES
-            on { this.requestHash } doReturn requestHash
-            on { this.period } doReturn period
-            on { this.stage } doReturn stage
-            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
-        }
+    private fun paymentEntry(
+        period: BillingPeriod,
+        stage: PaymentStage,
+        requestHash: ByteArray = HASH,
+        endpoint: String = PaykitBitcoin.LIGHTNING_BOLT11,
+        isPaid: Boolean = false,
+    ) = mock<PaymentEntry> {
+        on { attemptId } doReturn ATTEMPT_ID
+        on { payee } doReturn PAYER_BYTES
+        on { this.requestHash } doReturn requestHash
+        on { this.period } doReturn period
+        on { this.stage } doReturn stage
+        on { this.endpoint } doReturn endpoint
+        on { paidByMethod } doReturn isPaid
+    }
 
     private fun subscription(
         paid: List<BillingPeriod> = emptyList(),
