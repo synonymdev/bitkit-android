@@ -298,6 +298,16 @@ class PaykitWalletService @Inject constructor(
     var nativeWallet: NativeWallet? = null
         private set
 
+    private val blockedLock = Any()
+
+    /**
+     * Whom the open wallet blocks, as its allow list said when it was last read, so a list that leaves them out never
+     * waits for the server. Null until the first read.
+     */
+    @Volatile
+    var blockedPeers: Set<String>? = null
+        private set
+
     private val opens = AtomicLong(0L)
     private val _openToken = MutableStateFlow(0L)
 
@@ -486,7 +496,23 @@ class PaykitWalletService @Inject constructor(
 
     /** The contacts, and everyone blocked, on the Dispatch allow list. */
     suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
-        whileOpen { openWallet().allowList().toPeers() }
+        whileOpen { readAllowList(openWallet()).toPeers() }
+    }
+
+    private suspend fun readAllowList(wallet: NativeWallet): AllowList = wallet.allowList().also { list ->
+        keepBlocked(wallet) { list.toPeers().blocked }
+    }
+
+    // The request lists reload when it changed: they leave out the payments of 3.2 with people blocked now.
+    private fun keepBlocked(wallet: NativeWallet, change: (Set<String>) -> Set<String>) {
+        val hasChanged = synchronized(blockedLock) {
+            // A read can end after its wallet was stopped, when the next identity's may be open.
+            if (nativeWallet !== wallet) return
+            val before = blockedPeers
+            blockedPeers = change(before.orEmpty())
+            blockedPeers != before
+        }
+        if (hasChanged) requests.get().notifyChanged()
     }
 
     private fun AllowList.toPeers(): PaykitPeers {
@@ -502,10 +528,13 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val denied = wallet.allowList().deny
+            val denied = readAllowList(wallet).deny
             distinctPeers(publicKeys).forEach { peer ->
                 requireStillOpen(wallet)
-                if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
+                if (denied.any { it.contentEquals(peer) }) {
+                    wallet.unblock(peer)
+                    keepBlocked(wallet) { it - setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
+                }
                 wallet.keepPeer(peer)
             }
         }
@@ -515,7 +544,7 @@ class PaykitWalletService @Inject constructor(
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val list = wallet.allowList()
+            val list = readAllowList(wallet)
             val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
             distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                 requireStillOpen(wallet)
@@ -529,9 +558,10 @@ class PaykitWalletService @Inject constructor(
     suspend fun importBlocks(publicKeys: List<String>, takenOver: Set<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            wallet.allowList().toPeers().missingBlocks(publicKeys, takenOver).map(::peer).forEach { peer ->
+            readAllowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).map(::peer).forEach { peer ->
                 requireStillOpen(wallet)
                 wallet.block(peer)
+                keepBlocked(wallet) { it + setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
             }
         }
     }
@@ -554,14 +584,14 @@ class PaykitWalletService @Inject constructor(
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            wallet.allowList().peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+            readAllowList(wallet).peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
         }
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
         requireStillOpen(wallet)
-        val allowed = wallet.allowList().peers.firstOrNull { it.pubky.contentEquals(peer) }
+        val allowed = readAllowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
         if (allowed?.reply != null) wallet.removeReply(peer)
         requireStillOpen(wallet)
         // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
@@ -640,7 +670,10 @@ class PaykitWalletService @Inject constructor(
         feedJob = null
         feed?.cancel()
         val wallet = nativeWallet
-        nativeWallet = null
+        synchronized(blockedLock) {
+            nativeWallet = null
+            blockedPeers = null
+        }
         _openToken.update { 0L }
         if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
         // Open lists drop what the closed wallet showed.
@@ -854,6 +887,11 @@ class PaykitWalletService @Inject constructor(
             return false
         }
         listingDelay = LISTING_DELAY
+        // The first read of the contacts can fail, as while offline, and nothing may read them again for long.
+        if (blockedPeers == null) {
+            runSuspendCatching { readAllowList(wallet) }
+                .onFailure { Logger.warn("Failed to read who is blocked: '${describe(it)}'", context = TAG) }
+        }
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true

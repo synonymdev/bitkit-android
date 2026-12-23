@@ -713,6 +713,92 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whom the last read named as blocked stays known through a failed one and goes with the wallet`() = test {
+        var isOffline = false
+        runningWallet {
+            whenever(it.allowList()).thenAnswer {
+                if (isOffline) error("offline")
+                allowList(deny = listOf(BOB_BYTES.copyOf()))
+            }
+        }
+        assertNull(sut.blockedPeers, "Nobody is known to be blocked or not before the first read")
+
+        sut.contacts()
+        sut.contacts()
+        assertEquals(setOf(BOB), sut.blockedPeers)
+        verify(requests).notifyChanged()
+
+        isOffline = true
+        assertFailsWith<IllegalStateException> { sut.contacts() }
+        assertEquals(setOf(BOB), sut.blockedPeers)
+
+        sut.signOut()
+        assertNull(sut.blockedPeers)
+        runningWallet()
+        assertNull(sut.blockedPeers, "The next identity's wallet has read nothing yet")
+    }
+
+    @Test
+    fun `a read that ends after a switch never says whom the next identity blocked`() = test {
+        val answer = CompletableDeferred<Unit>()
+        val asked = CompletableDeferred<Unit>()
+        runningWallet {
+            whenever(it.allowList()).doSuspendableAnswer {
+                asked.complete(Unit)
+                answer.await()
+                allowList(deny = listOf(BOB_BYTES.copyOf()))
+            }
+        }
+        val read = launch { sut.contacts() }
+        asked.await()
+        sut.signOut()
+        runningWallet { whenever(it.allowList()).thenReturn(allowList(deny = listOf(CAROL_BYTES.copyOf()))) }
+        sut.contacts()
+
+        answer.complete(Unit)
+        read.join()
+
+        assertEquals(setOf(CAROL), sut.blockedPeers)
+    }
+
+    @Test
+    fun `whom the app blocks or unblocks counts at once, without another read`() = test {
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(
+                allowList(deny = listOf(BOB_BYTES.copyOf())),
+                allowList(deny = listOf(BOB_BYTES.copyOf(), CAROL_BYTES.copyOf())),
+            )
+        }
+
+        sut.importBlocks(listOf(CAROL), emptySet())
+        assertEquals(setOf(BOB, CAROL), sut.blockedPeers)
+
+        sut.keepContacts(listOf(BOB))
+        assertEquals(setOf(CAROL), sut.blockedPeers)
+        verify(wallet, times(2)).allowList()
+    }
+
+    @Test
+    fun `the feed asks who is blocked only until an answer came`() = test {
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(List(4) { report() })
+        stubReads(wallet, left)
+        var asked = 0
+        whenever(wallet.allowList()).thenAnswer {
+            if (++asked == 1) error("offline")
+            allowList(deny = listOf(BOB_BYTES.copyOf()))
+        }
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+
+        sut.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(left.isEmpty())
+        assertEquals(setOf(BOB), sut.blockedPeers)
+        assertEquals(2, asked)
+    }
+
+    @Test
     fun `an enrollment for other scopes is dropped with its store so the identity enrolls anew`() = test {
         for (scopes in listOf(null, "pay")) {
             val stateStore =
