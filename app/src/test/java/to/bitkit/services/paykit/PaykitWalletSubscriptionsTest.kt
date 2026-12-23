@@ -146,9 +146,11 @@ class PaykitWalletSubscriptionsTest {
 
     private fun createSut(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        isPaused: () -> Boolean = { false },
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
     ) = PaykitWalletRequests(
+        isPaused = isPaused,
         wallet = openWallet,
         orders = orders,
         journal = PaykitMethodJournal(
@@ -564,6 +566,22 @@ class PaykitWalletSubscriptionsTest {
                 assertTrue(sut.duePayments().single().isPayable)
             }
         }
+
+    @Test
+    fun `while another phone goes on with the wallet a due period is shown, but isn't the user's to pay`() = runTest {
+        val sut = createSut(isPaused = { true })
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+
+            val due = sut.duePayments().single()
+
+            assertTrue(due.isOpen)
+            assertFalse(due.isPayable)
+            assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
+        }
+    }
 
     @Test
     fun `a subscription that doesn't say when it was accepted is due from its first paid period, or from now`() =

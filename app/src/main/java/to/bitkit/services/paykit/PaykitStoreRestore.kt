@@ -114,6 +114,19 @@ class PaykitStoreRestore<W>(
     }
 
     /**
+     * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [copy], over the
+     * store it has here, which keeps what only this phone holds.
+     */
+    suspend fun takeBack(state: PaykitEnrollmentState, copy: PaykitStoreCopy): W {
+        val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
+        // Marked before, so a kill right after the restore still brings back the signer, which is the other phone's.
+        stateStore.save(state.restored(copy.appId, signerId(identity)))
+        val wallet = steps.restore(copy)
+        Logger.info("Took the Paykit store back from its backup", context = TAG)
+        return wallet
+    }
+
+    /**
      * Whether the app of the opened [wallet] is still there. Only the first read after a restore tells, so an app that
      * hasn't been read since is read here; a removed one is closed, and its store and marker are deleted. A read that
      * fails says nothing, and the next open makes it again.

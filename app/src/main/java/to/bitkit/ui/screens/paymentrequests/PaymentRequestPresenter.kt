@@ -142,9 +142,11 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
                 return
             }
+            // While another phone goes on with the wallet none waits for an answer here.
+            val open = incoming.filter { it.isOpen && !requests.isWalletPaused }.mapTo(mutableSetOf()) { it.key }
             val expired = synchronized(lock) {
                 if (generation != started) return
-                val waiting = payable.getAndUpdate { incoming.filter { it.isOpen }.mapTo(mutableSetOf()) { it.key } }
+                val waiting = payable.getAndUpdate { open }
                 val unopened = waiting - requests.paying.value
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }

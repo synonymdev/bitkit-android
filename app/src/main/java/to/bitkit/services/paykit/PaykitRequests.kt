@@ -93,7 +93,10 @@ data class PaykitIncomingRequest(
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
-    /** Paykit can't open it right now: it is as last read, and only shown until it can. */
+    /**
+     * Paykit can't open it right now, or another phone goes on with the wallet: it is as last read, and only shown
+     * until that changes.
+     */
     val isUnread: Boolean = false,
 ) {
     enum class Status {

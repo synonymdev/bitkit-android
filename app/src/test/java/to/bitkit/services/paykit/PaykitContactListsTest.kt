@@ -45,6 +45,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.ext.createChannelDetails
@@ -995,6 +996,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to list(2)), seen())
         assertEquals(setOf("hash1", "hash2"), sut.contactsByPaymentHash().keys)
+    }
+
+    @Test
+    fun `forgetting all lists takes none back, and each contact gets a new one at the next open`() = test {
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        seen()
+
+        sut.forgetAll()
+
+        verifyBlocking(wallet, never()) { withdrawListFrom(any()) }
+        assertEquals("hash1", sut.contactsByPaymentHash().keys.single())
+        open()
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test

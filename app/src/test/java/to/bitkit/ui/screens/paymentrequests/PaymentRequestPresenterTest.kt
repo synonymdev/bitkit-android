@@ -281,6 +281,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `while another phone goes on with the wallet no request counts as waiting here`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val sut = presenter()
+        sut.presentNext({ true }) { _, _ -> }
+        assertEquals(1, sut.payableCount.first())
+
+        whenever(requests.isWalletPaused).thenReturn(true)
+        sut.presentNext({ true }) { _, _ -> }
+
+        assertEquals(0, sut.payableCount.first())
+    }
+
+    @Test
     fun `every read after the wallet reads its feed presents a new request, never one already shown`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         var incoming: List<PaykitIncomingRequest>? = null

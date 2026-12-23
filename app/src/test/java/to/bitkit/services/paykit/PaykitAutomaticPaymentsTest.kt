@@ -781,6 +781,20 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request refused because another phone goes on with the wallet stays for later and isn't shown`() = runTest {
+        startPaying()
+        pay = { refused(WalletException.Recovery(failure("paused"))) }
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+        pay = { paidResult(it) }
+        sut.afterReceive()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
     fun `payment details that take longer than a minute show the request, and still pay it once they arrive`() =
         runTest {
             startPaying()

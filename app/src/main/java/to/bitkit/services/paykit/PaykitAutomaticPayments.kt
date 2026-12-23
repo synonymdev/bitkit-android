@@ -148,7 +148,7 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
-        wallet = { walletService.get().nativeWallet },
+        wallet = { walletService.get().payingWallet },
         requests = { requests.get() },
         allowances = allowances,
         journal = journal,

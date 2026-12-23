@@ -197,6 +197,8 @@ class PaykitWalletRequestsTest {
         effects: PaykitOutcomeEffects? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         clock: Clock = Clock.System,
+        isPaused: () -> Boolean = { false },
+        onPaused: () -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -217,6 +219,8 @@ class PaykitWalletRequestsTest {
         clock = clock,
         canPayWithoutRequest = canPayWithoutRequest,
         onStoreChanged = { storeChanges++ },
+        isPaused = isPaused,
+        onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
     )
 
@@ -1131,6 +1135,41 @@ class PaykitWalletRequestsTest {
 
             whenever(wallet.requests()).thenReturn(requestList(request))
             assertEquals(listOf(listed), sut.incomingRequests())
+        }
+
+    @Test
+    fun `while another phone goes on with the wallet its requests are shown, but none is the user's to answer`() =
+        runTest {
+            var isPaused = true
+            val sut = createSut(isPaused = { isPaused })
+            val request = request(1, OneTimeRequestStatus.OPEN)
+            whenever(wallet.requests()).thenReturn(requestList(request))
+
+            val shown = sut.incomingRequests().single()
+            assertTrue(shown.isOpen)
+            assertFalse(shown.isPayable)
+
+            isPaused = false
+            assertEquals(listOf(shown.copy(isUnread = false)), sut.incomingRequests())
+        }
+
+    @Test
+    fun `a payment refused because another phone goes on with the wallet tells of that, any other doesn't`() =
+        runTest {
+            var pauses = 0
+            val sut = createSut(onPaused = { pauses++ })
+            val open = request(9, OneTimeRequestStatus.OPEN)
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            for (code in listOf("alarm", "paused")) {
+                assertEquals(0, pauses)
+                val refused = PaymentDecision.Error(WalletException.Recovery(failure(code)))
+                whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(refused, emptyList()))
+
+                val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+                assertEquals(PaykitPayResult.Refused(code), result)
+            }
+            assertEquals(1, pauses)
         }
 
     @Test

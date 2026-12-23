@@ -115,6 +115,10 @@ class PaykitWalletRequests internal constructor(
         { _, _ -> PaykitCoveredRequests() },
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
+    /** Whether another phone goes on with the wallet, so nothing can be paid or dismissed here. */
+    private val isPaused: () -> Boolean = { false },
+    /** Paykit refused a payment because another phone goes on with the wallet. */
+    private val onPaused: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
 ) {
@@ -132,8 +136,11 @@ class PaykitWalletRequests internal constructor(
         private const val SUBSCRIBED = "subscribed"
         private const val LIMIT_REACHED = "allowance_limit"
 
-        /** Refusals the next read can lift: the payee's payment details, or a record, haven't arrived yet. */
-        private val WAITING = setOf("waiting_for_list", "record_read_owed", "read_again")
+        /**
+         * Refusals that say nothing of the request. The next read can lift most: the payee's payment details, or a
+         * record, haven't arrived yet. A pause ends when the user goes on with the wallet here.
+         */
+        private val WAITING = setOf("waiting_for_list", "record_read_owed", "read_again", "paused")
 
         /** Refusals of the payee's details: they were replaced or withdrawn since they were looked up. */
         private val CHANGED_DETAILS = setOf("destination", DESTINATION_CHANGED)
@@ -271,8 +278,13 @@ class PaykitWalletRequests internal constructor(
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
         onStoreChanged = storeBackups::onChanged,
+        isPaused = { walletService.get().isPaused.value },
+        onPaused = { walletService.get().onPaused() },
         onStoreRead = storeBackups::onRead,
     )
+
+    /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
+    val isWalletPaused: Boolean get() = isPaused()
 
     private val scope = appScope(ioDispatcher, TAG)
     private val incomingExpiry = TimedReload()
@@ -416,7 +428,7 @@ class PaykitWalletRequests internal constructor(
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
                 PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid = key in beingPaid)
-                    .copy(isUnread = key in listed.unread)
+                    .copy(isUnread = isWalletPaused || key in listed.unread)
             }
         }.filterNot {
             // Paykit doesn't mark what a restore holds as blocked.
@@ -455,7 +467,7 @@ class PaykitWalletRequests internal constructor(
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
-            ).copy(isUnread = key in listed.unread)
+            ).copy(isUnread = isWalletPaused || key in listed.unread)
                 .takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
@@ -1009,6 +1021,7 @@ class PaykitWalletRequests internal constructor(
         val failure = failure(error)
         val code = failure?.code() ?: PaykitWalletService.describe(error)
         Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
+        if (PaykitWalletService.isPaused(error)) onPaused()
         val refusal = failure?.refusal()
         val attempted = refusal?.attemptedFailure()
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid

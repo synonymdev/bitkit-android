@@ -92,8 +92,8 @@ class PaykitStoreBackups @Inject constructor(
         if (isDue) onChanged()
     }
 
-    /** The store is gone, so nothing read of it counts for the next one. */
-    fun onStoreDeleted() = synchronized(readLock) {
+    /** The store is gone or another phone goes on with it, so nothing read of it counts any more. */
+    fun forgetReads() = synchronized(readLock) {
         lastRead = null
         asked = null
     }
@@ -131,6 +131,8 @@ class PaykitStoreBackups @Inject constructor(
             }
             return
         }
+        // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
+        if (lastRead == null) return
         val (bytes, identity) = data
         remote.save(identity, PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes))
     }

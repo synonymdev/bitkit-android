@@ -233,7 +233,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL))
 
-        sut.onStoreDeleted()
+        sut.forgetReads()
 
         sut.upload()
         verifyBlocking(wallet, never()) { backup() }
@@ -252,6 +252,22 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         assertEquals(true, isAsked { sut.onRead(wallet, report(5uL)) })
         verifyBlocking(remote, never()) { save(any(), any()) }
     }
+
+    @Test
+    fun `a backup made before another phone was found to go on with the wallet isn't uploaded over that phone's`() =
+        test {
+            val wallet = wallet()
+            sut.onRead(wallet, report(4uL))
+            whenever(wallet.backup()).thenAnswer {
+                sut.forgetReads()
+                byteArrayOf(1)
+            }
+
+            sut.upload()
+
+            verifyBlocking(wallet) { backup() }
+            verifyBlocking(remote, never()) { save(any(), any()) }
+        }
 
     @Test
     fun `an upload the server didn't take fails`() = test {

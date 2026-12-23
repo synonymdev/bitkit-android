@@ -228,9 +228,12 @@ class PaykitContactLists internal constructor(
         try {
             record().lists.keys.forEach { mutex.withLock { withdraw(wallet, it) } }
         } finally {
-            change { it.copy(lists = emptyMap()) }
+            forgetAll()
         }
     }
+
+    /** Forgets every list without taking one back: each contact gets a new one once the wallet goes on here. */
+    fun forgetAll() = change { it.copy(lists = emptyMap()) }
 
     /** Reads the file again once the store it lives in was deleted. */
     fun reload() = synchronized(recordLock) { loaded = null }

@@ -30,6 +30,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PaykitStoreRestoreTest : BaseUnitTest() {
@@ -142,6 +143,45 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         stateStore.saveError = AppError("keychain")
         assertFailsWith<AppError> { sut.restore(IDENTITY) }
         assertEquals(listOf("wallet"), steps.closed)
+    }
+
+    @Test
+    fun `an app taken back opens from the other phone's backup over the store it has here`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID).withRingSession("ring")
+        stateStore.state = state
+        var marked: PaykitEnrollmentState? = null
+        steps.onRestore = { marked = stateStore.state }
+
+        assertEquals("wallet", sut.takeBack(state, COPY))
+
+        assertEquals(listOf(COPY), steps.restored)
+        val saved = assertNotNull(stateStore.state)
+        assertEquals(state.reference, saved.reference)
+        assertEquals(APP_ID.toHex(), saved.appId)
+        assertEquals("ring", saved.ringSessionOf(IDENTITY))
+        // As after any restore: whether the app is still there is read first, and its signer is on the other phone.
+        assertTrue(saved.isRestoredUnread)
+        assertEquals(SIGNER_ID.toHex(), saved.missingSignerId)
+        // Before the restore, so a kill right after it forgets neither.
+        assertSame(saved, marked)
+        assertTrue(markersAtDeletion.isEmpty())
+    }
+
+    @Test
+    fun `an app that can't be taken back keeps its store, whatever stopped it`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        val errors = listOf(
+            WalletException.NeedsUser(failure("backup_unusable")),
+            WalletException.RetryLater(failure("not_now")),
+        )
+        for (error in errors) {
+            steps.restoreError = error
+
+            assertFailsWith<WalletException> { sut.takeBack(state, COPY) }
+
+            assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+        }
+        assertTrue(markersAtDeletion.isEmpty())
     }
 
     @Test
@@ -402,9 +442,11 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         var isRemoved: Boolean? = false
         var reads = 0
         var onRead: suspend () -> Unit = {}
+        var onRestore: () -> Unit = {}
 
         override suspend fun restore(copy: PaykitStoreCopy): String {
             restored += copy
+            onRestore()
             restoreError?.let { throw it }
             return "wallet"
         }
