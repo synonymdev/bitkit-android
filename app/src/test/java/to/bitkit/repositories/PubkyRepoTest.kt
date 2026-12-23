@@ -3062,6 +3062,63 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity ring removed bitkit from is disconnected and the user told, with its keys kept`() = test {
+        restoreRingIdentity()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        clearInvocations(pubkyStore, keychain)
+
+        assertTrue(sut.disconnectRemovedIdentity("another").isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(sut.sessionRestorationFailed.value)
+        verifyBlocking(pubkyService, never()) { revokeSession() }
+
+        whenever(pubkyService.revokeSession()).thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.disconnectRemovedIdentity(VALID_SELF_KEY.removePrefix("pubky")).isSuccess)
+
+        assertNull(sut.publicKey.value)
+        assertTrue(sut.sessionRestorationFailed.value)
+        assertTrue(sut.hasIdentity())
+        verifyBlocking(pubkyService) { revokeSession() }
+        verifyBlocking(pubkyService, never()) { clearSessionAccess() }
+        verify(pubkyStore, never()).reset()
+        verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    @Test
+    fun `an identity ring removed bitkit from stays disconnected after a restart, until ring approved again`() = test {
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
+        restoreRingIdentity()
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        assertEquals(PubkyIdentityReadiness.Unavailable, sut.awaitIdentityReady())
+
+        assertNull(sut.publicKey.value)
+        // The user was told when bitkit found it.
+        assertFalse(sut.sessionRestorationFailed.value)
+        assertTrue(sut.hasIdentity())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { importSession(any()) }
+
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)
+        assertTrue(sut.restoreSessionIfNeeded())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    // The session no longer works, so the key ring shares signs in again.
+    private suspend fun restoreRingIdentity() {
+        val session = "stale_session"
+        stubAdoptedRingSource()
+        val ringPubky = stubRingCredential()
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(session)
+        whenever(pubkyService.importSession(session)).thenAnswer { throw TestAppError("Expired") }
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(ringPubky)))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Ring User")))
+        sut = createSut()
+        sut.awaitInitialization()
+    }
+
+    @Test
     fun `failed restoration preserves profile data and credentials for retry`() = test {
         val session = "saved_session"
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(session)

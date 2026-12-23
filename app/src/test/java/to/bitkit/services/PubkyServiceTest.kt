@@ -13,6 +13,7 @@ import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.invocation.Invocation
 import org.mockito.invocation.InvocationOnMock
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -226,6 +227,19 @@ class PubkyServiceTest : BaseUnitTest() {
         // Nothing of the abandoned call runs later, when another identity may be signed in.
         assertEquals("session-secret", sut.sessionSecret(PUBLIC_KEY))
         verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
+    }
+
+    @Test
+    fun `a revoked session is gone here although the homeserver didn't answer, and its keys stay saved`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions { if (it.method.name == REVOKE) throw PubkyException.Transport("offline") }
+                .use { assertFailsWith<AppError> { sut.revokeSession() } }
+        }
+
+        assertNull(sut.sessionSecret(PUBLIC_KEY))
+        verify(keychain, never()).delete(any())
     }
 
     @Test

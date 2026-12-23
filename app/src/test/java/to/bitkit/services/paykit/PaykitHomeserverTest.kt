@@ -87,9 +87,57 @@ class PaykitHomeserverTest {
 
             assertContentEquals(byteArrayOf(1), sut.get(OWN, PATH))
             assertContentEquals(byteArrayOf(2), sut.get(OTHER, PATH))
-            assertFailsWith<HomeserverException.Refused> { sut.get(OTHER, "/private/file") }
+            assertFailsWith<HomeserverException.Refused> { sut.get(OTHER, PRIVATE_PATH) }
             assertFailsWith<HomeserverException.Refused> { sut.put(OTHER, PATH, byteArrayOf(3)) }
             assertFailsWith<HomeserverException.Refused> { sut.delete(OTHER, PATH) }
+        }
+    }
+
+    @Test
+    fun `an own public file is read publicly once the homeserver refuses the session`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+                .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 401)") }
+                .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+                .thenReturn(byteArrayOf(2))
+            val sut = PaykitHomeserver(appScope()) { "secret" }
+
+            assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH))
+            assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH))
+        }
+    }
+
+    @Test
+    fun `an own private file is never read publicly`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX)) } }
+                .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 403)") }
+                .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PRIVATE_PATH"), eq(MAX)) } }
+                .thenReturn(byteArrayOf(2))
+            val sut = PaykitHomeserver(appScope()) { "secret" }
+
+            assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
+            assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
+        }
+    }
+
+    @Test
+    fun `any other failed read of an own public file stays an error`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+                .thenAnswer { throw PubkyException.Transport("read Pubky file (request timeout)") }
+                .thenAnswer { throw PubkyException.FetchFailed("read Pubky file (HTTP 400)") }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+                .thenReturn(byteArrayOf(2))
+            val sut = PaykitHomeserver(appScope()) { "secret" }
+
+            assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
+            assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
         }
     }
 
@@ -133,6 +181,7 @@ class PaykitHomeserverTest {
         const val OWN_KEY = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         const val OTHER_KEY = "1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         const val PATH = "/pub/paykit/file"
+        const val PRIVATE_PATH = "/private/file"
         val MAX = PaykitHomeserver.MAX_READ_BYTES
         val BYTES = byteArrayOf(3)
         val OWN = ByteArray(32) { 1 }

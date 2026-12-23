@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -81,6 +82,43 @@ class RingSignInRepoTest : BaseUnitTest() {
             verify(pubkyRepo).completeRingAdoption()
         }
         assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `an identity ring removed bitkit from signs in only with ring's new approval`() = test {
+        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+
+        val result = async { sut.signIn(PUBKY) }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).start()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, result.await().getOrThrow())
+        verify(pubkyRepo, times(1)).adoptRingIdentity(eq(PUBKY), any())
+        verify(paykitWalletService).startIfInUse()
+    }
+
+    @Test
+    fun `a retry signs an identity ring removed bitkit from in again once ring approved`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+
+        val result = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        verify(pubkyRepo, never()).restoreSessionIfNeeded()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertTrue(result.await().isSuccess)
+        inOrder(pubkyRepo, paykitWalletService) {
+            verify(pubkyRepo).restoreSessionIfNeeded()
+            verify(paykitWalletService).startIfInUse()
+        }
     }
 
     @Test
@@ -309,6 +347,23 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `a profile is connected again through ring only while a removal stands`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)
+        assertEquals(false, sut.reconnectRemoved().getOrThrow())
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(paykitWalletService, never()).start()
+
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
+        ending = PaykitRingSignInResult.Refused
+        assertIs<RingSignInError>(sut.reconnectRemoved().exceptionOrNull())
+        ending = PaykitRingSignInResult.Approved("session")
+        assertEquals(true, sut.reconnectRemoved().getOrThrow())
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+        verify(paykitWalletService).startIfInUse()
     }
 
     @Test

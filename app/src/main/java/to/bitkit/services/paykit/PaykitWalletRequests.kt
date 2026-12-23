@@ -178,9 +178,15 @@ class PaykitWalletRequests internal constructor(
         private val RECIPIENT_REFUSALS =
             setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
 
-        /** Refusals of a send while a recovery notice holds this wallet's writes; nothing was written or went out. */
-        private val WRITES_HELD_REFUSALS =
-            setOf("recovery_required", "own_recovery_required", "dispatch_recovery_required")
+        /** Refusals of a send that stop the whole wallet before it writes anything; nothing went out. */
+        private val NOT_SENT_REFUSALS = setOf(
+            "recovery_required",
+            "own_recovery_required",
+            "dispatch_recovery_required",
+            "dispatch_not_current",
+            "gone",
+            "left",
+        )
 
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status {
             // Paid stays paid: a request paid without a proof is cancelled at the payer, which undoes no payment.
@@ -917,7 +923,7 @@ class PaykitWalletRequests internal constructor(
 
     private fun mayHaveSent(error: WalletException) = when (error) {
         // The wallet may have stopped before it could write that the request went out.
-        is WalletException.Recovery -> error.failure.code() !in WRITES_HELD_REFUSALS
+        is WalletException.Recovery -> error.failure.code() !in NOT_SENT_REFUSALS
         else -> mayHavePaid(error, hasBegun = false)
     }
 

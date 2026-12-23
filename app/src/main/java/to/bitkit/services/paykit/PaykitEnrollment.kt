@@ -26,7 +26,9 @@ import java.security.SecureRandom
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
  * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
- * Pubky Ring granted the app it approved, null for one approved with the identity's key.
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key. [removedAppId] is
+ * the App ID whose approval Ring took back: that app never opens again, and Ring has to approve a new one. The next
+ * app's marker still names it, as the store holds what it left.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -41,6 +43,7 @@ class PaykitEnrollmentState(
     val isRestoredUnread: Boolean = false,
     /** Restored from a backup, which doesn't bring back the signer of an identity created in Bitkit. */
     val isSignerMissing: Boolean = false,
+    val removedAppId: String? = null,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -70,11 +73,17 @@ class PaykitEnrollmentState(
 
     fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret)
 
+    fun removed() = changed(removedAppId = appId)
+
+    /** This enrollment in the store of [earlier], which may hold what a removed app left. */
+    fun after(earlier: PaykitEnrollmentState?) = changed(removedAppId = earlier?.removedAppId)
+
     private fun changed(
         appId: String? = this.appId,
         ringSession: String? = this.ringSession,
         isRestoredUnread: Boolean = this.isRestoredUnread,
         isSignerMissing: Boolean = this.isSignerMissing,
+        removedAppId: String? = this.removedAppId,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -85,7 +94,10 @@ class PaykitEnrollmentState(
         ringSession,
         isRestoredUnread,
         isSignerMissing,
+        removedAppId,
     )
+
+    val isRemoved: Boolean get() = appId != null && removedAppId == appId
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 

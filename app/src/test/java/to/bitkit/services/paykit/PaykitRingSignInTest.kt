@@ -262,6 +262,21 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app approved after a removal still names the removed one, and is open itself`() = test {
+        enrollmentStore.state = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY).removed()
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+
+        sut.install(IDENTITY)
+
+        val installed = checkNotNull(enrollmentStore.state)
+        assertEquals("0f", installed.removedAppId)
+        assertEquals(steps.appId.toHex(), installed.appId)
+        assertFalse(installed.isRemoved)
+    }
+
+    @Test
     fun `an app is installed only for the identity that approved it`() = test {
         assertNull(sut.install(IDENTITY))
         sut.begin(IDENTITY, ORIGIN)

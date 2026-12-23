@@ -154,6 +154,39 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a store set aside stays readable until the wipe, and the next one starts empty`() {
+        val directory = tempFolder.newFolder()
+        val aside = File("${directory.path}-removed/app")
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.setAside("app")
+        assertFalse(aside.exists())
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        sut.file("sends.json").writeText("sends")
+
+        sut.setAside("app")
+
+        assertFalse(sut.exists)
+        assertFalse(sut.file("sends.json").exists())
+        assertNull(sut.get(NAMESPACE, key("a")))
+        assertTrue(sut.acquire(NAMESPACE, otherOwner))
+        sut.commitIf(NAMESPACE, otherOwner, listOf(put("a", "y")))
+        // Named again, as after a crash, it doesn't take the place of the first.
+        sut.setAside("app")
+        sut.delete()
+        assertFalse(cipher.forgotten)
+        assertEquals("x", PaykitWalletStore(aside, cipher).get(NAMESPACE, key("a"))?.decodeToString())
+        assertEquals("sends", File(aside, "sends.json").readText())
+
+        sut.wipe()
+
+        assertFalse(aside.exists())
+        assertFalse(directory.exists())
+        assertTrue(cipher.forgotten)
+    }
+
+    @Test
     fun `a file next to a deleted store is not written back`() {
         val directory = tempFolder.newFolder()
         val sut = PaykitWalletStore(directory, FakeCipher())
