@@ -10,6 +10,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -50,6 +51,7 @@ import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
+import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -247,7 +249,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         assertEquals(2, sent.size)
         assertContentEquals(sent[0], sent[1])
-        verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "account") }
+        verifyBlocking(accountRepo) { prepareClaimAgain("account") }
         verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "other") }
         verifyBlocking(app, times(2)) { signStatement(any(), any()) }
         verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, wallet) }
@@ -368,6 +370,15 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         accounts.value = listOf(account().copy(id = "new wallet"))
 
         assertNull(sut.answerTo(request()))
+    }
+
+    @Test
+    fun `accounts that can't be read are no answer and end the approval as any failure`() = test {
+        sut(request(), ShopChoice("paykit server")).getOrThrow()
+        whenever(accountRepo.currentWalletAccounts).thenReturn(flow { throw IOException("store") })
+
+        assertNull(sut.answerTo(request()))
+        assertIs<IOException>(sut(request(), ShopChoice("paykit server")).exceptionOrNull())
     }
 
     @Test
@@ -505,8 +516,9 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     }
 
     private fun prepare(account: WatchOnlyAccountRecord) {
-        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
-            .thenReturn(PreparedWatchOnlyAccountClaim(account, PAYLOAD))
+        val prepared = PreparedWatchOnlyAccountClaim(account, PAYLOAD)
+        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }.thenReturn(prepared)
+        whenever { accountRepo.prepareClaimAgain(account.id) }.thenReturn(prepared)
         whenever { accountRepo.beginAuthorization(account.id) }.thenReturn(false)
     }
 

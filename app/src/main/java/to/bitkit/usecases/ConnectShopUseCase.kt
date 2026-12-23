@@ -25,7 +25,9 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitShopAnswer
 import to.bitkit.services.paykit.PaykitShopMessage
 import to.bitkit.services.paykit.PaykitSigningWallet
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,7 +41,12 @@ data class ShopChoice(
     val usdtAddress: String? = null,
     /** The pubky the seller saw, the only one the shop joins; null when they saw none. */
     val seller: String? = null,
+    /** False when the seller wasn't asked because the shop may have an answer already, so only that is sent again. */
+    val isAsked: Boolean = true,
 )
+
+/** The answer a shop's link had is gone, and the seller wasn't asked what to share instead. */
+class ShopAnswerGoneError : AppError()
 
 /**
  * Connects the shop whose sign-in link the seller accepted: shares the account the shop watches and, if the seller
@@ -68,7 +75,9 @@ class ConnectShopUseCase @Inject constructor(
             requestHash = request.shop?.requestHash ?: return null,
             claim = request.bitkitClaim ?: return null,
         )
-        return runSuspendCatching { walletService.signingWallet() }.getOrNull()?.answerTo(key)
+        return runSuspendCatching { walletService.signingWallet().answerTo(key) }
+            .onFailure { if (it !is PaykitWalletClosedError) Logger.error("Failed to read an answer", it, context = TAG) }
+            .getOrNull()
     }
 
     // An answer whose account is gone was another Bitcoin wallet's.
@@ -95,15 +104,20 @@ class ConnectShopUseCase @Inject constructor(
     ) = withContext(ioDispatcher) {
         val key = PaykitShopAnswer.Key(shop.requestHash, claim)
         val made = wallet.answerTo(key)
+        if (made == null) {
+            wallet.shopAnswers.remove(key)
+            if (!choice.isAsked) throw ShopAnswerGoneError()
+        }
         val usdtAddress = if (made == null && claim.sharesUsdt) approvedUsdtAddress(choice) else null
         val owner = checkNotNull(WatchOnlyAccountShop.of(shop.appId, wallet.publicKey)) { "Unreadable pubky" }
         val prepared = wallet.run {
-            watchOnlyAccountRepo.prepareUnsignedClaim(
-                authUrl = request.rawUrl,
-                name = choice.accountName,
-                shop = owner,
-                reuseAccountId = made?.accountId ?: choice.accountId,
-            )
+            made?.let { watchOnlyAccountRepo.prepareClaimAgain(it.accountId) }
+                ?: watchOnlyAccountRepo.prepareUnsignedClaim(
+                    authUrl = request.rawUrl,
+                    name = choice.accountName,
+                    shop = owner,
+                    reuseAccountId = choice.accountId,
+                )
         }
         val account = prepared.account
         val isNew = account.setupState != WatchOnlyAccountSetupState.Active

@@ -113,6 +113,20 @@ class WatchOnlyAccountRepo @Inject constructor(
             }
         }
 
+    /**
+     * Prepares the claim of an account that a shop may already have, whatever became of its setup. Fails when the
+     * account is no longer in this wallet, as no other can take its place.
+     */
+    suspend fun prepareClaimAgain(id: String): PreparedWatchOnlyAccountClaim = withContext(bgDispatcher) {
+        lifecycleCoordinator.withLock {
+            val walletIndex = lightningService.currentWalletIndex
+            val current = store.load()
+            val account = current.firstOrNull { it.id == id && it.walletIndex == walletIndex }
+                ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            prepareClaim(current, account)
+        }
+    }
+
     private suspend fun prepareClaim(
         current: List<WatchOnlyAccountRecord>,
         account: WatchOnlyAccountRecord,

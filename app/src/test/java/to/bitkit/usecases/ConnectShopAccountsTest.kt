@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /** What connecting a shop leaves of the accounts, with the real [WatchOnlyAccountRepo]. */
@@ -52,6 +53,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     }
 
     private var stored = WatchOnlyAccountData()
+    private var sent = 0
     private val store = mock<WatchOnlyAccountStore> {
         on { data } doAnswer { flowOf(stored) }
         onBlocking { load() } doAnswer { stored.accounts }
@@ -136,6 +138,44 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertEquals(listOf(WatchOnlyAccountSetupState.PendingDelivery), stored.accounts.map { it.setupState })
         assertEquals(listOf(false), stored.accounts.map { it.isTrackingEnabled })
     }
+
+    @Test
+    fun `an answer is sent again only with its own account`() = test {
+        stored = WatchOnlyAccountData(accounts = listOf(account("chosen", 1, OTHER_SHOP)))
+        failDelivery()
+        assertTrue(connect(ShopChoice("paykit server", accountId = "chosen")).isFailure)
+        // Of the same shop, as an earlier link leaves it.
+        val unfinished = account("unfinished", 2, ACCOUNT_SHOP)
+            .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
+        stored = stored.copy(accounts = stored.accounts + unfinished)
+
+        whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }.doSuspendableAnswer { sent++ }
+        connect(ShopChoice("paykit server", isAsked = false))
+
+        assertEquals(1, sent)
+        assertEquals(mapOf("chosen" to ACCOUNT_SHOP, "unfinished" to null), shops())
+        assertEquals(unfinished.setupState, stored.accounts.last().setupState)
+    }
+
+    @Test
+    fun `no other account is shared in place of an answer that is gone`() = test {
+        stored = WatchOnlyAccountData(accounts = listOf(account("chosen", 1, OTHER_SHOP)))
+        failDelivery()
+        assertTrue(connect(ShopChoice("paykit server", accountId = "chosen")).isFailure)
+
+        // With the account, as after a restore, or with the wallet.
+        val before = WatchOnlyAccountData(accounts = listOf(account("restored", 1, OTHER_SHOP)))
+        stored = before
+        assertIs<ShopAnswerGoneError>(connect(ShopChoice("paykit server", isAsked = false)).exceptionOrNull())
+        val next = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
+        whenever { paykitAppsRepo.open(LINK, null) }.thenReturn(Result.success(next))
+        assertIs<ShopAnswerGoneError>(connect(ShopChoice("paykit server", isAsked = false)).exceptionOrNull())
+
+        assertEquals(before, stored)
+    }
+
+    private fun failDelivery() = whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }
+        .doSuspendableAnswer { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
 
     private fun shops() = stored.accounts.associate { it.id to it.shop }
 
