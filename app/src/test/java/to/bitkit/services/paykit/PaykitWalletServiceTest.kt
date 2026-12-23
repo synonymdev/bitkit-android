@@ -368,6 +368,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe that leaves the store fails and still drops what the wallet showed`() = test {
+        whenever(store.delete()).thenThrow(IllegalStateException("disk"))
+
+        assertFailsWith<IllegalStateException> { sut.wipe() }
+
+        verify(requests).forgetPayments()
+        verify(paymentChecks).reload()
+        verify(usdtContacts).reload()
+        verify(receipts).reload()
+    }
+
+    @Test
     fun `an identity signed in after a sign-out or a wipe can restore its signer`() = test {
         for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
             sut.allowSignerRestore()

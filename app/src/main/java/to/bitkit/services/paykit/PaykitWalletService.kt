@@ -637,13 +637,14 @@ class PaykitWalletService @Inject constructor(
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
-            store.delete()
+            val deletion = runCatching { store.delete() }
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
             requests.get().onReset()
             paymentChecks.get().reload()
             usdtContacts.get().reload()
             receipts.get().reload()
+            deletion.getOrThrow()
         }
     }
 

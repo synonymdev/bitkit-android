@@ -165,15 +165,19 @@ class PaykitWalletStore internal constructor(
         return true
     }
 
-    /** Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. */
+    /**
+     * Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. Fails when some of
+     * it is left, which nothing can read without the key.
+     */
     @Synchronized
     fun delete() = synchronized(filesLock) {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
         openDatabase?.close()
         openDatabase = null
-        directory.deleteRecursively()
+        val isDeleted = directory.deleteRecursively()
         cipher.forget()
+        check(isDeleted) { "Failed to delete the Paykit store" }
     }
 
     /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */
