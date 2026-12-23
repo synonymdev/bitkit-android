@@ -514,7 +514,7 @@ class PaykitWalletRequestsTest {
     fun `a request a failed payment accepted is dismissed by canceling it`() = runTest {
         val id = RequestId(PAYER_BYTES, HASH)
         whenever(wallet.rejectRequest(any(), anyOrNull()))
-            .thenAnswer { throw WalletException.NotSent(failure("usage")) }
+            .thenAnswer { throw WalletException.NotSent(failure("already_accepted")) }
         whenever(wallet.cancelRequest(any(), anyOrNull())).thenReturn("message")
 
         sut.decline(id)
@@ -849,7 +849,7 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a reviewed way that is gone, with no other the picked balance pays, is reviewed again`() = runTest {
-        val decision = PaymentDecision.Error(WalletException.NotSent(failure("unsupported_endpoint")))
+        val decision = PaymentDecision.Error(WalletException.NeedsUser(failure("destination_changed")))
         whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(decision, emptyList()))
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))

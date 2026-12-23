@@ -121,11 +121,10 @@ class PaykitWalletRequests internal constructor(
         private const val TAG = "PaykitWalletRequests"
         private const val NO_DESTINATION = "no_destination"
         private const val DESTINATION_CHANGED = "destination_changed"
-        private const val UNSUPPORTED_ENDPOINT = "unsupported_endpoint"
         private const val BLOCKED = "blocked"
 
         /** Paykit's code for a rejection of a request already accepted, which a payment of it that failed did. */
-        private const val USAGE = "usage"
+        private const val ALREADY_ACCEPTED = "already_accepted"
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
@@ -679,15 +678,10 @@ class PaykitWalletRequests internal constructor(
                 request = reviewed(id, wallet),
                 payee = PubkyPublicKeyFormat.fromBytes(id.payee),
             )
-            var refusal: String? = null
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, isShown = { false }) {
-                wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11).also {
-                    refusal = (it.decision as? PaymentDecision.Error)?.let { refused -> refusalCode(refused.error) }
-                }
+                wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
             keepIfSentOut(key, payment.result)
-            // Nothing was reviewed that could be gone: the payee offers no invoice this wallet can pay now.
-            if (refusal == UNSUPPORTED_ENDPOINT) return@withContext PaykitAutomaticPayResult.REFUSED
             automaticResult(payment.result)
         } catch (error: WalletException) {
             automaticResult(refusedResult(error, hasBegun = false))
@@ -923,9 +917,8 @@ class PaykitWalletRequests internal constructor(
         val refusal = failure?.refusal()
         val attempted = refusal?.attemptedFailure()
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
-        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn, or the
-        // way reviewed is gone and none is left that the balance the user picked pays.
-        val isChanged = attempted?.kind() is RefusalKind.Destination || code == UNSUPPORTED_ENDPOINT
+        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+        val isChanged = attempted?.kind() is RefusalKind.Destination
         return PaykitPayResult.Refused(if (isChanged) DESTINATION_CHANGED else code)
     }
 
@@ -1014,7 +1007,7 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
         runSuspendCatching { wallet.rejectRequest(id, null) }.getOrElse {
-            if (refusalCode(it) != USAGE) throw it
+            if (refusalCode(it) != ALREADY_ACCEPTED) throw it
             wallet.cancelRequest(id, null)
         }
     }
