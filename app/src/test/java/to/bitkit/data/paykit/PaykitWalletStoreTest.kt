@@ -171,6 +171,19 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `files a delete left without the database still count`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
+        sut.file("sends.json").writeText("left")
+        assertFalse(sut.exists)
+        assertTrue(sut.hasFiles)
+
+        sut.delete()
+
+        assertFalse(sut.hasFiles)
+    }
+
+    @Test
     fun `a file next to a deleted store is not written back`() {
         val directory = tempFolder.newFolder()
         val sut = PaykitWalletStore(directory, FakeCipher())

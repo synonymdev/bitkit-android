@@ -717,7 +717,7 @@ class PaykitWalletService @Inject constructor(
         if (loaded != null && state == null) stateStore.delete()
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew.
-        if (state == null && store.exists) deleteStore()
+        if (state == null && store.hasFiles) deleteStore()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()

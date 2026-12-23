@@ -141,7 +141,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // Copied from another identity's enrollment: it is dropped, and the store with it.
         val copied = PaykitEnrollmentState(reference = "00", clientKey = "00", authSecret = "00", identity = "other")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(copied))
-        whenever(store.exists).thenReturn(true)
+        // Also when a deletion cut short took the database only.
+        whenever(store.hasFiles).thenReturn(true)
 
         sut.start(DISPATCH_ORIGIN)
 
@@ -814,7 +815,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for (scopes in listOf(null, "pay")) {
             val stateStore =
                 MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes, identity = ALICE))
-            whenever(store.exists).thenReturn(true)
+            whenever(store.hasFiles).thenReturn(true)
 
             assertNull(sut.resumableEnrollment(stateStore, ALICE))
             assertNull(stateStore.load())
