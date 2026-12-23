@@ -161,8 +161,9 @@ class PublicPaykitRepo @Inject constructor(
     /** Whether the homeserver took the public endpoints down and nothing was published since. */
     val isTakenDown: Boolean get() = isWithdrawn && !isWithdrawalOwed
 
-    private fun isHalted() =
-        isWithdrawn || backupRepo.get().isWiping.value || backupRepo.get().isRestoreInProgress()
+    // A profile deletion halts by itself: a wallet that opens during one ends the withdrawal it began with.
+    private fun isHalted() = isWithdrawn || backupRepo.get().isWiping.value ||
+        backupRepo.get().isRestoreInProgress() || pubkyRepo.get().isDeletingProfile()
 
     /** Asks the next pass after a receive to bring the offer in line with the settings. */
     fun requestSync() = isSyncOwed.set(true)

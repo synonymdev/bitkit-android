@@ -1759,6 +1759,9 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Whether a profile deletion is under way, its sign-out included. */
+    fun isDeletingProfile(): Boolean = synchronized(profileDeletions) { profileDeletions.isNotEmpty() }
+
     private fun profileDeletionGeneration(signIn: PubkySignIn?): Long =
         synchronized(profileDeletionGenerations) { profileDeletionGenerations[signIn] ?: 0L }
 

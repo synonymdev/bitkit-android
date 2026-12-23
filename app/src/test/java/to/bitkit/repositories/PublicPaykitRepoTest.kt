@@ -665,6 +665,23 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile being deleted publishes nothing, also once its wallet opens again`() = test {
+        sut.syncIfOwed(wallet)
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
+        sut.withdraw(wallet)
+        assertTrue(held.isEmpty())
+
+        sut.resume()
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+
+        // The deletion failed: the profile is still there.
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(false)
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+    }
+
+    @Test
     fun `a failed withdrawal still drops the invoice`() = test {
         sut.syncIfOwed(wallet)
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer { throw AppError("homeserver down") }
