@@ -1,5 +1,7 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.WalletHost
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -32,6 +34,10 @@ class PaykitSigningWallet(
 
     private val calls = MutableStateFlow(Calls())
 
+    /** This device's own app in the wallet; null until the wallet runs. */
+    @Volatile
+    internal var app: NativeWallet? = null
+
     /** Runs [call] on the wallet's host. Fails with [PaykitWalletClosedError] once the wallet is closed. */
     suspend fun <T> run(call: suspend (WalletHost) -> T): T {
         val before = calls.getAndUpdate { if (it.isOpen) it.copy(running = it.running + 1) else it }
@@ -42,6 +48,13 @@ class PaykitSigningWallet(
             calls.update { it.copy(running = it.running - 1) }
         }
     }
+
+    /**
+     * Signs a statement of Bitkit's own protocol with this device's app key, whichever app holds the identity's. Fails
+     * with [PaykitWalletClosedError] once this wallet is closed, even if another one is open.
+     */
+    suspend fun signStatement(label: String, fields: List<ByteArray>): SignedStatement =
+        run { (app ?: throw PaykitWalletClosedError()).signStatement(label, fields) }
 
     /** Lets no call start any more. */
     fun close() = calls.update { it.copy(isOpen = false) }

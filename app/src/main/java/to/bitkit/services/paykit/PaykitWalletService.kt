@@ -9,7 +9,6 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentStage
-import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
@@ -587,16 +586,6 @@ class PaykitWalletService @Inject constructor(
     /** The App ID of this device's own app, as hex. */
     suspend fun appId(): String = (nativeWallet ?: throw PaykitWalletClosedError()).appId().toHex()
 
-    /**
-     * Signs a statement of Bitkit's own protocol with this app's key, whichever app holds the identity's. Fails with
-     * [PaykitWalletClosedError] while the wallet of [publicKey] is closed, even if another pubky's is open.
-     */
-    suspend fun signStatement(publicKey: String, label: String, fields: List<ByteArray>): SignedStatement {
-        val wallet = signingWallet()
-        if (!PubkyPublicKeyFormat.matches(wallet.publicKey, publicKey)) throw PaykitWalletClosedError()
-        return wallet.run { (nativeWallet ?: throw PaykitWalletClosedError()).signStatement(label, fields) }
-    }
-
     // Signed out, wiped or switched meanwhile, the key is gone: the app would join an identity the user has left.
     @VisibleForTesting
     internal fun grantApprover(secretKeyHex: String) = PaykitGrantApprover(
@@ -616,6 +605,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        openSigningWallet?.app = wallet
         listingDelay = LISTING_DELAY
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }

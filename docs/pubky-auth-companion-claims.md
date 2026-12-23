@@ -19,7 +19,7 @@ With the approval of a shop, Bitkit can share what the shop needs to receive pay
 
 ## Message
 
-Bitkit signs what it shares with its own app key, so it can do so whichever app holds the identity's key. Only the open Paykit wallet of the pubky the service joins signs it. The message is:
+Bitkit signs what it shares with its own app key, so it can do so whichever app holds the identity's key. Only the Paykit wallet the seller approves the service in signs it, while that is open. The message is:
 
 | Size | Value |
 | ---: | --- |
@@ -54,7 +54,9 @@ A message holds at most 2,008 bytes, what fits the relay's limit once encrypted.
 
 - bitkit-core's `pubkyDeliverCompanionMessage` encrypts the message with the link's secret and sends it over a relay channel derived from the claim and that secret. It approves nothing.
 - Bitkit sends the message first and approves the shop once it is sent. If sending fails, nothing is approved and the seller can try again.
-- When a message may have arrived although sending failed, a retry sends the same bytes again. The account and the USDT choice can't be changed for that link then.
+- When a message may have arrived although sending failed, a retry sends the same bytes again. The account and the USDT choice can't be changed for that link then. It is made again without the address only if USDT was switched off meanwhile.
+- What Bitkit keeps for a retry belongs to the link's request, what the link asks for and the sign-in. It is in memory only and goes with a sign-out or a wipe.
+- Once the wallet of the approval closed, nothing is set up, signed or sent any more, not even a message made before.
 - Bitkit saves a new account, marks it as authorizing and loads it before the message is sent, because the shop can use the account as soon as it has it. An account that was never sent goes back to pending and is unloaded. One the shop may have stays loaded, whatever happens to the approval.
 - The shop is saved with its account right before the message is sent, and any other account it had loses it. If sending fails, the accounts get their earlier shops back; only a new account the shop may have stays with it.
 - The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later.

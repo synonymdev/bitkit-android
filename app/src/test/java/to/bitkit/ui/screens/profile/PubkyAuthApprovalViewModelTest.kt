@@ -921,7 +921,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         sut.approveWatchOnlyConsent(SHOP_LINK)
         sut.confirmAccountChoice(SHOP_LINK)
-        whenever(connectShop.answerTo(SHOP, SELLER))
+        whenever(connectShop.answerTo(any()))
             .thenReturn(ShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
         mockStatic(Log::class.java).use {
             sut.confirmAuthorize(SHOP_LINK)

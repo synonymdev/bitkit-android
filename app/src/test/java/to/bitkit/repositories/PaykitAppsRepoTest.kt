@@ -53,6 +53,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -105,10 +106,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `the wallet is opened and the homeserver record republished before anything is signed`() = test {
-        assertEquals(SELLER, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
+        assertSame(wallet, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
         assertTrue(signer.approved.isEmpty())
 
-        assertEquals(AppApprovalOutcome.COMPLETED, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
 
         assertEquals(listOf(LINK, LINK), signer.reviewed)
         assertEquals(1, signer.approved.size)
@@ -151,14 +152,11 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         doReturn(PaykitSigningWallet(mock(), OTHER, 0) {}).whenever(walletService).signingWallet()
         val left = PubkyAuthRequestError.SignerMismatch(SELLER)
         assertEquals(left, sut.open(LINK, SHOP, CLIENT_ID, SELLER).exceptionOrNull())
-        assertEquals(left, sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
         assertTrue(signer.reviewed.isEmpty())
 
-        openWallet()
-        signer.onReview = {
-            doReturn(PaykitSigningWallet(mock(), SELLER, 0) {}).whenever(walletService).signingWallet()
-        }
-        sut.approve(LINK, SHOP, "pubky$SELLER").getOrThrow()
+        // The same pubky's wallet opened anew meanwhile.
+        doReturn(PaykitSigningWallet(mock(), SELLER, 0) {}).whenever(walletService).signingWallet()
+        sut.approve(LINK, SHOP, wallet).getOrThrow()
         verifyBlocking(walletService, times(2)) { withSigner<Any>(eq(wallet), any()) }
         verifyBlocking(walletService, times(2)) { withSigner<Any>(any(), any()) }
     }
@@ -188,7 +186,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `an approval this device doesn't sign for is neither repeated nor resumed`() = test {
         signer.failures += WalletException.NotSigner()
 
-        assertIs<WalletException.NotSigner>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.NotSigner>(approve().exceptionOrNull())
 
         assertEquals(1, signer.approved.size)
         assertEquals(0, signer.resumes)
@@ -198,7 +196,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `without the identity's key nothing is approved, listed or disconnected`() = test {
         whenever { walletService.withSigner<Any>(any(), any()) }.doSuspendableAnswer { throw PaykitWalletClosedError() }
 
-        assertIs<PaykitWalletClosedError>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<PaykitWalletClosedError>(approve().exceptionOrNull())
 
         assertIs<PaykitWalletClosedError>(sut.loadApps().exceptionOrNull())
         assertIs<PaykitWalletClosedError>(sut.disconnect(SHOP.appId).exceptionOrNull())
@@ -211,7 +209,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `the account's setup is finished only when its shop has joined, at once or after a resume`() = test {
         for (outcome in AppApprovalOutcome.entries - AppApprovalOutcome.COMPLETED) {
             signer.outcome = outcome
-            sut.approve(LINK, SHOP, SELLER)
+            approve()
             resume(outcome)
         }
         verifyBlocking(accountRepo, never()) { finishSetup(any()) }
@@ -220,7 +218,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
 
         signer.outcome = AppApprovalOutcome.COMPLETED
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
         verifyBlocking(accountRepo, times(2)) { finishSetup(ACCOUNT_SHOP) }
     }
 
@@ -228,7 +226,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a shop that joins as its seller signs out finishes the account of that seller`() = test {
         val gate = CompletableDeferred<Unit>()
         signer.approveGate = gate
-        val approval = launch { sut.approve(LINK, SHOP, SELLER) }
+        val approval = launch { approve() }
         runCurrent()
         signInAgain(OTHER)
 
@@ -243,20 +241,20 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a setup that can't be saved as finished changes no outcome`() = test {
         whenever(accountRepo.finishSetup(any())).doSuspendableAnswer { error("store") }
 
-        assertEquals(AppApprovalOutcome.COMPLETED, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
     }
 
     @Test
     fun `a busy signer reviews again by itself and any other failed review is not repeated`() = test {
         signer.reviewFailures += listOf(inUse(), inUse())
-        assertEquals(AppApprovalOutcome.COMPLETED, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
         assertEquals(3, signer.reviewed.size)
         assertEquals(1, signer.approved.size)
         assertEquals(2_000, currentTime)
 
         signer.reviewed.clear()
         signer.reviewFailures += WalletException.Storage(StorageException.Full())
-        assertIs<WalletException.Storage>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.Storage>(approve().exceptionOrNull())
         assertEquals(1, signer.reviewed.size)
         assertEquals(1, signer.approved.size)
         assertEquals(0, signer.resumes)
@@ -267,7 +265,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         for (outcome in AppApprovalOutcome.entries) {
             signer.approved.clear()
             signer.outcome = outcome
-            assertEquals(outcome, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+            assertEquals(outcome, approve().getOrThrow())
             resume(outcome)
             assertEquals(1, signer.approved.size, "$outcome")
         }
@@ -283,7 +281,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
                 signer.resumed = resumedApprovals(outcome)
 
                 sut.resumedOutcomes.test {
-                    assertEquals(outcome, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+                    assertEquals(outcome, approve().getOrThrow())
                     expectNoEvents()
                 }
 
@@ -297,14 +295,14 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     @Test
     fun `with nothing kept a failed approval is left to the user, whose next one gets its own review`() = test {
         signer.failures += WalletException.Storage(StorageException.Full())
-        assertIs<WalletException.Storage>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.Storage>(approve().exceptionOrNull())
         signer.failures += WalletException.RuntimeUnavailable()
-        assertIs<WalletException.RuntimeUnavailable>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.RuntimeUnavailable>(approve().exceptionOrNull())
         assertEquals(2, signer.approved.size)
         assertEquals(1, signer.resumes)
         assertTrue(sut.outcomes.isEmpty())
 
-        assertEquals(AppApprovalOutcome.COMPLETED, sut.approve(LINK, SHOP, SELLER).getOrThrow())
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
 
         assertEquals(listOf(LINK, LINK, LINK), signer.reviewed)
         assertEquals(3, signer.approved.distinctBy { System.identityHashCode(it) }.size)
@@ -319,7 +317,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             periodicWorkError = null,
         )
 
-        assertIs<WalletException.Storage>(sut.approve(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.Storage>(approve().exceptionOrNull())
 
         sut.resumedOutcomes.test { assertEquals(AppApprovalOutcome.COMPLETED, awaitItem()) }
         verifyBlocking(accountRepo) { finishSetup(WatchOnlyAccountShop("08", SELLER)) }
@@ -329,7 +327,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a resume waits for an approval that is running`() = test {
         val gate = CompletableDeferred<Unit>()
         signer.approveGate = gate
-        val approval = launch { sut.approve(LINK, SHOP, SELLER) }
+        val approval = launch { approve() }
         runCurrent()
         assertEquals(1, signer.approved.size)
 
@@ -346,7 +344,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     @Test
     fun `a resumed approval is told once and a pending one not at all`() = test {
         signer.outcome = AppApprovalOutcome.PENDING
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
 
         sut.resumedOutcomes.test {
             resume(AppApprovalOutcome.PENDING)
@@ -370,7 +368,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         signer.outcome = AppApprovalOutcome.PENDING
         sut.resumedOutcomes.test {
             for ((expected, resumed) in ends) {
-                sut.approve(LINK, SHOP, SELLER)
+                approve()
                 // The sheet that was closed and opened again waits anew.
                 val left = launch { sut.awaitOutcome(SHOP.appId) }
                 val end = async { sut.awaitOutcome(SHOP.appId) }
@@ -385,7 +383,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
                 expectNoEvents()
             }
 
-            sut.approve(LINK, SHOP, SELLER)
+            approve()
             resume(AppApprovalOutcome.COMPLETED)
             assertEquals(AppApprovalOutcome.COMPLETED, awaitItem())
         }
@@ -394,7 +392,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     @Test
     fun `an outcome the sheet already told is not told again by a resume`() = test {
         signer.outcome = AppApprovalOutcome.UNCONFIRMED
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
 
         sut.resumedOutcomes.test {
             resume(AppApprovalOutcome.UNCONFIRMED)
@@ -425,7 +423,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             resume(AppApprovalOutcome.UNCONFIRMED)
             assertEquals(AppApprovalOutcome.UNCONFIRMED, awaitItem())
 
-            sut.approve(LINK, SHOP, SELLER)
+            approve()
             val wait = launch { sut.awaitOutcome(SHOP.appId) }
             runCurrent()
             signInAgain()
@@ -447,7 +445,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             val gate = CompletableDeferred<Unit>()
             signer.outcome = outcome
             signer.approveGate = gate
-            val approval = launch { sut.approve(LINK, SHOP, SELLER) }
+            val approval = launch { approve() }
             runCurrent()
             signInAgain()
             gate.complete(Unit)
@@ -528,7 +526,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         resume(AppApprovalOutcome.COMPLETED)
         signer.outcome = AppApprovalOutcome.PENDING
 
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
 
         assertTrue(sut.isResumeDue())
         sut.resumeIfDue()
@@ -548,7 +546,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         runCurrent()
 
         // It waits for the resume's use of the signer to end.
-        val approving = launch { sut.approve(LINK, SHOP, SELLER) }
+        val approving = launch { approve() }
         runCurrent()
         assertTrue(signer.approved.isEmpty())
         gate.complete(Unit)
@@ -579,7 +577,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a name that can't be kept doesn't stop the approval`() = test {
         whenever { pubkyStore.update(any()) }.doSuspendableAnswer { error("store") }
 
-        assertEquals(SELLER, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
+        assertSame(wallet, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
     }
 
     @Test
@@ -602,7 +600,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             app("0b", scopes = null),
         )
 
-        assertEquals(SELLER, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
+        assertSame(wallet, sut.open(LINK, SHOP, CLIENT_ID, SELLER).getOrThrow())
     }
 
     @Test
@@ -792,6 +790,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         assertTrue(sut.isResumeDue())
     }
 
+    private suspend fun approve() = sut.approve(LINK, SHOP, walletService.signingWallet())
+
     private fun finished(vararg appIds: String) = mapOf("pubky$SELLER" to appIds.toSet())
 
     // An error without a message comes back from another coroutine as a copy.
@@ -826,7 +826,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         advanceTimeBy(5.minutes)
         assertEquals(0, signer.resumes)
 
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
         advanceTimeBy(59.seconds)
         assertEquals(0, signer.resumes)
         advanceTimeBy(2.seconds)
@@ -847,7 +847,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a pending approval Paykit no longer names is not gone on with`() = test {
         signer.outcome = AppApprovalOutcome.PENDING
         backgroundScope.launch { sut.followPendingApprovals() }
-        sut.approve(LINK, SHOP, SELLER)
+        approve()
 
         signer.resumed = ResumedAppApprovals(emptyList(), null)
         advanceTimeBy(10.minutes)

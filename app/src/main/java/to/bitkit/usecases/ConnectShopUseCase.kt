@@ -3,6 +3,7 @@ package to.bitkit.usecases
 import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -10,9 +11,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PreparedWatchOnlyAccountClaim
@@ -33,6 +37,8 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitRingShopState
 import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitShopMessage
+import to.bitkit.services.paykit.PaykitSigningWallet
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
@@ -73,25 +79,39 @@ class ConnectShopUseCase @Inject constructor(
     private val usdtPreferences: UsdtPreferencesRepo,
     private val ringSignInRepo: RingSignInRepo,
     private val sharedPubkyClient: SharedPubkyClient,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "ConnectShopUseCase"
     }
 
-    /** The answers since the app started, by the hash of their request and the pubky that gave them. */
-    private val answers = ConcurrentHashMap<Pair<String, String?>, ShopAnswer>()
+    // The request alone doesn't say what the shop asks to be told, so the claim belongs to the key.
+    private data class AnswerKey(val signInId: Long, val requestHash: String, val claim: PubkyAuthClaim)
 
-    private fun answerKey(shop: PubkyAuthShop, seller: String?) =
-        shop.requestHash to seller?.let(PubkyPublicKeyFormat::normalized)
+    // Each answer goes with the sign-in it was made in, so none of its bytes outlasts a sign-out or a wipe.
+    private val answers = ConcurrentHashMap<AnswerKey, ShopAnswer>()
+
+    init {
+        appScope(ioDispatcher, TAG).launch {
+            walletService.signInId.collect { current -> answers.keys.removeAll { it.signInId != current } }
+        }
+    }
 
     /**
-     * What [shop] may already have from [seller] for its link, or null. A retry sends the same bytes again, so nothing
-     * in it can be chosen anew. An answer whose account is gone was another wallet's.
+     * What the shop of [request] may already have for its link in this sign-in, or null. A retry sends the same bytes
+     * again, so nothing in it can be chosen anew.
      */
-    suspend fun answerTo(shop: PubkyAuthShop, seller: String?): ShopAnswer? =
-        answers[answerKey(shop, seller)]?.takeIf { answer ->
-            watchOnlyAccountRepo.currentWalletAccounts.first().any { it.id == answer.accountId }
-        }
+    suspend fun answerTo(request: PubkyAuthRequest): ShopAnswer? =
+        request.answerKey(walletService.signInId.value)?.let { answerFor(it) }
+
+    // An answer whose account is gone was another wallet's.
+    private suspend fun answerFor(key: AnswerKey): ShopAnswer? = answers[key]?.takeIf { answer ->
+        watchOnlyAccountRepo.currentWalletAccounts.first().any { it.id == answer.accountId }
+    }
+
+    private fun PubkyAuthRequest.answerKey(signInId: Long): AnswerKey? {
+        return AnswerKey(signInId, shop?.requestHash ?: return null, bitkitClaim ?: return null)
+    }
 
     private val _isAskingRing = MutableStateFlow(false)
 
@@ -121,7 +141,7 @@ class ConnectShopUseCase @Inject constructor(
         val shop = checkNotNull(request.shop) { "Not a shop's link" }
         walletService.ringShop.approved(request.rawUrl)
             ?.let { return@runSuspendCatching finishAfterRing(request, shop, it, awaitUnlock) }
-        val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId, choice.seller).getOrElse {
+        val wallet = paykitAppsRepo.open(request.rawUrl, shop, request.clientId, choice.seller).getOrElse {
             // Only for the pubky the seller saw, though another one may have signed in since.
             val ringPubky = walletService.ringPubky()?.takeIf { pubky ->
                 it is WalletException.NotSigner && PubkyPublicKeyFormat.matches(pubky, choice.seller)
@@ -129,8 +149,8 @@ class ConnectShopUseCase @Inject constructor(
             askRing(request, choice, ringPubky, awaitUnlock)
             return@runSuspendCatching null
         }
-        request.bitkitClaim?.let { share(request, it, shop, seller, choice) }
-        paykitAppsRepo.approve(request.rawUrl, shop, seller).getOrThrow()
+        request.bitkitClaim?.let { share(request, it, shop, wallet, choice) }
+        paykitAppsRepo.approve(request.rawUrl, shop, wallet).getOrThrow()
     }
 
     // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo.
@@ -180,8 +200,9 @@ class ConnectShopUseCase @Inject constructor(
                 ringShop.finish(approved.link)
                 throw PaykitRingShopTimedOutError()
             }
-            val choice = ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress)
-            share(request, it, shop, approved.pubky, choice)
+            val wallet = walletService.signingWallet()
+            if (!PubkyPublicKeyFormat.matches(wallet.publicKey, approved.pubky)) throw PaykitWalletClosedError()
+            share(request, it, shop, wallet, ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress))
         }
         // First, so that nothing is shared again once the account counts as set up.
         ringShop.finish(approved.link)
@@ -193,41 +214,56 @@ class ConnectShopUseCase @Inject constructor(
         }
     }
 
+    // Everything here happens in [wallet], in which the seller approves the shop. Once it closed, as at a sign-out or a
+    // wipe, nothing is set up, signed or sent any more, not even an answer made before.
     private suspend fun share(
         request: PubkyAuthRequest,
         claim: PubkyAuthClaim,
         shop: PubkyAuthShop,
-        seller: String,
+        wallet: PaykitSigningWallet,
         choice: ShopChoice,
     ) {
-        val made = answerTo(shop, seller)
-        val key = answerKey(shop, seller)
+        val key = AnswerKey(wallet.signInId, shop.requestHash, claim)
+        val made = answerFor(key)
         val usdtAddress = if (made == null && claim.sharesUsdt) approvedUsdtAddress(choice) else null
-        val owner = checkNotNull(WatchOnlyAccountShop.of(shop.appId, seller)) { "Unreadable pubky" }
-        val prepared = watchOnlyAccountRepo.prepareUnsignedClaim(
-            authUrl = request.rawUrl,
-            name = choice.accountName,
-            shop = owner,
-            reuseAccountId = made?.accountId ?: choice.accountId,
-        )
+        val owner = checkNotNull(WatchOnlyAccountShop.of(shop.appId, wallet.publicKey)) { "Unreadable pubky" }
+        val prepared = wallet.run {
+            watchOnlyAccountRepo.prepareUnsignedClaim(
+                authUrl = request.rawUrl,
+                name = choice.accountName,
+                shop = owner,
+                reuseAccountId = made?.accountId ?: choice.accountId,
+            )
+        }
         val account = prepared.account
         val isNew = account.setupState != WatchOnlyAccountSetupState.Active
         var isAuthorizing = account.setupState == WatchOnlyAccountSetupState.Authorizing
+        var isSending = false
         // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
         runSuspendCatching {
-            if (isNew) {
-                isAuthorizing = watchOnlyAccountRepo.beginAuthorization(account.id)
-            } else {
-                watchOnlyAccountRepo.trackReusedAccount(account.id)
-            }
-            if (made?.isDelivered != true) {
-                val answer = made ?: answer(shop, seller, prepared, usdtAddress)
-                watchOnlyAccountRepo.shareWith(owner, account.id) { send(request.rawUrl, claim, key, answer) }
+            wallet.run {
+                if (isNew) {
+                    isAuthorizing = watchOnlyAccountRepo.beginAuthorization(account.id)
+                } else {
+                    watchOnlyAccountRepo.trackReusedAccount(account.id)
+                }
+                if (made?.isDelivered == true) return@run
+                // With USDT off now, an answer that names the address is made again without it.
+                val answer = made?.takeUnless { it.sharesUsdt && !usdtPreferences.enabled.first() }
+                    ?: answer(shop, wallet, prepared, usdtAddress)
+                watchOnlyAccountRepo.shareWith(owner, account.id) {
+                    wallet.run {
+                        isSending = true
+                        send(request.rawUrl, key, answer, earlier = made)
+                    }
+                }
             }
         }.onFailure {
             if (it is WatchOnlyAccountAuthorizationStartError) isAuthorizing = it.preserveAuthorizingState
             // An account the shop may have stays tracked.
-            if (isNew) cancelSetup(account.id, isAuthorizing || answers.containsKey(key))
+            val mayHaveArrived = made != null ||
+                isSending && it !is PaykitWalletClosedError && !it.isBeforeSending()
+            if (isNew) cancelSetup(account.id, isAuthorizing || mayHaveArrived)
         }.getOrThrow()
     }
 
@@ -239,7 +275,7 @@ class ConnectShopUseCase @Inject constructor(
 
     private suspend fun answer(
         shop: PubkyAuthShop,
-        seller: String,
+        wallet: PaykitSigningWallet,
         prepared: PreparedWatchOnlyAccountClaim,
         usdtAddress: String?,
     ): ShopAnswer {
@@ -252,20 +288,28 @@ class ConnectShopUseCase @Inject constructor(
             sharesUsdt = sharedAddress != null,
             message = PaykitShopMessage.create(
                 requestHash = shop.requestHash.fromHex(),
-                seller = checkNotNull(PubkyPublicKeyFormat.toBytes(seller)) { "Unreadable pubky" },
+                seller = checkNotNull(PubkyPublicKeyFormat.toBytes(wallet.publicKey)) { "Unreadable pubky" },
                 account = prepared.payload,
                 usdtAddress = sharedAddress,
-                sign = { label, fields -> walletService.signStatement(seller, label, fields) },
+                sign = wallet::signStatement,
             ),
         )
     }
 
-    private suspend fun send(authUrl: String, claim: PubkyAuthClaim, key: Pair<String, String?>, answer: ShopAnswer) {
+    private suspend fun send(authUrl: String, key: AnswerKey, answer: ShopAnswer, earlier: ShopAnswer?) {
         answers[key] = answer
-        runSuspendCatching { pubkyService.deliverCompanionMessage(authUrl, claim.wireValue, answer.message) }
-            .onFailure { if (it.isBeforeSending()) answers -= key }
+        // The sign-in ends before its wallet closes. From then on nobody drops what is kept for it here.
+        if (key.signInId != walletService.signInId.value) {
+            answers -= key
+            throw PaykitWalletClosedError()
+        }
+        runSuspendCatching { pubkyService.deliverCompanionMessage(authUrl, key.claim.wireValue, answer.message) }
+            .onFailure {
+                // The shop may have an earlier answer all the same, so that one stays.
+                if (it.isBeforeSending()) answers.computeIfPresent(key) { _, _ -> earlier }
+            }
             .getOrThrow()
-        answers[key] = ShopAnswer(answer.accountId, answer.sharesUsdt, answer.message, isDelivered = true)
+        answers.replace(key, ShopAnswer(answer.accountId, answer.sharesUsdt, answer.message, isDelivered = true))
     }
 
     private suspend fun cancelSetup(accountId: String, preserveAuthorizingState: Boolean) =

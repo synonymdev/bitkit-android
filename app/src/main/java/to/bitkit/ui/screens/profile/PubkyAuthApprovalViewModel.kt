@@ -213,7 +213,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     selectedAccountId = existingAccounts.firstOrNull { it.shop != null && it.shop == shop }?.id,
                 )
             }
-            request.shop?.let { showAnswer(it, authUrl) }
+            showAnswer(request)
             if (usdtEnabled) loadUsdtAddress(authUrl)
             if (request.shop != null) goOnAfterRing(authUrl)
         }
@@ -433,7 +433,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         } finally {
             finishing.cancel()
         }
-        showAnswer(shop, authUrl)
+        showAnswer(request)
         val outcome = result.getOrElse {
             handleApprovalFailure(it, authUrl)
             if (it.isRefusedAppLink()) {
@@ -506,10 +506,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         _uiState.update { if (it.authUrl == authUrl) it.copy(state = ApprovalState.Success) else it }
 
     /** Shows what the shop may already have for this link, which a retry can't change. */
-    private suspend fun showAnswer(shop: PubkyAuthShop, authUrl: String) {
-        val answer = connectShop.answerTo(shop, _uiState.value.profile?.publicKey) ?: return
+    private suspend fun showAnswer(request: PubkyAuthRequest) {
+        val answer = connectShop.answerTo(request) ?: return
         _uiState.update { state ->
-            if (state.authUrl == authUrl) {
+            if (state.authUrl == request.rawUrl) {
                 state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
             } else {
                 state
