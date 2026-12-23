@@ -75,6 +75,7 @@ class PaykitAutomaticPaymentsTest {
     private val nativeWallet = mock<NativeWallet>()
     private val received = mutableListOf<OneTimeRequest>()
     private var leftOut = 0uL
+    private var openWallet: () -> NativeWallet? = { nativeWallet }
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
@@ -807,6 +808,21 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what a contact asked for while the app was closed is paid, also when the wallet closed during a pass`() =
+        runTest {
+            startPaying()
+            var checks = 0
+            openWallet = { nativeWallet.takeIf { checks++ == 0 } }
+            sut.pay()
+
+            openWallet = { nativeWallet }
+            val request = receive(1)
+            sut.afterReceive()
+
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
     fun `waiting for the first grant or for the check of the acceptance doesn't move the start`() = runTest {
         nowMs = 60 * MINUTE
         val accepted = allowance(acceptedAtMs = nowMs)
@@ -1308,7 +1324,7 @@ class PaykitAutomaticPaymentsTest {
     )
 
     private fun createSut(): PaykitAutomaticPayments = PaykitAutomaticPayments(
-        wallet = { nativeWallet },
+        wallet = { openWallet() },
         requests = { requests },
         allowances = allowances,
         journal = journal,
