@@ -3693,6 +3693,49 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet wipe waits until a shop's request for Ring is saved, and none is saved before its end`() = test {
+        var save = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        suspend fun saving() {
+            steps += "read"
+            save.await()
+            steps += "saved"
+        }
+        whenever(ringShop.begin(any(), any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer { saving() }
+        whenever(ringShop.ringLink(any())).doSuspendableAnswer {
+            saving()
+            "pubkyring://"
+        }
+        val asks = listOf<suspend () -> Result<Any>>(
+            { sut.beginRingShop("pubkyauth://signin_grant", VALID_SELF_KEY, "shop", null, null) },
+            { sut.ringShopLink("pubkyauth://signin_grant") },
+        )
+
+        for (ask in asks) {
+            save = CompletableDeferred()
+            steps.clear()
+            val finishWipe = CompletableDeferred<Unit>()
+            val asking = async { ask() }
+            runCurrent()
+            val wipe = async {
+                sut.withWalletWipeAdmission {
+                    steps += "wiped"
+                    finishWipe.await()
+                }
+            }
+            runCurrent()
+            save.complete(Unit)
+            assertTrue(asking.await().isSuccess)
+            runCurrent()
+            assertEquals(listOf("read", "saved", "wiped"), steps)
+            assertTrue(ask().isFailure)
+
+            finishWipe.complete(Unit)
+            wipe.await()
+        }
+    }
+
+    @Test
     fun `a keychain that can't be read leaves nothing to go on with after Ring`() = test {
         whenever(ringShop.onReturn(any())).doSuspendableAnswer { error("keychain") }
         whenever(ringShop.resume()).doSuspendableAnswer { error("keychain") }
