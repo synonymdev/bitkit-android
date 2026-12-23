@@ -918,6 +918,38 @@ class PaykitWalletSubscriptionsTest {
         }
 
     @Test
+    fun `a canceled subscription this wallet asked for is listed again after a restore, with its paid period`() =
+        runTest {
+            nowMs = DAY
+            for (isCanceledHere in listOf(true, false)) {
+                orders.save(emptyList())
+                val (sent, draft) = sendMonthly()
+                val accepted = recordOf(draft).copy(
+                    status = PayeeStatus.ACCEPTED,
+                    acceptanceCreatedAtMs = DAY.toULong(),
+                    periods = listOf(periodView(day(1), isCredited = true)),
+                )
+                whenever(wallet.payeeActivity()).thenReturn(listOf(accepted))
+                sut.followOrders(wallet)
+                if (isCanceledHere) sut.cancelSubscription(sent.id)
+                whenever(wallet.payeeActivity()).thenReturn(listOf(accepted.copy(status = PayeeStatus.CANCELLED)))
+                sut.followOrders(wallet)
+                val before = checkNotNull(orders.load().single().toSubscription())
+                assertEquals(PaykitSubscription.State.CANCELED, before.state)
+
+                orders.save(emptyList())
+                sut.followOrders(wallet)
+
+                val restored = checkNotNull(orders.load().single().toSubscription())
+                assertEquals(before.copy(id = restored.id), restored, "Canceled here: $isCanceledHere")
+                assertEquals(listOf(day(1).toPaykitBillingPeriod()), restored.paidPeriods)
+                for (now in listOf(DAY, 3 * DAY)) {
+                    assertTrue(restored.isCreatedVisible(Instant.fromEpochMilliseconds(now)), "Listed at $now")
+                }
+            }
+        }
+
+    @Test
     fun `a subscription whose send is unclear isn't listed twice`() = runTest {
         val (sent, draft) = sendMonthly()
         whenever(wallet.payeeActivity()).thenReturn(listOf(recordOf(draft)))
