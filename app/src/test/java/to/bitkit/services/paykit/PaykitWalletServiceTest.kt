@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -63,9 +64,16 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.ConnectivityRepo
+import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -353,6 +361,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests, times(2)).onReset()
         verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `the payment lists are withdrawn also when the ended sign-in closes the wallet before the sign-out`() = test {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val service = createSut(dispatcher)
+        val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn(ALICE, 1))
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        val lightningRepo = mock<LightningRepo> {
+            on { lightningState } doReturn node
+            on { monitoredTypesVersion } doReturn MutableStateFlow(0L)
+        }
+        val connectivityRepo = mock<ConnectivityRepo> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+        }
+        val starter = PaykitWalletStarter(
+            { lightningRepo },
+            { pubkyRepo },
+            { connectivityRepo },
+            { service },
+            { mock<PrivatePaykitAddressReservationRepo>() },
+            { mock<RingSignInRepo>() },
+            dispatcher,
+        )
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        starter.start(backgroundScope)
+        runCurrent()
+        service.runWallet(wallet)
+
+        // As in every teardown: the sign-in ends first, and the wallet follows it on its own.
+        signIn.value = null
+        runCurrent()
+        assertNull(service.nativeWallet)
+        service.signOut()
+
+        inOrder(contactLists, wallet) {
+            verify(contactLists).withdrawAll(wallet)
+            verify(wallet).shutdown()
+        }
     }
 
     @Test

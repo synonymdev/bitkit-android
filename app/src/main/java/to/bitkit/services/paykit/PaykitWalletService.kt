@@ -634,21 +634,35 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun shutdown() = stop { shutdownLocked() }
 
+    /** The identity's sign-in ended: the contacts' payment lists are withdrawn, then the wallet shuts down. */
+    suspend fun close() = stop { closeLocked() }
+
     /**
      * Sign-out or an identity switch: the contacts' payment lists are withdrawn, then the wallet stops, and its
      * enrollment and store stay on this device, so the same identity opens the same app again when it signs in.
      */
     suspend fun signOut() = stop {
-        withdrawContactListsLocked()
-        shutdownLocked()
+        closeLocked()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
-        shutdownLocked()
+        closeLocked()
         allowSignerRestore()
         deleteStore()
+    }
+
+    private suspend fun closeLocked() {
+        // Ends a pass under way first, which could send another list.
+        feedJob?.cancel()
+        withdrawLocked()
+        shutdownLocked()
+    }
+
+    // Everything the identity leaves with others is taken back here, while the wallet can still reach them.
+    private suspend fun withdrawLocked() {
+        withdrawLists(nativeWallet ?: return)
     }
 
     private suspend fun deleteStore() {
@@ -664,13 +678,6 @@ class PaykitWalletService @Inject constructor(
             receipts.get().reload()
             contactLists.get().reload()
         }
-    }
-
-    private suspend fun withdrawContactListsLocked() {
-        val wallet = nativeWallet ?: return
-        // Ends a pass under way first, which could send another list.
-        feedJob?.cancel()
-        withdrawLists(wallet)
     }
 
     private suspend fun withdrawLists(wallet: NativeWallet) {

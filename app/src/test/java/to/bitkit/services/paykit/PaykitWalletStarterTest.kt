@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -157,6 +158,26 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
         verifyBlocking(paykitWalletService, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `the paykit wallet closes as signed out when the sign-in ends, also together with the node`() = test {
+        started()
+        for (isNodeStopping in listOf(false, true)) {
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            pubkySignIn.value = PubkySignIn("pubky-key", 1)
+            advanceUntilIdle()
+            clearInvocations(paykitWalletService)
+
+            if (isNodeStopping) {
+                nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+            }
+            pubkySignIn.value = null
+            advanceUntilIdle()
+
+            verifyBlocking(paykitWalletService) { close() }
+            verifyBlocking(paykitWalletService, never()) { shutdown() }
+        }
     }
 
     @Test
