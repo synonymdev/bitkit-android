@@ -960,6 +960,21 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shop is approved for the pubky its sheet showed, not for one signed in since`() = test {
+        // One of Ring's, whose session isn't restored yet.
+        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(SELLER)
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        assertEquals(SELLER, sut.uiState.value.profile?.publicKey)
+
+        publicKeyFlow.value = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", seller = SELLER))) }
+    }
+
+    @Test
     fun `an approval that takes over five seconds says that Bitkit finishes it`() = test {
         val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
         whenever(connectShop(any(), any())).doSuspendableAnswer { outcome.await() }
