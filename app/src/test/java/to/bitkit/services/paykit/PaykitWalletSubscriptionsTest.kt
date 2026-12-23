@@ -955,6 +955,26 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `the wallet's keys are the unpaid periods, and the subscription's own while its payee is blocked`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val subscription = subscription(paid = listOf(day(0)))
+            val key = PaykitIncomingRequest.key(subscription.id)
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription))
+            assertEquals(setOf(PaykitIncomingRequest.key(subscription.id, day(1))), sut.listedKeys())
+
+            // Paykit marks only a running one as blocked.
+            whenever(wallet.recurringRequests())
+                .thenReturn(listOf(subscription.copy(status = RecurringRequestStatus.BLOCKED)))
+            assertEquals(setOf(key), sut.listedKeys())
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            whenever(wallet.recurringRequests())
+                .thenReturn(listOf(subscription.copy(status = RecurringRequestStatus.HELD)))
+            assertEquals(setOf(key), sut.listedKeys())
+        }
+    }
+
+    @Test
     fun `a canceled subscription leaves the lists while its payee is blocked`() = runTest {
         withDays {
             nowMs = 1

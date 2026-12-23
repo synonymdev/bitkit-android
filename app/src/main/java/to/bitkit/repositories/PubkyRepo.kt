@@ -1875,7 +1875,11 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
         val canOpen = awaitWallet(signIn)
-        runSuspendCatching { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }.getOrElse {
+        runSuspendCatching {
+            // The wallet's own list, as the one shown can still be loading.
+            val contacts = whileSignedIn(signIn) { paykitWalletService.contacts() }
+            notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
+        }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             requireCurrentAfterFailure(signIn)
@@ -2805,7 +2809,11 @@ class PubkyRepo @Inject constructor(
                     if (!keepsRingContacts()) {
                         // A sign-out closes the wallet under the removal, which then fails as closed: that is the
                         // sign-out's.
-                        runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
+                        runSuspendCatching {
+                            notingDeletion(signIn, listOf(prefixedKey)) {
+                                paykitWalletService.deleteContact(prefixedKey)
+                            }
+                        }.onFailure {
                             requireCurrentAfterFailure(signIn)
                             throw it
                         }
@@ -3359,6 +3367,8 @@ class PubkyRepo @Inject constructor(
     suspend fun mergeStoredContacts(stored: MetadataBackupV1): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             val edits = contactEditsOf(stored)
+            // One of no known identity isn't the wallet's own, or it would be known.
+            val ownIdentity = if (UNKNOWN_EDIT_IDENTITY in edits) ownEditIdentity() else null
             var isChanged = false
             pubkyStore.update { data ->
                 val merged = data.withDeletedContacts(stored.pubkyDeletedContacts.orEmpty())
@@ -3369,7 +3379,7 @@ class PubkyRepo @Inject constructor(
                 }
                 merged.copy(
                     ringContacts = mergedRingContacts(data.ringContacts, ringContacts),
-                    contactEdits = data.contactEdits.mergedWith(edits, deleted),
+                    contactEdits = data.contactEdits.mergedWith(edits, deleted, ownIdentity),
                 ).also { isChanged = it.ringContacts != data.ringContacts || it.contactEdits != data.contactEdits }
             }
             if (!isChanged) return@withContext
@@ -3390,13 +3400,16 @@ class PubkyRepo @Inject constructor(
         }
         if (older.isEmpty()) return edits
         val identity = when (backup.pubkySession?.kind) {
-            PubkySessionBackupKind.LocalSeed -> runSuspendCatching {
-                ringKey(pubkyService.publicKeyFromSecret(deriveLocalSecretKeyFromWalletSeed()).ensurePubkyPrefix())
-            }.onFailure { Logger.warn("Failed to derive the wallet's own identity", it, context = TAG) }.getOrNull()
+            PubkySessionBackupKind.LocalSeed -> ownEditIdentity()
             else -> null
         } ?: UNKNOWN_EDIT_IDENTITY
         return edits.mergedWith(mapOf(identity to older.mapValues { PubkyContactEdit(it.value) }))
     }
+
+    /** The identity of the wallet's own seed, whoever is signed in; null if it can't be derived. */
+    private suspend fun ownEditIdentity(): String? = runSuspendCatching {
+        ringKey(pubkyService.publicKeyFromSecret(deriveLocalSecretKeyFromWalletSeed()).ensurePubkyPrefix())
+    }.onFailure { Logger.warn("Failed to derive the wallet's own identity", it, context = TAG) }.getOrNull()
 
     /**
      * Merges the backed-up Ring identities' contacts into the stored ones, per identity, leaving out those already
@@ -4156,6 +4169,29 @@ class PubkyRepo @Inject constructor(
         // the next start, and the user can repeat the change.
         if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
         requireCurrent(signIn)
+    }
+
+    /**
+     * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
+     * end is known all the same. Once it fails, whom the wallet still has is no longer noted.
+     */
+    private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
+        val identity = ringKey(signIn.publicKey)
+        var noted = emptySet<String>()
+        updateStoreWhile(signIn) {
+            noted = publicKeys.toSet() - it.deletedContacts[identity].orEmpty()
+            it.copy(deletedContacts = it.withDeleted(signIn, publicKeys))
+        }
+        runSuspendCatching { delete() }.onFailure {
+            val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
+            if (left.isEmpty()) throw it
+            updateStoreWhile(signIn) { data ->
+                val deleted = data.deletedContacts[identity].orEmpty() - left
+                data.copy(deletedContacts = data.deletedContacts + (identity to deleted))
+            }
+            notifyBackupStateChanged()
+            throw it
+        }
     }
 
     // In one write, or another device's copy merged in between would bring back what is gone already.

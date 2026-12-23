@@ -147,6 +147,7 @@ class PaykitWalletRequestsTest {
         whenever { wallet.requests() }.thenReturn(emptyList())
         whenever { wallet.payeeActivityLeftOut() }.thenReturn(0uL)
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
+        whenever { wallet.recurringRequests() }.thenReturn(emptyList())
         sut = createSut()
     }
 
@@ -994,6 +995,7 @@ class PaykitWalletRequestsTest {
         )
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
+        assertEquals(setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet(), sut.listedKeys())
     }
 
     @Test

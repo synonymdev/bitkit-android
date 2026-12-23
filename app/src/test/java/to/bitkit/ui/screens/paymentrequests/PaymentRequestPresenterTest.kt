@@ -47,6 +47,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
         onBlocking { periodDestinations(any()) } doReturn emptyList()
         onBlocking { duePayments() } doReturn emptyList()
+        onBlocking { listedKeys() } doReturn emptySet()
     }
     private val allowances = mock<PaykitWalletAllowances> { onBlocking { allowances() } doReturn emptyList() }
     private var stored: String? = null
@@ -90,6 +91,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             whenever(requests.changes).thenReturn(MutableSharedFlow())
             var incoming = listOf(payable(), payable(2))
             whenever(requests.incomingRequests()).thenAnswer { incoming }
+            whenever(requests.listedKeys()).thenAnswer { incoming.map { it.key }.toSet() }
             val shown = mutableListOf<PaykitIncomingRequest>()
             val before = presenter()
             before.markShown(payable(2))
@@ -117,6 +119,70 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             presenter().presentNext({ true }) { request, _ -> shown += request }
             assertEquals(4, shown.size)
         }
+
+    @Test
+    fun `a shown request of a payee blocked for a while doesn't open again once they are unblocked`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        var incoming = listOf(payable())
+        whenever(requests.incomingRequests()).thenAnswer { incoming }
+        whenever(requests.listedKeys()).thenReturn(setOf(payable().key))
+        val shown = mutableListOf<PaykitIncomingRequest>()
+        presenter().markShown(payable())
+
+        incoming = emptyList()
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        // Nor when what the wallet lists can't be read.
+        whenever(requests.listedKeys()).thenAnswer { throw PaykitWalletClosedError() }
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        incoming = listOf(payable())
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+
+        assertEquals(emptyList(), shown)
+    }
+
+    @Test
+    fun `shown periods and a proposal of a payee blocked for a while don't open again, and a new period does`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.DAILY.recurrence(0L))
+        val periods = listOf(due(1uL), due(2uL))
+        val shown = mutableListOf<String>()
+        suspend fun check() {
+            presenter().presentNext({ true }) { request, _ -> shown += request.key }
+            presenter().presentNextSubscription({ true }) { shown += it.id }
+        }
+        periods.forEach { presenter().markShown(it) }
+        presenter().markSubscriptionShown(proposal.key)
+
+        // Paykit tells no unpaid periods of a blocked payee.
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
+        whenever(requests.listedKeys()).thenReturn(setOf(PaykitIncomingRequest.key(periods.first().id), proposal.key))
+        check()
+        whenever(requests.recurringRequests()).thenReturn(listOf(proposal))
+        whenever(requests.duePayments()).thenReturn(periods)
+        whenever(requests.listedKeys()).thenReturn(periods.map { it.key }.toSet())
+        check()
+        assertEquals(emptyList(), shown)
+
+        whenever(requests.duePayments()).thenReturn(periods + due(3uL))
+        check()
+        assertEquals(listOf(due(3uL).key), shown)
+    }
+
+    @Test
+    fun `a period no longer due is forgotten`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val sut = presenter()
+        sut.markShown(due(1uL))
+        sut.markShown(due(2uL))
+
+        whenever(requests.duePayments()).thenReturn(listOf(due(2uL)))
+        whenever(requests.listedKeys()).thenReturn(setOf(due(2uL).key))
+        sut.presentNext({ true }) { _, _ -> }
+
+        assertEquals(setOf(due(2uL).key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
+    }
 
     @Test
     fun `a request Paykit can't pay now stays in the list and the next one opens with its ways`() = test {

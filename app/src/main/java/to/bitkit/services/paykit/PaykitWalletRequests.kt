@@ -18,6 +18,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
+import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
@@ -457,8 +458,6 @@ class PaykitWalletRequests internal constructor(
                 it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
             }
             val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
-            // Paykit marks only a running one as blocked, not one that was canceled or that a restore holds.
-            val isBlocked = request.status == RecurringRequestStatus.BLOCKED || request.id.payee.toHex() in blocked
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,
@@ -467,12 +466,16 @@ class PaykitWalletRequests internal constructor(
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
-            ).takeUnless { isBlocked && it.unclearPeriods.isEmpty() }
+            ).takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
         withDismissals(requests)
     }
+
+    // Paykit marks only a running one as blocked, not one that was canceled or that a restore holds.
+    private fun isBlocked(request: RecurringRequest, blocked: Set<String>): Boolean =
+        request.status == RecurringRequestStatus.BLOCKED || request.id.payee.toHex() in blocked
 
     // When the next unpaid period of a renewing subscription starts, and with it is due.
     private fun nextStartMs(request: PaykitIncomingRequest, nowMs: Long): Long? {
@@ -509,6 +512,19 @@ class PaykitWalletRequests internal constructor(
         val shown = recurringRequests().mapNotNull { it.toSubscription() } +
             sentRequests().mapNotNull { it.toSubscription() }
         return shown.filter { it.state == PaykitSubscription.State.ACTIVE }.map { it.counterparty }.toSet()
+    }
+
+    /**
+     * The keys of what the wallet has, for telling whether something shown before is gone: every request, those
+     * [incomingRequests] leaves out for a blocked payee included, and the unpaid periods of the subscriptions. A
+     * blocked payee's subscription counts by its own key, as Paykit tells no unpaid periods of it meanwhile.
+     */
+    suspend fun listedKeys(): Set<String> = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val due = duePayments().map { it.key }
+        val blocked = blockedPeers(wallet)
+        val hidden = wallet.recurringRequests().filter { isBlocked(it, blocked) }.map { it.id }
+        (wallet.requests().map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
     }
 
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {

@@ -146,9 +146,8 @@ class PaymentRequestPresenter internal constructor(
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || isProposal(it) }
-            if (stillListed != shownBefore) saveShown(identity, started, stillListed)
-            for (request in unshown(incoming, stillListed)) {
+            forgetGone(identity, started, shownBefore, shownBefore.filterNot { it in listed || isProposal(it) })
+            for (request in unshown(incoming, shownBefore)) {
                 if (!canPresent()) return
                 val destinations = runSuspendCatching { requests.destinationsOf(request) }.getOrElse {
                     Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
@@ -159,6 +158,19 @@ class PaymentRequestPresenter internal constructor(
                 return
             }
         }
+    }
+
+    // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
+    private suspend fun forgetGone(identity: String, started: Int, shown: Set<String>, unlisted: List<String>) {
+        if (unlisted.isEmpty()) return
+        val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
+            Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
+            return
+        }
+        val gone = unlisted.filterNot { key ->
+            kept.any { PaykitIncomingRequest.isOf(key.removePrefix(SUBSCRIPTION), it) }
+        }
+        if (gone.isNotEmpty()) saveShown(identity, started, shown - gone.toSet())
     }
 
     /**
@@ -197,9 +209,8 @@ class PaymentRequestPresenter internal constructor(
         }
         val shownBefore = loadShown(identity, started) ?: return false
         val listed = asked.map { prefix + key(it) }
-        val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || !it.startsWith(prefix) }
-        if (stillListed != shownBefore) saveShown(identity, started, stillListed)
-        val next = asked.firstOrNull { prefix + key(it) !in stillListed } ?: return false
+        forgetGone(identity, started, shownBefore, shownBefore.filter { it.startsWith(prefix) && it !in listed })
+        val next = asked.firstOrNull { prefix + key(it) !in shownBefore } ?: return false
         if (!canPresent()) return false
         val isCurrent = synchronized(lock) { generation == started }
         if (isCurrent) present(next)

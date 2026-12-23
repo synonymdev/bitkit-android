@@ -33,6 +33,7 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
@@ -73,6 +74,7 @@ class ActivityRepo @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val blocktankRepo: BlocktankRepo,
     private val cacheStore: CacheStore,
+    private val hwWalletStore: HwWalletStore,
     private val transferRepo: TransferRepo,
     private val clock: Clock,
 ) {
@@ -1128,8 +1130,10 @@ class ActivityRepo @Inject constructor(
      */
     suspend fun getHardwareContacts(): Result<Map<String, String>> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val shown = getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }
-            cacheStore.data.first().hwActivityContacts + shown.contacts()
+            val kept = cacheStore.data.first().hwActivityContacts
+            // Without a hardware wallet no payment is one's, which spares reading them all at every metadata backup.
+            if (hwWalletStore.loadKnownDevices().isEmpty()) return@runSuspendCatching kept
+            kept + getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }.contacts()
         }.onFailure {
             Logger.error("Failed to read the contacts of hardware payments", it, context = TAG)
         }
@@ -1138,13 +1142,18 @@ class ActivityRepo @Inject constructor(
     /**
      * Sets [contacts], as [getHardwareContacts] gives them, on the hardware payments without one, and keeps those of
      * payments still to be shown. A contact the user set or removed here stays that way, also once its payment is
-     * stored anew.
+     * stored anew. One the user [removed] on another device is kept no longer unless its payment shows it here.
      */
-    suspend fun keepHardwareContacts(contacts: Map<String, String>): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun keepHardwareContacts(
+        contacts: Map<String, String>,
+        removed: Set<String>,
+    ): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
-            if (contacts.isEmpty()) return@runSuspendCatching
-            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts }
-            cacheStore.keepHwActivityContacts(contacts + shown.contacts())
+            val gone = removed intersect cacheStore.data.first().hwActivityContacts.keys
+            if (contacts.isEmpty() && gone.isEmpty()) return@runSuspendCatching
+            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts || it.scopedId() in gone }
+            val own = shown.contacts()
+            cacheStore.keepHwActivityContacts(contacts + own, removed = gone - own.keys)
             linkKeptContacts(shown).getOrThrow()
             Unit
         }.onFailure {

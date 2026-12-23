@@ -75,6 +75,20 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact removed on another device is kept no longer`() = test {
+        val (removed, replaced, other) = listOf("removed", "replaced", "other").map {
+            scopedActivityId("trezor:wallet", it)
+        }
+        sut.keepHwActivityContacts(mapOf(removed to "alice", replaced to "alice", other to "alice"))
+
+        sut.keepHwActivityContacts(mapOf(replaced to "bob"), removed = setOf(removed, replaced))
+        assertEquals(mapOf(replaced to "bob", other to "alice"), sut.data.first().hwActivityContacts)
+
+        sut.keepHwActivityContacts(emptyMap(), removed = setOf(other))
+        assertEquals(mapOf(replaced to "bob"), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
     fun `a kept contact follows the one the user sets on its payment`() = test {
         val kept = scopedActivityId("trezor:wallet", "kept")
         sut.keepHwActivityContacts(mapOf(kept to "theirs"))

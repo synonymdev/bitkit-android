@@ -505,7 +505,7 @@ class PaykitWalletPaymentMethod(
             PaykitMethodAttempt.Rail.LIGHTNING ->
                 lightningRefusal(candidate.identifier, candidate.payload, amount) == null
 
-            PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
+            PaykitMethodAttempt.Rail.ONCHAIN -> PaykitBitcoin.isAddress(candidate.identifier, candidate.payload)
             PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
             null -> false
         }
@@ -524,9 +524,6 @@ class PaykitWalletPaymentMethod(
             amountMsats = amount?.let(PaykitBitcoin::msats).takeIf { rails.preview()?.judgesAmount != false },
         )
     }
-
-    private fun isAddress(identifier: String, payload: String): Boolean =
-        PaykitBitcoin.onchainIdentifier(payload) == identifier && PaykitBitcoin.script(payload) != null
 
     private fun isChosen(candidate: EndpointCandidate, plan: PaykitPaymentPlan): Boolean =
         rail(candidate.identifier)?.let(plan::covers) == true &&
@@ -708,7 +705,7 @@ class PaykitWalletPaymentMethod(
         attempt: PaykitMethodAttempt,
         plan: PaykitPaymentPlan,
     ): MethodOutcome {
-        if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
+        if (!PaykitBitcoin.isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
         // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
         val sats = plan.amountSats
         val signed = attempt.signedTransaction
