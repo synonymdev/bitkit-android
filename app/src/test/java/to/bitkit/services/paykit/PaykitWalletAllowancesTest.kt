@@ -65,12 +65,14 @@ class PaykitWalletAllowancesTest {
         )
     }
     private val isEnabled = MutableStateFlow(true)
+    private var onReceive: suspend () -> Unit = {}
     private val sut by lazy {
         PaykitWalletAllowances(
             wallet = { openWallet },
             journal = journal,
             ioDispatcher = Dispatchers.Unconfined,
             isEnabled = isEnabled,
+            receive = { onReceive() },
         )
     }
 
@@ -107,6 +109,32 @@ class PaykitWalletAllowancesTest {
 
         verify(wallet).proposeExecutableAllowance(any(), eq(PaykitWalletAllowances.terms(5_000uL, 50_000uL)), eq(true))
         assertEquals(limits, sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `a proposal that may have gone out isn't sent again, and shows once the feed was read`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenThrow(WalletException.OutcomeUnknown(mock()))
+        onReceive = { whenever(wallet.allowances()).thenReturn(listOf(proposed)) }
+
+        assertTrue(sut.propose(CONTACT, PaykitAllowanceLimits(5, 50, 1_000uL, 50_000uL)).isSuccess, "The sheet closes")
+
+        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+        assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
+    }
+
+    @Test
+    fun `a proposal that may have gone out isn't sent again when the feed can't be read either`() = runTest {
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenThrow(WalletException.OutcomeUnknown(mock()))
+        onReceive = { throw WalletException.RetryLater(mock()) }
+
+        assertTrue(sut.propose(CONTACT, PaykitAllowanceLimits(5, 50, 1_000uL, 50_000uL)).isSuccess)
+
+        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
     }
 
     @Test

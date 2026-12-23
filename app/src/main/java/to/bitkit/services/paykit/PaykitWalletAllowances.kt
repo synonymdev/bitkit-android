@@ -10,6 +10,7 @@ import com.synonym.paykit.PerPaymentRange
 import com.synonym.paykit.PeriodLimit
 import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
+import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -223,10 +224,20 @@ class PaykitWalletAllowances internal constructor(
     suspend fun propose(publicKey: String, limits: PaykitAllowanceLimits): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         val terms = terms(limits.perPaymentSats, limits.monthlySats)
-        val sent = retrying(wallet) { wallet.proposeExecutableAllowance(peer, terms, true) }
-        // The proposal went out: without its dollar limits the screens show the sats at today's rate.
-        runCatching { journal.update { it.copy(limits = it.limits + (sent.record.toHex() to limits)) } }
-            .onFailure { Logger.warn("Failed to keep the limits of an allowance", it, context = TAG) }
+        try {
+            val sent = retrying(wallet) { wallet.proposeExecutableAllowance(peer, terms, true) }
+            // The proposal went out: without its dollar limits the screens show the sats at today's rate.
+            runCatching { journal.update { it.copy(limits = it.limits + (sent.record.toHex() to limits)) } }
+                .onFailure { Logger.warn("Failed to keep the limits of an allowance", it, context = TAG) }
+        } catch (error: WalletException.OutcomeUnknown) {
+            // It may have gone out, or goes out with this read. Asking for it again could make a second one, so this
+            // ends as a sent one does, and the list shows whether it is there.
+            val description = PaykitWalletService.describe(error)
+            Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
+            runSuspendCatching { receive(wallet) }.onFailure {
+                Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
+            }
+        }
     }
 
     /** Accepting as the payer lets this wallet pay under it, on the user's yes. */
