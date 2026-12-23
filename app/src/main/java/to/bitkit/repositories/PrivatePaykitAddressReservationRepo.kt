@@ -188,7 +188,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                                 quarantinedPublicAddresses,
                         )
                         persist(next)
-                        ledger = next
                     }
                     notifyBackupStateChanged()
                 }
@@ -211,7 +210,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 if (address in current.unsentAddresses) {
                     val next = current.copy(unsentAddresses = current.unsentAddresses - address)
                     persist(next)
-                    ledger = next
                 }
                 true
             }
@@ -288,7 +286,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     if (raised.isNotEmpty()) monitorAddressTypes(raised.keys)
                     if (next != current) {
                         persist(next)
-                        ledger = next
                     }
                     next != current
                 }
@@ -356,7 +353,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                             ),
                         )
                         persist(next)
-                        ledger = next
                     }
                     issued.address
                 }
@@ -595,12 +591,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun persistAllocation(
         change: (PrivatePaykitReservationData) -> PrivatePaykitReservationData,
     ) = locked { current ->
-        val next = change(current)
-        // A cancelled return can follow a committed write. Reload durable state on uncertainty.
-        ledger = null
         try {
-            persist(next)
-            ledger = next
+            persist(change(current))
         } finally {
             notifyBackupStateChanged()
         }
@@ -651,7 +643,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         locked { current ->
             val next = current.copy(quarantinedPublicAddresses = current.quarantinedPublicAddresses + address)
             persist(next)
-            ledger = next
         }
         notifyBackupStateChanged()
     }
@@ -685,7 +676,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         locked { current ->
             val next = current.reserving(receiveIndex, addressTypeKey)
             persist(next)
-            ledger = next
         }
         notifyBackupStateChanged()
     }
@@ -781,7 +771,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {
+        // A cancelled return can follow a committed write. Reload durable state on uncertainty.
+        ledger = null
         reservationStore.update { data }
+        ledger = data
     }
 
     private fun reservationCeilings(

@@ -774,6 +774,27 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             assertTrue(sut.isUnavailableForReusableReceive(unsent))
         }
 
+    @Test
+    fun `a merge cancelled right after its write still keeps an address from going out`() = test {
+        givesAddressesFrom12()
+        val unsent = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        var isLost = true
+        whenever(reservationStore.update(any())).doSuspendableAnswer {
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+            if (isLost) throw CancellationException("Committed write lost its acknowledgement")
+        }
+
+        assertFailsWith<CancellationException> {
+            sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("bcrt1qpublic"), emptyMap())
+        }
+        isLost = false
+
+        assertFalse(sut.startSending(CONTACT_KEY, unsent, isBackedUp = false))
+        assertEquals(mapOf("nativeSegwit" to 12), sut.restoredCeilings())
+        assertEquals(setOf("bcrt1qpublic"), sut.quarantinedPublicAddressesSnapshot())
+    }
+
     private suspend fun givesAddressesFrom12() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
