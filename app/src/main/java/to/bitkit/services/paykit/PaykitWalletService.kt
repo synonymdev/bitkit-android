@@ -160,8 +160,14 @@ class PaykitWalletService @Inject constructor(
             is AccountEvent.ClockSkew -> "clock_skew" to false
             is AccountEvent.PeerEquivocation -> "peer_equivocation" to false
             is AccountEvent.DenyListChangeRefused -> "deny_list_change_refused" to false
-            is AccountEvent.ListsUnverified -> "lists_unverified" to false
-            is AccountEvent.ListsDiffer -> "lists_differ" to false
+            is AccountEvent.ListsUnverified ->
+                "lists_unverified kept=${event.kept} replies=${event.replies} contributed=${event.contributed} " +
+                    "left_out=${event.leftOut}" to true
+
+            is AccountEvent.ListsDiffer ->
+                "lists_differ added=${event.added} unverified_kept_peers=${event.unverifiedKeptPeers} " +
+                    "withdrawn_codes=${event.withdrawnCodes}" to true
+
             is AccountEvent.Other -> "other" to false
         }
 
