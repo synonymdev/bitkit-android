@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.KeyEvent
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
@@ -132,6 +133,20 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a read that reports late never puts an older place in a newer one's`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(3uL, generation = 2uL))
+
+        assertEquals(false, isAsked { sut.onRead(wallet, report(2uL, generation = 2uL)) }, "An older sequence")
+        assertEquals(false, isAsked { sut.onRead(wallet, report(9uL, generation = 1uL)) }, "An older generation")
+        sut.upload()
+
+        val copy = argumentCaptor<PaykitStoreCopy>()
+        verifyBlocking(remote) { save(any(), copy.capture()) }
+        assertEquals(2uL to 3uL, copy.firstValue.generation to copy.firstValue.sequence)
+    }
+
+    @Test
     fun `an own change asks for a backup`() = test {
         assertEquals(true, isAsked { sut.onChanged() })
     }
@@ -161,23 +176,44 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a backup paykit can't make now keeps the last one and is made after the next read`() = test {
+    fun `a backup paykit can't make now keeps the last one and counts as failed, so it is made again`() = test {
         val errors = listOf(
-            WalletException.Closed(),
             WalletException.RetryLater(mock<WalletFailure>()),
             WalletException.NotSent(mock<WalletFailure>()),
             WalletException.OutcomeUnknown(mock<WalletFailure>()),
+            WalletException.Storage(StorageException.Unavailable()),
         )
         for (error in errors) {
             val wallet = wallet()
             sut.onRead(wallet, report(4uL))
             whenever(wallet.backup()).thenAnswer { throw error }
 
-            sut.upload()
-
-            assertEquals(true, isAsked { sut.onRead(wallet, report(4uL)) }, "$error")
+            assertFailsWith<PaykitStoreNotBackedUp>("$error") { sut.upload() }
         }
         verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `a wallet closed before its backup leaves that to the next one, where nothing new was read`() = test {
+        val closed = wallet()
+        sut.onRead(closed, report(4uL))
+        whenever(closed.backup()).thenAnswer { throw WalletException.Closed() }
+        sut.upload()
+
+        assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
+        verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `nothing of a deleted store counts for the next one, also when that ends at the same place`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(4uL))
+
+        sut.onStoreDeleted()
+
+        sut.upload()
+        verifyBlocking(wallet, never()) { backup() }
+        assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
     }
 
     @Test
