@@ -4409,6 +4409,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a return from Ring during a wallet wipe changes nothing`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=nonce"
+        val finishWipe = CompletableDeferred<Unit>()
+        val wipe = async { sut.withWalletWipeAdmission { finishWipe.await() } }
+        runCurrent()
+
+        sut.onRingReturn(link)
+        verify(ringSignIn, never()).onReturn(any())
+
+        finishWipe.complete(Unit)
+        wipe.await()
+        sut.onRingReturn(link)
+        verify(ringSignIn).onReturn(link)
+    }
+
+    @Test
     fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubAdoptedRingSource()
