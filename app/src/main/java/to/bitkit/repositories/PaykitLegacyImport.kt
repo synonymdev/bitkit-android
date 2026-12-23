@@ -92,7 +92,7 @@ class PaykitLegacyImport @Inject constructor(
     private val mutex = Mutex()
     private val saving = Mutex()
 
-    // The wallet's open token once the blocks were in, and once no other try was needed.
+    // The wallet's open token once the blocks and the names were in, and once no other try was needed.
     @Volatile
     private var blockedOpen = 0L
     private var finishedOpen = 0L
@@ -100,7 +100,10 @@ class PaykitLegacyImport @Inject constructor(
     // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
     private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
 
-    /** Whether the people deleted on 3.2 are blocked. Until then a Shop import could bring them back. */
+    /**
+     * Whether the people deleted on 3.2 are blocked and the contacts' names are saved. Until then a Shop import could
+     * bring the first back, and take the names from the others.
+     */
     fun areBlocksIn(): Boolean = blockedOpen != 0L && blockedOpen == wallet.openToken.value
 
     /** The names the contacts taken over for [publicKey] had on 3.2, `""` for none. */
@@ -156,15 +159,16 @@ class PaykitLegacyImport @Inject constructor(
             if (!isOnline()) return@withLock false
             val kept = backupRepo.get().keepPaykitLegacyBackup()
             val source = read(contacts, kept)
-            val isAllIn = source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
+            val isTakenOver =
+                source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
             whileOpen(open) {
                 kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
-                if (isAllIn && source.isComplete && kept.isSuccess && saved != null) {
+                if (isTakenOver && source.isComplete && kept.isSuccess && saved != null) {
                     walletBackup.update { it.withLegacyImportDone(identity) }
                 }
             }
             if (!source.isOutdated) blockedOpen = open
-            if (source.isOutdated || kept.isFailure) return@withLock false
+            if (!isTakenOver || source.isOutdated || kept.isFailure) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -219,7 +223,6 @@ class PaykitLegacyImport @Inject constructor(
         // Read anew each time: the user can add someone meanwhile.
         fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
         source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
-        if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
@@ -230,6 +233,7 @@ class PaykitLegacyImport @Inject constructor(
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
             }
         }
+        if (!source.isOutdated) blockedOpen = open
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
             contacts.add(it)

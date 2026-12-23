@@ -127,7 +127,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             }
 
         override suspend fun add(publicKeys: List<String>) =
-            (publicKeys - contacts - blocked).forEach {
+            (publicKeys - contacts - blocked - deleted).forEach {
                 change("add", it)
                 contacts = contacts + it
             }
@@ -448,6 +448,35 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         reader.server = { CURRENT }
         assertTrue(sut.run(list))
         assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+    }
+
+    @Test
+    fun `the Shop import waits until the names are saved, not only the blocks`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { throw AppError("offline") }
+
+        assertFailsWith<AppError> { sut.run(list) }
+
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertFalse(sut.areBlocksIn(), "A seller added now would lose the name from 3.2")
+
+        list.onDeletedRead = {}
+        assertTrue(sut.run(list))
+        assertTrue(sut.areBlocksIn())
+        assertEquals(mapOf(SAVED to "Alex work"), names())
+    }
+
+    @Test
+    fun `an import that left someone out, as the user deleted them meanwhile, is tried again`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { list.deleted = setOf(SAVED) }
+
+        assertFalse(sut.run(list))
+        assertFalse(isDone())
+
+        assertTrue(sut.run(list))
+        assertEquals(emptySet(), list.contacts)
+        assertTrue(isDone())
     }
 
     @Test
