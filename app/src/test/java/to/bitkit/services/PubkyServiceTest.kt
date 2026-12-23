@@ -2,6 +2,7 @@ package to.bitkit.services
 
 import com.synonym.bitkitcore.PubkyAuthDetails
 import com.synonym.bitkitcore.PubkyClientConfig
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
@@ -27,6 +28,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.isBeforeSending
 import to.bitkit.utils.AppError
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
@@ -34,6 +36,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -408,6 +411,44 @@ class PubkyServiceTest : BaseUnitTest() {
             assertFailsWith<PubkyAuthRequestError.RequesterChanged> {
                 sut.validatedApprovalClientId(AUTH_URL, "example.app")
             }
+        }
+    }
+
+    @Test
+    fun `a message for a shop goes to its link as it was signed`() = test {
+        val message = byteArrayOf(2, 1, 0)
+        val sent = mutableListOf<List<Any?>>()
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                assertEquals("pubkyDeliverCompanionMessage", it.method.name)
+                sent += it.arguments.take(4)
+                Unit
+            }.use { sut.deliverCompanionMessage(AUTH_URL, "watch-only-account-v1", message) }
+        }
+
+        assertEquals(listOf(AUTH_URL, "x-bitkit-claim", "watch-only-account-v1", message), sent.single())
+    }
+
+    @Test
+    fun `a message that failed tells whether the shop may have it`() = test {
+        val message = byteArrayOf(2)
+        val failures = listOf(
+            PubkyCompanionClaimException.InvalidAuthUrl("no link") to true,
+            PubkyCompanionClaimException.InvalidClaim("too long") to true,
+            PubkyCompanionClaimException.EncryptionFailure("no secret") to true,
+            PubkyCompanionClaimException.RelayDeliveryFailure("no answer") to false,
+        )
+
+        for ((failure, isBeforeSending) in failures) {
+            val result = ServiceQueue.PUBKY.background {
+                mockCoreFunctions { throw failure }.use {
+                    runSuspendCatching { sut.deliverCompanionMessage(AUTH_URL, "watch-only-account-v1", message) }
+                }
+            }
+
+            assertSame(failure, result.exceptionOrNull())
+            assertEquals(isBeforeSending, failure.isBeforeSending(), failure::class.simpleName)
         }
     }
 

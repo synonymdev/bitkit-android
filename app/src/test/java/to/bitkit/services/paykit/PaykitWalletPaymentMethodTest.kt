@@ -1258,6 +1258,18 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `verify confirms no payment to an address of another kind than the endpoint's`() = runTest {
+        val script = checkNotNull(PaykitBitcoin.script(TAPROOT_ADDRESS))
+        rails.receivedOnchain[script] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        val json = PaykitBitcoin.Proof.Onchain(script).json
+        val taproot = PaykitBitcoin.onchainIdentifiers(Env.network)[1]
+        val amount = PaykitBitcoin.amount(1_000uL)
+
+        assertEquals(3uL, sut.verify(methodProof(taproot, TAPROOT_ADDRESS, amount, "a", json)))
+        assertNull(sut.verify(methodProof(onchain, TAPROOT_ADDRESS, amount, "a", json)))
+    }
+
+    @Test
     fun `a payment to the public address proves nothing for a request that named no address`() = runTest {
         rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
 
