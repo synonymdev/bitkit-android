@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -236,12 +237,15 @@ class PublicPaykitRepo @Inject constructor(
     /** Runs after each receive: publishes the offer the settings ask for when it is owed or its invoice is due. */
     internal suspend fun syncIfOwed(wallet: NativeWallet) = withContext(ioDispatcher) {
         mutex.withLock {
-            val job = launch(start = CoroutineStart.LAZY) {
-                // Whatever fails, the next pass tries it again.
-                runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+            // Its own scope, so the lock is held until the pass has ended, also when the feed running it is cancelled.
+            coroutineScope {
+                val job = launch(start = CoroutineStart.LAZY) {
+                    // Whatever fails, the next pass tries it again.
+                    runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+                }
+                pass = job
+                job.join()
             }
-            pass = job
-            job.join()
         }
     }
 

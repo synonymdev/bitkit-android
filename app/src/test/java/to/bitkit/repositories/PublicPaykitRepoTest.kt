@@ -12,6 +12,7 @@ import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +20,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -622,6 +625,33 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         assertTrue(held.isEmpty())
         assertEquals("", settings.value.publicPaykitBolt11)
         verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a withdrawal waits for a pass that is still ending after its feed was stopped`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        val making = CompletableDeferred<Unit>()
+        val ended = CompletableDeferred<Unit>()
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            withContext(NonCancellable) {
+                making.complete(Unit)
+                ended.await()
+            }
+            Result.success(INVOICE)
+        }
+        val feed = launch { sut.syncIfOwed(wallet) }
+        making.await()
+        feed.cancel()
+        val withdrawal = launch { sut.withdraw(wallet) }
+        yield()
+        try {
+            verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
+        } finally {
+            ended.complete(Unit)
+        }
+        withdrawal.join()
+
+        assertTrue(held.isEmpty())
     }
 
     @Test
