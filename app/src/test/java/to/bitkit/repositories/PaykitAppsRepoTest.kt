@@ -501,7 +501,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `the list has this phone's app first, each app's name and standing, and no finished disconnect`() = test {
-        stored.value = PubkyStoreData(appNames = mapOf("07" to CLIENT_ID), disconnectedApps = setOf("0c"))
+        stored.value = PubkyStoreData(appNames = mapOf("07" to CLIENT_ID), disconnectedApps = finished("0c"))
         val past = start.toEpochMilliseconds().toULong()
         signer.listed = listOf(
             app("07", scopes = SHOP_SCOPES),
@@ -523,6 +523,32 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             apps.map { it.appId to it.status },
         )
         assertEquals(listOf(PubkyService.clientId, CLIENT_ID, null, null), apps.map { it.clientId })
+    }
+
+    @Test
+    fun `an app disconnected from one identity is still listed and disconnected for another`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        assertTrue(sut.disconnect(SHOP.appId).getOrThrow())
+        assertTrue(sut.loadApps().getOrThrow().isEmpty())
+
+        doReturn(PaykitSigningWallet(mock(), "pubky$OTHER")).whenever(walletService).signingWallet()
+        signer.listed = listOf(app(SHOP.appId))
+        assertEquals(PaykitAuthorizedApp.Status.CONNECTED, sut.loadApps().getOrThrow().single().status)
+        assertTrue(sut.disconnect(SHOP.appId).getOrThrow())
+
+        assertEquals(2, signer.disconnects.count { it.startsWith("revoke") })
+        assertEquals(
+            finished(SHOP.appId) + ("pubky$OTHER" to setOf(SHOP.appId)),
+            stored.value.disconnectedApps,
+        )
+    }
+
+    @Test
+    fun `an app that is connected is never hidden`() = test {
+        stored.value = PubkyStoreData(disconnectedApps = finished(SHOP.appId))
+        signer.listed = listOf(app(SHOP.appId), app("08", AppStandingView.Unknown))
+
+        assertEquals(listOf(SHOP.appId, "08"), sut.loadApps().getOrThrow().map { it.appId })
     }
 
     @Test
@@ -548,7 +574,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         assertTrue(sut.disconnect(SHOP.appId).getOrThrow())
 
         assertEquals(listOf("revoke 07", "end $RECORD_PATH"), signer.disconnects)
-        assertEquals(setOf(SHOP.appId), stored.value.disconnectedApps)
+        assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
     }
 
     @Test
@@ -591,7 +617,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         signer.revokeFailure = null
         resume(AppApprovalOutcome.COMPLETED)
-        assertEquals(setOf(SHOP.appId), stored.value.disconnectedApps)
+        assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
         assertFalse(sut.isResumeDue())
     }
 
@@ -615,7 +641,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         signer.grantsFailure = null
         repeat(2) { resume(AppApprovalOutcome.COMPLETED) }
 
-        assertEquals(setOf(SHOP.appId), stored.value.disconnectedApps)
+        assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
         assertEquals(2, signer.disconnects.count { it.startsWith("end") })
     }
 
@@ -632,7 +658,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         sut.resumeOnce()
 
         assertEquals(listOf("revoke 05", "revoke 06"), signer.disconnects.filter { it.startsWith("revoke") })
-        assertEquals(setOf("05", "06"), stored.value.disconnectedApps)
+        assertEquals(finished("05", "06"), stored.value.disconnectedApps)
     }
 
     @Test
@@ -642,9 +668,11 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         sut.resumeOnce()
 
-        assertEquals(setOf(SHOP.appId), stored.value.disconnectedApps)
+        assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
         assertTrue(sut.isResumeDue())
     }
+
+    private fun finished(vararg appIds: String) = mapOf("pubky$SELLER" to appIds.toSet())
 
     // An error without a message comes back from another coroutine as a copy.
     private fun assertIsSameKind(expected: Throwable, actual: Throwable?) =

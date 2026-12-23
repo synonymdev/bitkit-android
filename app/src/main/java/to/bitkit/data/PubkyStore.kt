@@ -82,10 +82,11 @@ data class PubkyStoreData(
     /** What each app the user approved on this phone calls itself, by its App ID. */
     val appNames: Map<String, String> = emptyMap(),
     /**
-     * App IDs of the disconnected apps with nothing left to end. Paykit lists a removed app for good, so without this
+     * App IDs of the disconnected apps with nothing left to end, keyed by the identity's canonical pubky: one app can
+     * be disconnected from one identity and connected to another. Paykit lists a removed app for good, so without this
      * its access would be ended again at every start.
      */
-    val disconnectedApps: Set<String> = emptySet(),
+    val disconnectedApps: Map<String, Set<String>> = emptyMap(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
