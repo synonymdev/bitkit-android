@@ -196,6 +196,16 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet whose enrollment can't be read once it opened is closed, not left open`() = test {
+        sut.restore(IDENTITY)
+        stateStore.loadError = AppError("keychain")
+
+        assertFailsWith<AppError> { sut.isStillInstalled("wallet") }
+
+        assertEquals(listOf("wallet"), steps.closed)
+    }
+
+    @Test
     fun `an app that was enrolled here is opened without a read of its own`() = test {
         stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
 

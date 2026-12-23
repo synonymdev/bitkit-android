@@ -111,7 +111,8 @@ class PaykitStoreRestore<W>(
      * fails says nothing, and the next open makes it again.
      */
     suspend fun isStillInstalled(wallet: W): Boolean {
-        val state = stateStore.load()?.takeIf { it.isRestoredUnread } ?: return true
+        val state = closeUnlessDone(wallet, steps::close) { stateStore.load() }?.takeIf { it.isRestoredUnread }
+            ?: return true
         val isRemoved = closeUnlessDone(wallet, steps::close) {
             runSuspendCatching { steps.isRemoved(wallet) }.getOrElse {
                 Logger.warn("Failed to read a restored Paykit app: '${describe(it)}'", context = TAG)
