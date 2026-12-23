@@ -24,6 +24,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -103,7 +105,7 @@ class PaykitBackedUpRecordsTest {
             plans = PaykitPaymentPlans(),
             effects = { null },
             usdtAddress = { "0xabc" },
-            orderPayments = mock(),
+            orderPayments = mock { onBlocking { find(any()) } doReturn emptyMap() },
             receipts = receipts,
             rails = { mock() },
             ioDispatcher = Dispatchers.Unconfined,
