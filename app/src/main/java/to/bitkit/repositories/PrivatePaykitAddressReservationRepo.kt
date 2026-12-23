@@ -66,10 +66,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     companion object {
         private const val TAG = "PrivatePaykitAddressReservationRepo"
         private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1")
-        private val SAVINGS_ADDRESS_WAIT = 3.seconds
-
-        /** Within [SAVINGS_ADDRESS_WAIT], so an address can still be reserved. */
         private val SAVINGS_IMPORT_WAIT = 2.seconds
+        private val SAVINGS_ADDRESS_WAIT = 3.seconds
     }
 
     private val mutex = Mutex()
@@ -413,12 +411,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
      * A fresh address for this wallet's own money, never one a contact holds, where it would look like their payment.
      * Reserved, so another phone on this wallet gives it to nobody while the money is on its way. The money has to
      * arrive whatever happens here, so after an error or [SAVINGS_ADDRESS_WAIT] it goes to the node's next address.
+     * What another phone reserved is waited for before that, at most [SAVINGS_IMPORT_WAIT].
      */
     suspend fun nextSavingsAddress(): Result<String> {
-        withTimeoutOrNull(SAVINGS_ADDRESS_WAIT) {
-            withTimeoutOrNull(SAVINGS_IMPORT_WAIT) { backupRepo.get().awaitReservationImport() }
-            reservedSavingsAddress().getOrNull()
-        }?.let { return Result.success(it) }
+        withTimeoutOrNull(SAVINGS_IMPORT_WAIT) { backupRepo.get().awaitReservationImport() }
+        withTimeoutOrNull(SAVINGS_ADDRESS_WAIT) { reservedSavingsAddress().getOrNull() }
+            ?.let { return Result.success(it) }
         Logger.warn("Took the node's next address for Savings, as none was reserved in time", context = TAG)
         return lightningRepo.newAddress()
     }
