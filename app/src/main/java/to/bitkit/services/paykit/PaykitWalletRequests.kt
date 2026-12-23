@@ -199,8 +199,8 @@ class PaykitWalletRequests internal constructor(
                 }
 
                 PayeeStatus.ACCEPTED -> PaykitSentRequest.Status.ACCEPTED
-                // This wallet cancels only what was paid, so a cancel is the payer's as well.
-                PayeeStatus.REJECTED, PayeeStatus.CANCELLED -> PaykitSentRequest.Status.DECLINED
+                PayeeStatus.REJECTED -> PaykitSentRequest.Status.DECLINED
+                PayeeStatus.CANCELLED -> PaykitSentRequest.Status.CANCELLED
                 PayeeStatus.PROOF_RECEIVED -> PaykitSentRequest.Status.PROOF_RECEIVED
                 PayeeStatus.RECEIPTED -> PaykitSentRequest.Status.PAID
                 PayeeStatus.OTHER -> current
@@ -214,13 +214,8 @@ class PaykitWalletRequests internal constructor(
         fun status(record: PayeeRequest, order: PaykitSentRequest): PaykitSentRequest.Status {
             if (order.frequency == null) return status(record.status, order.status)
             val isCancelledHere = order.status == PaykitSentRequest.Status.CANCELLED
-            return when (record.status) {
-                PayeeStatus.ACCEPTED if isCancelledHere -> order.status
-                PayeeStatus.CANCELLED if isCancelledHere || record.acceptanceCreatedAtMs != null ->
-                    PaykitSentRequest.Status.CANCELLED
-
-                else -> status(record.status, order.status)
-            }
+            if (record.status == PayeeStatus.ACCEPTED && isCancelledHere) return order.status
+            return status(record.status, order.status)
         }
 
         /** A request asks the payer once their inbox took it; until then Paykit holds it and tries again. */

@@ -403,11 +403,11 @@ class PaykitWalletSubscriptionsTest {
         )
         assertEquals(
             PaykitSentRequest.Status.CANCELLED,
-            PaykitWalletRequests.status(payee(PayeeStatus.CANCELLED).copy(acceptanceCreatedAtMs = 1uL), order),
+            PaykitWalletRequests.status(payee(PayeeStatus.CANCELLED), order),
         )
         assertEquals(
             PaykitSentRequest.Status.DECLINED,
-            PaykitWalletRequests.status(payee(PayeeStatus.CANCELLED), order),
+            PaykitWalletRequests.status(payee(PayeeStatus.REJECTED), order),
         )
     }
 

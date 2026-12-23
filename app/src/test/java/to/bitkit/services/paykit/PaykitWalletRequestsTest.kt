@@ -2036,7 +2036,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
 
         sut.afterReceive(wallet)
-        assertEquals(PaykitSentRequest.Status.DECLINED, orders.load().single().status)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
         sut.afterReceive(wallet)
 
         verify(wallet).confirmPayment(RECORD, null)
@@ -2299,14 +2299,11 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request its payer dismissed reads rejected, however Paykit tells it`() {
-        listOf(PayeeStatus.REJECTED, PayeeStatus.CANCELLED).forEach {
-            assertEquals(
-                PaykitSentRequest.Status.DECLINED,
-                PaykitWalletRequests.status(it, PaykitSentRequest.Status.REQUESTED),
-                "$it",
-            )
-        }
+    fun `a request its payer rejected reads rejected, and one canceled after its acceptance canceled`() {
+        val requested = PaykitSentRequest.Status.REQUESTED
+
+        assertEquals(PaykitSentRequest.Status.DECLINED, PaykitWalletRequests.status(PayeeStatus.REJECTED, requested))
+        assertEquals(PaykitSentRequest.Status.CANCELLED, PaykitWalletRequests.status(PayeeStatus.CANCELLED, requested))
     }
 
     @Test
