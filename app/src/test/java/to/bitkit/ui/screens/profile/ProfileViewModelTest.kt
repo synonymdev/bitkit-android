@@ -479,6 +479,20 @@ class ProfileViewModelTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `authorized apps are offered or not as the key was shared or removed while the user was away`() = test {
+        val sut = createSut(profile = createProfile(), signIn = MutableStateFlow(SIGN_IN))
+
+        sut.uiState.test {
+            for (isListed in listOf(true, false)) {
+                whenever { paykitAppsRepo.canListApps() }.thenReturn(isListed)
+                sut.onResume()
+                advanceUntilIdle()
+                assertEquals(isListed, expectMostRecentItem().showsAuthorizedApps)
+            }
+        }
+    }
+
     private fun createSut(
         profile: PubkyProfile? = null,
         profileFlow: MutableStateFlow<PubkyProfile?> = MutableStateFlow(profile),

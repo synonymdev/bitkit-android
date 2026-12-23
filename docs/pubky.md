@@ -100,7 +100,7 @@ If sending the details fails, the next tap sends the same message again without 
 
 ### Authorized Apps
 
-`AuthorizedAppsScreen` opens from the profile and lists the identity's apps, this phone's own first. The profile offers it while payments are on and Bitkit has the identity's key or can read the one Pubky Ring shares (`PaykitAppsRepo.canListApps()`), also before the Paykit wallet was set up on this phone. Where another app or device signs for the pubky, the screen says so instead of listing anything.
+`AuthorizedAppsScreen` opens from the profile and lists the identity's apps, this phone's own first. The profile offers it while payments are on and Bitkit has the identity's key or can read the one Pubky Ring shares (`PaykitAppsRepo.canListApps()`), also before the Paykit wallet was set up on this phone. It checks that again whenever the user comes back to the profile. Where another app or device signs for the pubky, the screen says so instead of listing anything.
 
 - An app's name is what its sign-in link called itself when it was approved on this phone. An app approved elsewhere is shown by its App ID.
 - An app with exactly a shop's rights is a service, and one that may pay, request payments and manage contacts is another wallet. For anything else the permissions are shown as unavailable.
