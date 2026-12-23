@@ -2165,6 +2165,28 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /**
+     * Adds [publicKey], who paid for a locked post of [seller], as a contact, unless they have no profile or the user
+     * deleted or blocked them. False while the import from Bitkit 3.2, which alone tells whom they deleted there, has
+     * yet to come, and fails when the rest can't be told.
+     */
+    suspend fun importLocksReader(seller: String, publicKey: String): Boolean = withContext(ioDispatcher) {
+        val signIn = currentSignIn()?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, seller) }
+            ?: throw PubkyContactError.SignInChanged
+        if (!paykitLegacyImport.areBlocksIn()) return@withContext false
+        val keys = listOf(publicKey)
+        if (withoutDeleted(signIn, keys).isNotEmpty()) readStoredDeletedContacts(signIn)
+        val isWanted = withoutDeleted(signIn, keys).isNotEmpty()
+        if (isWanted && resolveContactProfile(publicKey, retry = false).getOrThrow() != null) {
+            val added = contactWriteMutex.withLock {
+                requireContactWritable(signIn)
+                paykitWalletService.importContacts(withoutDeleted(signIn, keys))
+            }
+            if (added.isNotEmpty()) loadContactRecords()
+        }
+        true
+    }
+
     // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
     private suspend fun withoutDeleted(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
         val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()

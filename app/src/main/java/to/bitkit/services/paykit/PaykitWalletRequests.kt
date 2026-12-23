@@ -240,7 +240,8 @@ class PaykitWalletRequests internal constructor(
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
 
-    // What each request that the identity's connected services sent asks for and where, as last read.
+    // The requests that the identity's connected services sent, as last read, and what each asks for and where.
+    private var serviceRecords: List<PayeeRequest> = emptyList()
     private var serviceRequests: List<PaykitSentRequest> = emptyList()
     private val outcomesMutex = Mutex()
 
@@ -583,6 +584,7 @@ class PaykitWalletRequests internal constructor(
         }
         receiptsAskedAtMs.clear()
         synchronized(ordersLock) {
+            serviceRecords = emptyList()
             serviceRequests = emptyList()
             receivedContacts = null
         }
@@ -949,6 +951,9 @@ class PaykitWalletRequests internal constructor(
             ?: PaykitReceivedPaymentContacts.from(orders.load() + serviceRequests).also { receivedContacts = it }
     }
 
+    /** What the identity's connected services, such as a shop, sold, as last read. */
+    internal fun serviceRecords(): List<PayeeRequest> = synchronized(ordersLock) { serviceRecords }
+
     /** Whether a request of this identity asks for savings at [address], which is then one of this wallet's own. */
     internal fun hasRequestAddress(address: String): Boolean =
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
@@ -1087,6 +1092,7 @@ class PaykitWalletRequests internal constructor(
     private fun keepServiceRecords(records: List<PayeeRequest>) {
         val requests = records.mapNotNull { PaykitSentRequest.ofService(it) }
         val hasChanged = synchronized(ordersLock) {
+            serviceRecords = records
             val isNew = requests != serviceRequests
             if (isNew) {
                 serviceRequests = requests

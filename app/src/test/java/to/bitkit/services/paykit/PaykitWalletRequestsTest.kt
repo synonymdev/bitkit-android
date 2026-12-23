@@ -957,6 +957,7 @@ class PaykitWalletRequestsTest {
         paymentChecks = Lazy { mock() },
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
+        locksReaders = Lazy { mock() },
         walletBackup = mock(),
         backedUpRecords = Lazy { mock() },
         settingsStore = mock(),
@@ -1518,10 +1519,12 @@ class PaykitWalletRequestsTest {
         assertEquals(setOf(PAYER), payers("shop"))
         assertEquals(setOf(PubkyPublicKeyFormat.fromBytes(reader)), payers("locks"))
         assertTrue(sut.hasRequestAddress("locks"))
+        assertEquals(setOf("shop", "locks"), sut.serviceRecords().map { it.requestHash?.decodeToString() }.toSet())
         assertEquals(emptyList(), orders.load())
 
         sut.forgetPayments()
         assertTrue(payers("shop").isEmpty())
+        assertEquals(emptyList(), sut.serviceRecords())
     }
 
     @Test
