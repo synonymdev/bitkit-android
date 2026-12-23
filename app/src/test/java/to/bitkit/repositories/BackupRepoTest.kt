@@ -283,6 +283,8 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.addDeletedContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.mergeStoredContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.snapshotContactEdits() }.thenReturn(Result.success(null))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.keepHardwareContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -4126,6 +4128,32 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata write carries the contacts of hardware payments, another device's too`() = test {
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        val contacts = mapOf("$HARDWARE_WALLET_ID:row" to RING_CONTACT)
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(contacts))
+        val theirs = mapOf("$HARDWARE_WALLET_ID:other" to RING_IDENTITY)
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                val stored = metadataEnvelope(cache = AppCacheData(hwActivityContacts = theirs)).toByteArray()
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString())
+        assertEquals(contacts, payload.cache.hwActivityContacts)
+        verifyBlocking(activityRepo) { keepHardwareContacts(theirs) }
+    }
+
+    @Test
     fun `a metadata write uploads the tags a merge of another device's copy brought in`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
@@ -5924,6 +5952,7 @@ class BackupRepoTest : BaseUnitTest() {
             usdtDisplayBalance = CachedUsdtBalance(address = id, network = "regtest", balance = 1u),
             deletedActivities = listOf(id),
             detachedActivityContacts = setOf(id),
+            hwActivityContacts = mapOf(id to id),
             pendingLightningMessages = mapOf(id to id),
             paykitSwapHolds = mapOf(id to PaykitSwapHold(deliveredSats = 1uL, note = id)),
             paykitRequestNotes = mapOf(id to id),

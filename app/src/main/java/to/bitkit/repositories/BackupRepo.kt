@@ -1755,6 +1755,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
+        activityRepo.keepHardwareContacts(payload.cache.hwActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
@@ -1851,6 +1852,7 @@ class BackupRepo @Inject constructor(
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
+        val hwActivityContacts = activityRepo.getHardwareContacts().getOrThrow()
         val hwWalletRenames = hwWalletStore.backupRenames().takeIf { it.isNotEmpty() }
         val droppedJadeWalletIds = hwWalletStore.loadBackedUpDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
@@ -1864,7 +1866,7 @@ class BackupRepo @Inject constructor(
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
-            cache = cacheData.withoutDeviceOnlyFields(),
+            cache = cacheData.withoutDeviceOnlyFields().copy(hwActivityContacts = hwActivityContacts),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             pubkyContactEdits = pubkyContactEdits,
@@ -2788,6 +2790,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     usdtDisplayBalance = null,
     deletedActivities = emptyList(),
     detachedActivityContacts = emptySet(),
+    hwActivityContacts = emptyMap(),
     pendingBoostActivities = emptyList(),
     backgroundReceive = null,
     quickPayLedger = quickPayLedger?.copy(records = emptyList()),

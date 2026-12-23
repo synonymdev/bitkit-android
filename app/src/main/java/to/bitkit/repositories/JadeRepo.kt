@@ -1041,25 +1041,26 @@ class JadeRepo @Inject constructor(
         jadeFundingWalletId(xpubs, HwWalletVendor.BLOCKSTREAM, jadeService::deriveWalletId)
             ?.takeIf { it in runSuspendCatching { hwWalletStore.loadDroppedJadeWalletIds() }.getOrDefault(emptySet()) }
 
-    /** Moves tags kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
+    /** Moves tags and contacts kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
     private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String, dropTags: Boolean = false) {
         val tagRows = preActivityMetadataRepo.getAllPreActivityMetadata()
-        val tagged = tagRows.getOrDefault(emptyList())
-            .map { it.walletId }
-            .toSet()
+        val contacts = activityRepo.get().getHardwareContacts()
+        val keptIds = tagRows.getOrDefault(emptyList()).map { it.walletId } +
+            contacts.getOrDefault(emptyMap()).keys.map { it.substringBeforeLast(':') }
         // An id another pairing still holds keeps its tags and activities: they belong to that pairing.
         val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
             .getOrElse { return }
         val legacyIds = legacyJadeWalletIds(
             xpubs,
             walletId = toWalletId,
-            keptWalletIds = tagged,
+            keptWalletIds = keptIds.toSet(),
             derive = jadeService::deriveWalletId,
         ).filterNot { it in held }
         if (dropTags) {
-            // Unread tags drop on the next wired connect: an empty read would clear the mark while they are kept.
-            if (tagRows.isSuccess) dropLegacyData(xpubs, toWalletId, legacyIds, held)
+            // Unread data drops on the next wired connect: an empty read would clear the mark while it is kept.
+            if (tagRows.isSuccess && contacts.isSuccess) dropLegacyData(xpubs, toWalletId, legacyIds, held)
         } else {
+            legacyIds.forEach { activityRepo.get().moveHardwareContacts(fromWalletId = it, toWalletId = toWalletId) }
             val tagsApplied = legacyIds.map {
                 preActivityMetadataRepo.moveWalletMetadata(
                     fromWalletId = it,

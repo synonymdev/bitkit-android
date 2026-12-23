@@ -116,6 +116,8 @@ class JadeRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.moveHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
         whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(accountExport())
@@ -967,6 +969,22 @@ class JadeRepoTest : BaseUnitTest() {
             verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
             verify(activityRepo).notifyPaymentActivityChanged()
         }
+    }
+
+    @Test
+    fun `a wired connect after a qr add moves the older id's payment contacts too, without any tag`() = test {
+        stubWiredConnectAfterQrAdd()
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }
+            .thenReturn(Result.success(false))
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(mapOf("$LEGACY_WALLET_ID:row" to "pubkyalice")))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo).moveHardwareContacts(LEGACY_WALLET_ID, WALLET_ID)
     }
 
     @Test

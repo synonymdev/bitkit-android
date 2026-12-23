@@ -8,6 +8,11 @@ import com.synonym.bitkitcore.BtOrderState2
 import com.synonym.bitkitcore.CJitStateEnum
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 import to.bitkit.data.SettingsData
 import to.bitkit.di.json
@@ -29,6 +34,31 @@ class BackupJsonTest {
         assertEquals(listOf("QA1164"), backup.tagMetadata[0].tags)
         assertEquals(PubkySessionBackupKind.LocalSeed, backup.pubkySession?.kind)
         assertEquals("Contact Wallet", backup.pubkyContactProfileOverrides?.values?.single()?.name)
+    }
+
+    /** The same file is in bitkit-ios, whose test reads and writes it too. */
+    @Test
+    fun `reads and writes the contacts of a metadata backup as bitkit-ios does`() {
+        val raw = requireNotNull(javaClass.getResourceAsStream("/contact-backup.json")).bufferedReader().readText()
+        val alice = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        val bob = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        val identity = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+
+        val backup = decodeBackup<MetadataBackupV1>(raw)
+
+        val edits = requireNotNull(backup.pubkyContactEdits)
+        assertEquals(PubkyContactEdit(PubkyProfileData("Bob", ""), updatedAt = 0), edits[""]?.get(bob))
+        val edit = requireNotNull(edits[identity]?.get(alice))
+        assertEquals("Alice" to 1_793_351_854_000, edit.profile.name to edit.updatedAt)
+        assertEquals(mapOf(alice to edit.profile), backup.pubkyContactProfileOverrides)
+        assertEquals(mapOf("trezor:wallet:assigned" to alice), backup.cache.hwActivityContacts)
+        val written = json.parseToJsonElement(json.encodeToString(backup)).jsonObject
+        val expected = json.parseToJsonElement(raw).jsonObject
+        listOf("pubkyContactProfileOverrides", "pubkyContactEdits", "pubkyRingContacts", "pubkyDeletedContacts")
+            .forEach { assertEquals(expected[it], written[it]?.withoutNulls(), it) }
+        val cache = requireNotNull(written["cache"]).jsonObject
+        listOf("detachedActivityContacts", "hwActivityContacts")
+            .forEach { assertEquals(expected["cache"]?.jsonObject?.get(it), cache[it], it) }
     }
 
     @Test
@@ -114,6 +144,12 @@ class BackupJsonTest {
         assertEquals(settings, decodeSettingsBackup(json.encodeToString(settings)))
         assertEquals(blocktank, decodeBackup(json.encodeToString(blocktank)))
         assertEquals(activity, decodeBackup(json.encodeToString(activity)))
+    }
+
+    private fun JsonElement.withoutNulls(): JsonElement = when (this) {
+        is JsonObject -> JsonObject(filterValues { it !is JsonNull }.mapValues { it.value.withoutNulls() })
+        is JsonArray -> JsonArray(map { it.withoutNulls() })
+        else -> this
     }
 
     private fun iosFixture(name: String) =

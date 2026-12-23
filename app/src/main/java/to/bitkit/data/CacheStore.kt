@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.data.serializers.AppCacheSerializer
+import to.bitkit.ext.ofWallet
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
@@ -80,7 +81,28 @@ class CacheStore internal constructor(
         val id = scopedActivityId(walletId, activityId)
         store.updateData {
             val contacts = it.detachedActivityContacts
-            it.copy(detachedActivityContacts = if (detached) contacts + id else contacts - id)
+            it.copy(
+                detachedActivityContacts = if (detached) contacts + id else contacts - id,
+                hwActivityContacts = if (detached) it.hwActivityContacts - id else it.hwActivityContacts,
+            )
+        }
+    }
+
+    /**
+     * Keeps [contacts], by scoped activity ID, for hardware wallets' payments still to be shown. One already kept, or
+     * whose contact the user removed here, stays as it is.
+     */
+    suspend fun keepHwActivityContacts(contacts: Map<String, String>) {
+        if (contacts.isEmpty()) return
+        store.updateData {
+            val added = contacts - it.detachedActivityContacts
+            it.copy(hwActivityContacts = added + it.hwActivityContacts)
+        }
+    }
+
+    suspend fun removeHwActivityContacts(walletId: String) {
+        store.updateData {
+            it.copy(hwActivityContacts = it.hwActivityContacts - it.hwActivityContacts.ofWallet(walletId).keys)
         }
     }
 
@@ -451,6 +473,12 @@ data class AppCacheData(
     val backupStatuses: Map<BackupCategory, BackupItemStatus> = mapOf(),
     val deletedActivities: List<String> = listOf(),
     val detachedActivityContacts: Set<String> = emptySet(),
+    /**
+     * Contacts of hardware wallets' payments by scoped activity ID, kept for payments a wallet has yet to show. The
+     * backup carries those of the shown ones here too, as it leaves their activities out. Shared with bitkit-ios, which
+     * spells the key the same way.
+     */
+    val hwActivityContacts: Map<String, String> = emptyMap(),
     val pendingBoostActivities: List<PendingBoostActivity> = listOf(),
     val backgroundReceive: NewTransactionSheetDetails? = null,
     val addressSearchLastUsedReceiveIndexes: Map<String, Int> = mapOf(),
