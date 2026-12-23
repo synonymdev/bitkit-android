@@ -7,6 +7,21 @@ import kotlin.time.Instant
 
 /** Market rates are only used when creating request terms. */
 object PaykitRequestPricing {
+    /** The ways to pay a subscription for an amount in [requested]: only those that take it without a rate. */
+    fun subscriptionEndpoints(
+        requested: PaykitAsset,
+        available: List<String>,
+        selected: List<String>? = null,
+    ): List<String> = available.filter {
+        if (selected != null && it !in selected) return@filter false
+        val method = MethodId.fromRawValue(it) ?: return@filter false
+        when (requested) {
+            PaykitAsset.BTC -> method != MethodId.UsdtArbitrum
+            PaykitAsset.USD -> method == MethodId.UsdtArbitrum
+            PaykitAsset.USDT -> false
+        }
+    }
+
     fun rates(
         requested: PaykitAsset,
         endpoints: List<String>,

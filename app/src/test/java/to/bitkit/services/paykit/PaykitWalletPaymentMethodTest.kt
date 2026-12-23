@@ -435,6 +435,32 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an attempt keeps the Allowance it is made under, and none for a payment the user makes`() = runTest {
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "manual"))
+        rails.hash = "11".repeat(32)
+        val automatic = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "automatic")
+        sut.pay(automatic.copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x0A)))
+
+        assertNull(checkNotNull(journal().attempt("manual")).allowance)
+        assertEquals("0a", journal().attempt("automatic")?.allowance)
+    }
+
+    @Test
+    fun `a journal saved before attempts named their Allowance still loads`() {
+        file.writeText(
+            """
+            [{"attemptId":"attempt","endpoint":"btc-lightning-bolt11","payload":"$INVOICE","amountValue":"0.00001",
+            "rail":"LIGHTNING","createdAtMs":1,"state":"PAID"}]
+            """.trimIndent(),
+        )
+
+        val attempt = checkNotNull(journal().attempt("attempt"))
+
+        assertEquals(PaykitMethodAttempt.State.PAID, attempt.state)
+        assertNull(attempt.allowance)
+    }
+
+    @Test
     fun `transfer refuses endpoints and amounts the method doesn't pay`() {
         assertFailsWith<MethodException.NotSubmitted> { sut.transfer("other", "x", PaykitBitcoin.amount(1uL)) }
         assertFailsWith<MethodException.NotSubmitted> {

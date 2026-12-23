@@ -2,6 +2,7 @@ package to.bitkit.viewmodels
 
 import android.app.Activity
 import android.app.Application
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -30,6 +31,7 @@ import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.RequestId
@@ -136,6 +138,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.SamRockPaymentMethod
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.models.Toast
@@ -204,7 +207,10 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
+import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -219,10 +225,13 @@ import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
+import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
@@ -330,6 +339,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
+        onBlocking { presentNextAllowance(any(), any()) } doReturn false
+        onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
@@ -338,6 +349,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private val paykitRails = mock<PaykitLivePaymentRails>()
     private val paykitSavingsRetry = mock<PaykitSavingsRetry>()
+    private val allowanceOffers = MutableStateFlow<List<PaykitAllowance>>(emptyList())
+    private val walletAllowances = mock<PaykitWalletAllowances> { on { offersToAnnounce } doReturn allowanceOffers }
+    private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
+    private val automaticPayments = mock<PaykitAutomaticPayments> { on { events } doReturn allowanceEvents }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val testPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
@@ -802,6 +817,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
         whenever(pendingPaymentRepo.endedByPaykit).thenReturn(MutableSharedFlow())
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
@@ -853,6 +869,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         backupSheet = backupSheet,
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
         nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
+        notificationsSheet = mock { on { type } doReturn TimedSheetType.NOTIFICATIONS },
         usdtSheet = usdtSheet,
 
         usdtPreferences = usdtPreferences,
@@ -868,6 +885,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitRequests = paykitRequests,
         paykitRails = paykitRails,
         paykitSavingsRetry = paykitSavingsRetry,
+        walletAllowances = walletAllowances,
+        automaticPayments = automaticPayments,
     )
 
     private suspend fun emitNodeEvent(
@@ -9601,6 +9620,126 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     @Test
+    fun `an allowance sheet is marked shown once it is visible`() = test {
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Allowance(AllowanceRoute.Review("record")))
+        advanceUntilIdle()
+
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+
+        verifyBlocking(paymentRequestPresenter) { markAllowanceShown("record") }
+    }
+
+    @Test
+    fun `an automatic payment tells the user whom it paid and how much`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
+        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
+            .thenReturn("{amount} to {name}")
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        runCurrent()
+
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically(testPublicKey, 4_000uL))
+        runCurrent()
+
+        val name = PubkyPublicKeyFormat.display(testPublicKey)
+        verify(toastManager).enqueue(
+            argThat { testTag == "AllowancePaidToast" && description == "4000 sats to $name" }
+        )
+    }
+
+    @Test
+    fun `limit reached behind the pin screen still notifies`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        sut.setIsAuthenticated(false)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        runCurrent()
+
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
+    }
+
+    @Test
+    fun `limit reached in the unlocked foreground posts nothing`() = test {
+        turnNotificationsOff()
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        runCurrent()
+
+        verify(toastManager, never()).enqueue(argThat { testTag == "AllowanceLimitToast" })
+    }
+
+    private fun turnNotificationsOff() {
+        val notificationManager = mock<NotificationManager> { on { areNotificationsEnabled() } doReturn false }
+        whenever(context.getSystemService(Context.NOTIFICATION_SERVICE)).thenReturn(notificationManager)
+    }
+
+    @Test
+    fun `an offer accepted without asking is announced, then marked`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description))
+            .thenReturn("{name} set up an allowance for you")
+        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title))
+            .thenReturn("Allowance Added")
+        val offer = PaykitAllowance(
+            id = "record",
+            counterparty = testPublicKey,
+            role = PaykitAllowance.Role.ALLOWEE,
+            lifecycle = AllowanceStatus.ACCEPTED,
+            isProposedByMe = false,
+            perPaymentMaxSats = 1_000uL,
+            monthlyLimitSats = 10_000uL,
+        )
+
+        allowanceOffers.value = listOf(offer)
+        advanceUntilIdle()
+
+        val name = PubkyPublicKeyFormat.display(testPublicKey)
+        verify(toastManager).enqueue(
+            argThat {
+                testTag == "AllowanceOfferAcceptedToast" && description == "$name set up an allowance for you"
+            }
+        )
+        verify(walletAllowances).markOffersAnnounced(listOf(offer))
+    }
+
+    @Test
+    fun `a subscription review is marked shown once it is visible, its details never`() = test {
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Details("subscription")))
+        advanceUntilIdle()
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter, never()) { markSubscriptionShown(any()) }
+
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Review("subscription")))
+        advanceUntilIdle()
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+
+        verifyBlocking(paymentRequestPresenter) { markSubscriptionShown("subscription") }
+    }
+
+    @Test
+    fun `a tapped subscription reminder asks for its payment`() = test {
+        sut.onSubscriptionReminderTapped("payment")
+
+        verify(paymentRequestPresenter).open("payment")
+    }
+
+    @Test
     fun `idle sheet host only retries an unseen undecided USDT intro`() = test {
         sut.setIsAuthenticated(true)
         advanceUntilIdle()
@@ -14120,6 +14259,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertNull(sut.currentSheet.value, "$status")
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
+        }
+    }
+
+    @Test
+    fun `opening a request that is paid, or that an Allowance pays now, says so`() = test {
+        whenever(context.getString(R.string.subscriptions__allowance_request_already_paid)).thenReturn("Paid")
+        whenever(context.getString(R.string.subscriptions__allowance_payment_in_progress)).thenReturn("Being paid")
+        val request = incomingRequest()
+        val paid = request.copy(status = PaykitIncomingRequest.Status.PAID)
+        val beingPaid = request.copy(status = PaykitIncomingRequest.Status.BEING_PAID)
+        val answers = listOf(
+            paid to ("AllowanceRequestPaidToast" to "Paid"),
+            beingPaid.copy(awaitsAutomaticPayment = true) to ("AllowancePaymentInProgressToast" to "Being paid"),
+            // Paid by hand, so the Allowance has no part in it.
+            beingPaid to ("PaymentRequestUnavailableToast" to null),
+        )
+        stubDestinations { refuse("already_paid") }
+        sut.setIsAuthenticated(true)
+        for ((current, answer) in answers) {
+            clearInvocations(toastManager)
+            whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(current))
+
+            sut.openPaymentRequest(request)
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+            verify(toastManager).enqueue(
+                check {
+                    assertEquals(answer.first, it.testTag)
+                    if (answer.second != null) assertEquals(answer.second, it.title)
+                }
+            )
         }
     }
 

@@ -5,11 +5,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -151,11 +153,34 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService) { shutdown() }
+        // A node stop leaves the public endpoints up.
+        verifyBlocking(paykitWalletService, never()) { close() }
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
         verifyBlocking(paykitWalletService, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `the paykit wallet closes as signed out when the sign-in ends, also together with the node`() = test {
+        // Queued, so the starter sees both changes only once both are made.
+        sut.start(backgroundScope + StandardTestDispatcher(testScheduler))
+        for (isNodeStopping in listOf(false, true)) {
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            pubkySignIn.value = PubkySignIn("pubky-key", 1)
+            runCurrent()
+            clearInvocations(paykitWalletService)
+
+            if (isNodeStopping) {
+                nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+            }
+            pubkySignIn.value = null
+            runCurrent()
+
+            verifyBlocking(paykitWalletService) { close() }
+            verifyBlocking(paykitWalletService, never()) { shutdown() }
+        }
     }
 
     @Test
