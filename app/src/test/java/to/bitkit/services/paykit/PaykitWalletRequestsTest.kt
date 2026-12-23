@@ -1488,6 +1488,59 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment to a shop's or a Locks request names its payer until the store is deleted`() = runTest {
+        val reader = ByteArray(32) { 6 }
+        fun service(payer: ByteArray, address: String, reference: String) =
+            payee(PayeeStatus.REQUESTED, label = "service").copy(
+                payer = payer,
+                requestHash = address.toByteArray(),
+                paymentReference = reference,
+                destination = RequestDestination.Endpoints(
+                    listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), address)),
+                ),
+            )
+
+        fun payers(address: String) = sut.receivedPaymentContacts().contactsForAddresses(listOf(address))
+        val changes = changesSeen()
+        assertTrue(payers("shop").isEmpty())
+        // The feed gives new objects at each read.
+        whenever(wallet.payeeActivity()).thenAnswer {
+            listOf(
+                service(PAYER_BYTES, "shop", "639767d3e38fe93aa1a384814d92aa2d"),
+                service(reader, "locks", "locks-639767d3e38fe93aa1a384814d92aa2d"),
+            )
+        }
+
+        sut.followOrders(wallet)
+        sut.followOrders(wallet)
+
+        assertEquals(1, changes.size, "The payments already in the activity list are looked up")
+        assertEquals(setOf(PAYER), payers("shop"))
+        assertEquals(setOf(PubkyPublicKeyFormat.fromBytes(reader)), payers("locks"))
+        assertTrue(sut.hasRequestAddress("locks"))
+        assertEquals(emptyList(), orders.load())
+
+        sut.forgetPayments()
+        assertTrue(payers("shop").isEmpty())
+    }
+
+    @Test
+    fun `a service's request is read with its price in bitcoin`() {
+        val rates = RequestConversion.Fixed(listOf(ConversionRate("usdt", "1"), ConversionRate("btc", "0.00001")))
+        fun sats(amount: Amount, conversion: RequestConversion? = null) = PaykitSentRequest.ofService(
+            payee(PayeeStatus.REQUESTED, label = "shop").copy(
+                amount = amount,
+                conversion = conversion,
+                destination = RequestDestination.Endpoints(emptyList()),
+            ),
+        )?.sats
+
+        assertEquals(1_500uL, sats(PaykitBitcoin.amount(1_500uL)))
+        assertEquals(5_000uL, sats(Amount("usd", "5"), rates))
+        assertEquals(0uL, sats(Amount("usdt", "5")), "One paid in USDT alone has no bitcoin price")
+    }
+
+    @Test
     fun `an address of a request that never went out names nobody`() = runTest {
         whenever(wallet.sendRequest(any(), any())).thenAnswer {
             assertTrue(sut.hasRequestAddress("bc1"))

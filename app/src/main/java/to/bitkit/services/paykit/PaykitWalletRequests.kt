@@ -239,6 +239,9 @@ class PaykitWalletRequests internal constructor(
 
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
+
+    // What each request that the identity's connected services sent asks for and where, as last read.
+    private var serviceRequests: List<PaykitSentRequest> = emptyList()
     private val outcomesMutex = Mutex()
 
     /** The payment of each attempt that Paykit is about to credit, until [keepChecked]. */
@@ -579,6 +582,10 @@ class PaykitWalletRequests internal constructor(
             failedAttempts.clear()
         }
         receiptsAskedAtMs.clear()
+        synchronized(ordersLock) {
+            serviceRequests = emptyList()
+            receivedContacts = null
+        }
     }
 
     /** Pays a contact without a request, to exactly the reviewed [destination]. See [pay] for the rest. */
@@ -933,12 +940,16 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Whom each sent request gave its address and invoice, which tell the payer of a received payment. */
+    /**
+     * Whom each request gave its address and invoice, which tell the payer of a received payment: those this wallet
+     * sent and those of the identity's connected services.
+     */
     internal fun receivedPaymentContacts(): PaykitReceivedPaymentContacts = synchronized(ordersLock) {
-        receivedContacts ?: PaykitReceivedPaymentContacts.from(orders.load()).also { receivedContacts = it }
+        receivedContacts
+            ?: PaykitReceivedPaymentContacts.from(orders.load() + serviceRequests).also { receivedContacts = it }
     }
 
-    /** Whether a sent request asks for savings at [address], which is then one of this wallet's own. */
+    /** Whether a request of this identity asks for savings at [address], which is then one of this wallet's own. */
     internal fun hasRequestAddress(address: String): Boolean =
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
@@ -1065,9 +1076,27 @@ class PaykitWalletRequests internal constructor(
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }
 
-    // What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit it themselves.
-    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> =
-        wallet.payeeActivity().filter { it.label == null }
+    // What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit it themselves;
+    // their requests are kept for the names of their payers.
+    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> {
+        val (own, services) = wallet.payeeActivity().partition { it.label == null }
+        keepServiceRecords(services)
+        return own
+    }
+
+    private fun keepServiceRecords(records: List<PayeeRequest>) {
+        val requests = records.mapNotNull { PaykitSentRequest.ofService(it) }
+        val hasChanged = synchronized(ordersLock) {
+            val isNew = requests != serviceRequests
+            if (isNew) {
+                serviceRequests = requests
+                receivedContacts = null
+            }
+            isNew
+        }
+        // A payment can be in the activity list before its request is read here, as after the app's launch.
+        if (hasChanged) notifyChanged()
+    }
 
     suspend fun followOrders(wallet: NativeWallet) {
         val records = ownActivity(wallet)
