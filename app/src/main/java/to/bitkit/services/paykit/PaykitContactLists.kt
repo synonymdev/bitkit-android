@@ -274,7 +274,7 @@ class PaykitContactLists internal constructor(
         // Removed meanwhile, or all are being withdrawn.
         if (kept == null || isHalted()) return
         // Another phone on this wallet may have given the same address away, as a backup merged since then shows.
-        if (addressReservationRepo.get().isTakenElsewhere(contact, kept.address, kept.isBackedUp)) {
+        if (!addressReservationRepo.get().startSending(contact, kept.address, kept.isBackedUp)) {
             Logger.info("Dropped a contact's payment list, as another phone took its address", context = TAG)
             forget(contact)
             passes.update { it?.plus(1) }
@@ -405,7 +405,7 @@ class PaykitContactLists internal constructor(
         // The invoice first: one that fails takes no address.
         val invoice = newInvoice(open)
         if (invoice == null && reason == LIGHTNING_READY) return@withLock false
-        val address = addressReservationRepo.get().newContactAddress(contact).getOrThrow()
+        val address = addressReservationRepo.get().newContactAddress(contact, isForList = true).getOrThrow()
         val list = PaykitContactList(
             address = address,
             invoice = invoice,

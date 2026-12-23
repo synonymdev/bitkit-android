@@ -198,23 +198,53 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
 
     /**
-     * Whether another phone on this wallet took [address] too, which [contact] was given here. It is above every index
-     * another copy reserved when it is given, so one that reaches it later says so. Once it [isBackedUp], the other
-     * phone counts it among its own, and only a contact that phone gave it to tells.
+     * Whether [contact]'s list with [address] may go out, which counts as theirs for good from then on. False when
+     * another phone on this wallet took the address too. It is above every index another copy reserved when it is
+     * given, so one that reaches it later says so. Once it [isBackedUp], the other phone counts it among its own, and
+     * only a contact that phone gave it to tells.
      */
-    suspend fun isTakenElsewhere(contact: String, address: String, isBackedUp: Boolean): Boolean =
+    suspend fun startSending(contact: String, address: String, isBackedUp: Boolean): Boolean =
         withContext(ioDispatcher) {
             val contactKey = normalizedPublicKey(contact)
             locked { current ->
-                val history = current.contactAssignmentHistory
-                val given = history[contactKey]?.lastOrNull { it.address == address } ?: return@locked true
-                val ceiling = current.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType] ?: -1
-                val isGivenToAnother = (history - contactKey).values.flatten()
-                    .any { it.assignmentKey() == given.assignmentKey() }
-                address in current.quarantinedPublicAddresses || isGivenToAnother ||
-                    (!isBackedUp && given.receiveIndex <= ceiling)
+                if (current.isTakenElsewhere(contactKey, address, isBackedUp)) return@locked false
+                if (address in current.unsentAddresses) {
+                    val next = current.copy(unsentAddresses = current.unsentAddresses - address)
+                    persist(next)
+                    ledger = next
+                }
+                true
             }
         }
+
+    private fun PrivatePaykitReservationData.isTakenElsewhere(
+        contactKey: String,
+        address: String,
+        isBackedUp: Boolean,
+    ): Boolean {
+        val given = contactAssignmentHistory[contactKey]?.lastOrNull { it.address == address } ?: return true
+        val ceiling = restoredReservedReceiveIndexCeilingsByAddressType[given.addressType] ?: -1
+        val isGivenToAnother = (contactAssignmentHistory - contactKey).values.flatten()
+            .any { it.assignmentKey() == given.assignmentKey() }
+        return address in quarantinedPublicAddresses || isGivenToAnother ||
+            (!isBackedUp && given.receiveIndex <= ceiling)
+    }
+
+    // One the other device reserved too is never sent to the contact here, so it is the other device's alone. Whose it
+    // is from then on, only that device's copies say.
+    private fun PrivatePaykitReservationData.withoutUnsentUpTo(
+        ceilings: Map<String, Int>,
+    ): PrivatePaykitReservationData {
+        val reservedElsewhere = contactAssignmentHistory.values.flatten()
+            .filter { it.address in unsentAddresses && it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
+            .toSet()
+        return copy(
+            contactAssignmentHistory = contactAssignmentHistory
+                .mapValues { (_, given) -> given - reservedElsewhere }
+                .filterValues { it.isNotEmpty() },
+            unsentAddresses = unsentAddresses - reservedElsewhere.mapNotNull { it.address }.toSet(),
+        )
+    }
 
     /** The highest index per address type that another copy of this wallet reserved. */
     suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {
@@ -223,7 +253,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     /**
      * Raises the reserved index ceilings to another device's and adds its public address exclusions and the addresses
-     * it gave contacts, keeping every reservation of this device. Returns whether anything changed.
+     * it gave contacts, keeping every reservation of this device, but not whose an address is that it reserved too and
+     * that never went out here. Returns whether anything changed.
      */
     suspend fun mergeBackup(
         highestReservedReceiveIndexByAddressType: Map<String, Int>,
@@ -239,8 +270,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     val raised = highestReservedReceiveIndexByAddressType.filter { (type, index) ->
                         index > (ceilings[type] ?: -1)
                     }
-                    val next = current.copy(
-                        contactAssignmentHistory = current.contactAssignmentHistory.joinedWith(givenAddresses),
+                    val own = current.withoutUnsentUpTo(highestReservedReceiveIndexByAddressType)
+                    val next = own.copy(
+                        contactAssignmentHistory = own.contactAssignmentHistory.joinedWith(givenAddresses),
                         restoredReservedReceiveIndexCeilingsByAddressType =
                         current.restoredReservedReceiveIndexCeilingsByAddressType + raised,
                         quarantinedPublicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses,
@@ -327,9 +359,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     /**
      * An address for [contact]'s next payment list or a request to them, reserved for good and recorded as theirs
      * before the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever
-     * offers it again.
+     * offers it again. One [isForList] is told to nobody before [startSending].
      */
-    suspend fun newContactAddress(contact: String): Result<String> = withContext(ioDispatcher) {
+    suspend fun newContactAddress(
+        contact: String,
+        isForList: Boolean = false,
+    ): Result<String> = withContext(ioDispatcher) {
         allocationMutex.withLock {
             runSuspendCatching {
                 ensurePublicAddressRestoreComplete()
@@ -346,6 +381,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     current.reserving(given.receiveIndex, given.addressType).copy(
                         contactAssignmentHistory = current.contactAssignmentHistory +
                             (contactKey to current.contactAssignmentHistory[contactKey].orEmpty() + given),
+                        unsentAddresses = current.unsentAddresses + listOfNotNull(info.address.takeIf { isForList }),
                     )
                 }
                 info.address

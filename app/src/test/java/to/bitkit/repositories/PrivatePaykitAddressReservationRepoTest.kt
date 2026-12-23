@@ -644,11 +644,11 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         givesAddressesFrom12()
         sut.mergeBackup(mapOf("nativeSegwit" to 11, "taproot" to 40), emptySet(), emptyMap()).getOrThrow()
         val given = List(3) { sut.newContactAddress(CONTACT_KEY).getOrThrow() }
-        assertEquals(emptyList(), given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = false) })
+        assertEquals(emptyList(), given.filter { !sut.startSending(CONTACT_KEY, it, isBackedUp = false) })
 
         sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("address14"), emptyMap()).getOrThrow()
 
-        val taken = given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = false) }
+        val taken = given.filter { !sut.startSending(CONTACT_KEY, it, isBackedUp = false) }
         assertEquals(listOf("address12", "address14"), taken)
     }
 
@@ -659,13 +659,37 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         // The other phone counts the merged addresses among its own, and knows whose they are.
         val merged = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 12, "address12")))
         sut.mergeBackup(mapOf("nativeSegwit" to 14), emptySet(), merged).getOrThrow()
-        assertEquals(emptyList(), given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = true) })
+        assertEquals(emptyList(), given.filter { !sut.startSending(CONTACT_KEY, it, isBackedUp = true) })
 
         val theirs = mapOf(OTHER_CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 13)))
         sut.mergeBackup(mapOf("nativeSegwit" to 14), emptySet(), theirs).getOrThrow()
 
-        val taken = given.filter { sut.isTakenElsewhere(CONTACT_KEY, it, isBackedUp = true) }
+        val taken = given.filter { !sut.startSending(CONTACT_KEY, it, isBackedUp = true) }
         assertEquals(listOf("address13"), taken)
+    }
+
+    @Test
+    fun `an address whose list never went out is only the other device's once that reserved it too`() = test {
+        givesAddressesFrom12()
+        val unsent = List(2) { sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow() }
+        val sent = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        assertTrue(sut.startSending(CONTACT_KEY, sent, isBackedUp = false))
+        val request = sut.newContactAddress(CONTACT_KEY).getOrThrow()
+        val reserved = reservationData.value.reservedReceiveIndexesByAddressType
+        // The other device gave the first to someone else, the second to the same contact and the rest to nobody.
+        val theirs = PaykitGivenAddress("nativeSegwit", 12, unsent[0])
+        val same = PaykitGivenAddress("nativeSegwit", 13, unsent[1])
+        val given = mapOf(OTHER_CONTACT_KEY to listOf(theirs), CONTACT_KEY to listOf(same))
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 15), emptySet(), given).getOrThrow()
+
+        assertEquals(OTHER_CONTACT_KEY, sut.contact(listOf(unsent[0])))
+        listOf(unsent[1], sent, request).forEach { assertEquals(CONTACT_KEY, sut.contact(listOf(it)), it) }
+        assertEquals(reserved, reservationData.value.reservedReceiveIndexesByAddressType)
+        assertFalse(sut.startSending(CONTACT_KEY, unsent[0], isBackedUp = true))
+        // The other device may have sent the second, so a copy that lacks it doesn't take it out any more.
+        sut.mergeBackup(mapOf("nativeSegwit" to 16), emptySet(), emptyMap()).getOrThrow()
+        assertEquals(CONTACT_KEY, sut.contact(listOf(unsent[1])))
     }
 
     private suspend fun givesAddressesFrom12() {
@@ -674,6 +698,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             Result.success(AddressDerivationInfo(address = "address12", index = 12)),
             Result.success(AddressDerivationInfo(address = "address13", index = 13)),
             Result.success(AddressDerivationInfo(address = "address14", index = 14)),
+            Result.success(AddressDerivationInfo(address = "address15", index = 15)),
         )
     }
 

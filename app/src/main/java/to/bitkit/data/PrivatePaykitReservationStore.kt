@@ -48,6 +48,8 @@ data class PrivatePaykitReservationData(
     val reservedReceiveIndexesByAddressType: Map<String, Set<Int>> = emptyMap(),
     /** Every address each contact got, by the contact's normalized public key. */
     val contactAssignmentHistory: Map<String, List<PaykitGivenAddress>> = emptyMap(),
+    /** Those of payment lists that never started to go out, so no contact knows them yet. */
+    val unsentAddresses: Set<String> = emptySet(),
     val publicAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
     val quarantinedPublicAddresses: Set<String> = emptySet(),
     val restoredReservedReceiveIndexCeilingsByAddressType: Map<String, Int> = emptyMap(),
