@@ -4,6 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -93,10 +95,10 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             reuseAccountId = active.id,
         )
 
-        assertEquals(active.copy(appId = SHOP.appId, sellerPubky = SHOP.sellerPubky), prepared.account)
+        assertEquals(active, prepared.account)
         assertEquals(WatchOnlyAccountClaimCodec.PAYLOAD_LENGTH, prepared.payload.size)
         verify(store, never()).reserveAccountIndex(any(), any())
-        verify(store).save(listOf(prepared.account))
+        verify(store, never()).save(any())
     }
 
     @Test
@@ -243,23 +245,76 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a chosen account takes the shop over from the account that had it`() = test {
-        val (old, other) = SHOP.copy(appId = "old shop") to SHOP.copy(sellerPubky = "another seller")
+    fun `a shared account takes the shop over from the account that had it right before it is sent`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+        val before = stored.shops()
+        val taken = before + mapOf("had it" to null, "chosen" to SHOP)
+        sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "chosen")
+        assertEquals(before, stored.shops())
+
+        sut.shareWith(SHOP, "chosen") { assertEquals(taken, stored.shops()) }
+
+        assertEquals(taken, stored.shops())
+    }
+
+    @Test
+    fun `a sharing that fails or is canceled gives the accounts their earlier shops back`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+        val before = stored.shops()
+
+        val failure = assertFailsWith<IllegalStateException> { sut.shareWith(SHOP, "chosen") { error("relay") } }
+        assertEquals("relay", failure.message)
+        assertEquals(before, stored.shops())
+
+        val sharing = launch { sut.shareWith(SHOP, "chosen") { awaitCancellation() } }
+        runCurrent()
+        assertEquals(SHOP, stored.shops()["chosen"])
+        sharing.cancelAndJoin()
+        assertEquals(before, stored.shops())
+    }
+
+    @Test
+    fun `a new account keeps the shop of a sharing that failed, and the earlier one gets it back`() = test {
         val stored = StoredAccounts(
             sharedAccount("had it", accountIndex = 1, shop = SHOP),
-            sharedAccount("chosen", accountIndex = 2, shop = old),
-            sharedAccount("same shop, other seller", accountIndex = 3, shop = other),
-            sharedAccount("other wallet", accountIndex = 1, shop = SHOP).copy(walletIndex = 1),
+            sharedAccount("new", accountIndex = 2, shop = null)
+                .copy(setupState = WatchOnlyAccountSetupState.Authorizing),
         )
 
-        repository(stored.store, mock<LightningService>())
-            .prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "chosen")
+        assertFailsWith<IllegalStateException> {
+            repository(stored.store, mock<LightningService>()).shareWith(SHOP, "new") { error("relay") }
+        }
 
-        assertEquals(
-            mapOf("had it" to null, "chosen" to SHOP, "same shop, other seller" to other, "other wallet" to SHOP),
-            stored.accounts.associate { it.id to it.shop },
-        )
-        verify(stored.store, times(1)).save(any())
+        assertEquals(mapOf("had it" to SHOP, "new" to SHOP), stored.shops())
+    }
+
+    @Test
+    fun `an account of another wallet is refused before any shop changes`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+
+        for (id in listOf("other wallet", "missing")) {
+            assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
+                sut.shareWith(SHOP, id) { error("shared") }
+            }
+        }
+
+        verify(stored.store, never()).update(any())
+    }
+
+    @Test
+    fun `an account no shop got doesn't take the shop's next link`() = test {
+        val unsent = sharedAccount("unsent", accountIndex = 2, shop = SHOP)
+            .copy(setupState = WatchOnlyAccountSetupState.PendingDelivery)
+        val stored = StoredAccounts(sharedAccount("active", accountIndex = 1, shop = SHOP), unsent)
+        val sut = repository(stored.store, mock<LightningService>())
+
+        assertFalse(sut.hasIncompleteSetup(RESTORED_AUTH_URL, SHOP))
+        val prepared =
+            sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "active")
+        assertEquals("active", prepared.account.id)
     }
 
     @Test
@@ -288,7 +343,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sut.prepareUnsignedClaim("pubkyauth://signin_grant?secret=$index", "paykit server", shop)
         }
 
-        assertEquals(shops, stored.accounts.map { it.shop })
         assertEquals(listOf(1, 2, 3), stored.accounts.map { it.accountIndex })
     }
 
@@ -904,8 +958,20 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             on { data } doAnswer { flowOf(WatchOnlyAccountData(accounts = accounts)) }
             onBlocking { load() } doAnswer { accounts }
             onBlocking { save(any()) } doAnswer { accounts = it.getArgument(0) }
+            onBlocking { update(any()) } doAnswer {
+                accounts = it.getArgument<(List<WatchOnlyAccountRecord>) -> List<WatchOnlyAccountRecord>>(0)(accounts)
+            }
         }
+
+        fun shops() = accounts.associate { it.id to it.shop }
     }
+
+    private fun accountsOfShops() = StoredAccounts(
+        sharedAccount("had it", accountIndex = 1, shop = SHOP),
+        sharedAccount("chosen", accountIndex = 2, shop = SHOP.copy(appId = "old shop")),
+        sharedAccount("same shop, other seller", accountIndex = 3, shop = SHOP.copy(sellerPubky = "another seller")),
+        sharedAccount("other wallet", accountIndex = 1, shop = SHOP).copy(walletIndex = 1),
+    )
 
     private fun account() = WatchOnlyAccountRecord(
         id = "account-id",

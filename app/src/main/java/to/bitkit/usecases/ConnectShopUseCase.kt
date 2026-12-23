@@ -108,8 +108,9 @@ class ConnectShopUseCase @Inject constructor(
         val account = prepared.account
         val isNew = account.setupState != WatchOnlyAccountSetupState.Active
         var isAuthorizing = account.setupState == WatchOnlyAccountSetupState.Authorizing
-        // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
-        runSuspendCatching {
+        // The shop can use the account as soon as it has it, so the account is tracked before it is sent. When this is
+        // canceled, it leaves the same as when it fails.
+        runCatching {
             wallet.run {
                 if (isNew) {
                     isAuthorizing = watchOnlyAccountRepo.beginAuthorization(account.id)
@@ -120,7 +121,9 @@ class ConnectShopUseCase @Inject constructor(
                 // With USDT off now, an answer that names the address is made again without it.
                 val answer = made?.takeUnless { it.sharesUsdt && !usdtPreferences.enabled.first() }
                     ?: answer(shop, wallet, prepared, usdtAddress)
-                wallet.run { send(request.rawUrl, wallet, key, answer, earlier = made) }
+                watchOnlyAccountRepo.shareWith(owner, account.id) {
+                    wallet.run { send(request.rawUrl, wallet, key, answer, earlier = made) }
+                }
             }
         }.onFailure {
             if (it is WatchOnlyAccountAuthorizationStartError) isAuthorizing = it.preserveAuthorizingState

@@ -13,7 +13,7 @@ With the approval of a shop, Bitkit can share what the shop needs to receive pay
 
 - Every other value is refused, and so are a repeated parameter and a claim without an app request that Paykit reads. A link without the parameter shares nothing.
 - A shop that comes back is recognized by its App ID and the seller's pubky, which Bitkit saves with the account. Bitkit preselects that account; for any other shop it preselects a new one. An account from before Paykit v0.2 has no shop saved and is picked by hand once.
-- A new account is a fresh native SegWit account. Account indexes begin at `1`, increase monotonically, and are never recycled. An unfinished account goes on with the next approval of the same link or the same shop.
+- A new account is a fresh native SegWit account. Account indexes begin at `1`, increase monotonically, and are never recycled. An unfinished account goes on with the next approval of the same link, or of the same shop if that may have it.
 - Bitkit names the account from the requesting service. The user can rename it later. The local name is not shared.
 - Sharing the USDT address is optional. It is the wallet's existing address: sharing it creates no account and grants no spending authority, but the shop sees its public balance and history. Bitkit reads the address again before sending and stops if it isn't the one the seller saw.
 
@@ -58,6 +58,7 @@ A message holds at most 2,008 bytes, what fits the relay's limit once encrypted.
 - What Bitkit keeps for a retry belongs to the link's request and what the link asks for. It is in memory only and goes with the open Paykit wallet, so also with a sign-out or a wipe.
 - Once the wallet of the approval closed, nothing is set up, signed or sent any more, not even a message made before.
 - Bitkit saves a new account, marks it as authorizing and loads it before the message is sent, because the shop can use the account as soon as it has it. An account that was never sent goes back to pending and is unloaded. One the shop may have stays loaded, whatever happens to the approval.
+- The shop is saved with its account right before the message is sent, and any other account it had loses it. If sending fails or is canceled, the accounts get their earlier shops back; only a new account the shop may have stays with it.
 - The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later.
 - Account registration and address revelation finish before the message is sent. LDK's periodic sync fetches transaction history; a full wallet sync isn't needed.
 - Disabling tracking unloads the account from LDK Node at runtime. It does not delete persisted wallet state, the xpub, or the shop's permissions.

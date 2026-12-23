@@ -98,6 +98,9 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     fun setUp() {
         openIn(wallet)
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(ByteArray(64) { 2 }, CERTIFICATE))
+        whenever { accountRepo.shareWith(any(), any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2).invoke()
+        }
         whenever { usdtRepo.paymentEndpoint() }
             .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}")))
         deliver { }
@@ -112,6 +115,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
             verifyBlocking(paykitAppsRepo) { open(LINK, null) }
             verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, null) }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
+            verifyBlocking(accountRepo) { shareWith(eq(ACCOUNT_SHOP), eq("account"), any()) }
             verifyBlocking(pubkyService) { deliverCompanionMessage(eq(LINK), eq("watch-only-account-v1"), any()) }
             verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, wallet) }
         }
@@ -260,7 +264,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         sending.await()
         connecting.cancelAndJoin()
 
-        verifyBlocking(accountRepo, never()) { cancelAuthorization(any(), any()) }
+        verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = true) }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
 
         deliver { }
