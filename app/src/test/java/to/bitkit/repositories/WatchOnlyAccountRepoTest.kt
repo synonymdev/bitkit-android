@@ -254,9 +254,13 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "chosen")
         assertEquals(before, stored.shops())
 
-        sut.shareWith(SHOP, "chosen") { assertEquals(taken, stored.shops()) }
+        sut.shareWith(SHOP, "chosen") {
+            assertEquals(taken, stored.shops())
+            assertEquals(emptySet(), stored.delivered)
+        }
 
         assertEquals(taken, stored.shops())
+        assertEquals(setOf("chosen"), stored.delivered)
     }
 
     @Test
@@ -268,6 +272,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val failure = assertFailsWith<IllegalStateException> { sut.shareWith(SHOP, "chosen") { error("relay") } }
         assertEquals("relay", failure.message)
         assertEquals(before, stored.shops())
+        assertEquals(emptySet(), stored.delivered)
 
         val sharing = launch { sut.shareWith(SHOP, "chosen") { awaitCancellation() } }
         runCurrent()
@@ -357,7 +362,11 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sharedAccount("other seller", accountIndex = 3, shop = SHOP.copy(sellerPubky = "another seller"))
                 .copy(setupState = authorizing),
             sharedAccount("reused", accountIndex = 4, shop = SHOP),
+            sharedAccount("other wallet", accountIndex = 1, shop = SHOP)
+                .copy(walletIndex = 1, setupState = authorizing),
+            sharedAccount("not delivered", accountIndex = 5, shop = SHOP).copy(setupState = authorizing),
         )
+        stored.delivered = stored.accounts.map { it.id }.toSet() - "not delivered"
 
         repository(stored.store, mock<LightningService>()).finishSetup(SHOP)
 
@@ -373,6 +382,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sharedAccount("other wallet", accountIndex = 1, shop = SHOP)
                 .copy(walletIndex = 1, setupState = WatchOnlyAccountSetupState.Authorizing),
         )
+        stored.delivered = setOf("running", "other wallet")
         val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
         val lightningService = mock<LightningService> { on { this.node } doReturn node }
         val sut = repository(stored.store, lightningService)
@@ -394,6 +404,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val stored = StoredAccounts(
             sharedAccount("shared again", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
         )
+        stored.delivered = setOf("shared again")
         val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
         val lightningService = mock<LightningService> { on { this.node } doReturn node }
         val sut = repository(stored.store, lightningService)
@@ -415,6 +426,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sharedAccount("newer", accountIndex = 2, shop = SHOP)
                 .copy(setupState = authorizing, requestFingerprint = newerLink),
         )
+        stored.delivered = setOf("earlier", "newer")
 
         sut.finishEarlierSetup(SHOP, newerLink)
         verify(stored.store).markActive("earlier")
@@ -430,6 +442,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sharedAccount("kept", accountIndex = 1, shop = SHOP)
                 .copy(setupState = WatchOnlyAccountSetupState.Authorizing),
         )
+        stored.delivered = setOf("kept")
         val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
         val lightningService = mock<LightningService> { on { this.node } doReturn node }
         val sut = repository(stored.store, lightningService)
@@ -450,8 +463,9 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val coordinator = WatchOnlyAccountLifecycleCoordinator()
         val lockAcquired = CompletableDeferred<Unit>()
         val releaseLock = CompletableDeferred<Unit>()
-        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(account))))
-        whenever(store.load()).thenReturn(listOf(account))
+        whenever(store.data).thenReturn(
+            flowOf(WatchOnlyAccountData(accounts = listOf(account), deliveredAccountIds = setOf(account.id))),
+        )
         val sut = repository(store, lightningService, coordinator)
         val lockHolder = launch {
             coordinator.withLock {
@@ -1031,13 +1045,15 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     /** A store that keeps what is saved to it. */
     private class StoredAccounts(vararg initial: WatchOnlyAccountRecord) {
         var accounts = initial.toList()
+        var delivered = emptySet<String>()
         val store = mock<WatchOnlyAccountStore> {
-            on { data } doAnswer { flowOf(WatchOnlyAccountData(accounts = accounts)) }
+            on { data } doAnswer { flowOf(WatchOnlyAccountData(accounts, deliveredAccountIds = delivered)) }
             onBlocking { load() } doAnswer { accounts }
             onBlocking { save(any()) } doAnswer { accounts = it.getArgument(0) }
             onBlocking { update(any()) } doAnswer {
                 accounts = it.getArgument<(List<WatchOnlyAccountRecord>) -> List<WatchOnlyAccountRecord>>(0)(accounts)
             }
+            onBlocking { markDelivered(any()) } doAnswer { delivered = delivered + it.getArgument<String>(0) }
         }
 
         fun shops() = accounts.associate { it.id to it.shop }

@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.AddressType
@@ -117,6 +118,20 @@ class WatchOnlyAccountRepo @Inject constructor(
             }
         }
 
+    /**
+     * Prepares the claim of an account that a shop may already have, whatever became of its setup. Fails when the
+     * account is no longer in this wallet, as no other can take its place.
+     */
+    suspend fun prepareClaimAgain(id: String): PreparedWatchOnlyAccountClaim = withContext(bgDispatcher) {
+        lifecycleCoordinator.withLock {
+            val walletIndex = lightningService.currentWalletIndex
+            val current = store.load()
+            val account = current.firstOrNull { it.id == id && it.walletIndex == walletIndex }
+                ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            prepareClaim(current, account)
+        }
+    }
+
     private suspend fun prepareClaim(
         current: List<WatchOnlyAccountRecord>,
         account: WatchOnlyAccountRecord,
@@ -151,6 +166,7 @@ class WatchOnlyAccountRepo @Inject constructor(
         try {
             share()
             isShared = true
+            store.markDelivered(id)
         } finally {
             if (!isShared) {
                 restoreShops(earlier.filter { it.id != id || it.setupState == WatchOnlyAccountSetupState.Active })
@@ -174,8 +190,9 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
 
     /**
-     * Finishes the setup of the account [shop] got, once that shop has joined. An earlier approval of the shop can end
-     * during a newer setup, so an account that is shared for the first time is left alone until [endSetup].
+     * Finishes the setup of the account that [shop] got from this wallet, once the shop has joined. An account whose
+     * message may not have arrived isn't the one it joined with. An earlier approval of the shop can end during a newer
+     * setup, so an account that is shared for the first time is left alone until [endSetup].
      */
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = finishSetups(shop) { true }
 
@@ -192,9 +209,11 @@ class WatchOnlyAccountRepo @Inject constructor(
     ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
             val walletIndex = lightningService.currentWalletIndex
-            store.load()
+            val current = store.data.first()
+            current.accounts
                 .filter { it.walletIndex == walletIndex && it.shop == shop && it.id != runningSetupId }
                 .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing && isShared(it) }
+                .filter { it.id in current.deliveredAccountIds }
                 .forEach { store.markActive(it.id) }
         }
     }
@@ -425,7 +444,8 @@ class WatchOnlyAccountRepo @Inject constructor(
         shop: WatchOnlyAccountShop?,
     ): WatchOnlyAccountRecord? {
         val incomplete = filter { it.walletIndex == walletIndex && it.setupState != WatchOnlyAccountSetupState.Active }
-        return incomplete.firstOrNull { it.requestFingerprint == fingerprint }
+        // Two sellers can open the same link, and the account of one never goes to the other.
+        return incomplete.firstOrNull { it.requestFingerprint == fingerprint && (it.shop == null || it.shop == shop) }
             ?: shop?.let {
                 incomplete.firstOrNull { account ->
                     account.setupState == WatchOnlyAccountSetupState.Authorizing && account.shop == it

@@ -105,6 +105,12 @@ class WatchOnlyAccountStore @Inject constructor(
         checkNotNull(reservedIndex)
     }
 
+    /** Saves that the shop of the account [id] has it for sure. */
+    suspend fun markDelivered(id: String) = withContext(ioDispatcher) {
+        store.updateData { current -> current.markAccountDelivered(id) }
+        Unit
+    }
+
     suspend fun markActive(id: String) = withContext(ioDispatcher) {
         store.updateData { current -> current.markAccountActive(id) }
         Unit
@@ -130,6 +136,8 @@ data class WatchOnlyAccountData(
     val accountsPendingRemoval: List<WatchOnlyAccountRecord> = emptyList(),
     val highestAccountIndexByWallet: Map<String, Int> = emptyMap(),
     val pendingAccountIndexByRequest: Map<String, Int> = emptyMap(),
+    /** The accounts whose setup hasn't finished though their shop has them. Only this device knows, no backup does. */
+    val deliveredAccountIds: Set<String> = emptySet(),
 )
 
 data class WatchOnlyAccountReconciliationState(
@@ -158,9 +166,10 @@ internal fun WatchOnlyAccountData.reserveAccountIndex(
     requestFingerprint: String,
 ): WatchOnlyAccountIndexReservation {
     val requestKey = "$walletIndex:$requestFingerprint"
-    pendingAccountIndexByRequest[requestKey]?.let {
-        return WatchOnlyAccountIndexReservation(data = this, accountIndex = it)
-    }
+    // An index an account has already is that of another seller who opened the same link.
+    pendingAccountIndexByRequest[requestKey]
+        ?.takeIf { index -> accounts.none { it.walletIndex == walletIndex && it.accountIndex == index } }
+        ?.let { return WatchOnlyAccountIndexReservation(data = this, accountIndex = it) }
 
     val walletKey = walletIndex.toString()
     val highestPersistedIndex = accounts
@@ -179,6 +188,11 @@ internal fun WatchOnlyAccountData.reserveAccountIndex(
     )
 }
 
+internal fun WatchOnlyAccountData.markAccountDelivered(id: String): WatchOnlyAccountData {
+    val isUnfinished = accounts.any { it.id == id && it.setupState != WatchOnlyAccountSetupState.Active }
+    return if (isUnfinished) copy(deliveredAccountIds = deliveredAccountIds + id) else this
+}
+
 internal fun WatchOnlyAccountData.markAccountActive(id: String): WatchOnlyAccountData {
     val account = checkNotNull(accounts.firstOrNull { it.id == id }) {
         "Watch-only account '$id' not found"
@@ -194,6 +208,7 @@ internal fun WatchOnlyAccountData.markAccountActive(id: String): WatchOnlyAccoun
     return copy(
         accounts = updatedAccounts,
         pendingAccountIndexByRequest = pendingAccountIndexByRequest - requestKey,
+        deliveredAccountIds = deliveredAccountIds - id,
     )
 }
 
@@ -279,14 +294,14 @@ private fun List<WatchOnlyAccountRecord>.sanitizedAccounts(
 ): List<WatchOnlyAccountRecord> {
     val ids = mutableSetOf<String>()
     val managementKeys = mutableSetOf<String>()
-    val incompleteRequestKeys = mutableSetOf<String>()
+    val incompleteRequestKeys = mutableSetOf<Pair<String, String?>>()
 
     return mapNotNull { input ->
         if (!input.isUsableAccount(serializeXpub)) return@mapNotNull null
         val account = input.normalizedTrackingState()
         val incompleteRequestKey = account
             .takeIf { it.setupState != WatchOnlyAccountSetupState.Active }
-            ?.allocationRequestKey()
+            ?.let { it.allocationRequestKey() to it.sellerPubky }
         if (account.id in ids || account.managementKey() in managementKeys) return@mapNotNull null
         if (incompleteRequestKey != null && incompleteRequestKey in incompleteRequestKeys) return@mapNotNull null
         ids += account.id

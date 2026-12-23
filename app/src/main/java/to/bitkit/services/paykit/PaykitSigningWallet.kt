@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -37,6 +38,9 @@ class PaykitSigningWallet(
     /** This device's own app in the wallet; null until the wallet runs. */
     @Volatile
     internal var app: NativeWallet? = null
+
+    /** What shops were answered while the wallet is open, so none of it outlasts a sign-out or a wipe. */
+    internal val shopAnswers = ConcurrentHashMap<PaykitShopAnswer.Key, PaykitShopAnswer>()
 
     /** Runs [call] on the wallet's host. Fails with [PaykitWalletClosedError] once the wallet is closed. */
     suspend fun <T> run(call: suspend (WalletHost) -> T): T {

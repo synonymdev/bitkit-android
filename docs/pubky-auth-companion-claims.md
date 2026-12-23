@@ -13,7 +13,7 @@ With the approval of a shop, Bitkit can share what the shop needs to receive pay
 
 - Every other value is refused, and so are a repeated parameter and a claim without an app request that Paykit reads. A link without the parameter shares nothing.
 - A shop that comes back is recognized by its App ID and the seller's pubky, which Bitkit saves with the account. Bitkit preselects that account; for any other shop it preselects a new one. An account from before Paykit v0.2 has no shop saved and is picked by hand once.
-- A new account is a fresh native SegWit account. Account indexes begin at `1`, increase monotonically, and are never recycled. An unfinished account goes on with the next approval of the same link, or of the same shop if that may have it.
+- A new account is a fresh native SegWit account. Account indexes begin at `1`, increase monotonically, and are never recycled. An unfinished account goes on with the next approval of the same link, or of the same shop if that may have it. It never goes to another seller, not even one who opens the same link.
 - Bitkit names the account from the requesting service. The user can rename it later. The local name is not shared.
 - Sharing the USDT address is optional. It is the wallet's existing address: sharing it creates no account and grants no spending authority, but the shop sees its public balance and history. Bitkit reads the address again before sending and stops if it isn't the one the seller saw.
 
@@ -55,11 +55,11 @@ A message holds at most 2,008 bytes, what fits the relay's limit once encrypted.
 - bitkit-core's `pubkyDeliverCompanionMessage` encrypts the message with the link's secret and sends it over a relay channel derived from the claim and that secret. It approves nothing.
 - Bitkit sends the message first and approves the shop once it is sent. If sending fails, nothing is approved and the seller can try again.
 - When a message may have arrived although sending failed, a retry sends the same bytes again. The account and the USDT choice can't be changed for that link then. It is made again without the address only if USDT was switched off meanwhile.
-- What Bitkit keeps for a retry belongs to the link's request, what the link asks for and the sign-in. It is in memory only and goes with a sign-out or a wipe.
+- What Bitkit keeps for a retry belongs to the link's request and what the link asks for. It is in memory only and goes with the open Paykit wallet, so also with a sign-out or a wipe. Once it is gone, nothing is shared in its place before the seller has chosen what: a sheet that opened with it goes back to the consent, with the USDT address switched off.
 - Once the wallet of the approval closed, nothing is set up, signed or sent any more, not even a message made before.
 - Bitkit saves a new account, marks it as authorizing and loads it before the message is sent, because the shop can use the account as soon as it has it. An account that was never sent goes back to pending and is unloaded. One the shop may have stays loaded, whatever happens to the approval.
 - The shop is saved with its account right before the message is sent, and any other account it had loses it. If sending fails or is canceled, the accounts get their earlier shops back; only a new account the shop may have stays with it.
-- The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later. An earlier approval of the same shop that ends during a newer setup finishes only an account that was shared for it too, not one that is new in that setup.
+- The account becomes active when the shop has joined, right away or when an approval that was cut short finishes later. That counts only for an account whose message arrived for sure, and only in the wallet it belongs to: an earlier approval of the shop can end while another account is still being sent. One that is new in a newer setup waits for that setup's own approval, also once it has arrived.
 - Account registration and address revelation finish before the message is sent. LDK's periodic sync fetches transaction history; a full wallet sync isn't needed.
 - Disabling tracking unloads the account from LDK Node at runtime. It does not delete persisted wallet state, the xpub, or the shop's permissions.
 - LDK Node starts without the accounts; after each start a WorkManager worker loads enabled active or authorizing accounts into the running node, and keeps loading when the app closes. Electrum full scans use a batch size of `100` and stop gap of `1000`.

@@ -93,14 +93,13 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val openToken = MutableStateFlow(1L)
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
+    private val app = mock<NativeWallet>()
+    private val wallet = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
     private val walletService = mock<PaykitWalletService> {
         on { ringPubky() } doReturn SELLER
         on { openToken } doReturn openToken
-        on { signInId } doReturn MutableStateFlow(0L)
-        on { signingWallet() } doAnswer { wallet }
+        on { signingWallet() } doReturn wallet
     }
-    private val app = mock<NativeWallet>()
-    private var wallet = wallet(SELLER)
     private val accountRepo = mock<WatchOnlyAccountRepo> {
         on { currentWalletAccounts } doReturn MutableStateFlow(listOf(account()))
     }
@@ -126,13 +125,14 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             .thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { ringSignInRepo.openPaykitWallet() }.thenReturn(Result.success(true))
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(SIGNATURE, CERTIFICATE))
+        whenever { usdtRepo.paymentEndpoint() }
+            .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}")))
+        val prepared = PreparedWatchOnlyAccountClaim(account(), PAYLOAD)
+        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }.thenReturn(prepared)
+        whenever { accountRepo.prepareClaimAgain("account") }.thenReturn(prepared)
         whenever { accountRepo.shareWith(any(), any(), any()) }.doSuspendableAnswer {
             it.getArgument<suspend () -> Unit>(2).invoke()
         }
-        whenever { usdtRepo.paymentEndpoint() }
-            .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}")))
-        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
-            .thenReturn(PreparedWatchOnlyAccountClaim(account(), PAYLOAD))
         whenever { accountRepo.beginAuthorization("account") }.thenReturn(false)
         deliver { }
     }
@@ -404,17 +404,6 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an account ring's shop was approved for isn't shared from another pubky's wallet`() = test {
-        connect().getOrThrow()
-        returned(opened.single().wayBack("x-success"))
-        wallet = wallet("5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo")
-
-        assertIs<PaykitWalletClosedError>(connect().exceptionOrNull())
-
-        verifyNoInteractions(accountRepo, pubkyService, app)
-    }
-
-    @Test
     fun `a wallet that never opens ends with the time of the link`() = test {
         connect().getOrThrow()
         openToken.value = 0L
@@ -450,6 +439,26 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         verifyNoInteractions(sharedPubkyClient, ringSignInRepo)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `an answer that is gone neither opens ring nor goes to it as a choice`() = test {
+        assertIs<ShopAnswerGoneError>(connect(ShopChoice(ACCOUNT_NAME, isAsked = false)).exceptionOrNull())
+
+        verifyNoInteractions(sharedPubkyClient, ringSignInRepo)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `what ring approved for one pubky is never shared from another one's wallet`() = test {
+        connect().getOrThrow()
+        returned(opened.single().wayBack("x-success"))
+        val other = PaykitSigningWallet(mock(), "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo", 1) {}
+        whenever(walletService.signingWallet()).thenReturn(other)
+
+        assertIs<PaykitWalletClosedError>(connect().exceptionOrNull())
+
+        verifyNoInteractions(accountRepo, pubkyService)
     }
 
     @Test
@@ -533,8 +542,6 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private suspend fun returned(link: String) = walletService.ringShop.onReturn(link)
 
     // The keychain outlives the use case, as it outlives the process.
-    private fun wallet(publicKey: String) = PaykitSigningWallet(mock(), publicKey, 0) {}.also { it.app = app }
-
     private fun createSut(): ConnectShopUseCase {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)

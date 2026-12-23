@@ -758,6 +758,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun endSignIn(block: suspend () -> Unit) {
         generation.incrementAndGet()
         _signInId.update { it + 1 }
+        // At once, though [block] may have to wait for a start under way.
+        openSigningWallet?.close()
         stop(block)
     }
 

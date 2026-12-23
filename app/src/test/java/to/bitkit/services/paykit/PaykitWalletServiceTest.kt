@@ -1442,6 +1442,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out lets nothing more be signed, though its wallet still waits to close`() = test {
+        val shutdown = CompletableDeferred<Unit>()
+        runningWallet { whenever(it.shutdown()).doSuspendableAnswer { shutdown.await() } }
+        val closing = launch { sut.shutdown() }
+        runCurrent()
+        val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
+        sut.openSigningWallet = wallet
+
+        val signingOut = launch { sut.signOut() }
+        runCurrent()
+        assertFailsWith<PaykitWalletClosedError> { wallet.run {} }
+
+        shutdown.complete(Unit)
+        joinAll(closing, signingOut)
+    }
+
+    @Test
     fun `a grant is made only for the identity that approved it`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, "bb", null)
         val grants = sut.grantApprover(SECRET_KEY)
