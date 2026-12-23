@@ -233,6 +233,26 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a request the list shows leaves it once an allowance pays it`() = test {
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.isPayingAutomatically(OPEN.key)).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN.copy(awaitsAutomaticPayment = true), OTHER))
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(listOf(OPEN.key, OTHER.key), sut.uiState.value.listed.map { it.key })
+
+        paying.value = setOf(OPEN.key, OTHER.key)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OTHER.key), sut.uiState.value.listed.map { it.key })
+    }
+
+    @Test
     fun `a subscription's period being paid can't be paid again either`() = test {
         val paying = MutableStateFlow(emptySet<String>())
         val periods = listOf(BillingPeriod(0uL, 10uL), BillingPeriod(10uL, 20uL))
