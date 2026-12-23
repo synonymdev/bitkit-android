@@ -1561,6 +1561,30 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a closed sheet goes on once it is opened again after ring approved the shop, and ends there`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        sut.onSheetClosed(SHOP_LINK)
+
+        // Nothing is kept once the shop has everything.
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()), Result.success(null))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        ToastEventBus.events.test {
+            linksReadyAfterRing.emit(SHOP_LINK)
+            advanceUntilIdle()
+            loadShop(sut)
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
     fun `an approval on its way to ring waits for the unlock`() = test {
         val passed = mutableListOf<Boolean>()
         whenever(connectShop(any(), any(), any())).doSuspendableAnswer {

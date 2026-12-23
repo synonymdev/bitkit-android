@@ -93,7 +93,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             // Only the user can finish it in Ring, so the sheet doesn't say that Bitkit does.
             connectShop.isAskingRing.filter { it }.collect { _uiState.update { it.copy(isFinishing = false) } }
         }
-        viewModelScope.launch { connectShop.linksReadyAfterRing.collect { goOnAfterRing(it) } }
+        viewModelScope.launch {
+            // A sheet that was closed is opened again for it, and then goes on as it loads.
+            connectShop.linksReadyAfterRing.filter { it == openUrl }.collect { goOnAfterRing(it) }
+        }
         viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
     }
 
