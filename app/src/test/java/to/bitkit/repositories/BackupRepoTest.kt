@@ -1413,6 +1413,25 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change of the paykit store in the last upload before a reset asks for none in the next wallet`() = test {
+        val statuses = stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        statuses.value = emptyMap()
+        sut.setWiping(false)
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `a last upload of the paykit store that outlasts the reset never reaches the next wallet`() = test {
         stubPaykitStoreObserving()
         paykitStoreChanges.value = 1L

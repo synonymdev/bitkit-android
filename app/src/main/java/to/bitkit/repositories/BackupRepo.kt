@@ -1211,8 +1211,11 @@ class BackupRepo @Inject constructor(
             vssClients.withWallet {
                 categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
                     val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
-                    val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
-                    if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+                    val change = paykitStoreBackups.changes.value
+                    if (change <= markedPaykitStoreChange && status?.isRequired != true) return@withLock
+                    paykitStoreBackups.upload()
+                    // The next wallet has nothing of this change to back up.
+                    markedPaykitStoreChange = maxOf(markedPaykitStoreChange, change)
                 }
             }
         }
