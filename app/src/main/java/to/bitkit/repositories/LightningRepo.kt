@@ -1692,12 +1692,17 @@ class LightningRepo @Inject constructor(
         }
 
         val typeStr = addressType.toSettingsString()
-        val newMonitored = if (enabled) (oldMonitored + typeStr).distinct() else oldMonitored.filter { it != typeStr }
 
-        suspend fun rollback() = settingsStore.update { it.copy(addressTypesToMonitor = oldMonitored) }
+        // Only this type changes, as a merged or restored backup can bring others at any time.
+        fun List<String>.changed() = if (enabled) (this + typeStr).distinct() else filter { it != typeStr }
+
+        suspend fun rollback() = settingsStore.update {
+            val isUntouched = it.addressTypesToMonitor == oldMonitored.changed()
+            if (isUntouched) it.copy(addressTypesToMonitor = oldMonitored) else it
+        }
 
         return runCatching {
-            settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
+            settingsStore.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor.changed()) }
             if (enabled) {
                 lightningService.addAddressTypeToMonitor(addressType)
             } else {
@@ -1707,6 +1712,7 @@ class LightningRepo @Inject constructor(
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
         }.onFailure {
+            if (it is CancellationException) throw it
             rollback()
             Logger.error("setMonitoring failed", it, context = TAG)
         }

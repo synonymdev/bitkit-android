@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -8972,6 +8973,54 @@ class LightningRepoTest : BaseUnitTest() {
         verify(lightningService).addAddressTypeToMonitor(any())
         verify(lightningService).addAddressTypeToMonitor(AddressType.P2PKH)
         assertEquals(version + 1, sut.monitoredTypesVersion.value)
+    }
+
+    @Test
+    fun `a change of one watched type keeps those that came meanwhile, whether it succeeds or fails`() = test {
+        startNodeForTesting()
+        for (isFailing in listOf(false, true)) {
+            val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+            // A merge or a restore adds its types right after this change read the settings, and one more during it.
+            whenever(settingsStore.data).thenReturn(
+                flow {
+                    val read = settings.value
+                    if (read.addressTypesToMonitor.size == 1) {
+                        settings.update { it.copy(addressTypesToMonitor = listOf("nativeSegwit", "legacy")) }
+                    }
+                    emit(read)
+                }
+            )
+            whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer {
+                settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "nestedSegwit") }
+                if (isFailing) throw AppError("node refused")
+            }
+
+            assertEquals(isFailing, sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+
+            val kept = settings.value.addressTypesToMonitor
+            assertTrue(kept.containsAll(listOf("nativeSegwit", "legacy", "nestedSegwit")), "$isFailing: $kept")
+        }
+    }
+
+    @Test
+    fun `a cancelled change of a watched type ends as cancelled and writes nothing more`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        whenever(lightningService.addAddressTypeToMonitor(any()))
+            .thenAnswer { throw CancellationException("cancelled") }
+
+        assertFailsWith<CancellationException> { sut.setMonitoring(AddressType.P2TR, enabled = true) }
+
+        verifyBlocking(settingsStore, times(1)) { update(any()) }
+    }
+
+    private fun stubSettings(settings: SettingsData): MutableStateFlow<SettingsData> {
+        val stored = MutableStateFlow(settings)
+        whenever(settingsStore.data).thenReturn(stored)
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            stored.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        return stored
     }
 
     @Test
