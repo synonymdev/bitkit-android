@@ -3389,6 +3389,7 @@ class AppViewModel @Inject constructor(
             }
 
             isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
+            step == SendRoute.Confirm -> setSendEffect(SendEffect.ReviewAgain)
         }
         refreshOnchainSendIfNeeded()
         estimateLightningRoutingFeesIfNeeded()
@@ -8266,6 +8267,9 @@ sealed class SendEffect {
 
     /** Shows [route] in place of the other asset's review. */
     data class ShowPaykitConfirmation(val route: SendRoute) : SendEffect()
+
+    /** Shows the review again, ready for another swipe, as the last one paid nothing. */
+    data object ReviewAgain : SendEffect()
 }
 
 sealed class MainScreenEffect {

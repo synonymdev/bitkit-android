@@ -276,6 +276,14 @@ internal fun NavController.navigateToSendError(route: SendRoute.Error) {
     navigateTo(route)
 }
 
+/** Goes back to the review from the screens a swipe opened, and resets it for another swipe. */
+internal fun NavController.returnToSendConfirm() {
+    popBackStack(SendRoute.Confirm, inclusive = false)
+    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
+        ?.savedStateHandle
+        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+}
+
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     navigateTo(SendRoute.Amount) {
@@ -484,6 +492,7 @@ fun SendSheet(
                             }
                             navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
                         }
+                        is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
                             val state = appViewModel.sendUiState.value

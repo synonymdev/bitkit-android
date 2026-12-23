@@ -14822,6 +14822,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hardware payment whose destination changed goes back to the review of the new one`() = test {
+        openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        stubDestinations { listOf(onchainDestination(35_000u).copy(payload = OTHER_REGTEST_ADDRESS)) }
+        whenever { payReviewedRequest() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+
+        sut.sendEffect.test {
+            assertEquals(HwRequestPayment.Changed, sut.payRequestWithHardware(signed))
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        val state = sut.sendUiState.value
+        assertEquals(HARDWARE_WALLET_ID, state.hardwareWalletId)
+        assertEquals(OTHER_REGTEST_ADDRESS to 35_000uL, state.address to state.amount)
+        assertTrue(state.confirmedWarnings.isEmpty())
+    }
+
+    @Test
     fun `a request paid from a hardware wallet gets its contact in that wallet's activity`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
 
