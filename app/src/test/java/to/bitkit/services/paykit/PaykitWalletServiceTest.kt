@@ -824,6 +824,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the store of a sign-in ring approved is kept for its installation, whatever the start before left`() = test {
+        whenever(store.exists).thenReturn(true)
+        fun saved(identity: String, session: String?) = whenever(
+            keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name),
+        ).thenReturn(Json.encodeToString(ringSignInState(identity, session)))
+
+        saved(ALICE, "session")
+        assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
+        verify(store, never()).delete()
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)
+
+        saved(ALICE, session = null)
+        assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
+        verify(store, times(1)).delete()
+        saved(BOB, "session")
+        assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
+        verify(store, times(2)).delete()
+    }
+
+    private fun ringSignInState(identity: String, sessionSecret: String?) = PaykitRingSignInState(
+        identity = identity,
+        enrollment = PaykitEnrollmentState.fresh(identity),
+        appId = "app",
+        clientSecretKey = "client",
+        capabilities = "/pub/app/record:rw",
+        approvalLink = "pubkyauth://signin_grant",
+        nonce = "nonce",
+        expiresAtMs = Long.MAX_VALUE,
+        sessionSecret = sessionSecret,
+    )
+
+    @Test
     fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
         val stateStore = MemoryStateStore(
             PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE),
