@@ -500,7 +500,10 @@ data class PaykitSentRequest(
     val usdtUnits: ULong? = null,
     /** The payer's attempt that the payment proof names, null while there is no proof. */
     val attemptId: String? = null,
-    /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
+    /**
+     * The USDT transfer that Paykit credited to the request with [receiptMsgId]; until then the one its payment proof
+     * names, also one that doesn't pay it.
+     */
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
@@ -562,19 +565,25 @@ data class PaykitSentRequest(
 
     fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
-    /** Whether its proof, and no bitcoin, paid it. */
-    val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
+    /** Whether Paykit credited [usdtReceived] to it: it is paid, its receipt is kept, and no bitcoin paid it. */
+    val isPaidInUsdt: Boolean
+        get() = status == Status.PAID && receiptMsgId != null && paidWith == null && usdtReceived != null
 
-    /** What [usdtReceived] is to this request, null when none arrived. */
+    /**
+     * What [usdtReceived] is to this request, null when none arrived. One that Paykit didn't credit may have paid
+     * another request, so until this one is paid it only tells why it can't pay it, or null when nothing speaks
+     * against it.
+     */
     val usdtResult: UsdtResult?
         get() {
             val received = usdtReceived ?: return null
+            if (status == Status.PAID) return UsdtResult.VERIFIED.takeIf { isPaidInUsdt }
             val tolerance = PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs.toLong()
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
                 isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
-                else -> UsdtResult.VERIFIED
+                else -> null
             }
         }
 }

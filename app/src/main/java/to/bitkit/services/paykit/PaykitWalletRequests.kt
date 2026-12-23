@@ -293,8 +293,11 @@ class PaykitWalletRequests internal constructor(
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
 
-    /** What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept. */
-    private val verifiedPayments = ConcurrentHashMap<String, List<String>>()
+    /** The payment of each attempt that Paykit is about to credit, until [keepChecked]. */
+    private val verifiedPayments = ConcurrentHashMap<String, VerifiedPayment>()
+
+    /** The USDT transfer that the proof of each attempt names, credited or not, until [keepChecked]. */
+    private val usdtTransfers = ConcurrentHashMap<String, PaykitUsdtReceived>()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -478,6 +481,8 @@ class PaykitWalletRequests internal constructor(
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
 
     private class BlockList(val wallet: NativeWallet, val peers: Set<String>)
+
+    private class VerifiedPayment(val payments: List<String>, val usdt: PaykitUsdtReceived?)
 
     // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
     private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
@@ -1448,9 +1453,10 @@ class PaykitWalletRequests internal constructor(
                         readFeed(wallet, followsOrders = false)
                     }
                     PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record.record, null) }
+                }.also {
+                    keepChecked(it.getOrNull(), record, wallet)
                 }.onSuccess {
                     isStale = true
-                    if (it != null) keepReceipt(it, record, wallet)
                 }.onFailure {
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
@@ -1515,37 +1521,62 @@ class PaykitWalletRequests internal constructor(
     private fun List<PeriodView>.toBillingPeriods() =
         map { it.billingPeriod.toPaykitBillingPeriod() }.sortedBy { it.startsAt }
 
-    /**
-     * Keeps the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checked the proof,
-     * with the request it was sent for.
-     */
+    /** Takes the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checks the proof. */
     fun onUsdtReceived(attemptId: String, received: PaykitUsdtReceived) {
-        val wallet = wallet() ?: return
-        val isChanged = mutateOrders(wallet) { orders ->
-            // One transfer is for one request, whatever other proofs name it.
-            val order = orders.firstOrNull { it.usdtReceived?.transfer == received.transfer }
-                ?: orders.firstOrNull { it.attemptId == attemptId }
-                ?: return@mutateOrders orders
-            orders.map { if (it.id == order.id) it.copy(usdtReceived = received) else it }
-        }
-        if (isChanged) notifyChanged()
+        usdtTransfers[attemptId] = received
     }
 
-    /** Keeps what the payment Paykit is about to credit for [attemptId] is known by, for the receipt it sends. */
-    fun onPaymentVerified(attemptId: String, payments: List<String>) {
-        verifiedPayments[attemptId] = payments
+    /**
+     * Takes what the payment Paykit is about to credit for [attemptId] is known by, for the receipt it sends, and its
+     * transfer when it is in [usdt].
+     */
+    fun onPaymentVerified(attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived? = null) {
+        verifiedPayments[attemptId] = VerifiedPayment(payments, usdt)
     }
 
-    // For that payment alone: another one to the same address was not credited.
-    private fun keepReceipt(msgId: String, record: PayeeRequest, wallet: NativeWallet) {
-        val payments = record.attemptId?.let(verifiedPayments::remove) ?: return
+    /**
+     * Keeps what Paykit's check of the proof in [record] found, once it answered: the credited payment with the receipt
+     * [msgId], or else the USDT transfer that the proof names.
+     */
+    private fun keepChecked(msgId: String?, record: PayeeRequest, wallet: NativeWallet) {
+        val attemptId = record.attemptId ?: return
+        val hash = record.requestHash?.toHex() ?: return
+        val payment = verifiedPayments.remove(attemptId)
+        val received = usdtTransfers.remove(attemptId)
         runCatching {
-            receipts.add(msgId, payments)
-            mutateOrders(wallet) { orders ->
-                orders.map { if (it.requestHash == record.requestHash?.toHex()) it.copy(receiptMsgId = msgId) else it }
+            when {
+                msgId == null -> received != null && keepUncredited(received, hash, wallet)
+                else -> payment != null && keepReceipt(msgId, payment, hash, wallet)
             }
+        }.onSuccess { isChanged ->
+            if (isChanged) notifyChanged()
         }.onFailure {
-            Logger.warn("Failed to keep a Paykit receipt", it, context = TAG)
+            Logger.warn("Failed to keep a payment of a Paykit request", it, context = TAG)
+        }
+    }
+
+    // It stays with the first request whose proof names it, as one transfer never shows with two.
+    private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
+        mutateOrders(wallet) { orders ->
+            if (orders.any { it.usdtReceived?.transfer == received.transfer }) return@mutateOrders orders
+            orders.map {
+                if (it.requestHash == hash && it.receiptMsgId == null) it.copy(usdtReceived = received) else it
+            }
+        }
+
+    // For that payment alone: another one to the same address was not credited, nor was a USDT transfer the request
+    // kept before. The credited transfer is this request's, whichever other one a proof named it for.
+    private fun keepReceipt(msgId: String, payment: VerifiedPayment, hash: String, wallet: NativeWallet): Boolean {
+        receipts.add(msgId, payment.payments)
+        val transfer = payment.usdt?.transfer
+        return mutateOrders(wallet) { orders ->
+            orders.map {
+                when {
+                    it.requestHash == hash -> it.copy(receiptMsgId = msgId, usdtReceived = payment.usdt)
+                    transfer != null && it.usdtReceived?.transfer == transfer -> it.copy(usdtReceived = null)
+                    else -> it
+                }
+            }
         }
     }
 
@@ -1561,8 +1592,8 @@ class PaykitWalletRequests internal constructor(
                     PaykitRecordReadOwed.retrying(receive = { readFeed(wallet, followsOrders = false) }) {
                         wallet.confirmPayment(record.record, null)
                     }
-                }.onSuccess {
-                    if (it != null) keepReceipt(it, record, wallet)
+                }.also {
+                    keepChecked(it.getOrNull(), record, wallet)
                 }.onFailure {
                     Logger.warn(
                         "Failed to read a Paykit receipt again: '${PaykitWalletService.describe(it)}'",
@@ -1684,6 +1715,8 @@ class PaykitWalletRequests internal constructor(
     fun onReset() {
         isSynced = false
         lastRead = null
+        verifiedPayments.clear()
+        usdtTransfers.clear()
         incomingExpiry.schedule(emptyList(), nowMs = 0)
         dueChange.schedule(emptyList(), nowMs = 0)
         sentExpiry.schedule(emptyList(), nowMs = 0)

@@ -83,7 +83,9 @@ class PaykitOrderPaymentsTest {
         assertEquals(emptyMap(), sut.find(listOf(order)))
         whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
 
-        assertEquals(emptyMap(), sut.find(listOf(paid.copy(usdtReceived = RECEIVED))))
+        val paidInUsdt = paid.copy(usdtReceived = RECEIVED, receiptMsgId = "receipt")
+        assertEquals(emptyMap(), sut.find(listOf(paidInUsdt)))
+        assertEquals(setOf("id"), sut.find(listOf(paidInUsdt.copy(receiptMsgId = null))).keys)
         assertEquals(setOf("id"), sut.find(listOf(paid)).keys)
     }
 
