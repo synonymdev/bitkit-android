@@ -14,6 +14,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -34,6 +35,7 @@ class PaykitErrorMessageTest : BaseUnitTest() {
             HomeserverException.Timeout(),
             InternalException("panicked"),
             PubkyException.Transport("lost"),
+            PaykitWalletClosedError(),
         )
 
         for (error in errors) {
