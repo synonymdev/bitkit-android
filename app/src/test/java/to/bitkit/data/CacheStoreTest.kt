@@ -64,14 +64,41 @@ class CacheStoreTest : BaseUnitTest() {
     fun `a hardware payment's contact from another device never replaces this one's choice`() = test {
         val removed = scopedActivityId("trezor:wallet", "removed")
         val waiting = scopedActivityId("trezor:wallet", "waiting")
-        sut.setActivityContactDetached("removed", "trezor:wallet", detached = true)
+        sut.setActivityContact("removed", "trezor:wallet", contact = null)
         sut.keepHwActivityContacts(mapOf(waiting to "first"))
 
         sut.keepHwActivityContacts(mapOf(removed to "theirs", waiting to "theirs"))
         assertEquals(mapOf(waiting to "first"), sut.data.first().hwActivityContacts)
 
-        sut.setActivityContactDetached("waiting", "trezor:wallet", detached = true)
+        sut.setActivityContact("waiting", "trezor:wallet", contact = null)
         assertEquals(emptyMap(), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `a kept contact follows the one the user sets on its payment`() = test {
+        val kept = scopedActivityId("trezor:wallet", "kept")
+        sut.keepHwActivityContacts(mapOf(kept to "theirs"))
+
+        sut.setActivityContact("kept", "trezor:wallet", contact = "mine")
+        sut.setActivityContact("other", "trezor:wallet", contact = "mine")
+
+        assertEquals(mapOf(kept to "mine"), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `the contacts kept under a jade's older id move in one write`() = test {
+        val ids = listOf("waiting", "kept", "shown", "removed")
+        val (waiting, kept, shown, removed) = ids.map { scopedActivityId("jade:new", it) }
+        val other = scopedActivityId("jade:other", "waiting")
+        sut.keepHwActivityContacts(ids.associate { scopedActivityId("jade:old", it) to "older" })
+        sut.keepHwActivityContacts(mapOf(kept to "newer", removed to "newer", other to "other"))
+        sut.setActivityContact("removed", "jade:new", contact = null)
+
+        assertTrue(sut.moveHwActivityContacts("jade:old", "jade:new", shown = mapOf(shown to "own")))
+
+        val moved = mapOf(waiting to "older", kept to "newer", shown to "own", other to "other")
+        assertEquals(moved, sut.data.first().hwActivityContacts)
+        assertFalse(sut.moveHwActivityContacts("jade:old", "jade:new", shown = emptyMap()))
     }
 
     @Test

@@ -309,7 +309,9 @@ class ActivityRepo @Inject constructor(
             // Only a deletion can drop tags, via the cascade. A plain upsert leaves the tag set untouched,
             // so it must not trigger a rewrite of the backups that carry tags.
             notifyActivitiesChanged(tagsChanged = snapshot.removedActivities)
-            if (!linkKeptContacts(snapshot.activities)) return@runSuspendCatching snapshot.activities
+            // A contact that can't be set stays kept for the wallet's next change: it must not hold its payments back.
+            val isLinked = linkKeptContacts(snapshot.activities).getOrDefault(true)
+            if (!isLinked) return@runSuspendCatching snapshot.activities
             // Read again, as the caller goes on showing these rows until the wallet's next change.
             getActivities(walletId, ActivityFilter.ONCHAIN).getOrDefault(snapshot.activities)
         }.onFailure {
@@ -613,7 +615,7 @@ class ActivityRepo @Inject constructor(
                     updateActivity(it.rawId(), it).getOrThrow()
                 }
             }
-            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = false)
+            cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey)
             updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
             notifyHardwareContactChanged(walletId)
         }.onFailure {
@@ -641,7 +643,7 @@ class ActivityRepo @Inject constructor(
             }
             if (activity.contact() == null) return@runCatching
 
-            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = true)
+            cacheStore.setActivityContact(activity.rawId(), walletId, contact = null)
             val updatedAt = nowTimestamp().epochSecond.toULong()
             val updatedActivity = activity.withContact(null, updatedAt)
             updateActivity(updatedActivity.rawId(), updatedActivity).getOrThrow()
@@ -761,21 +763,21 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Sets the contacts kept for payments a hardware wallet shows only now: those a backup or another device brought,
-     * and those Paykit reported paid. Returns whether it set any.
+     * and those Paykit reported paid. Returns whether it set any, or a failure if one couldn't be.
      */
-    private suspend fun linkKeptContacts(activities: List<Activity>): Boolean {
+    private suspend fun linkKeptContacts(activities: List<Activity>): Result<Boolean> {
         val cache = cacheStore.data.first()
-        if (cache.hwActivityContacts.isEmpty() && cache.paykitPaymentContacts.isEmpty()) return false
-        var linked = false
+        if (cache.hwActivityContacts.isEmpty() && cache.paykitPaymentContacts.isEmpty()) return Result.success(false)
+        val results = mutableListOf<Result<Unit>>()
         for (payment in activities.filterIsInstance<Activity.Onchain>().filter { it.v1.contact == null }) {
             val publicKey = cache.hwActivityContacts[payment.scopedId()]
                 ?: cache.paykitPaymentContacts[payment.v1.txId.lowercase()]
                     .takeIf { payment.v1.txType == PaymentType.SENT }
             if (publicKey == null || isContactDetached(payment)) continue
-            setContact(publicKey, payment.v1.txId, syncLdkPayments = false, walletId = payment.v1.walletId)
-            linked = true
+            results += setContact(publicKey, payment.v1.id, syncLdkPayments = false, walletId = payment.v1.walletId)
         }
-        return linked
+        val failure = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+        return if (failure == null) Result.success(results.isNotEmpty()) else Result.failure(failure)
     }
 
     private suspend fun isContactDetached(activity: Activity): Boolean =
@@ -1127,10 +1129,8 @@ class ActivityRepo @Inject constructor(
      */
     suspend fun getHardwareContacts(): Result<Map<String, String>> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val shown = getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }.mapNotNull { payment ->
-                payment.v1.contact?.let { payment.scopedId() to it }
-            }
-            cacheStore.data.first().hwActivityContacts + shown
+            val shown = getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }
+            cacheStore.data.first().hwActivityContacts + shown.contacts()
         }.onFailure {
             Logger.error("Failed to read the contacts of hardware payments", it, context = TAG)
         }
@@ -1138,28 +1138,38 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Sets [contacts], as [getHardwareContacts] gives them, on the hardware payments without one, and keeps those of
-     * payments still to be shown. A contact the user set or removed here stays that way.
+     * payments still to be shown. A contact the user set or removed here stays that way, also once its payment is
+     * stored anew.
      */
     suspend fun keepHardwareContacts(contacts: Map<String, String>): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             if (contacts.isEmpty()) return@runSuspendCatching
-            cacheStore.keepHwActivityContacts(contacts)
-            linkKeptContacts(getOnchainOfAllWallets().filter { it.scopedId() in contacts })
+            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts }
+            cacheStore.keepHwActivityContacts(contacts + shown.contacts())
+            linkKeptContacts(shown).getOrThrow()
+            Unit
         }.onFailure {
             Logger.error("Failed to keep the contacts of hardware payments", it, context = TAG)
         }
     }
 
     /** Moves the contacts kept under a wallet's older ID with its tags. */
-    suspend fun moveHardwareContacts(fromWalletId: String, toWalletId: String): Result<Unit> = runSuspendCatching {
-        val moved = cacheStore.data.first().hwActivityContacts.ofWallet(fromWalletId, toWalletId)
-        if (moved.isEmpty()) return@runSuspendCatching
-        keepHardwareContacts(moved).getOrThrow()
-        cacheStore.removeHwActivityContacts(fromWalletId)
-        notifyActivitiesChanged(tagsChanged = true)
-    }.onFailure {
-        Logger.error("Failed to move the payment contacts of '$fromWalletId'", it, context = TAG)
-    }
+    suspend fun moveHardwareContacts(fromWalletId: String, toWalletId: String): Result<Unit> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                val shown = getOnchainOfAllWallets().filter { it.walletId() == toWalletId }
+                val isMoved = cacheStore.moveHwActivityContacts(fromWalletId, toWalletId, shown.contacts())
+                if (!isMoved) return@runSuspendCatching
+                notifyActivitiesChanged(tagsChanged = true)
+                linkKeptContacts(shown).getOrThrow()
+                Unit
+            }.onFailure {
+                Logger.error("Failed to move the payment contacts of '$fromWalletId'", it, context = TAG)
+            }
+        }
+
+    private fun List<Activity.Onchain>.contacts(): Map<String, String> =
+        mapNotNull { payment -> payment.v1.contact?.let { payment.scopedId() to it } }.toMap()
 
     /**
      * The slice of the metadata backup's tag data that belongs to [walletId], built the same way the

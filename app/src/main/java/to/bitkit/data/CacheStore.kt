@@ -77,13 +77,22 @@ class CacheStore internal constructor(
         store.updateData { it.copy(onchainAddress = address) }
     }
 
-    suspend fun setActivityContactDetached(activityId: String, walletId: String, detached: Boolean) {
+    /**
+     * Records the [contact] set on a payment, or with null its removal by the user, which no other device's contact
+     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew.
+     */
+    suspend fun setActivityContact(activityId: String, walletId: String, contact: String?) {
         val id = scopedActivityId(walletId, activityId)
         store.updateData {
-            val contacts = it.detachedActivityContacts
+            val detached = it.detachedActivityContacts
+            val kept = it.hwActivityContacts
             it.copy(
-                detachedActivityContacts = if (detached) contacts + id else contacts - id,
-                hwActivityContacts = if (detached) it.hwActivityContacts - id else it.hwActivityContacts,
+                detachedActivityContacts = if (contact == null) detached + id else detached - id,
+                hwActivityContacts = when {
+                    contact == null -> kept - id
+                    id in kept -> kept + (id to contact)
+                    else -> kept
+                },
             )
         }
     }
@@ -98,6 +107,23 @@ class CacheStore internal constructor(
             val added = contacts - it.detachedActivityContacts
             it.copy(hwActivityContacts = added + it.hwActivityContacts)
         }
+    }
+
+    /**
+     * Moves the contacts kept for [walletId] to [toWalletId], where the contacts its payments have, [shown], and those
+     * already kept win. Returns whether there were any.
+     */
+    suspend fun moveHwActivityContacts(walletId: String, toWalletId: String, shown: Map<String, String>): Boolean {
+        var isMoved = false
+        store.updateData {
+            val moving = it.hwActivityContacts.ofWallet(walletId)
+            isMoved = moving.isNotEmpty() && walletId != toWalletId
+            if (!isMoved) return@updateData it
+            val moved = moving.ofWallet(walletId, toWalletId) - it.detachedActivityContacts
+            val added = moved.mapValues { (id, contact) -> shown[id] ?: contact }
+            it.copy(hwActivityContacts = added + (it.hwActivityContacts - moving.keys))
+        }
+        return isMoved
     }
 
     suspend fun removeHwActivityContacts(walletId: String) {
