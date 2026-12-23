@@ -144,7 +144,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
 
             val paid = argumentCaptor<RequestId>()
             verify(wallet).payUnderAllowance(paid.capture(), any(), anyOrNull())
-            assertEquals(request(4).id, paid.firstValue)
+            assertEquals(PaykitIncomingRequest.key(request(4).id), PaykitIncomingRequest.key(paid.firstValue))
         }
 
     private suspend fun stubWallet() {
