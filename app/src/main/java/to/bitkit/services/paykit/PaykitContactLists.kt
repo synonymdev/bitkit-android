@@ -225,10 +225,12 @@ class PaykitContactLists internal constructor(
      */
     suspend fun <T> removing(wallet: NativeWallet, contact: String, remove: suspend () -> T): T = mutex.withLock {
         if (!isOpen(wallet)) throw PaykitWalletClosedError()
+        var hasWithdrawn = false
         try {
-            withdraw(wallet, contact)
+            hasWithdrawn = withdraw(wallet, contact)
             remove()
         } finally {
+            if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)
             contactsVersion.incrementAndGet()
         }

@@ -1254,17 +1254,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         withdrawalRefusals += "transport"
         sut.removing(wallet, carol) { peers.removeAt(2) }
+        assertEquals(2, queued, "Paykit refused the withdrawal")
         read()
-        assertEquals(2, queued, "The withdrawal waits for its next try")
-        now += 1.minutes
+        assertEquals(3, queued, "The next pass repeats it")
+
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        sut.removing(wallet, bob) { peers.removeAt(1) }
+        assertEquals(4, queued, "A removed contact's withdrawal goes out at once")
         read()
-        assertEquals(3, queued)
+        assertEquals(4, queued)
 
         waiting[ALICE] = ListWaitReason.USED
         refusals += "transport"
         read()
         assertEquals(emptyList(), seen())
-        assertEquals(3, queued, "Paykit took nothing")
+        assertEquals(4, queued, "Paykit took nothing")
     }
 
     @Test
