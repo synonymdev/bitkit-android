@@ -1,0 +1,167 @@
+name: Dependabot Verification Metadata
+
+# Dependabot does not update gradle/verification-metadata.xml, so its Gradle PRs fail verification.
+# This regenerates the file and pushes it to the Dependabot branch. See docs/dependency-verification.md.
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+    paths:
+      - gradle/libs.versions.toml
+      - gradle/wrapper/gradle-wrapper.properties
+      - "**/*.gradle.kts"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: 28.1.13356709
+
+permissions: {}
+
+jobs:
+  # Runs the new dependency versions, so it gets no write access.
+  regenerate:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android NDK
+        run: |
+          set -euo pipefail
+          android_sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$android_sdk_root"
+          sdkmanager_path="$android_sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager_path"
+          yes | "$sdkmanager_path" --licenses >/dev/null || true
+          "$sdkmanager_path" --install "ndk;$NDK_VERSION"
+      - name: Regenerate verification metadata
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/update-verification-metadata.sh
+
+      - name: Upload verification metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-metadata
+          path: gradle/verification-metadata.xml
+          retention-days: 7
+          if-no-files-found: error
+
+  # Has write access, so it runs no Gradle and no script from the PR.
+  push:
+    needs: regenerate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Download verification metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verification-metadata
+          path: ${{ runner.temp }}/metadata
+
+      # The file comes from a job that ran third-party code, so accept new checksums only: the rules in
+      # <configuration> stay as they are and no recorded checksum changes or disappears.
+      - name: Validate verification metadata
+        env:
+          NEW: ${{ runner.temp }}/metadata/verification-metadata.xml
+        run: |
+          python3 -I - gradle/verification-metadata.xml "$NEW" <<'EOF'
+          import re
+          import sys
+
+          # Compares raw text, because Gradle's XML reader and Python's can read the same file differently.
+          # The file must have the recorded header and then only lines in the exact form Gradle writes.
+          START = "   <components>\n"
+          END = "   </components>\n</verification-metadata>\n"
+          TEXT = r'"([^"<>&\s]+)"'
+          COMPONENT = re.compile(
+              rf'      <component group={TEXT} name={TEXT} version={TEXT}>\n'
+              r'((?:         <artifact name="[^"<>&\s]+">\n'
+              r'            <sha256 value="[0-9a-f]{64}" origin="[^"<>&\n]+"/>\n'
+              r'         </artifact>\n)+)'
+              r'      </component>\n')
+          ARTIFACT = re.compile(rf'<artifact name={TEXT}>\n +<sha256 value={TEXT}')
+
+          def load(path):
+              with open(path, encoding="utf-8", newline="") as file:
+                  header, start, body = file.read().partition(START)
+              if not start or not body.endswith(END):
+                  sys.exit(f"{path}: unexpected file structure.")
+              body = body[:-len(END)]
+              checksums = {}
+              position = 0
+              while position < len(body):
+                  component = COMPONENT.match(body, position)
+                  if not component:
+                      sys.exit(f"{path}: unexpected content: {body[position:position + 300]!r}")
+                  for name, checksum in ARTIFACT.findall(component[4]):
+                      key = (component[1], component[2], component[3], name)
+                      if key in checksums:
+                          sys.exit(f"{path}: duplicate entry: {key}")
+                      checksums[key] = checksum
+                  position = component.end()
+              return header, checksums
+
+          old_header, old = load(sys.argv[1])
+          new_header, new = load(sys.argv[2])
+          if old_header != new_header:
+              sys.exit("The header or <configuration> block changed.")
+          changed = [key for key, value in old.items() if new.get(key) != value]
+          if changed:
+              sys.exit(f"Recorded checksums changed or disappeared: {changed}")
+          added = sorted(new.keys() - old.keys())
+          print(f"{len(added)} new artifacts:")
+          for key in added:
+              print("  " + ":".join(key))
+          EOF
+
+      # [dependabot skip] lets Dependabot keep rebasing the PR; a rebase drops this commit and runs the
+      # workflow again. The push fails if the branch moved in the meantime.
+      - name: Commit and push
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          NEW: ${{ runner.temp }}/metadata/verification-metadata.xml
+        run: |
+          set -euo pipefail
+          cp "$NEW" gradle/verification-metadata.xml
+          if git diff --quiet; then
+            echo "gradle/verification-metadata.xml is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update verification metadata" -m "[dependabot skip]" gradle/verification-metadata.xml
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "Pushed new checksums. Select **Approve workflows to run** on the PR to start CI." >> "$GITHUB_STEP_SUMMARY"
