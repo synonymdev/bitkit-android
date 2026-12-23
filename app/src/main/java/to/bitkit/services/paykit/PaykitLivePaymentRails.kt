@@ -455,6 +455,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 PaykitRailPayment.Status.SUCCEEDED
             throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
         }
+        // The node saves its record only after sending, so when it couldn't, the payment may be out.
+        if (error.asNodeException() is NodeException.PersistenceFailed) throw error
         // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
         val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
         if (isUnsent(known, isFreshInvoice) && repo.canListSparkPayments()) {

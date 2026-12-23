@@ -697,6 +697,21 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a payment the node may have sent but couldn't record stays open`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(repo.canListSparkPayments()).thenReturn(true)
+        val sut = rails(repo)
+
+        stubPayInvoice(repo, Result.failure(LdkError(NodeException.PersistenceFailed("failed"))))
+        assertFailsWith<LdkError> { sut.submit(HASH, "bolt11", null, "refused") }
+
+        stubPayInvoice(repo, Result.failure(LdkError(NodeException.InvalidInvoice("refused"))))
+        assertFailsWith<PaykitRailNotSent> { sut.submit(HASH, "bolt11", null, "refused") }
+    }
+
+    @Test
     fun `a node payment the app died in ends unpaid only once the node's own record says so`() = runTest {
         val repo = mock<LightningRepo>()
         val journal = lightningJournal(createdAtMs = 5_000L, LightningRail.Ldk, earlierNodeRecordMs = 7_000L)
