@@ -119,7 +119,8 @@ class PaykitRingShopApproval(
 
     /**
      * Keeps the request [link] for [pubky] and what the seller shares. Asked again with the same link, Ring gets the
-     * same request, and its time goes on. A link Ring can't be given is refused with nothing kept.
+     * same request, and its time goes on. A link Ring can't be given is refused with nothing kept, and so is a pubky
+     * that is gone by now.
      */
     suspend fun begin(
         link: String,
@@ -128,6 +129,7 @@ class PaykitRingShopApproval(
         accountId: String?,
         usdtAddress: String?,
     ) = mutex.withLock {
+        if (!PubkyPublicKeyFormat.matches(pubky, ringPubky())) throw PaykitRingShopTimedOutError()
         val open = load()?.takeIf { it.link == link && it.isFor(pubky) }?.let { requireInTime(it) }
         if (open?.isApproved == true) return@withLock
         val nonce = open?.nonce ?: UUID.randomUUID().toString()

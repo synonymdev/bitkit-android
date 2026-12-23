@@ -107,6 +107,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         usdtPreferences,
         mock(),
         mock(),
+        mock(),
         testDispatcher,
     )
 

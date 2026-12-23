@@ -457,6 +457,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start during a close waits for it and then opens, while one on a running wallet does nothing`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        val withdrawn = CompletableDeferred<Unit>()
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { withdrawn.await() }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        sut.runWallet(wallet)
+        sut.start(DISPATCH_ORIGIN)
+        val close = launch { sut.close() }
+        runCurrent()
+
+        val start = launch { sut.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+        withdrawn.complete(Unit)
+        joinAll(close, start)
+
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(SECRET_KEY), any()) }
+    }
+
+    @Test
     fun `a wallet can open only with payments on, a dispatch and bitkit's own key, and a read error fails`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
 
