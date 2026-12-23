@@ -84,9 +84,21 @@ class PaykitRingShopApprovalTest : BaseUnitTest() {
     }
 
     @Test
-    fun `after a refusal or an error ring gets the same request again, with the choice made last`() = test {
+    fun `a refusal forgets the request, also one that comes too late`() = test {
+        for (minutes in listOf(0, 5)) {
+            val opened = open()
+            nowMs += minutes.minutes.inWholeMilliseconds
+
+            assertEquals(REFUSED, onReturn(opened.errorBack("dispatch-refused/label-taken")))
+
+            assertTrue(saved.isEmpty())
+            assertNull(onReturn(opened.wayBack("x-success")))
+        }
+    }
+
+    @Test
+    fun `after an error ring gets the same request again, with the choice made last`() = test {
         val opened = open()
-        assertEquals(REFUSED, onReturn(opened.errorBack("dispatch-refused/label-taken")))
         for (code in listOf("AUTH_FAILED", "dispatch-pending/retry", "dispatch-pending/clock")) {
             assertEquals(FAILED, onReturn(opened.errorBack(code)))
         }

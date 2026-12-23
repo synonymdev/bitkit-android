@@ -1259,6 +1259,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the open sheet of a shop's link that is used up closes, and any other sheet stays`() = test {
+        stubShopSeller()
+        val sheet = Sheet.PubkyAuth("pubkyauth://signin_grant?secret=a")
+        val shownAfter = mapOf(
+            PaykitRingShopEnding.CANCELLED to sheet,
+            PaykitRingShopEnding.FAILED to sheet,
+            PaykitRingShopEnding.REFUSED to null,
+            PaykitRingShopEnding.TIMED_OUT to null,
+        )
+        for ((ending, shown) in shownAfter) {
+            sut.showSheet(sheet)
+            advanceUntilIdle()
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer("pubkyauth://other", ending))
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            assertEquals(sheet, sut.currentSheet.value)
+
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer(sheet.authUrl, ending))
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            assertEquals(shown, sut.currentSheet.value)
+        }
+    }
+
+    @Test
     fun `a shop ring approved before bitkit ended opens its sheet once bitkit is unlocked`() = test {
         stubShopSeller()
         val shopLink = "pubkyauth://signin_grant?secret=a"

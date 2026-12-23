@@ -209,15 +209,15 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an error or a refusal in ring shares nothing, and the next try asks ring for the same`() = test {
+    fun `an error in ring shares nothing, and the next try asks ring for the same`() = test {
         connect().getOrThrow()
 
-        for (code in listOf("AUTH_FAILED", "dispatch-pending/retry", "dispatch-refused/label-taken")) {
+        for (code in listOf("AUTH_FAILED", "dispatch-pending/retry")) {
             returned(opened.first().errorBack(code))
             assertNull(connect().getOrThrow())
         }
 
-        assertEquals(4, opened.size)
+        assertEquals(3, opened.size)
         assertEquals(1, opened.distinct().size)
         verifyNoInteractions(accountRepo, pubkyService)
     }

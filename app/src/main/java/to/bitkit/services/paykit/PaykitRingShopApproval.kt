@@ -60,7 +60,7 @@ enum class PaykitRingShopEnding {
     /** The user closed it in Ring. */
     CANCELLED,
 
-    /** Ring won't approve it. */
+    /** Ring won't approve it, so its link is used up. */
     REFUSED,
 
     /** It went wrong in Ring, which can be asked again. */
@@ -157,9 +157,13 @@ class PaykitRingShopApproval(
         val isOver = state.isOver()
         // What Ring approved stays approved, and what it wasn't sure of can only become certain.
         if (state.isApproved && !isOver && returned != PaykitRingReturn.SENT) return null
-        if (returned == PaykitRingReturn.CANCELLED) {
+        if (returned == PaykitRingReturn.CANCELLED || returned == PaykitRingReturn.REFUSED) {
             delete()
-            return PaykitRingShopEnding.CANCELLED
+            return if (returned == PaykitRingReturn.REFUSED) {
+                PaykitRingShopEnding.REFUSED
+            } else {
+                PaykitRingShopEnding.CANCELLED
+            }
         }
         if (isOver) {
             delete()
@@ -176,7 +180,6 @@ class PaykitRingShopApproval(
                 PaykitRingShopEnding.UNCONFIRMED
             }
 
-            PaykitRingReturn.REFUSED -> PaykitRingShopEnding.REFUSED
             else -> PaykitRingShopEnding.FAILED
         }
     }
