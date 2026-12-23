@@ -78,6 +78,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
+import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -598,6 +599,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.wipe()
 
         assertEquals(true, hadStopped)
+    }
+
+    @Test
+    fun `automatic payments that fail don't end the feed`() = test {
+        whenever { automaticPayments.follow() }.doSuspendableAnswer { throw IOException("settings") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var isReading = false
+
+        runningWallet(service, receive = {
+            isReading = true
+            try {
+                awaitCancellation()
+            } finally {
+                isReading = false
+            }
+        })
+        runCurrent()
+
+        assertTrue(isReading)
     }
 
     @Test

@@ -20,6 +20,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
@@ -37,6 +38,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -66,13 +68,14 @@ class PaykitWalletAllowancesTest {
         )
     }
     private val isEnabled = MutableStateFlow(true)
+    private var isSettingUnread = false
     private var onReceive: suspend () -> Unit = {}
     private val sut by lazy {
         PaykitWalletAllowances(
             wallet = { openWallet },
             journal = journal,
             ioDispatcher = Dispatchers.Unconfined,
-            isEnabled = isEnabled,
+            isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
             receive = { onReceive() },
         )
     }
@@ -390,6 +393,20 @@ class PaykitWalletAllowancesTest {
 
         whenever(wallet.acceptAllowance(any())).thenReturn("message")
         isEnabled.value = true
+        sut.afterReceive(wallet)
+        verify(wallet).acceptAllowance(any())
+    }
+
+    @Test
+    fun `a setting that can't be read leaves the offers to the next receive and doesn't stop this one`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(offer()))
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        isSettingUnread = true
+
+        sut.afterReceive(wallet)
+        verify(wallet, never()).acceptAllowance(any())
+
+        isSettingUnread = false
         sut.afterReceive(wallet)
         verify(wallet).acceptAllowance(any())
     }

@@ -668,6 +668,26 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a setting that can't be read for a moment ends no automatic payment after it`() = runTest {
+        startPaying()
+        var isFailing = true
+        val following = createSut(
+            isEnabled = flow {
+                if (isFailing) throw IOException("settings")
+                emitAll(isEnabled)
+            },
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { following.follow() }
+        val request = receive(1)
+        isFailing = false
+        advanceTimeBy(1.minutes)
+
+        following.onReceived(isAtEnd = true)
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a request the user began to pay is never paid automatically, also when nothing was tried`() = runTest {
         startPaying()
         payingWallet.isReady = false
@@ -1374,7 +1394,7 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
     )
 
-    private fun createSut(): PaykitAutomaticPayments = PaykitAutomaticPayments(
+    private fun createSut(isEnabled: Flow<Boolean> = this.isEnabled) = PaykitAutomaticPayments(
         wallet = { nativeWallet },
         requests = { requests },
         allowances = allowances,

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.retry
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +41,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /** What the user hears of a request an Allowance covers. */
@@ -84,6 +86,9 @@ class PaykitAutomaticPayments internal constructor(
 
         /** How long a request that waits for its contact's payment details or the end of the feed stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
+
+        /** How long until what couldn't be followed, such as a setting that couldn't be read, is followed again. */
+        private val RETRY_DELAY = 10.seconds
 
         /** The requests that are over: none of them is paid any more. */
         private val ENDED = setOf(
@@ -163,7 +168,8 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Pays whenever the feed was read to its end, an Allowance changed, the node can pay, Allowances were turned on or
-     * off, or the app is back on screen. It runs beside the feed for as long as the wallet is open.
+     * off, or the app is back on screen. It runs beside the feed for as long as the wallet is open, also when one of
+     * those can't be read for a while.
      */
     suspend fun follow() = merge(
         reads.receiveAsFlow(),
@@ -171,7 +177,11 @@ class PaykitAutomaticPayments internal constructor(
         lightning.becameReady,
         isEnabled.distinctUntilChanged(),
         isAppOnScreen.filter { it },
-    ).conflate().collect { pay() }
+    ).retry {
+        Logger.warn("Failed to follow what starts automatic payments", it, context = TAG)
+        delay(RETRY_DELAY)
+        true
+    }.conflate().collect { pay() }
 
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()

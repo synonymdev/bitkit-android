@@ -353,7 +353,12 @@ class PaykitWalletAllowances internal constructor(
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
-        val offers = if (isEnabled.first()) allowances.filter { it.isOfferFromAllower } else emptyList()
+        // A setting that can't be read now leaves the offers to the next `receive`, and the rest of this one goes on.
+        val acceptsOffers = runSuspendCatching { isEnabled.first() }.getOrElse {
+            Logger.warn("Failed to read whether allowances are on", it, context = TAG)
+            false
+        }
+        val offers = if (acceptsOffers) allowances.filter { it.isOfferFromAllower } else emptyList()
         offers.forEach { acceptOffer(it, wallet) }
         if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
