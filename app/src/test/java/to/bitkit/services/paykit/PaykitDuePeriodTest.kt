@@ -212,6 +212,8 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        storeBackups = mock(),
+        storeBackupStore = mock(),
         settingsStore = settingsStore,
         ioDispatcher = testDispatcher,
     )
