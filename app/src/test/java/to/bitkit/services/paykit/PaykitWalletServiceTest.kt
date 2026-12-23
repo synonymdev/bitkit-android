@@ -1241,7 +1241,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 hasStopped = true
             }
         }
-        doAnswer { hadStopped = hasStopped }.whenever(store).delete()
+        doAnswer { hadStopped = hasStopped }.whenever(store).wipe()
         runningWallet()
         inPayments.await()
 
