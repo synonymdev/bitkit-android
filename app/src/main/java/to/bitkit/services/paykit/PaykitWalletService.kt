@@ -1090,7 +1090,7 @@ class PaykitWalletService @Inject constructor(
      * Ends the feed and releases the store's writer, so another handle can open it. The contacts keep their payment
      * lists and the public endpoints stay up, which can be paid meanwhile.
      */
-    suspend fun shutdown() = stop { shutdownLocked() }
+    suspend fun shutdown() = stop { shutdownLocked(opensAgain = true) }
 
     /**
      * The identity's sign-in ended: the contacts' payment lists and the public endpoints are withdrawn, then the wallet
@@ -1235,7 +1235,9 @@ class PaykitWalletService @Inject constructor(
             storeBackups.forgetReads()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
+            requests.get().onStoreReplaced()
             requests.get().onReset()
+            allowances.get().reload()
             paymentChecks.get().reload()
             usdtContacts.get().reload()
             receipts.get().reload()
@@ -1307,6 +1309,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun shutdownLocked(
         signingWallet: PaykitSigningWallet? = openSigningWallet,
         leaves: Boolean = false,
+        opensAgain: Boolean = false,
     ) {
         val feed = feedJob
         feedJob = null
@@ -1317,9 +1320,10 @@ class PaykitWalletService @Inject constructor(
         signingWallet?.close()
         _openToken.update { 0L }
         if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
-        // Open lists and allowance screens drop what the closed wallet showed.
+        // Open lists and allowance screens drop what the closed wallet showed, unless the same store opens again.
+        if (!opensAgain) requests.get().onStoreReplaced()
         requests.get().onReset()
-        allowances.get().reload()
+        allowances.get().reload(keepsEntries = opensAgain)
         if (wallet != null) {
             // A leave closes the wallet too, whatever it answers.
             runSuspendCatching { if (leaves) leaveDispatch(wallet) else wallet.shutdown() }

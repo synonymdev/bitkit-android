@@ -43,8 +43,10 @@ import kotlin.test.assertTrue
 class SubscriptionsViewModelTest : BaseUnitTest() {
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requestChanges = MutableSharedFlow<Unit>()
+    private val storeVersion = MutableStateFlow(0L)
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn requestChanges
+        on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
     }
     private val pubkyRepo = mock<PubkyRepo> {
@@ -119,6 +121,25 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that opens again keeps the subscriptions read last, and one with another store none`() = test {
+        stubLoaded()
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        val sut = createSut()
+        advanceUntilIdle()
+        val shown = sut.uiState.value.subscriptions
+        assertTrue(shown.isNotEmpty())
+
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(shown, sut.uiState.value.subscriptions)
+
+        storeVersion.value++
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.subscriptions.isEmpty())
+    }
+
+    @Test
     fun `nothing counts as loaded until the wallet gave its subscriptions`() = test {
         whenever(requests.isWalletExpected()).thenReturn(true)
         whenever(requests.sentRequests()).thenReturn(emptyList())
@@ -148,6 +169,10 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
 
         error = PaykitWalletClosedError()
         requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded, "The same wallet opens again")
+
+        storeVersion.value++
         advanceUntilIdle()
         assertFalse(sut.uiState.value.hasLoaded, "The next wallet's list isn't there yet")
 

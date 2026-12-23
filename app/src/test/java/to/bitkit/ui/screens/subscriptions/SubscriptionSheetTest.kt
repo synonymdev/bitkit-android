@@ -52,6 +52,7 @@ class SubscriptionSheetTest {
     private var received = proposal
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn MutableSharedFlow()
+        on { storeVersion } doReturn MutableStateFlow(0L)
         onBlocking { recurringRequests() } doSuspendableAnswer { listOf(received) }
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {

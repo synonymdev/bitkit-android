@@ -1398,6 +1398,20 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `once paykit has said that a request is paid nothing more is asked of it`() = runTest {
+        val paid = request(1, OneTimeRequestStatus.PAID)
+        val calls = mutableListOf<String>()
+        whenever(wallet.blockedCounterparties()).thenAnswer { emptyList<ByteArray>().also { calls += "blocked" } }
+        whenever(wallet.payments()).thenAnswer { emptyList<PaymentEntry>().also { calls += "payments" } }
+        whenever(wallet.requests()).thenAnswer { requestList(paid).also { calls += "requests" } }
+
+        assertEquals(PaykitIncomingRequest.Status.PAID, sut.incomingRequests().single().status)
+
+        assertEquals("requests", calls.last())
+        assertEquals(setOf("blocked", "payments", "requests"), calls.toSet())
+    }
+
+    @Test
     fun `an on-chain payment from spending says spending, also after a restart`() = runTest {
         val paid = listOf(request(1, OneTimeRequestStatus.PAID), request(2, OneTimeRequestStatus.PAID))
         whenever(wallet.requests()).thenReturn(requestList(*paid.toTypedArray()))

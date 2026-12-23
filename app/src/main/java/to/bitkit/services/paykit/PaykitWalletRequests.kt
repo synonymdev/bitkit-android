@@ -345,6 +345,11 @@ class PaykitWalletRequests internal constructor(
     private val listedRequests = PaykitLastListed<OneTimeRequest> { PaykitIncomingRequest.key(it.id) }
     private val listedRecurring = PaykitLastListed<RecurringRequest> { PaykitIncomingRequest.key(it.id) }
 
+    private val _storeVersion = MutableStateFlow(0L)
+
+    /** Moves on once the store or its identity is another one, so no list read before counts any more. */
+    val storeVersion: StateFlow<Long> = _storeVersion.asStateFlow()
+
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -431,10 +436,12 @@ class PaykitWalletRequests internal constructor(
     suspend fun receivedRequests(): List<PaykitIncomingRequest> = incomingExpiry.reading {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
+        // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
+        val blocked = blockedPeers(wallet)
+        val rails = readPaymentRails(wallet)
         val list = wallet.requests()
         val listed = listedRequests.complete(list.entries, list.leftOut, wallet)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
-        val blocked = blockedPeers(wallet)
         val requests = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
@@ -446,7 +453,7 @@ class PaykitWalletRequests internal constructor(
             (it.isOver || it.status == PaykitIncomingRequest.Status.HELD) && it.id.payee.toHex() in blocked
         }
         incomingExpiry.schedule(requests.filter { it.isOpen }.mapNotNull { it.expiresAtMs }, nowMs)
-        withPaymentRails(requests, wallet)
+        requests.map { if (it.status == PaykitIncomingRequest.Status.PAID) it.copy(paidWith = rails[it.key]) else it }
     }
 
     /**
@@ -549,21 +556,12 @@ class PaykitWalletRequests internal constructor(
         (oneTime.entries.map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
     }
 
-    private suspend fun withPaymentRails(
-        requests: List<PaykitIncomingRequest>,
-        wallet: NativeWallet,
-    ): List<PaykitIncomingRequest> {
-        if (requests.none { it.status == PaykitIncomingRequest.Status.PAID }) return requests
-        // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
-        val rails = runSuspendCatching { paymentRails(wallet.payments()) }.getOrElse {
+    // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
+    private suspend fun readPaymentRails(wallet: NativeWallet): Map<String, PaykitMethodAttempt.Rail> =
+        runSuspendCatching { paymentRails(wallet.payments()) }.getOrElse {
             Logger.warn("Failed to read how requests were paid", it, context = TAG)
-            return requests
+            emptyMap()
         }
-        return requests.map { request ->
-            if (request.status != PaykitIncomingRequest.Status.PAID) return@map request
-            request.copy(paidWith = rails[request.key])
-        }
-    }
 
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
 
@@ -635,8 +633,7 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Once a moment came, a list that can't be read may lack its change. The screens read the lists together, so when
-    // one can't be read none is shown, and all are told again after a while.
+    // Once a moment came, a list that can't be read may lack its change, so the screens are told again after a while.
     private inner class ReadRetry {
         private var job: Job? = null
         private var hasChangeCome = false
@@ -2017,6 +2014,9 @@ class PaykitWalletRequests internal constructor(
         isSynced = true
         notifyChanged()
     }
+
+    /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
+    fun onStoreReplaced() = _storeVersion.update { it + 1 }
 
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {

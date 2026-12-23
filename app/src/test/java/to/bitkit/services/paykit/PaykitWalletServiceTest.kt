@@ -1223,7 +1223,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val outdated = PaykitEnrollmentState("ref", "key", "auth", "09", "pay", ALICE, removedAppId = "0102")
         val cases = listOf(ringEnrollment().removed() to BOB, approvedAgain to BOB, outdated to ALICE)
         for ((saved, identity) in cases) {
-            clearInvocations(store, requests)
+            clearInvocations(store, requests, allowances)
             var exists = true
             whenever(store.exists).thenAnswer { exists }
             whenever(store.setAside(any())).thenAnswer { exists = false }
@@ -1234,6 +1234,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(store).setAside("0102")
             verify(store, never()).delete()
             verify(requests).forgetPayments()
+            inOrder(requests) {
+                verify(requests).onStoreReplaced()
+                verify(requests).onReset()
+            }
+            verify(allowances).reload()
             assertNull(stateStore.load())
         }
     }
@@ -3321,6 +3326,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { shutdown() }
         assertSame(wallet, service.nativeWallet)
         assertTrue(service.isPaused.value)
+    }
+
+    @Test
+    fun `what the wallet gave counts on while it closes and opens again, and no more once its store goes`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
+        whenever(storeBackupStore.load(any())).thenReturn(copy)
+        val ends = teardowns().filter { (name) -> !name.startsWith("withdraw") } +
+            listOf<Pair<String, suspend (PaykitWalletService) -> Unit>>(
+                "shutdown" to { it.shutdown() },
+                "useThisPhone" to { it.useThisPhone() },
+            )
+        for ((name, end) in ends) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runIfCurrent(if (name == "useThisPhone") pausedWallet() else mock(), isCurrent = true)
+            runCurrent()
+            clearInvocations(requests, allowances)
+            val calls = mutableListOf<String>()
+            whenever(requests.onStoreReplaced())
+                .thenAnswer { calls += "replaced, open: ${service.nativeWallet != null}" }
+            whenever(requests.onReset()).thenAnswer { calls += "reset" }
+
+            end(service)
+
+            val expected = if (name == "shutdown") listOf("reset") else listOf("replaced, open: false", "reset")
+            assertEquals(expected, calls.take(expected.size), name)
+            verify(allowances, atLeastOnce().description(name)).reload(keepsEntries = name == "shutdown")
+        }
     }
 
     @Test

@@ -161,6 +161,9 @@ class PaykitWalletAllowances internal constructor(
     // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
     private var readFrom: NativeWallet? = null
 
+    // Whether [entries] are those of a wallet that closed and opens again, which stay until it gives them anew.
+    private var isKept = false
+
     /** The Allowances [automaticPaymentPause] is about, as they were read for it. */
     @Volatile
     var paused: List<PaykitPausedAllowance> = emptyList()
@@ -208,7 +211,10 @@ class PaykitWalletAllowances internal constructor(
         }
         // A read that fails leaves what the wallet gave.
         val isExpected = it !is PaykitWalletClosedError || isWalletExpected()
-        synchronized(lock) { if (readFrom == null) _entries.update { if (isExpected) null else emptyList() } }
+        synchronized(lock) {
+            isKept = isKept && isExpected
+            if (readFrom == null && !isKept) _entries.update { if (isExpected) null else emptyList() }
+        }
     }
 
     private suspend fun read(
@@ -403,7 +409,7 @@ class PaykitWalletAllowances internal constructor(
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {
         synchronized(lock) { notResumed.clear() }
-        reload(isExpected = false)
+        reload(isExpected = false, keepsEntries = false)
     }
 
     /**
@@ -501,13 +507,17 @@ class PaykitWalletAllowances internal constructor(
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
 
-    /** The wallet opened or closed: what a closed one gave goes, and an open one is read again. */
-    fun reload() = reload(isExpected = true)
+    /**
+     * The wallet opened or closed: an open one is read again. What a closed one gave goes, though its Allowances stay
+     * listed with [keepsEntries], as the same store opens again.
+     */
+    fun reload(keepsEntries: Boolean = false) = reload(isExpected = true, keepsEntries)
 
-    private fun reload(isExpected: Boolean) {
+    private fun reload(isExpected: Boolean, keepsEntries: Boolean) {
         synchronized(lock) {
             if (wallet() == null) {
-                _entries.update { if (isExpected) null else emptyList() }
+                isKept = keepsEntries && (isKept || readFrom != null)
+                if (!isKept) _entries.update { if (isExpected) null else emptyList() }
                 readFrom = null
                 _offersToAnnounce.update { emptyList() }
                 paused = emptyList()

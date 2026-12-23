@@ -688,6 +688,10 @@ class PaykitWalletAllowancesTest {
         assertEquals(1, sut.entries.value?.size, "What the wallet gave stays")
 
         openWallet = null
+        sut.reload(keepsEntries = true)
+        sut.refresh()
+        assertEquals(1, sut.entries.value?.size, "The same wallet opens again")
+
         sut.reload()
         assertNull(sut.entries.value, "The next wallet's allowances aren't there yet")
 

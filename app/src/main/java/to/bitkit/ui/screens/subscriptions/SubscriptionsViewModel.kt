@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -58,11 +59,15 @@ class SubscriptionsViewModel @Inject constructor(
     @Volatile
     private var received = emptyMap<String, PaykitIncomingRequest>()
 
-    // Whether the wallet that is open now gave its subscriptions. Until then they are loading, whatever it answers.
+    /** The store that gave the list. Until the one that is open now did it is loading, whatever that answers. */
     @Volatile
-    private var hasList = false
+    private var listedStore: Long? = null
 
     init {
+        viewModelScope.launch {
+            // What was read from a store that is replaced goes at once.
+            requests.storeVersion.drop(1).collect { clear(hasLoaded = false) }
+        }
         viewModelScope.launch {
             // Subscribed before the first load, so a change while it runs loads again.
             merge(flowOf(Unit), requests.changes).collect { load() }
@@ -71,28 +76,31 @@ class SubscriptionsViewModel @Inject constructor(
 
     private suspend fun load() {
         val current = generation.incrementAndGet()
+        val store = requests.storeVersion.value
+        fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         runSuspendCatching {
             val recurring = requests.recurringRequests()
             val sent = requests.sentRequests()
             val subscriptions = recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
-            if (current != generation.get()) return@runSuspendCatching
+            if (!isCurrent()) return@runSuspendCatching
             received = recurring.associateBy { it.key }
-            hasList = true
+            listedStore = store
             _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = true) }
         }.onFailure {
             // The wallet opens after the node, and has its list once it read its feed; the next change notification
-            // loads it. A closed wallet, after a sign-out too, shows nothing of the identity before.
-            if (it !is PaykitWalletClosedError) {
-                Logger.warn("Failed to load subscriptions", it, context = TAG)
-                if (current == generation.get()) _uiState.update { state -> state.copy(hasLoaded = hasList) }
-                return@onFailure
-            }
-            val isExpected = requests.isWalletExpected()
-            if (current != generation.get()) return@onFailure
-            received = emptyMap()
-            hasList = false
-            _uiState.update { state -> state.copy(subscriptions = persistentListOf(), hasLoaded = !isExpected) }
+            // loads it. Until then what it gave last stays, unless none opens any more, as after a sign-out.
+            val isExpected = it !is PaykitWalletClosedError || requests.isWalletExpected()
+            if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
+            if (!isCurrent()) return@onFailure
+            if (!isExpected) return@onFailure clear(hasLoaded = true)
+            _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
         }
+    }
+
+    private fun clear(hasLoaded: Boolean) {
+        received = emptyMap()
+        listedStore = null
+        _uiState.update { it.copy(subscriptions = persistentListOf(), hasLoaded = hasLoaded) }
     }
 
     /** Subscribes to [subscription], proposed by a contact, and returns the payment due now, if there is one. */
