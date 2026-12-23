@@ -497,9 +497,10 @@ class PaykitWalletService @Inject constructor(
         val answered = ringManagedAnswers.get()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
-        // A wallet set but not yet named by its token is still opening: the lock below waits for it.
-        val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || !isInUse || isTearingDown || isWipeOrRestorePending()) return null
+        if (!isInUse || isTearingDown) return null
+        // Under the lock, so a wallet that is being closed doesn't count as open: this start opens the next one.
+        if (mutex.withLock { nativeWallet != null }) return null
+        if (isWipeOrRestorePending()) return null
         if (!settingsStore.isPaykitSwitchOn.first()) return null
         val key = identityKey() ?: return null
         // A sign-out ends the sign-in first and deletes the key last. An app Ring approved opens without the identity's

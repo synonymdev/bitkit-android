@@ -26,6 +26,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
@@ -85,6 +86,7 @@ class ConnectShopUseCase @Inject constructor(
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
     private val usdtRepo: UsdtRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
+    private val pubkyRepo: PubkyRepo,
     private val ringSignInRepo: RingSignInRepo,
     private val sharedPubkyClient: SharedPubkyClient,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -167,13 +169,13 @@ class ConnectShopUseCase @Inject constructor(
     }
 
     private suspend fun begin(request: PubkyAuthRequest, choice: ShopChoice, pubky: String) =
-        walletService.ringShop.begin(
+        pubkyRepo.beginRingShop(
             link = request.rawUrl,
             pubky = pubky,
             accountName = choice.accountName,
             accountId = choice.accountId,
             usdtAddress = if (request.bitkitClaim?.sharesUsdt == true) approvedUsdtAddress(choice) else null,
-        )
+        ).getOrThrow()
 
     // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo. When
     // [prepare] answers false, Ring doesn't open.
@@ -182,7 +184,7 @@ class ConnectShopUseCase @Inject constructor(
         _isAskingRing.update { true }
         try {
             if (!prepare()) return
-            sharedPubkyClient.openRing(ringShop.ringLink(authUrl))
+            sharedPubkyClient.openRing(pubkyRepo.ringShopLink(authUrl).getOrThrow())
                 .onFailure { ringShop.finish(authUrl) }
                 .getOrThrow()
         } finally {
