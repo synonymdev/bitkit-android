@@ -158,10 +158,8 @@ class PublicPaykitRepo @Inject constructor(
     @Volatile
     private var isWithdrawalOwed = false
 
-    // Set from an edit until the homeserver holds it: Paykit signs the edit first, so its own copy has it before a
-    // payer does.
-    @Volatile
-    private var isPublicationOwed = false
+    /** Whether the homeserver took the public endpoints down and nothing was published since. */
+    val isTakenDown: Boolean get() = isWithdrawn && !isWithdrawalOwed
 
     private fun isHalted() =
         isWithdrawn || backupRepo.get().isWiping.value || backupRepo.get().isRestoreInProgress()
@@ -375,23 +373,19 @@ class PublicPaykitRepo @Inject constructor(
         }
         // A withdrawal that gave up waiting for this pass still wins over it, as a wipe or restore begun since does.
         if (isHalted()) return null
-        return used.takeIf { publish(wallet, desired, held) }
+        return used.takeIf { publish(wallet, desired) }
     }
 
-    /** Whether the homeserver holds [desired], which goes out if it doesn't. */
-    private suspend fun publish(
-        wallet: NativeWallet,
-        desired: List<PublicEndpoint>,
-        held: List<PublicEndpoint>? = null,
-    ): Boolean {
+    /**
+     * Whether the homeserver holds [desired], which goes out if it doesn't. An unchanged offer goes to Paykit as well:
+     * it signs an edit before the homeserver takes it, and only Paykit knows, also after a restart, whether it did.
+     */
+    private suspend fun publish(wallet: NativeWallet, desired: List<PublicEndpoint>): Boolean {
         val wanted = desired.toSet()
-        val isSigned = (held ?: wallet.ownPublicEndpoints()).toSet() == wanted
-        if (isSigned) pendingOffer = null
-        if (isSigned && !isPublicationOwed) return true
-        if (wanted == pendingOffer) return false
+        if (wanted == pendingOffer && wallet.ownPublicEndpoints().toSet() != wanted) return false
         val state = runSuspendCatching {
             // No deadline: a cutoff would withdraw the on-chain and USDT endpoints with the invoice.
-            edit(wallet) { if (isSigned) wallet.updateOwnRecord() else wallet.setPublicEndpoints(desired, null) }
+            edit(wallet) { wallet.setPublicEndpoints(desired, null) }
         }.getOrElse {
             if (!isChangePending(it)) throw it
             pendingOffer = wanted
@@ -403,11 +397,8 @@ class PublicPaykitRepo @Inject constructor(
         return state == PublicationState.Published
     }
 
-    private suspend fun edit(wallet: NativeWallet, change: suspend () -> PublicationState): PublicationState {
-        isPublicationOwed = true
-        return PaykitRecordReadOwed.retrying(receive = { walletRequests.get().readFeed(wallet) }) { change() }
-            .also { isPublicationOwed = it != PublicationState.Published }
-    }
+    private suspend fun edit(wallet: NativeWallet, change: suspend () -> PublicationState): PublicationState =
+        PaykitRecordReadOwed.retrying(receive = { walletRequests.get().readFeed(wallet) }, call = change)
 
     private suspend fun offer(
         wallet: NativeWallet,
