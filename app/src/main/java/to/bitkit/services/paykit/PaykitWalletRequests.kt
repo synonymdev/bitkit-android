@@ -492,7 +492,8 @@ class PaykitWalletRequests internal constructor(
             val period = request.period ?: throw PaykitRequestsError.NoDestination()
             val wallet = openWallet()
             readFeedUnlessFresh(wallet)
-            preview(PaykitPreview(), isPublic = false, confirmed = listOfNotNull(request.held)) {
+            val hasRates = request.conversion != null
+            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(request.held)) {
                 wallet.periodDestinationPreview(request.id, period, it)
             }
         }
