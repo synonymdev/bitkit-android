@@ -79,7 +79,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     fun setUp() {
         whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null) }.thenReturn(Result.success(SELLER))
         whenever { paykitAppsRepo.approve(LINK, SHOP, SELLER) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
-        whenever { walletService.signStatement(any(), any()) }.doSuspendableAnswer {
+        whenever { walletService.signStatement(eq(SELLER), any(), any()) }.doSuspendableAnswer {
             SignedStatement(ByteArray(64) { 2 }, CERTIFICATE)
         }
         whenever { usdtRepo.paymentEndpoint() }
@@ -203,7 +203,8 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `a statement that can't be signed unloads the new account`() = test {
-        whenever(walletService.signStatement(any(), any())).doSuspendableAnswer { throw PaykitWalletClosedError() }
+        whenever(walletService.signStatement(eq(SELLER), any(), any()))
+            .doSuspendableAnswer { throw PaykitWalletClosedError() }
 
         assertIs<PaykitWalletClosedError>(sut(request(), ShopChoice("paykit server")).exceptionOrNull())
 
@@ -230,7 +231,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         assertContentEquals(sent[0], sent[1])
         verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "account") }
         verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "other") }
-        verifyBlocking(walletService, times(2)) { signStatement(any(), any()) }
+        verifyBlocking(walletService, times(2)) { signStatement(any(), any(), any()) }
         verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, SELLER) }
     }
 
