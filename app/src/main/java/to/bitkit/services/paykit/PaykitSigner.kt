@@ -23,7 +23,7 @@ interface PaykitSigner {
     /** Checks that the app behind [link] can be approved here. It signs and sends nothing. */
     suspend fun reviewApp(link: String): ReviewedApp
 
-    /** Approves [app] once the user said yes. Paykit takes that once for each review. */
+    /** Approves [app] once the user said yes. Paykit takes that once for each review, unless the signer is busy. */
     suspend fun approveApp(app: ReviewedApp): AppApprovalOutcome
     suspend fun resumeAppApprovals(): ResumedAppApprovals
     suspend fun revokeApp(appId: ByteArray): RevokedApp

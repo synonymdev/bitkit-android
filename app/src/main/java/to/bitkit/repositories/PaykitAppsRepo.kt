@@ -72,9 +72,6 @@ class PaykitAppsRepo @Inject constructor(
         private const val TAG = "PaykitAppsRepo"
         private val IN_USE_DELAY = 1.seconds
 
-        /** Paykit waits five seconds itself before each `InUse`, so this outlasts its longest call. */
-        private const val IN_USE_RETRIES = 20
-
         /** How long after a resume that left nothing open the user's return to the app starts none. */
         private val RESUME_INTERVAL = 1.hours
 
@@ -225,7 +222,7 @@ class PaykitAppsRepo @Inject constructor(
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
         saveName(wallet, appId, clientId)
         try {
-            walletService.withSigner(wallet) { it.approveApp(app) }
+            callSigner(wallet) { it.approveApp(app) }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
             resumeAfterFailedSave(wallet, appId) ?: throw e
@@ -514,10 +511,10 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
         signerTurn.withLock { callSigner(wallet, block) }
 
-    // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again. An
-    // approval is the exception, because its review can't be used again.
+    // Paykit runs one signer call at a time. One that found the signer busy did nothing, and an approval's review can
+    // still be used, so the same call is made again for as long as the wallet is open.
     private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
-        repeat(IN_USE_RETRIES) {
+        while (true) {
             try {
                 return walletService.withSigner(wallet, block)
             } catch (e: WalletException.Storage) {
@@ -525,7 +522,6 @@ class PaykitAppsRepo @Inject constructor(
             }
             delay(IN_USE_DELAY)
         }
-        return walletService.withSigner(wallet, block)
     }
 }
 

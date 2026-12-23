@@ -263,6 +263,33 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a busy signer gets the same review again until it takes it, however long that is`() = test {
+        signer.approveFailures += List(30) { inUse() }
+
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+
+        assertEquals(1, signer.reviewed.size)
+        assertEquals(31, signer.approved.size)
+        assertEquals(1, signer.approved.distinctBy { System.identityHashCode(it) }.size)
+        assertEquals(0, signer.resumes)
+    }
+
+    @Test
+    fun `an approval that waits for a busy signer ends with its wallet`() = test {
+        signer.approveFailures += List(30) { inUse() }
+        val approval = async { approve() }
+        advanceTimeBy(5.seconds)
+        assertTrue(approval.isActive)
+
+        whenever { walletService.withSigner<Any>(eq(wallet), any()) }.doSuspendableAnswer {
+            throw PaykitWalletClosedError()
+        }
+
+        assertIs<PaykitWalletClosedError>(approval.await().exceptionOrNull())
+        assertTrue(sut.outcomes.isEmpty())
+    }
+
+    @Test
     fun `no outcome is followed by a second approval, not even after a resume`() = test {
         for (outcome in AppApprovalOutcome.entries) {
             signer.approved.clear()
@@ -275,22 +302,20 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `an approval that could not be saved is not made again, and a resume tells how it ended`() = test {
-        for (failure in listOf(inUse(), WalletException.Storage(StorageException.Full()))) {
-            for (outcome in AppApprovalOutcome.entries) {
-                signer.approved.clear()
-                signer.resumes = 0
-                signer.failures += listOf(failure, inUse())
-                signer.resumed = resumedApprovals(outcome)
+        for (outcome in AppApprovalOutcome.entries) {
+            signer.approved.clear()
+            signer.resumes = 0
+            signer.failures += listOf(WalletException.Storage(StorageException.Full()), inUse())
+            signer.resumed = resumedApprovals(outcome)
 
-                sut.untoldOutcomes.test {
-                    assertEquals(outcome, approveOnSheet().getOrThrow())
-                    expectNoEvents()
-                }
-
-                assertEquals(1, signer.approved.size, "$outcome")
-                assertEquals(2, signer.resumes, "$outcome")
-                assertEquals(outcome, sut.outcomes[SHOP.appId])
+            sut.untoldOutcomes.test {
+                assertEquals(outcome, approveOnSheet().getOrThrow())
+                expectNoEvents()
             }
+
+            assertEquals(1, signer.approved.size, "$outcome")
+            assertEquals(2, signer.resumes, "$outcome")
+            assertEquals(outcome, sut.outcomes[SHOP.appId])
         }
     }
 
@@ -1070,6 +1095,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val reviewed = mutableListOf<String>()
         val approved = mutableListOf<ReviewedApp>()
         val reviewFailures = ArrayDeque<WalletException>()
+        val approveFailures = ArrayDeque<WalletException>()
         val failures = ArrayDeque<WalletException>()
         var outcome = AppApprovalOutcome.COMPLETED
         var resumed = ResumedAppApprovals(emptyList(), null)
@@ -1115,6 +1141,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         override suspend fun approveApp(app: ReviewedApp): AppApprovalOutcome {
             approved += app
             approveGate?.await()
+            approveFailures.removeFirstOrNull()?.let { throw it }
             failures.removeFirstOrNull()?.let { throw it }
             return outcome
         }
