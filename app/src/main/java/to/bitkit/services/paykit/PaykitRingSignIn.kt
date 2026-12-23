@@ -10,7 +10,9 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -155,10 +157,14 @@ class PaykitRingSignIn<W>(
         val cancelled = endSaved()
         val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
         val info = unlessCancelled(cancelled) { paykit { steps(null).begin(reference) } } ?: return null
-        val grant = relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
         // The relay hands a grant out once, and Bitkit Core listens from the start. Nobody has the link yet, so it
-        // stops here and listens again once Ring has answered and what it receives can be saved.
-        relay.cancelGrant(grant.requestId)
+        // stops here and listens again once Ring has answered and what it receives can be saved. Whole once started, as
+        // the user may leave meanwhile, and then nothing is saved.
+        val grant = withContext(NonCancellable) {
+            relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
+                .also { relay.cancelGrant(it.requestId) }
+        }
+        currentCoroutineContext().ensureActive()
         val request = unlessCancelled(cancelled) {
             paykit { steps(null).prepare(reference, clientId, grant.clientKey, grant.capabilities, grant.authSecret) }
         } ?: return null
@@ -247,6 +253,9 @@ class PaykitRingSignIn<W>(
 
     /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
     fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true
+
+    /** The link of the sign-in of [identity] that still waits for Ring, to open it with again. */
+    fun openLink(identity: String): String? = signInStore.load()?.takeIf { it.isOpenFor(identity) }?.ringLink()
 
     /** Whether Ring has approved [identity], so its app can be installed. */
     fun isApprovedFor(identity: String): Boolean =

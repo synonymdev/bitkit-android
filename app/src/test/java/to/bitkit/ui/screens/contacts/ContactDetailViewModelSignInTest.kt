@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -131,6 +132,7 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
         whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(signIn))
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(flowOf(false))
         return ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,

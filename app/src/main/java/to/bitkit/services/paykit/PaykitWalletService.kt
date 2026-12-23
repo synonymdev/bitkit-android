@@ -1130,8 +1130,9 @@ class PaykitWalletService @Inject constructor(
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
         if (loaded != null && state == null) stateStore.delete()
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
-        // signed in before, so it never goes live; enroll anew.
-        if (state == null && store.hasFiles) deleteStore()
+        // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
+        // marker only once installed.
+        if (state == null && store.hasFiles && !ringSignIn.isApprovedFor(identity)) deleteStore()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()
@@ -1159,7 +1160,7 @@ class PaykitWalletService @Inject constructor(
         PaykitRingSignIn(
             scope = scope,
             steps = { PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(store, paymentMethod(), it)) },
-            relay = PaykitSdkRingRelay(),
+            relay = PaykitSdkRingRelay(pubkyService::initialize),
             signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
             clientId = PubkyService.clientId,

@@ -98,6 +98,35 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving while the link is made leaves no request listening for the grant`() = test {
+        for (isStarting in listOf(true, false)) {
+            relay.afterGrant = { if (isStarting) delay(1.seconds) }
+            relay.beforeCancel = { if (!isStarting) delay(1.seconds) }
+            val leaving = async { sut.begin(IDENTITY, ORIGIN) }
+            assertEquals(1, relay.listening.size)
+
+            leaving.cancel()
+            advanceTimeBy(2.seconds)
+
+            assertTrue(relay.listening.isEmpty())
+            assertNull(signInStore.state)
+        }
+    }
+
+    @Test
+    fun `the link to open ring with again is the open request's own`() = test {
+        assertNull(sut.openLink(IDENTITY))
+        val link = assertNotNull(sut.begin(IDENTITY, ORIGIN))
+
+        assertEquals(link, sut.openLink(IDENTITY))
+        assertNull(sut.openLink(OTHER_IDENTITY))
+        relay.approve()
+        sut.await()
+        assertNull(sut.openLink(IDENTITY), "Approved")
+        assertEquals(1, steps.begun)
+    }
+
+    @Test
     fun `a cancel in ring ends the sign-in, and the next try is a new request`() = test {
         val first = parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))
         val waiting = async { sut.await() }
@@ -869,6 +898,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         var isAcknowledgeFailing = false
         var beforeGrant: suspend () -> Unit = {}
         var afterGrant: suspend () -> Unit = {}
+        var beforeCancel: suspend () -> Unit = {}
         var acknowledged = 0
         var approval: DispatchApproval? = null
         var grant: PubkyGrantSession? = null
@@ -931,6 +961,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun cancelGrant(requestId: String) {
+            beforeCancel()
             listening -= requestId
         }
 
