@@ -6279,6 +6279,7 @@ class BackupRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { sut },
         )
     }
 
@@ -8263,5 +8264,6 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         cacheStore = cacheStore,
         keychain = keychain,
+        backupRepo = { sut },
     )
 }

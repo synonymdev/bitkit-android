@@ -947,6 +947,7 @@ class WalletRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { backupRepo },
         )
         sut = createSut(reservationRepo = reservationRepo)
 
@@ -1015,6 +1016,7 @@ class WalletRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { backupRepo },
         )
         sut = createSut(reservationRepo = reservationRepo)
 
