@@ -32,6 +32,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
@@ -791,8 +792,8 @@ class PaykitWalletRequests internal constructor(
                 }
             }
         } finally {
-            // A payment whose caller is gone still moves the subscription's reminders.
-            withContext(NonCancellable) { rescheduleReminders() }
+            // A payment whose caller is gone still moves the subscription's reminders, and nobody waits for them.
+            scope.launch { rescheduleReminders() }
         }
     }
 
@@ -1044,14 +1045,20 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
         when (val decision = result.decision) {
             is PaymentDecision.Outcome -> {
+                val isWatched = isShown()
                 // The pay went through: a failure to record it never fails it, and the feed hands the outcome over
                 // again, as it is not acknowledged.
-                runSuspendCatching { handleOutcomes(listOf(decision.outcome), wallet, isShown()) }.onFailure {
-                    Logger.warn(
-                        "Failed to handle a Paykit payment outcome: '${PaykitWalletService.describe(it)}'",
-                        context = TAG,
-                    )
+                val recording = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    runSuspendCatching { handleOutcomes(listOf(decision.outcome), wallet, isWatched) }.onFailure {
+                        Logger.warn(
+                            "Failed to handle a Paykit payment outcome: '${PaykitWalletService.describe(it)}'",
+                            context = TAG,
+                        )
+                    }
                 }
+                // Paykit has it as paid for good, so a user who looks on needn't wait for a wallet that is busy.
+                val isPaid = PaykitOutcomeRank.of(decision.outcome) == PaykitOutcomeRank.PAID
+                if (!isPaid || !isWatched) recording.join()
                 PaykitPayResult.Outcome(decision.outcome)
             }
 

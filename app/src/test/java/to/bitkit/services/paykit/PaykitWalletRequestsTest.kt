@@ -750,6 +750,60 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a user who looks on sees a paid request at once, though the wallet is too busy to record it`() = runTest {
+        val effects = mock<PaykitOutcomeEffects>()
+        val sut = createSut(effects = effects)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        val isFree = CompletableDeferred<Unit>()
+        whenever(wallet.payRequest(any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+        whenever(wallet.payments()).doSuspendableAnswer {
+            isFree.await()
+            emptyList()
+        }
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val pay = async(UnconfinedTestDispatcher(testScheduler)) { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+
+        val isAnswered = pay.isCompleted
+        verify(wallet, never()).acknowledgePaymentOutcome(any())
+        isFree.complete(Unit)
+
+        assertTrue(isAnswered)
+        assertEquals(PaykitPayResult.Outcome(outcome), pay.await())
+        verify(effects).apply(outcome, null, null, isShown = true)
+        verify(wallet).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
+    fun `a payment that isn't known to be paid, or that nobody looks at, is recorded before it is answered`() =
+        runTest {
+            val cases = listOf(
+                PaymentOutcome.Pending("pending") to true,
+                PaymentOutcome.Uncertain("uncertain") to true,
+                PaymentOutcome.Failed("failed", "no route") to true,
+                PaymentOutcome.Paid("paid", "message") to false,
+            )
+            for ((outcome, isShown) in cases) {
+                val sut = createSut()
+                val isFree = CompletableDeferred<Unit>()
+                whenever(wallet.payRequest(any(), any()))
+                    .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+                whenever(wallet.payments()).doSuspendableAnswer {
+                    isFree.await()
+                    emptyList()
+                }
+                val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+                val pay = async(UnconfinedTestDispatcher(testScheduler)) {
+                    sut.pay(RequestId(PAYER_BYTES, HASH), plan, reviewed) { isShown }.result
+                }
+
+                assertFalse(pay.isCompleted, "$outcome")
+                isFree.complete(Unit)
+                assertEquals(PaykitPayResult.Outcome(outcome), pay.await())
+            }
+        }
+
+    @Test
     fun `a sheet closed while Paykit pays takes neither the user's choice nor the outcome with it`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
         val outcome = PaymentOutcome.Paid("attempt", "message")
