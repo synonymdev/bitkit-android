@@ -91,7 +91,6 @@ fun ProfileEditForm(
     avatarContent: @Composable () -> Unit = {},
     publicKeyLabel: String? = null,
     bioPlaceholder: String? = null,
-    footerNote: String? = null,
     showFooterNote: Boolean = true,
     onDelete: (() -> Unit)? = null,
     deleteLabel: String = "",
@@ -103,7 +102,6 @@ fun ProfileEditForm(
     val canEdit = isEditable && !isBusy
     val resolvedPublicKeyLabel = publicKeyLabel ?: stringResource(R.string.profile__your_pubky)
     val resolvedBioPlaceholder = bioPlaceholder ?: stringResource(R.string.profile__edit_bio_placeholder)
-    val resolvedFooterNote = footerNote ?: stringResource(R.string.profile__edit_public_note)
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -256,7 +254,7 @@ fun ProfileEditForm(
                 if (showFooterNote) {
                     HorizontalDivider()
                     BodyS(
-                        text = resolvedFooterNote,
+                        text = stringResource(R.string.profile__edit_public_note),
                         color = Colors.White64,
                         modifier = Modifier.fillMaxWidth()
                     )

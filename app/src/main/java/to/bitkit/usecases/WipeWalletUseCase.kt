@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyStore
@@ -71,6 +72,7 @@ class WipeWalletUseCase @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
     private val pubkyStore: PubkyStore,
+    private val contactPhotos: ContactPhotos,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val paykitWalletService: PaykitWalletService,
@@ -211,6 +213,7 @@ class WipeWalletUseCase @Inject constructor(
         pubkyRepo.wipeLocalState()
         // The sign-out above keeps the Ring identities' contacts; the wipe takes the whole store.
         pubkyStore.clear()
+        contactPhotos.clear()
         paykitWalletService.wipe()
         step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
         coreService.wipeData().getOrThrow()

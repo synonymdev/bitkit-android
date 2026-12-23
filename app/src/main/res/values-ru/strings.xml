@@ -125,7 +125,6 @@
     <string name="contacts__edit_bio_placeholder">Короткая заметка об этом контакте.</string>
     <string name="contacts__edit_contact_saved">Контакт обновлён</string>
     <string name="contacts__edit_contact_title">Изменить Контакт</string>
-    <string name="contacts__edit_public_note">Обратите внимание: данные контактов хранятся в публичных файлах. Изменения контакта в Bitkit не обновят его профиль.</string>
     <string name="contacts__edit_save_error">Не удалось сохранить контакт</string>
     <string name="contacts__error_loading">Не удалось загрузить контакты</string>
     <string name="contacts__error_unavailable">Контакты сейчас недоступны. Повторите попытку позже.</string>

@@ -117,7 +117,6 @@
     <string name="contacts__edit_bio_placeholder">Nota breu sobre aquest contacte.</string>
     <string name="contacts__edit_contact_saved">Contacte actualitzat</string>
     <string name="contacts__edit_contact_title">Editar contacte</string>
-    <string name="contacts__edit_public_note">Tingues en compte que la informació dels contactes es desa en fitxers públics. Els canvis que facis a un contacte a Bitkit no actualitzaran el seu perfil.</string>
     <string name="contacts__edit_save_error">No s\'ha pogut desar el contacte</string>
     <string name="contacts__error_loading">No s\'han pogut carregar els contactes</string>
     <string name="contacts__error_unavailable">Els contactes no estan disponibles ara mateix. Torna-ho a provar més tard.</string>

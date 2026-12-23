@@ -87,6 +87,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.HwWalletData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
@@ -244,6 +245,8 @@ class BackupRepoTest : BaseUnitTest() {
     private val settingsData = MutableStateFlow(SettingsData())
     private val widgetsData = MutableStateFlow(WidgetsData())
     private val hwWalletData = MutableStateFlow(HwWalletData())
+
+    private val contactPhotos = mock<ContactPhotos>()
 
     private lateinit var sut: BackupRepo
 
@@ -583,6 +586,7 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         pubkyStore = mock(),
+        contactPhotos = contactPhotos,
         pubkySwapsRouteRepo = mock(),
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         paykitWalletService = paykitWalletService,
@@ -4334,6 +4338,38 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(ringContacts, payload.pubkyRingContacts)
         assertEquals(edits, payload.pubkyContactEdits)
         assertEquals(overrides, payload.pubkyContactProfileOverrides)
+        inOrder(contactPhotos) {
+            verifyBlocking(contactPhotos) { checkAgain() }
+            verifyBlocking(contactPhotos) { backUp() }
+        }
+    }
+
+    @Test
+    fun `contacts' photos follow their edits, and one that fails is tried again without holding the edits up`() = test {
+        stubMetadataBackupReads()
+        stubHeldTagRows(emptySet())
+        var attempts = 0
+        whenever { contactPhotos.backUp() }.doSuspendableAnswer {
+            attempts += 1
+            if (attempts == 1) throw VssException.NetworkException("offline")
+        }
+        try {
+            assertTrue(sut.triggerBackup(BackupCategory.METADATA).isFailure)
+
+            inOrder(vssBackupClient, contactPhotos) {
+                verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), any()) }
+                verifyBlocking(contactPhotos) { backUp() }
+            }
+            assertTrue(checkNotNull(cacheData.value.backupStatuses[BackupCategory.METADATA]).isRequired)
+
+            advanceTimeBy(15_001)
+            runCurrent()
+
+            assertEquals(2, attempts)
+            assertFalse(checkNotNull(cacheData.value.backupStatuses[BackupCategory.METADATA]).isRequired)
+        } finally {
+            sut.reset()
+        }
     }
 
     @Test
@@ -6150,6 +6186,7 @@ class BackupRepoTest : BaseUnitTest() {
         lightningService = lightningService,
         clock = clock,
         db = db,
+        contactPhotos = contactPhotos,
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         vssClients = vssClients,
         walletRepo = Provider { walletRepo },

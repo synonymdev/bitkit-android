@@ -117,7 +117,6 @@
     <string name="contacts__edit_bio_placeholder">Σύντομη σημείωση για αυτή την επαφή.</string>
     <string name="contacts__edit_contact_saved">Η επαφή ενημερώθηκε</string>
     <string name="contacts__edit_contact_title">Επεξεργασία επαφής</string>
-    <string name="contacts__edit_public_note">Τα στοιχεία των επαφών αποθηκεύονται σε δημόσια αρχεία. Οι αλλαγές που κάνεις σε μια επαφή στο Bitkit δεν θα ενημερώσουν το προφίλ της.</string>
     <string name="contacts__edit_save_error">Αποτυχία αποθήκευσης επαφής</string>
     <string name="contacts__error_loading">Αποτυχία φόρτωσης επαφών</string>
     <string name="contacts__error_unavailable">Οι επαφές δεν είναι διαθέσιμες αυτή τη στιγμή. Δοκίμασε ξανά αργότερα.</string>

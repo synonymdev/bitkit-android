@@ -55,7 +55,7 @@ fun EditContactScreen(
         }
     }
 
-    Content(
+    EditContactContent(
         uiState = uiState,
         onBackClick = onBackClick,
         onRetryClick = { viewModel.retryLoadContact() },
@@ -78,7 +78,7 @@ fun EditContactScreen(
 }
 
 @Composable
-private fun Content(
+internal fun EditContactContent(
     uiState: EditContactUiState,
     onBackClick: () -> Unit,
     onRetryClick: () -> Unit,
@@ -143,7 +143,7 @@ private fun Content(
                 },
                 publicKeyLabel = stringResource(R.string.contacts__pubky),
                 bioPlaceholder = stringResource(R.string.contacts__edit_bio_placeholder),
-                footerNote = stringResource(R.string.contacts__edit_public_note),
+                showFooterNote = false,
                 onDelete = onDelete,
                 deleteLabel = stringResource(R.string.contacts__delete_contact),
             )
@@ -230,7 +230,7 @@ private fun EmptyState(onRetryClick: () -> Unit) {
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        Content(
+        EditContactContent(
             uiState = EditContactUiState(
                 publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
                 name = "John Carvalho",
