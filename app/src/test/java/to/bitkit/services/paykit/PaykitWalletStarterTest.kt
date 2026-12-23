@@ -40,6 +40,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val ringSignInRepo = mock<RingSignInRepo>()
+    private val signerIdMerges = MutableStateFlow(0)
+    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
@@ -47,6 +49,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { connectivityRepo },
             { paykitWalletService },
             { ringSignInRepo },
+            { backedUpRecords },
             testDispatcher,
         )
 
@@ -66,6 +69,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
             lazy("ring", ringSignInRepo),
+            lazy("records", backedUpRecords),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -180,6 +184,34 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         online.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(7)) { start() }
+    }
+
+    @Test
+    fun `a wallet that did not open opens once another phone's backup brought a signer ID`() = test {
+        started()
+        signerIdMerges.value = 1
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        signerIdMerges.value = 2
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        // The backup is merged while the open still runs, too late for it.
+        whenever(paykitWalletService.start()).doSuspendableAnswer {
+            signerIdMerges.compareAndSet(2, 3)
+            false
+        }
+        pubkySignIn.value = PubkySignIn("pubky-key", 2)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(4)) { start() }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        signerIdMerges.value = 4
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(4)) { start() }
     }
 
     @Test

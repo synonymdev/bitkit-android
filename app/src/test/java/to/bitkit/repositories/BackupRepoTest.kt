@@ -149,6 +149,8 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
+import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -212,6 +214,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val paykitLegacyBackupStore = mock<PaykitLegacyBackupStore>()
     private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
+    private val paykitUsdtContacts = mock<PaykitUsdtContacts>()
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
@@ -5852,6 +5855,14 @@ class BackupRepoTest : BaseUnitTest() {
         privatePaykitAddressReservationRepo = Provider { reservationRepo },
         paykitLegacyBackupStore = paykitLegacyBackupStore,
         paykitWalletBackupStore = paykitWalletBackupStore,
+        paykitBackedUpRecords = PaykitBackedUpRecords(
+            saved = paykitWalletBackupStore,
+            usdtContacts = { paykitUsdtContacts },
+            receipts = { mock() },
+            requests = { mock() },
+            keychain = memoryKeychain(),
+            json = json,
+        ),
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
@@ -6185,6 +6196,51 @@ class BackupRepoTest : BaseUnitTest() {
         val expected = json.parseToJsonElement("""{"signerIds": {"mine": "01", "theirs": "03"}, "laterPart": 1}""")
         assertEquals(expected, json.parseToJsonElement(String(data.firstValue)).jsonObject["paykitWallet"])
         assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+    }
+
+    @Test
+    fun `wallet merge keeps this phone's own Paykit records and adds the other phone's one by one`() = test {
+        whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("shared" to "mine", "here" to "mine"))
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
+        val stored = """{"usdtContacts": {"shared": "theirs", "there": "theirs"}, "receipts": ["theirs"]}"""
+        storeWalletCopy("""{"createdAt": 1, "transfers": [], "paykitWallet": $stored}""".toByteArray())
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val expected = """{"usdtContacts": {"shared": "mine", "here": "mine", "there": "theirs"}, """ +
+            """"receipts": ["theirs"]}"""
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        assertEquals(json.parseToJsonElement(expected), upload["paykitWallet"])
+    }
+
+    @Test
+    fun `a wallet backup fails while the Paykit records can't be read`() = test {
+        whenever(paykitUsdtContacts.backup()).thenThrow(IllegalStateException("unreadable"))
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+
+        verifyBlocking(vssBackupClient, never()) { putObject(eq(BackupCategory.WALLET.name), any()) }
+    }
+
+    // Two phones, one wallet: the new one took signing over, then the old one writes the shared backup again.
+    @Test
+    fun `an old phone's wallet backup keeps the signer id of the phone that signs now`() = test {
+        val old = """{"signerIds": {"mine": {"id": "01", "at": 1}}}"""
+        val new = """{"signerIds": {"mine": {"id": "02", "at": 2}}}"""
+        paykitWalletBackupStore.update { json.decodeFromString(old) }
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": [], "paykitWallet": $old}""".toByteArray())
+        storeWalletCopy("""{"createdAt": 1, "transfers": [], "paykitWallet": $new}""".toByteArray())
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        assertEquals(json.parseToJsonElement(new), upload["paykitWallet"])
     }
 
     @Test

@@ -120,6 +120,7 @@ import to.bitkit.models.toLdkNetwork
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -177,6 +178,7 @@ class BackupRepo @Inject constructor(
     private val privatePaykitAddressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val paykitLegacyBackupStore: PaykitLegacyBackupStore,
     private val paykitWalletBackupStore: PaykitWalletBackupStore,
+    private val paykitBackedUpRecords: PaykitBackedUpRecords,
     private val lightningRepo: Provider<LightningRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
@@ -1322,7 +1324,7 @@ class BackupRepo @Inject constructor(
         }
         // Read from the stored copy itself: the client's rules don't know how its parts are merged.
         json.parseToJsonElement(String(dataBytes)).jsonObject.read<PaykitWalletBackup>(PAYKIT_WALLET)
-            ?.let { stored -> localForMerge { paykitWalletBackupStore.update { it + stored } } }
+            ?.let { localForMerge { paykitBackedUpRecords.add(it) } }
         mergeStoredPaykitRecords(dataBytes)
     }
 
@@ -2016,7 +2018,7 @@ class BackupRepo @Inject constructor(
                 pendingProofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(proofs, active, json),
                 activeOnchainAttempt = active,
             ),
-            paykitWallet = paykitWalletBackupStore.load().takeUnless { it.isEmpty },
+            paykitWallet = paykitBackedUpRecords.snapshot().takeUnless { it.isEmpty },
         )
         if (reservationRepo.backupStateVersion.value != reservationVersion) throw WalletBackupSnapshotChanged()
         return json.encodeToString(payload).toByteArray()

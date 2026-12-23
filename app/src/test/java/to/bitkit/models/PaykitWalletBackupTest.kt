@@ -44,32 +44,70 @@ class PaykitWalletBackupTest {
             """{"signerIds":{"$identityHex":"01","$otherHex":"02"},"laterPart":1}"""
         )
 
+        val changed = backup.withSignerId(identity, byteArrayOf(3), nowMs = 5)
+
         assertEquals(
-            """{"signerIds":{"$identityHex":"03","$otherHex":"02"},"laterPart":1}""",
-            Json.encodeToString(backup.withSignerId(identity, byteArrayOf(3))),
+            """{"signerIds":{"$identityHex":{"id":"03","at":5},"$otherHex":"02"},"laterPart":1}""",
+            Json.encodeToString(changed),
         )
+        assertContentEquals(byteArrayOf(3), changed.signerId(identity))
+        assertEquals(changed, changed.withSignerId(identity, byteArrayOf(3), nowMs = 9), "The same ID keeps its time")
     }
 
     @Test
-    fun `another phone's parts and signer ids are added and this phone's stay`() {
+    fun `a new signer id is later than the one it replaces, also with a clock behind`() {
+        val replaced = Json.decodeFromString<PaykitWalletBackup>(
+            """{"signerIds":{"$identityHex":{"id":"01","at":100}}}"""
+        )
+
+        val changed = replaced.withSignerId(identity, byteArrayOf(2), nowMs = 5)
+
+        assertContentEquals(byteArrayOf(2), (changed + replaced).signerId(identity))
+        assertContentEquals(byteArrayOf(2), (replaced + changed).signerId(identity))
+    }
+
+    @Test
+    fun `another phone's parts are added, and of one identity's signer ids the later one stays`() {
         val third = "ef".repeat(32)
         val own = Json.decodeFromString<PaykitWalletBackup>(
-            """{"signerIds":{"$identityHex":"01","$third":"03"},"usdtContacts":{"a":"1"}}"""
+            """{"signerIds":{"$identityHex":{"id":"01","at":2},"$third":"03"}}"""
         )
         val stored = Json.decodeFromString<PaykitWalletBackup>(
-            """{"signerIds":{"$identityHex":"02","$otherHex":"04"},"usdtContacts":{"b":"2"},"receipts":[1]}"""
+            """{"signerIds":{"$identityHex":{"id":"02","at":1},"$otherHex":"04","$third":{"id":"05","at":1}},""" +
+                """"laterPart":[1]}"""
         )
 
         val merged = own + stored
 
         assertEquals(
-            """{"signerIds":{"$identityHex":"01","$third":"03","$otherHex":"04"},""" +
-                """"usdtContacts":{"a":"1"},"receipts":[1]}""",
+            """{"signerIds":{"$identityHex":{"id":"01","at":2},"$third":{"id":"05","at":1},"$otherHex":"04"},""" +
+                """"laterPart":[1]}""",
             Json.encodeToString(merged),
         )
         assertEquals(merged, merged + stored, "Nothing is missing once both phones' parts are here")
+        assertEquals(merged, stored + own)
         assertEquals(stored, PaykitWalletBackup() + stored)
         assertEquals(own, own + PaykitWalletBackup())
+    }
+
+    @Test
+    fun `another phone's records are added one by one and only when missing`() {
+        val own = Json.decodeFromString<PaykitWalletBackup>(
+            """{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"""
+        )
+        val stored = Json.decodeFromString<PaykitWalletBackup>(
+            """{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"""
+        )
+
+        val merged = own + stored
+
+        assertEquals(
+            """{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}""",
+            Json.encodeToString(merged),
+        )
+        assertEquals(merged, merged + stored)
     }
 
     @Test

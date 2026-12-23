@@ -91,6 +91,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -944,6 +945,7 @@ class PaykitWalletRequestsTest {
         receipts = Lazy { mock() },
         walletBackup = mock(),
         sharedPubkyClient = mock(),
+        backedUpRecords = Lazy { mock() },
         ioDispatcher = ioDispatcher,
     )
 
@@ -1761,6 +1763,83 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
         // One once kept isn't asked for again.
         verify(wallet, times(2)).confirmPayment(RECORD, null)
+    }
+
+    // As a wallet backup brings it back after Paykit credited its payment: without the message of its receipt.
+    private suspend fun restoreReceiptedRequest(sut: PaykitWalletRequests) {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")))
+        sut.restore(listOfNotNull(PaykitBackedUpRequest.of(order)?.toOrder(order.id)), wallet)
+        receipts.restore(listOf("txid"))
+    }
+
+    private suspend fun nameReceipt(sut: PaykitWalletRequests) =
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a1", listOf("txid"))
+            "receipt"
+        }
+
+    @Test
+    fun `a restored request gets its receipt from Paykit once`() = runTest {
+        restoreReceiptedRequest(sut)
+        nameReceipt(sut)
+
+        repeat(3) { sut.afterReceive(wallet) }
+
+        verify(wallet, times(1)).confirmPayment(RECORD, null)
+        val order = orders.load().single()
+        assertEquals(PaykitSentRequest.Status.PAID, order.status)
+        assertEquals("receipt", order.receiptMsgId)
+        // Paykit no longer knows how a receipt from before the restore was delivered, so the backup's word stands.
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a restored request gets its receipt once the wallet has its payments again`() = runTest {
+        val clock = mock<Clock>()
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        val sut = createSut(clock = clock)
+        restoreReceiptedRequest(sut)
+        sut.afterReceive(wallet)
+        assertNull(orders.load().single().receiptMsgId, "A wallet that hasn't synced confirms no payment")
+
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(5.minutes.inWholeMilliseconds))
+        nameReceipt(sut)
+        sut.afterReceive(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+    }
+
+    @Test
+    fun `a receipt is asked for anew once the store was replaced`() = runTest {
+        val clock = mock<Clock>()
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        val sut = createSut(clock = clock)
+        restoreReceiptedRequest(sut)
+        sut.afterReceive(wallet)
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(60.minutes.inWholeMilliseconds))
+
+        sut.forgetPayments()
+        nameReceipt(sut)
+        sut.afterReceive(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+    }
+
+    @Test
+    fun `a receipt whose payment is never confirmed isn't asked for without end`() = runTest {
+        val clock = mock<Clock>()
+        val sut = createSut(clock = clock)
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        restoreReceiptedRequest(sut)
+        repeat(60) {
+            whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(it.minutes.inWholeMilliseconds))
+            sut.afterReceive(wallet)
+        }
+
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        verify(wallet, times(10)).confirmPayment(RECORD, null)
     }
 
     @Test

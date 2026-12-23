@@ -84,6 +84,7 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val sharedPubkyClient: SharedPubkyClient,
+    private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -709,6 +710,7 @@ class PaykitWalletService @Inject constructor(
         stateStore: PaykitEnrollmentStateStore,
         identity: String,
     ): PaykitEnrollmentState? {
+        keepRecordsUnlessResumable(stateStore.load(), identity)
         val loaded = stateStore.loadFor(identity)
         // An enrollment for other scopes, even half done, is dropped and Bitkit enrolls anew with its own.
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
@@ -734,6 +736,16 @@ class PaykitWalletService @Inject constructor(
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
             clientId = PubkyService.clientId,
         )
+    }
+
+    // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
+    // marker goes, which says whose the requests are.
+    private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
+        if (marker == null || !store.exists) return
+        val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
+        if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
+        runSuspendCatching { backedUpRecords.get().keep() }
+            .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
     }
 
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
@@ -792,6 +804,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
+        runSuspendCatching { backedUpRecords.get().restore(wallet) }
+            .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
         val lookups = launch { lookUpOpenPayments(wallet) }
         readFeed(wallet)
         lookups.cancel()
