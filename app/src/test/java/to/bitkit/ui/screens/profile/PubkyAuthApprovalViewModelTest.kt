@@ -1071,6 +1071,38 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that completes after its sheet was closed is told by a toast`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+        val outcomes = List(3) { CompletableDeferred<Result<AppApprovalOutcome>>() }
+        val answers = outcomes.iterator()
+        whenever(connectShop(any(), any())).doSuspendableAnswer { answers.next().await() }
+        stubOtherLink()
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            startShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[0].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            startShop(sut)
+            sut.load("pubkyauth://other")
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[1].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            // Closed and opened again, the sheet shows it itself.
+            startShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            sut.load(SHOP_LINK)
+            outcomes[2].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, sut.uiState.value.state)
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a pending approval does not stand for a new link of the same shop`() = test {
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
         whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
@@ -1241,6 +1273,12 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(Result.success(shopRequest(claim)))
         sut.load(SHOP_LINK)
         advanceUntilIdle()
+    }
+
+    private suspend fun TestScope.startShop(sut: PubkyAuthApprovalViewModel) {
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
     }
 
     /** A link that asks for no shop, so a shop's link opens again after it. */
