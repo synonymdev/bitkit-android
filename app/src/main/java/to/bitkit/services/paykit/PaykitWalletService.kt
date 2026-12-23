@@ -1398,7 +1398,8 @@ class PaykitWalletService @Inject constructor(
             val isNodeRunning = isNodeRunning()
             val outcomes = wallet.resumePayments()
             resumedWallet.value = wallet
-            if (isNodeRunning) lookedUpWallet = wallet
+            // Nor does it tell anything once the node stopped under it.
+            if (isNodeRunning && isNodeRunning()) lookedUpWallet = wallet
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
             requests.get().handleOutcomes(outcomes, wallet)
         }.onFailure {

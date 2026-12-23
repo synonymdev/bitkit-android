@@ -2160,6 +2160,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `payments whose resume the node stopped under resume once more when it runs`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var resumes = 0
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes == 1) nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            emptyList()
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+        assertEquals(1, resumes)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceTimeBy(1.hours)
+        assertEquals(2, resumes)
+        service.shutdown()
+    }
+
+    @Test
     fun `a payment that ended is looked up until paykit wrote how it ended`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val paid = PaymentOutcome.Paid("first", "message")
