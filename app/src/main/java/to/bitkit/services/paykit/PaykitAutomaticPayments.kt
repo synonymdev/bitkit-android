@@ -212,13 +212,14 @@ class PaykitAutomaticPayments internal constructor(
      * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
      * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
      * read to its end, as the payee can cancel a request further on in it. A feed that stopped may not get there, so
-     * what an Allowance would pay is shown once it waited long enough.
+     * what an Allowance would pay is shown once it waited long enough. [hasBegunSince] tells whether the read began
+     * after the last one was looked at here.
      */
-    suspend fun onReceived(isAtEnd: Boolean) {
+    suspend fun onReceived(isAtEnd: Boolean, hasBegunSince: Boolean) {
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
-                    review(if (isAtEnd) unstarted else emptySet())
+                    review(if (isAtEnd && hasBegunSince) unstarted else emptySet())
                     unstarted = findUnstarted()
                     if (!isAtEnd) awaitEnd(coveringAllowances())
                 }
@@ -236,7 +237,7 @@ class PaykitAutomaticPayments internal constructor(
             logged {
                 val wallet = wallet() ?: return@logged
                 val paying = startNew(wallet)
-                if (paying.isNotEmpty() && isReconciled(wallet)) payCovered(paying, wallet)
+                if (paying.isNotEmpty() && isReconciled(wallet)) payCovered(paying)
             }
         }
     }
@@ -393,7 +394,7 @@ class PaykitAutomaticPayments internal constructor(
 
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
-    private suspend fun payCovered(atStart: List<PaykitAllowance>, wallet: NativeWallet) {
+    private suspend fun payCovered(atStart: List<PaykitAllowance>) {
         // Allowances pay only bitcoin amounts.
         val unanswered = unanswered(requests().receivedRequests(), atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
@@ -417,14 +418,9 @@ class PaykitAutomaticPayments internal constructor(
         if (!hasStarted) return
         // The Allowances show what they paid.
         allowances.refresh()
-        // The read that brought the requests has sent its messages already, so what the payee gets of a payment that
-        // couldn't be sent with it would wait for the next one.
-        runSuspendCatching { wallet.flush() }.onFailure {
-            Logger.warn("Failed to send Paykit messages: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
     }
 
-    /** Whether a payment was begun, so Paykit may have messages for the payee. */
+    /** Whether a payment was begun, which its Allowance then shows. */
     private suspend fun pay(
         request: PaykitIncomingRequest,
         sats: ULong,

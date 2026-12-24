@@ -283,7 +283,7 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
-        onStoreChanged = storeBackups::onChanged,
+        onStoreChanged = { walletService.get().onStoreChanged() },
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused() },
         isExpected = { walletService.get().isWalletExpected() },
@@ -828,6 +828,8 @@ class PaykitWalletRequests internal constructor(
                     false
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
+                // Again as the last thing, as a read can end while that asks the wallet.
+                if (behind === wallet) throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
             keepIfSentOut(key, payment)
@@ -1591,11 +1593,18 @@ class PaykitWalletRequests internal constructor(
     // region Feed
 
     /**
-     * Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-     * orders' records and credits each payment that arrived. The lists reload when it brought events, as [hasEvents]
-     * tells, which can bring incoming requests or change their status, and when someone was blocked or unblocked.
+     * Shows what a `receive` brought. The lists reload when it brought events, as [hasEvents] tells, which can bring
+     * incoming requests or change their status, and when someone was blocked or unblocked.
      */
-    suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
+    suspend fun showRead(wallet: NativeWallet, hasEvents: Boolean) {
+        if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
+    }
+
+    /**
+     * Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
+     * orders' records and credits each payment that arrived. The lists reload when that changed what they show.
+     */
+    suspend fun afterReceive(wallet: NativeWallet) {
         runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
             Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
@@ -1617,7 +1626,6 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { receipts.refresh(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
     }
 
     /**

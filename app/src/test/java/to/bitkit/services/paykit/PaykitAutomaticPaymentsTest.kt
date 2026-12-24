@@ -271,7 +271,7 @@ class PaykitAutomaticPaymentsTest {
         }
 
         assertTrue(allowances.accept(ALLOWANCE).isSuccess)
-        sut.onReceived(isAtEnd = true)
+        sut.onReceived(isAtEnd = true, hasBegunSince = true)
         val earlier = receive(1, createdAtMs = 0L)
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -280,6 +280,18 @@ class PaykitAutomaticPaymentsTest {
         val later = receive(2)
         sut.afterReceive()
         assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a read that began before the last look at the allowances starts none seen then`() = runTest {
+        requests.onSynced()
+        sut.onReceived(isAtEnd = true, hasBegunSince = true)
+
+        sut.onReceived(isAtEnd = true, hasBegunSince = false)
+        assertFalse(journal.load().isPaying(allowance()))
+
+        sut.onReceived(isAtEnd = true, hasBegunSince = true)
+        assertTrue(journal.load().isPaying(allowance()))
     }
 
     @Test
@@ -699,7 +711,7 @@ class PaykitAutomaticPaymentsTest {
         isFailing = false
         advanceTimeBy(1.minutes)
 
-        following.onReceived(isAtEnd = true)
+        following.onReceived(isAtEnd = true, hasBegunSince = true)
 
         assertEquals(listOf(request), paid.map { it.first })
     }
@@ -1383,32 +1395,14 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `what payments leave to send goes out once after them, and nothing is sent when none began`() = runTest {
+    fun `no payment waits for what another one leaves to send`() = runTest {
         startPaying()
-        val other = receive(1, payee = OTHER_PAYEE_BYTES)
+        val covered = listOf(receive(1), receive(2))
+
         sut.pay()
+
+        assertEquals(covered, paid.map { it.first })
         verify(nativeWallet, never()).flush()
-
-        val covered = listOf(receive(2), receive(3))
-        var paidAtFlush = emptyList<String>()
-        whenever(nativeWallet.flush()).doSuspendableAnswer { paidAtFlush = paid.map { it.first } }
-        repeat(2) { sut.pay() }
-
-        assertEquals(covered, paidAtFlush)
-        verify(nativeWallet).flush()
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(other))
-    }
-
-    @Test
-    fun `messages that can't be sent after a payment hold up no later one`() = runTest {
-        startPaying()
-        whenever(nativeWallet.flush()).doSuspendableAnswer { throw WalletException.RetryLater(failure("transport")) }
-        val first = receive(1)
-        sut.pay()
-        val second = receive(2)
-        sut.pay()
-
-        assertEquals(listOf(first, second), paid.map { it.first })
     }
 
     @Test
@@ -1488,7 +1482,7 @@ class PaykitAutomaticPaymentsTest {
 
     private suspend fun read(stopped: Boolean = false) {
         requests.onRead(nativeWallet, report(stopped))
-        sut.onReceived(isAtEnd = !stopped)
+        sut.onReceived(isAtEnd = !stopped, hasBegunSince = true)
     }
 
     /** The user pays the request that came last. */
@@ -1499,13 +1493,15 @@ class PaykitAutomaticPaymentsTest {
 
     /** A read of the feed, which must not wait for a payment. */
     private fun TestScope.readOn() {
-        val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.onReceived(isAtEnd = true) }
+        val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.onReceived(isAtEnd = true, hasBegunSince = true)
+        }
         assertTrue(reading.isCompleted, "The feed waits")
     }
 
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
-        onReceived(isAtEnd = true)
+        onReceived(isAtEnd = true, hasBegunSince = true)
         pay()
     }
 

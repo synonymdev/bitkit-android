@@ -1,0 +1,51 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.minutes
+
+/**
+ * The passes over all that waits to be sent from one open wallet, beside its feed and what the user does, so neither
+ * ever waits for one. Looking up a contact who can't be reached takes seconds each time, so a pass starts only when
+ * something can have changed what goes out, and else after growing pauses.
+ */
+class PaykitSendPasses {
+    companion object {
+        private val FIRST_PAUSE = 1.minutes
+        private val LONGEST_PAUSE = 5.minutes
+    }
+
+    // One asked for during a pass follows it, as a pass doesn't always try what is queued meanwhile.
+    private val asked = Channel<Unit>(Channel.CONFLATED)
+
+    // Where the last read of the feed ended, null after one that failed.
+    private var lastRead: Pair<ULong, ULong>? = null
+
+    /** Runs one pass after the other. The first follows the first read, and what one leaves the next tries again. */
+    suspend fun run(flush: suspend () -> Unit) {
+        asked.receive()
+        var pause = FIRST_PAUSE
+        while (true) {
+            flush()
+            val isAsked = withTimeoutOrNull(pause) { asked.receive() } != null
+            pause = if (isAsked) FIRST_PAUSE else (pause * 2).coerceAtMost(LONGEST_PAUSE)
+        }
+    }
+
+    /** The feed was read. What that brought can let a message go out, or left one to send. */
+    fun onRead(report: WalletReceiveReport) {
+        val read = report.generation to report.sequence
+        if (read != lastRead) ask()
+        lastRead = read
+    }
+
+    /** A read that goes through after one that failed asks for a pass, as the last one may have failed too. */
+    fun onReadFailed() {
+        lastRead = null
+    }
+
+    fun ask() {
+        asked.trySend(Unit)
+    }
+}

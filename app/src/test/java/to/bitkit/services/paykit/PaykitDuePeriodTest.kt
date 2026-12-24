@@ -105,7 +105,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             val service = service(requests, allowances, automaticPayments)
             backgroundScope.launch { automaticPayments.follow() }
 
-            repeat(2) { service.readFeedOnce(wallet) }
+            repeat(2) { readOnce(service) }
 
             assertEquals(listOf(dueNow), requests.recurringRequests().single().duePeriods)
             val sent = mockingDetails(wallet).invocations.map { it.method.name.substringBefore('-') }
@@ -135,16 +135,16 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             val automaticPayments = automaticPayments(requests, allowances)
             val service = service(requests, allowances, automaticPayments)
             backgroundScope.launch { automaticPayments.follow() }
-            service.readFeedOnce(wallet)
+            readOnce(service)
 
             whenever(report.more).thenReturn(true)
             whenever(wallet.requests()).thenReturn(requestList(request(3), request(4)))
-            service.readFeedOnce(wallet)
+            readOnce(service)
             verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
 
             whenever(report.more).thenReturn(false)
             whenever(wallet.requests()).thenReturn(requestList(request(3, OneTimeRequestStatus.CANCELLED), request(4)))
-            service.readFeedOnce(wallet)
+            readOnce(service)
 
             val paid = argumentCaptor<RequestId>()
             verify(wallet).payUnderAllowance(paid.capture(), any(), anyOrNull())
@@ -159,19 +159,22 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         val automaticPayments = automaticPayments(requests, allowances)
         val service = service(requests, allowances, automaticPayments)
         backgroundScope.launch { automaticPayments.follow() }
-        service.readFeedOnce(wallet)
+        readOnce(service)
         isAppOnScreen.value = false
         whenever(wallet.requests()).thenReturn(requestList(request(3)))
-        service.readFeedOnce(wallet)
+        readOnce(service)
 
         whenever(report.stopped).thenReturn(true)
-        service.readFeedOnce(wallet)
+        readOnce(service)
         isAppOnScreen.value = true
         whenever(wallet.requests()).thenReturn(requestList(request(3), request(4)))
-        service.readFeedOnce(wallet)
+        readOnce(service)
 
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
     }
+
+    private suspend fun readOnce(service: PaykitWalletService) =
+        service.readFeedOnce(wallet, PaykitSendPasses()) { service.followRead(wallet, it) }
 
     private suspend fun stubWallet() {
         whenever(wallet.receive()).thenReturn(report)

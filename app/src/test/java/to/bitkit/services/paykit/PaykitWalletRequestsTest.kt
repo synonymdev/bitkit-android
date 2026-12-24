@@ -432,6 +432,20 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `nothing is paid under an allowance when a read finds more in the feed at the last moment`() = runTest {
+        sut.onRead(wallet, receiveReport())
+
+        val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) {
+            sut.onRead(wallet, receiveReport(more = true))
+            true
+        }
+
+        assertEquals(PaykitAutomaticPayResult.WAITING, result)
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(emptySet(), sut.paying.value)
+    }
+
+    @Test
     fun `nothing is paid under an allowance after a read that failed, until one goes through`() = runTest {
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
             .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
@@ -2206,14 +2220,12 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a receive reloads the lists only when it brought events`() = runTest {
-        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity()).thenReturn(activityList())
         val changes = changesSeen()
 
-        sut.afterReceive(wallet, hasEvents = false)
+        sut.showRead(wallet, hasEvents = false)
         assertTrue(changes.isEmpty())
 
-        sut.afterReceive(wallet, hasEvents = true)
+        sut.showRead(wallet, hasEvents = true)
         assertEquals(1, changes.size)
     }
 
@@ -2221,19 +2233,17 @@ class PaykitWalletRequestsTest {
     fun `a request leaves the list once its payee is blocked, also when that read brings no event`() = runTest {
         val expired = request(1, OneTimeRequestStatus.EXPIRED)
         whenever(wallet.requests()).thenReturn(requestList(expired))
-        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity()).thenReturn(activityList())
         var listed = emptyList<PaykitIncomingRequest>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             sut.changes.collect { listed = sut.incomingRequests() }
         }
 
         // Another app's block arrives as an event before Paykit's own list has it.
-        sut.afterReceive(wallet, hasEvents = true)
+        sut.showRead(wallet, hasEvents = true)
         assertEquals(listOf(expired.id), listed.map { it.id })
 
         whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
-        sut.afterReceive(wallet, hasEvents = false)
+        sut.showRead(wallet, hasEvents = false)
 
         assertTrue(listed.isEmpty())
     }
@@ -2723,8 +2733,6 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `changes that arrive while a reader is busy fold into one`() = runTest {
-        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity()).thenReturn(activityList())
         val busy = CompletableDeferred<Unit>()
         var seen = 0
         val reader = launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -2732,9 +2740,9 @@ class PaykitWalletRequestsTest {
                 if (seen++ == 0) busy.await()
             }
         }
-        sut.afterReceive(wallet, hasEvents = true)
+        sut.showRead(wallet, hasEvents = true)
 
-        repeat(3) { sut.afterReceive(wallet, hasEvents = true) }
+        repeat(3) { sut.showRead(wallet, hasEvents = true) }
         busy.complete(Unit)
         testScheduler.advanceUntilIdle()
 
