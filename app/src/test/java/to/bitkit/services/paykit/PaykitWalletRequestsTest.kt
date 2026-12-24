@@ -751,6 +751,7 @@ class PaykitWalletRequestsTest {
         assertFailsWith<OnchainSendBlockedError> { retry.submissionCheck(send) }
         assertFailsWith<OnchainSendBlockedError> { retry.authorize(send) }
         // Paykit hears of a block as it reads its feed, which also ends what waits for the node by then.
+        sut.onRead(wallet, receiveReport())
         sut.afterReceive(wallet)
         assertFailsWith<OnchainSendBlockedError> { checkMadeBefore() }
     }
