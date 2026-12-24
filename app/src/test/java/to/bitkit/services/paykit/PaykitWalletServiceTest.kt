@@ -3071,6 +3071,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment paykit hasn't finished resumes once while the node is off, also with none open here`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val payment = paymentEntry { PaymentStage.RAIL_PAID }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+
+        verifyBlocking(wallet, times(1)) { resumePayments() }
+    }
+
+    @Test
     fun `with none open the payments resume exactly once, when the node runs`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))

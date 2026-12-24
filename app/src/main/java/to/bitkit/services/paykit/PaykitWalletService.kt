@@ -1718,10 +1718,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     // While the node is off the payment method can tell nothing, so the resumes start anew each time it runs. Only a
-    // payment still open doesn't wait for that, as Paykit refuses to pay its request again before it resumed.
+    // payment Paykit still has open doesn't wait for that: it can finish some without the method, and until then it
+    // refuses to pay or decline their requests.
     private suspend fun followPayments(wallet: NativeWallet) {
         val key = signInId.value to wallet.appId().toHex()
-        if (!isNodeRunning() && requests.get().openPayments().value.isNotEmpty()) resumePayments(wallet)
+        if (!isNodeRunning() && readPayments(wallet).orEmpty().any { it.isOpen }) resumePayments(wallet)
         lightningRepo.get().lightningState
             .map { it.nodeLifecycleState.isRunning() }
             .distinctUntilChanged()
