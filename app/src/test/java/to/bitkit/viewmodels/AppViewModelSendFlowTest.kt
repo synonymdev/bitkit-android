@@ -240,7 +240,9 @@ import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
@@ -257,6 +259,7 @@ import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.showToast
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.AppError
@@ -363,6 +366,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         onBlocking { presentNextAllowance(any(), any()) } doReturn false
         onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
         on { changes } doReturn requestChanges
@@ -903,6 +907,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo,
         sparkExitRepo = sparkExitRepo,
         paymentRequestPresenter = paymentRequestPresenter,
+        paykitWalletService = paykitWalletService,
         paykitRequests = paykitRequests,
         paykitRails = paykitRails,
         paykitSavingsRetry = paykitSavingsRetry,
@@ -1317,6 +1322,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         advanceUntilIdle()
         verify(toastManager).enqueue(check { assertEquals("Authorized", it.title) })
+    }
+
+    @Test
+    fun `a call refused as another phone goes on has the open wallet asked, whichever screen told of it`() = test {
+        val paused = pausedWalletError()
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        advanceUntilIdle()
+
+        ToastEventBus.send(type = Toast.ToastType.ERROR, title = "Any other")
+        sut.toast(AppError("Any other"))
+        advanceUntilIdle()
+        verify(paykitWalletService, never()).onPauseTold()
+
+        ToastEventBus.sendPaused(paused, context)
+        advanceUntilIdle()
+        verify(paykitWalletService).onPauseTold()
+
+        sut.toast(paused)
+        verify(paykitWalletService, times(2)).onPauseTold()
     }
 
     @Test

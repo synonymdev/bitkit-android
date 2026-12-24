@@ -737,6 +737,19 @@ class PaykitWalletService @Inject constructor(
         if (wallet === nativeWallet) _isPaused.update { true }
     }
 
+    /**
+     * The user was told that a call was refused because another phone goes on. The open wallet says whether that is so
+     * for it, as the refusal can be an earlier one's.
+     */
+    fun onPauseTold() {
+        val wallet = nativeWallet ?: return
+        scope.launch {
+            runSuspendCatching { wallet.paused() }
+                .onSuccess { if (it != null) onPaused(wallet) }
+                .onFailure { Logger.warn("Failed to ask for a Paykit pause: '${describe(it)}'", context = TAG) }
+        }
+    }
+
     // Paykit answers from the store, without a request. When it can't, the next read finds a pause as well.
     private suspend fun checkPause(wallet: NativeWallet): Boolean {
         runSuspendCatching { wallet.paused() != null }

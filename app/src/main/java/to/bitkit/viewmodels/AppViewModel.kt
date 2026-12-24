@@ -273,6 +273,7 @@ import to.bitkit.ui.sheets.SendRetryRoute
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
+import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.pausedToast
@@ -361,6 +362,7 @@ class AppViewModel @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val sparkExitRepo: SparkExitRepo,
     private val paymentRequestPresenter: PaymentRequestPresenter,
+    private val paykitWalletService: PaykitWalletService,
     private val paykitRequests: PaykitWalletRequests,
     private val paykitRails: PaykitLivePaymentRails,
     private val paykitSavingsRetry: PaykitSavingsRetry,
@@ -7612,7 +7614,7 @@ class AppViewModel @Inject constructor(
         testTag: String? = null,
         replaceKey: String? = null,
     ) {
-        toastManager.enqueue(
+        toast(
             Toast(
                 type = type,
                 title = title,
@@ -7637,7 +7639,11 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    fun toast(toast: Toast) = toastManager.enqueue(toast)
+    fun toast(toast: Toast) {
+        // Whichever call was refused, the card that offers to go on here shows now, not with the next feed read.
+        if (toast.testTag == PAUSED_TOAST) paykitWalletService.onPauseTold()
+        toastManager.enqueue(toast)
+    }
 
     fun hideToast() = toastManager.dismissCurrentToast()
 

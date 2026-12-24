@@ -18,6 +18,9 @@ import to.bitkit.utils.Logger
 
 private const val TAG = "PaykitErrorMessage"
 
+/** Marks the [pausedToast]. */
+const val PAUSED_TOAST = "WalletPausedToast"
+
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
     val isPaused = generateSequence(this) { it.cause }
@@ -28,7 +31,7 @@ fun Throwable.pausedToast(context: Context): Toast? {
         title = context.getString(R.string.subscriptions__phone_paused_title),
         description = context.getString(R.string.subscriptions__phone_paused_description),
         autoHide = true,
-        testTag = "WalletPausedToast",
+        testTag = PAUSED_TOAST,
     )
 }
 

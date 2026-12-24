@@ -3305,6 +3305,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `once a screen told of a pause, the open wallet says whether it is the one that stands still`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = mock<NativeWallet>()
+        service.onPauseTold()
+        assertFalse(service.isPaused.value)
+
+        service.runWallet(wallet)
+        service.onPauseTold()
+        assertFalse(service.isPaused.value)
+
+        whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL))
+        service.onPauseTold()
+        assertTrue(service.isPaused.value)
+        assertSame(wallet, service.nativeWallet)
+    }
+
+    @Test
     fun `no teardown of a paused wallet takes anything back, as it is the other phone's`() = test {
         for ((name, teardown) in teardowns()) {
             val service = createSut(StandardTestDispatcher(testScheduler))
