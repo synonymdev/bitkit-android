@@ -508,9 +508,10 @@ fun SendSheet(
             }
             LaunchedEffect(hwSendViewModel, navController) {
                 hwSendViewModel.results.collect { result ->
-                    if (result.isPending) {
+                    when {
+                        appViewModel.tellReplacedHardwareSend(result) -> Unit
                         // Paykit asks for the transaction by its ID until the network knows it.
-                        navController.navigateToSendPending(
+                        result.isPending -> navController.navigateToSendPending(
                             SendRoute.Pending(
                                 paymentHash = result.txId,
                                 amount = result.amountSats.toLong(),
@@ -519,8 +520,7 @@ fun SendSheet(
                                 isOnchain = true,
                             )
                         )
-                    } else {
-                        showHardwareSuccess(result.txId, result.amountSats, result.walletId)
+                        else -> showHardwareSuccess(result.txId, result.amountSats, result.walletId)
                     }
                     hwSendViewModel.completeBroadcast()
                 }

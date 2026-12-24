@@ -15,15 +15,21 @@ import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.wallets.send.HwSendResult
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.send.SEND_CONFIRM_RESET_RESULT_KEY
 import to.bitkit.ui.theme.AppThemeSurface
@@ -69,6 +75,44 @@ class SendSheetNavigationTest {
         effects.tryEmit(SendEffect.NavigateToComingSoon)
         composeRule.waitForIdle()
         order.verify(app).onPaymentResultShown(false)
+    }
+
+    @Test
+    fun `a hardware payment of an earlier send opens no screen over the one shown`() {
+        val signed = MutableSharedFlow<HwSendResult>(extraBufferCapacity = 1)
+        val late = listOf(
+            HwSendResult("wallet0", "txid", 1_000uL, session = 1L),
+            HwSendResult("wallet0", "txid", 1_000uL, isPending = true, session = 1L),
+        )
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState(session = 2L))
+            on { successSendUiState } doReturn MutableStateFlow(NewTransactionSheetDetails.EMPTY)
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn MutableSharedFlow()
+            on { tellReplacedHardwareSend(any()) } doReturn true
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn signed }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.ComingSoon) }
+        }
+        composeRule.waitForIdle()
+
+        for (result in late) {
+            signed.tryEmit(result)
+            composeRule.waitForIdle()
+            verify(app).tellReplacedHardwareSend(result)
+        }
+
+        verify(app, never()).onSendSuccess(any(), any(), any(), any())
+        verify(app, never()).onPaymentResultShown(true)
+        verify(hardware, times(late.size)).completeBroadcast()
     }
 
     @Test

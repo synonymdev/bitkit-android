@@ -256,6 +256,7 @@ import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
+import to.bitkit.ui.screens.wallets.send.HwSendResult
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
@@ -12852,24 +12853,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a link opened while the payment swiped before it goes out keeps its amount once that is sent`() = test {
+    fun `a savings payment sent after a link opened is told over the review of the link`() = test {
         val ended = CompletableDeferred<Unit>()
         val link = reviewAndGetLink()
         val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted("txid", amountSats = 1_000uL))
         stubOnchainSend("bcrt1qreviewed", 1_000u, sent, broadcastTxId = "txid", ended = ended)
         confirmCurrentPayment()
-        openLink(link)
 
-        ended.complete(Unit)
-        advanceUntilIdle()
+        assertEquals(listOf("SendSucceededToast"), toldOverLink(link) { ended.complete(Unit) })
 
-        assertEquals(1_000L, sut.successSendUiState.value.sats)
-        assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount })
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
     }
 
     @Test
-    fun `a link opened while the payment swiped before it goes out keeps its address and amount`() = test {
+    fun `a savings payment not settled after a link opened is told over the review of the link`() = test {
         val earlier = OnchainSendAttempt(
             walletId = WalletScope.default,
             attemptId = "earlier-payment",
@@ -12884,27 +12882,139 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
-        // The screen of the payment that isn't settled shows that payment's amount, not the link's.
-        val failures = listOf(
-            OnchainSendBlockedError(earlier) to 2_000L,
-            OnchainSendPendingError(AppError("timeout")) to 1_000L,
+        val endings = listOf<Pair<Result<OnchainSendOutcome>, String>>(
+            // Only the payment before it is open, and this one was never sent.
+            Result.failure<OnchainSendOutcome>(OnchainSendBlockedError(earlier)) to "SendBlockedToast",
+            Result.failure<OnchainSendOutcome>(OnchainSendPendingError(AppError("timeout"))) to "SendPendingToast",
+            Result.success<OnchainSendOutcome>(OnchainSendOutcome.Unknown("txid")) to "SendPendingToast",
+            Result.success<OnchainSendOutcome>(OnchainSendOutcome.Rejected("txid", "refused")) to "SendPendingToast",
         )
-        for ((failure, shownSats) in failures) {
+        for ((ending, toast) in endings) {
             val ended = CompletableDeferred<Unit>()
             val link = reviewAndGetLink()
-            stubOnchainSend("bcrt1qreviewed", 1_000u, Result.failure(failure), ended = ended)
+            stubOnchainSend("bcrt1qreviewed", 1_000u, ending, ended = ended)
             confirmCurrentPayment()
-            openLink(link)
 
-            sut.sendEffect.test {
-                ended.complete(Unit)
-                advanceUntilIdle()
-                val pending = expectMostRecentItem() as SendEffect.NavigateToPending
-                assertEquals(shownSats, pending.amount, failure.message)
-            }
-            val review = sut.sendUiState.value
-            assertEquals(REGTEST_ADDRESS to 30_000uL, review.address to review.amount, failure.message)
+            // The newest message takes the place of the others.
+            assertEquals(toast, toldOverLink(link) { ended.complete(Unit) }.last(), "$ending")
         }
+    }
+
+    @Test
+    fun `a lightning payment that ends after a link opened is told once over the review of the link`() = test {
+        stubSentActivity()
+        val paid = Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
+        val failed = Event.PaymentFailed("010203", "010203", reason = null)
+        val endings = listOf<Triple<Result<String>, Event?, String>>(
+            Triple(Result.failure(PaymentPendingException("010203")), null, "SendPendingToast"),
+            Triple(Result.failure(AppError("No route")), null, "PaymentFailedToast"),
+            Triple(Result.success("010203"), failed, "PaymentFailedToast"),
+            Triple(Result.success("010203"), paid, "PendingPaymentSucceededToast"),
+        )
+        for ((answer, event, toast) in endings) {
+            val sent = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink()
+            whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+                sent.await()
+                answer
+            }
+            val invoice = lightningInvoice("lnbcrt1swipedbefore", 1_000u)
+            setSendState(SendUiState(amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            val told = toldOverLink(link) {
+                sent.complete(Unit)
+                runCurrent()
+                event?.let { emitNodeEvent(it) }
+            }
+
+            assertEquals(listOf(toast), told, "$answer $event")
+            assertNull(sut.successSendUiState.value.paymentHashOrTxId, "$answer $event")
+        }
+        verify(pendingPaymentRepo).track("010203")
+    }
+
+    /** Opens [link] during a payment and lets it [end]. Returns the messages that told how, over the link's review. */
+    private suspend fun TestScope.toldOverLink(link: String, end: suspend () -> Unit): List<String> {
+        whenever(context.getString(any())).thenReturn("text")
+        openLink(link)
+        val told = toldByToasts()
+        sut.sendEffect.test {
+            end()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount })
+        return told
+    }
+
+    private suspend fun stubSentActivity() {
+        val row = mock<LightningActivity> { on { value } doReturn 1_000uL }
+        val sent = mock<BitkitActivity.Lightning> { on { v1 } doReturn row }
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.thenReturn(Result.success(sent))
+    }
+
+    @Test
+    fun `a payment's event opens its success only over the send that can have made it`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        stubSentActivity()
+        val link = reviewAndGetLink()
+        val invoice = lightningInvoice("lnbcrt1onscreen", 1_000u)
+        val lnurl = LnurlPayData("lnurl", "https://example.com", 1_000uL, 5_000_000uL, "[]", null, false, null)
+        val sends = listOf(
+            Triple("savings", SendUiState(payMethod = SendMethod.ONCHAIN), "0a"),
+            Triple("invoice", SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice), "0b"),
+            Triple("lnurl", SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlPay(lnurl)), "0c"),
+            Triple("its own", SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice), "010203"),
+        )
+        for ((name, state, paymentHash) in sends) {
+            setSendState(state)
+            assertEquals(name == "its own", opensSuccess(paymentHash), name)
+        }
+        openLink(link)
+        assertFalse(opensSuccess("0d"), "link")
+    }
+
+    @Test
+    fun `a payment's event opens its success over a send whose payment hash isn't known`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        stubSentActivity()
+        val bolt11 = "lnbcrt1contactpaid"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertFalse(opensSuccess("0a"), "A request that wasn't paid yet")
+        whenever { payReviewedRequest() }.doSuspendableAnswer { awaitCancellation() }
+        confirmCurrentPayment()
+        assertTrue(opensSuccess("0b"), "A request being paid")
+        sut.hideSheet()
+
+        val input = "lnurl1quickpay"
+        val data = LnurlPayData(input, "https://example.com", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        enableQuickPay()
+        whenever(coreService.decode(input)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(1_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(1_000u)).thenReturn(true)
+        sut.onScanResult(input)
+        advanceUntilIdle()
+        assertEquals(QuickPayData.LnurlPay(sats = 1_000u, data = data), sut.quickPayData.value?.data)
+        assertTrue(opensSuccess("0c"), "QuickPay of an LNURL")
+    }
+
+    /** Whether the success event of [paymentHash] opens its screen, and not a message that tells it. */
+    private suspend fun TestScope.opensSuccess(paymentHash: String): Boolean {
+        val told = toldByToasts()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        runCurrent()
+        emitNodeEvent(Event.PaymentSuccessful(paymentHash, paymentHash, paymentPreimage = null, feePaidMsat = null))
+        advanceUntilIdle()
+        collected.cancel()
+        val isOpened = effects == listOf(SendEffect.PaymentSuccess)
+        assertEquals(if (isOpened) emptyList() else listOf("PendingPaymentSucceededToast"), told, paymentHash)
+        assertEquals(if (isOpened) listOf(SendEffect.PaymentSuccess) else emptyList(), effects, paymentHash)
+        return isOpened
     }
 
     @Test
@@ -12974,8 +13084,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a link opened while the tags of a swiped lnurl payment are saved leaves its comment and its error`() = test {
         val link = reviewAndGetLink()
         val saved = CompletableDeferred<Unit>()
-        val bolt11 = "lnbcrt1commented"
-        stubLnurlPayment(bolt11, description = null, payResult = Result.failure(AppError("No route")))
+        stubLnurlPayment("lnbcrt1commented", description = null, payResult = Result.failure(AppError("No route")))
         setSendState(sut.sendUiState.value.copy(selectedTags = persistentListOf("rent")))
         whenever {
             preActivityMetadataRepo.savePreActivityMetadata(
@@ -12988,14 +13097,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
-        openLink(link)
 
-        sut.sendEffect.test {
-            saved.complete(Unit)
-            advanceUntilIdle()
-            val error = expectMostRecentItem() as SendEffect.NavigateToError
-            assertEquals(bolt11, error.failure.paymentRequest)
-        }
+        assertEquals(listOf("PaymentFailedToast"), toldOverLink(link) { saved.complete(Unit) })
+
         verify(activityRepo).savePendingLightningMessage("010203", "thanks")
     }
 
@@ -15096,6 +15200,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         assertLinkOwnsSend()
+    }
+
+    @Test
+    fun `a hardware payment that ends after a link opened is told over the review of the link`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val link = reviewAndGetLink()
+        val signed = HwSendResult(HARDWARE_WALLET_ID, "txid", 1_000uL, session = sut.sendUiState.value.session)
+        val told = toldByToasts()
+        assertFalse(sut.tellReplacedHardwareSend(signed), "The send that signed it is on screen")
+        assertFalse(sut.tellReplacedHardwareSend(signed.copy(session = null)), "Not signed for a send")
+        assertEquals(emptyList(), told)
+        openLink(link)
+
+        assertTrue(sut.tellReplacedHardwareSend(signed))
+        assertTrue(sut.tellReplacedHardwareSend(signed.copy(isPending = true)))
+
+        assertEquals(listOf("SendSucceededToast", "SendPendingToast"), told)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
     }
 
     private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: suspend () -> Unit) {
