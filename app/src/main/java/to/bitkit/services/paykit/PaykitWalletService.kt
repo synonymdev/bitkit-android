@@ -768,13 +768,15 @@ class PaykitWalletService @Inject constructor(
             shutdownLocked()
             takenBack = back
         }
+        // A sign-out that began since keeps the wallet closed, and the next sign-in opens its own.
+        val startIfSignedIn = suspend { if (signInId.value == signIn) start() }
         try {
-            start()
+            startIfSignedIn()
         } finally {
             takenBack = null
         }
         // What the wallet holds is readable again also when it couldn't be restored.
-        if (nativeWallet == null) start()
+        if (nativeWallet == null) startIfSignedIn()
         if (nativeWallet == null || isPaused.value) throw PaykitNotTakenBack()
     }
 

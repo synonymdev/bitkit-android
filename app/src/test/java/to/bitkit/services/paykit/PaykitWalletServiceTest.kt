@@ -3491,6 +3491,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `going on here opens nothing once a sign-out began, neither from the backup nor as it was`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        whenever(storeBackupStore.load(any())).thenReturn(PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)))
+        for ((beginsBeforeStart, expectedStarts) in listOf(true to 0, false to 1)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.loadInstalled = { mock() }
+            val wallet = pausedWallet()
+            service.runIfCurrent(wallet, isCurrent = true)
+            val signOut = { launch(start = CoroutineStart.UNDISPATCHED) { service.signOut() } }
+            whenever(wallet.shutdown()).thenAnswer { if (beginsBeforeStart) signOut() }
+            var starts = 0
+
+            val result = service.useThisPhone {
+                starts++
+                if (!beginsBeforeStart) signOut()
+            }
+            runCurrent()
+
+            assertTrue(result.isFailure)
+            assertEquals(expectedStarts, starts)
+            assertNull(service.nativeWallet)
+            assertNull(service.takenBack)
+        }
+    }
+
+    @Test
     fun `going on here is off while the identity's state goes`() = test {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val service = createSut(StandardTestDispatcher(testScheduler))
