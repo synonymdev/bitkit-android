@@ -65,6 +65,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
@@ -110,6 +111,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
     private var canAskServer = true
+    private var answerTime = Duration.ZERO
+
+    /** When the node last synced, which it does all the time while the server answers. */
+    private var lastSync: () -> Instant? = { now }
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
@@ -161,10 +166,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(addressReservationRepo.areUsed(any())).thenAnswer {
             (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
         }
-        whenever(addressReservationRepo.areFunded(any())).thenAnswer {
-            val asked = it.getArgument<Collection<String>>(0)
+        whenever(addressReservationRepo.isFunded(any())).thenAnswer {
+            val asked = it.getArgument<String>(0)
             askedAddresses += asked
-            if (canAskServer) asked.associateWith(fundedAddresses::contains) else emptyMap()
+            now += answerTime
+            if (canAskServer) asked in fundedAddresses else null
         }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
@@ -173,6 +179,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             address !in givenElsewhere && (it.getArgument<Boolean>(2) || address !in reservedElsewhere)
         }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
+        whenever(lightningRepo.lastOnchainSyncAt).thenAnswer { lastSync() }
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
         whenever(lightningRepo.getChannels())
             .thenAnswer { channels?.map { id -> nodeChannel.copy(channelId = id) } }
@@ -883,11 +890,71 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         canAskServer = false
         activitiesChanged.update { it + 1 }
         runCurrent()
+        read()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
         assertEquals(emptyList(), seen())
         canAskServer = true
 
         activitiesChanged.update { it + 1 }
         runCurrent()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    // The node says "no money" when the server doesn't answer. Its own syncs then fail too, without an error here.
+    @Test
+    fun `no address is asked about while the node doesn't sync, and each once it does again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        listOf(now, null).forEach { syncedAt ->
+            lastSync = { syncedAt }
+            now += 61.seconds
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+        }
+        assertEquals(emptyList(), askedAddresses)
+        lastSync = { now }
+
+        repeat(2) { read() }
+
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+    }
+
+    @Test
+    fun `an address asked about when the server just went away is asked about again once it answers`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        seen()
+        val syncedAt = now
+        lastSync = { syncedAt }
+        now += 55.seconds
+        answerTime = 10.seconds
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
+        askedAddresses.clear()
+        lastSync = { now }
+        fundedAddresses += "bcrt1qaddress1"
+
+        read()
+
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+        assertEquals(listOf(ALICE to list(3)), seen())
+    }
+
+    @Test
+    fun `a sync from before the clock was set back doesn't count`() = test {
+        open()
+        seen()
+        val syncedAt = now
+        lastSync = { syncedAt }
+        now -= 1.seconds
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        lastSync = { now }
+        fundedAddresses += "bcrt1qaddress1"
+
+        read()
 
         assertEquals(listOf(ALICE to list(2)), seen())
     }

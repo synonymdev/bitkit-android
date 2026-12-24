@@ -3365,6 +3365,10 @@ class LightningRepo @Inject constructor(
         Result.success(payments)
     }
 
+    /** When the node last synced its on-chain wallet, also by itself, in this run or an earlier one. */
+    val lastOnchainSyncAt: Instant?
+        get() = lightningService.status?.latestOnchainWalletSyncTimestamp?.let { Instant.fromEpochSeconds(it.toLong()) }
+
     suspend fun getAddressBalance(address: String): Result<ULong> = executeWhenNodeRunning("getAddressBalance") {
         runCatching {
             lightningService.getAddressBalance(address)

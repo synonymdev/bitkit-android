@@ -1030,6 +1030,20 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Savings address is still reserved when it takes a while after an import that doesn't end`() = test {
+        stubDerivation()
+        whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qnode"))
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer { awaitCancellation() }
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            delay(1_500)
+            Result.success(AddressDerivationInfo("bcrt1qreserved", 5))
+        }
+
+        assertEquals("bcrt1qreserved", sut.nextSavingsAddress().getOrThrow())
+        assertEquals(mapOf("nativeSegwit" to 5), sut.backupSnapshot().getOrThrow())
+    }
+
+    @Test
     fun `an address taken while the wallet is wiped isn't recorded in the next wallet`() = test {
         stubDerivation()
         whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
@@ -1133,10 +1147,10 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getAddressBalance("bcrt1q2")).thenReturn(Result.failure(IOException("no node")))
         val addresses = List(3) { "bcrt1q$it" }
 
-        assertEquals(mapOf("bcrt1q0" to false, "bcrt1q1" to true), sut.areFunded(addresses))
+        assertEquals(listOf(false, true, null), addresses.map { sut.isFunded(it) })
 
         lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        assertEquals(emptyMap(), sut.areFunded(addresses))
+        assertEquals(listOf(null, null, null), addresses.map { sut.isFunded(it) })
     }
 
     @Test
