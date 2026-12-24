@@ -3387,6 +3387,18 @@ class PaykitWalletRequestsTest {
         assertEquals(1, changes.size)
     }
 
+    // As when the open that restored its store finds it removed.
+    @Test
+    fun `the open requests of a removed app end while no wallet is open too`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")))
+        sut = createSut(openWallet = { null })
+
+        sut.onAppRemoved("0102", wallet = null)
+
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        assertEquals(PaykitBackedUpRequest.Status.CANCELLED, sut.backup().getValue("id").status)
+    }
+
     // The identity's next app reads the same record, which says requested until the payer's proof is there.
     @Test
     fun `a request that ended with its app stays canceled until it was paid`() = runTest {
@@ -3443,7 +3455,7 @@ class PaykitWalletRequestsTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")))
         val saved = file.readText()
 
-        sut.onAppRemoved("0102", mock<NativeWallet>())
+        for (other in listOf(mock<NativeWallet>(), null)) sut.onAppRemoved("0102", other)
         assertEquals(saved, file.readText())
 
         file.writeText("unreadable")

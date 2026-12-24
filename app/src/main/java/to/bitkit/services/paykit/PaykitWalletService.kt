@@ -1728,10 +1728,7 @@ class PaykitWalletService @Inject constructor(
         val restore = PaykitStoreRestore(
             steps = PaykitSdkStoreRestoreSteps(host, storeBackups::onRead),
             stateStore = stateStore,
-            deleteStore = {
-                keepRecords()
-                removeStore { store.delete() }
-            },
+            deleteStore = ::dropRemoved,
             load = ::loadStoreBackup,
             signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
@@ -1754,6 +1751,19 @@ class PaykitWalletService @Inject constructor(
         } finally {
             identitySecret.fill(0)
         }
+    }
+
+    /**
+     * Ends what the restored app of [state], which was removed, still has open, and deletes its store. The wallet
+     * backup keeps its requests as ended. The session Ring granted is good for that app alone, so the next one loses
+     * nothing.
+     */
+    @VisibleForTesting
+    internal suspend fun dropRemoved(state: PaykitEnrollmentState) {
+        state.appId?.let { requests.get().onAppRemoved(it, wallet = null) }
+        keepRecords()
+        removeStore { store.delete() }
+        state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
     private fun enrollmentFlow(host: WalletHost, store: WalletStore) = PaykitEnrollmentFlow(

@@ -2112,6 +2112,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
     }
 
+    @Test
+    fun `a restored app that was removed ends its requests before they are kept, and its session`() = test {
+        val restored = ringEnrollment().restored(byteArrayOf(1, 2), missingSignerId = null)
+
+        sut.dropRemoved(restored)
+
+        inOrder(requests, backedUpRecords, store, pubkyService) {
+            // No wallet is open then.
+            verify(requests).onAppRemoved("0102", null)
+            verifyBlocking(backedUpRecords) { keep() }
+            verify(store).delete()
+            // Revoking the session sets the client up first.
+            verifyBlocking(pubkyService) { initialize() }
+        }
+    }
+
     /** A service whose wallet, of the app 0102, answers every read with [error]. */
     private suspend fun TestScope.refusingWallet(error: Exception): Pair<PaykitWalletService, NativeWallet> {
         val service = createSut(StandardTestDispatcher(testScheduler))

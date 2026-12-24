@@ -1731,9 +1731,10 @@ class PaykitWalletRequests internal constructor(
     /**
      * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
      * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it. The feed
-     * still decides one whose send is unclear, which fails when it never went out.
+     * still decides one whose send is unclear, which fails when it never went out. [wallet] is the open one, null while
+     * none is.
      */
-    fun onAppRemoved(appId: String, wallet: NativeWallet) {
+    fun onAppRemoved(appId: String, wallet: NativeWallet?) {
         val nowMs = clock.nowMs()
         fun isOpen(order: PaykitSentRequest) =
             order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
@@ -2218,12 +2219,13 @@ class PaykitWalletRequests internal constructor(
 
     // Writes only a change, and says whether there was one.
     private fun mutateOrders(
-        wallet: NativeWallet,
+        wallet: NativeWallet?,
         change: (List<PaykitSentRequest>) -> List<PaykitSentRequest>,
     ): Boolean = synchronized(ordersLock) {
         val current = orders.load()
         val changed = change(current)
-        // Only while [wallet] is still the open one, checked under the lock the store's deletion takes.
+        // Only while [wallet] is still the open one, or none is when it is null, checked under the lock the store's
+        // deletion takes.
         (changed != current).also { if (it) save(current, changed) { wallet() === wallet } }
     }
 
