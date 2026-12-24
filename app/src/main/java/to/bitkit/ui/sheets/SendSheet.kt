@@ -273,6 +273,9 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+private fun NavDestination.isOtherReview(): Boolean =
+    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>()
+
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
     send.hardwareWalletId.takeIf { send.session == session }
@@ -280,8 +283,8 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
     leaveSendApproval()
-    // A contact's USDT payment has its own review, whose place this one takes.
-    if (currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return replaceSendConfirmation(SendRoute.Confirm)
+    // A contact's USDT payment, QuickPay and a withdrawal have their own screen, whose place this one takes.
+    if (currentDestination?.isOtherReview() == true) return replaceSendConfirmation(SendRoute.Confirm)
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
@@ -309,9 +312,9 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-/** Shows [route] in place of the confirmation or QuickPay there is, so Back never returns to its stale terms. */
+/** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 internal fun NavController.replaceSendConfirmation(route: SendRoute) {
-    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.QuickPay)
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
@@ -319,22 +322,20 @@ internal fun NavController.replaceSendConfirmation(route: SendRoute) {
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     leaveSendApproval()
-    val coversReview = currentDestination?.hasRoute<SendRoute.Confirm>() == true
-    navigateTo(SendRoute.Amount) {
-        if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
-            // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
-            popUpTo(graph.id)
-        } else if (coversReview) {
-            // Another send's review, which Back never returns to.
-            popUpTo<SendRoute.Confirm> { inclusive = true }
-        }
+    if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
+        // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
+        navigateTo(SendRoute.Amount) { popUpTo(graph.id) }
+    } else {
+        replaceSendConfirmation(SendRoute.Amount)
     }
 }
 
-/** Shows [route] of a payment link, in place of the PIN or signing of the send before it. */
+/** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute) {
     leaveSendApproval()
-    navigateTo(route)
+    // QuickPay that is shown takes the next payment itself.
+    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    replaceSendConfirmation(route)
 }
 
 private fun NavController.leaveSendApproval() {
@@ -864,7 +865,7 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     WithdrawConfirmScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { if (!navController.popBackStack()) appViewModel.hideSheet() },
                         onConfirm = { appViewModel.onConfirmWithdraw() },
                     )
                 }
