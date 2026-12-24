@@ -486,6 +486,28 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         verifyBlocking(paykitWalletService, times(4)) { start() }
         // Coming back to the app takes no signing from the device that signs now; only its launch may restore it.
         verify(paykitWalletService).allowSignerRestore()
+        verify(paykitWalletService, times(3)).onReturn()
+    }
+
+    @Test
+    fun `an open paykit wallet hears each time the app comes back or the network returns`() = test {
+        started()
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verify(paykitWalletService, never()).onReturn()
+
+        sut.onForeground()
+        advanceUntilIdle()
+        verify(paykitWalletService, times(1)).onReturn()
+
+        online.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        online.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+        verify(paykitWalletService, times(2)).onReturn()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 
     @Test

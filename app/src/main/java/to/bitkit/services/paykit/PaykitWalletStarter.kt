@@ -169,13 +169,15 @@ class PaykitWalletStarter @Inject constructor(
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns, the app comes back or the node starts, a few times; a newer sign-in takes over.
                 // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
-                val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
+                val reconnects = connectivityRepo.get().isOnline.drop(1)
+                    .filter { it == ConnectivityState.CONNECTED }.map {}
                 // Also a start during the open, which failed without the node.
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 val merges = signerIdMerges.filter { it != merged }
                 coroutineScope {
                     launch { appsRepo.get().followPendingApprovals() }
-                    merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
+                    launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
+                    merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
                         .filter { paykitWalletService.nativeWallet == null }
                         .take(START_RETRIES)
                         .collect { open(paykitWalletService) }

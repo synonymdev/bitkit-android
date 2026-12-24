@@ -135,7 +135,7 @@ class PaykitContactLists internal constructor(
         backupRepo = backupRepo,
         requests = requests,
         isOpen = { walletService.get().nativeWallet === it },
-        onQueued = { walletService.get().wakeFeed() },
+        onQueued = { walletService.get().sendQueued() },
     )
 
     private class SendPause(val length: Duration, val endsAtMs: Long)
