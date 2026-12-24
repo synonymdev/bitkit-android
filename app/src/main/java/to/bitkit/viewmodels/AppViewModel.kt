@@ -3676,6 +3676,12 @@ class AppViewModel @Inject constructor(
         return true
     }
 
+    // An ordinary send of the hardware wallet can have handed a server the same transaction before.
+    private suspend fun isRetained(signed: HwFundingSignedTx, walletId: String?): Boolean {
+        val record = hwRetainedSendRepo.record(walletId ?: return false).getOrElse { return true }
+        return record?.serializedTx.equals(signed.serializedTx, ignoreCase = true)
+    }
+
     private fun PaykitPayResult.refusal(payment: ContactPaymentContext): PaykitRefusal? = when (this) {
         is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> null
         is PaykitPayResult.Refused -> PaykitRefusal.of(code, isRequest = payment.request != null)
@@ -3703,7 +3709,12 @@ class AppViewModel @Inject constructor(
             rail = PaykitMethodAttempt.Rail.ONCHAIN,
             amountSats = state.amount,
             tags = state.selectedTags,
-            signedTransaction = PaykitSignedTransaction(txId, signed.serializedTx, signed.miningFeeSats),
+            signedTransaction = PaykitSignedTransaction(
+                txid = txId,
+                bytes = signed.serializedTx,
+                feeSats = signed.miningFeeSats,
+                mayBeOut = isRetained(signed, state.hardwareWalletId),
+            ),
         )
         val (result, attempt) = payContact(payment, plan, destination, session).getOrElse {
             Logger.error("Failed to pay a contact with a hardware wallet", it, context = TAG)

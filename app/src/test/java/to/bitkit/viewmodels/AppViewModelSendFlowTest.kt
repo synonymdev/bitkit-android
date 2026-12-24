@@ -16171,6 +16171,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request's hardware transaction an ordinary send holds, or may hold, may be out already`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        openRequestOnHardware(request, 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        val held = HwRetainedSend(HARDWARE_WALLET_ID, "address", 20_000u, signedTx.uppercase(), 250u, 3u, 20_250u)
+        val records = listOf(
+            Result.success(held) to true,
+            Result.failure<HwRetainedSend?>(AppError("unreadable")) to true,
+            Result.success(held.copy(serializedTx = "00")) to false,
+        )
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        for ((record, mayBeOut) in records) {
+            whenever { hwRetainedSendRepo.record(HARDWARE_WALLET_ID) }.thenReturn(record)
+            clearInvocations(paykitRequests)
+
+            sut.payRequestWithHardware(signed)
+
+            val plan = argumentCaptor<PaykitPaymentPlan>()
+            verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+            assertEquals(mayBeOut, plan.firstValue.signedTransaction?.mayBeOut, "$record")
+        }
+    }
+
+    @Test
     fun `a hardware payment nothing confirms yet is pending and a refused one isn't sent`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
         val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
