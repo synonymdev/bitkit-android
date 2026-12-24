@@ -27570,7 +27570,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a link opened while the tags of a swiped lnurl payment are saved leaves its comment and its error`() = test {
+    fun `a link opened while the tags of a swiped lnurl payment are saved keeps its comment and stays open`() = test {
         val link = reviewAndGetLink()
         val saved = CompletableDeferred<Unit>()
         val bolt11 = "lnbcrt1commented"
@@ -27592,10 +27592,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.sendEffect.test {
             saved.complete(Unit)
             advanceUntilIdle()
-            val error = expectMostRecentItem() as SendEffect.NavigateToError
-            assertEquals(bolt11, error.failure.paymentRequest)
+            expectNoEvents()
         }
         verify(activityRepo).savePendingLightningMessage("010203", "thanks")
+        verify(toastManager).enqueue(check { assertEquals("PaymentFailedToast", it.testTag) })
     }
 
     @Test
@@ -27768,6 +27768,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(paykitPaymentProofRepo, times(if (isPrepared) 2 else 1)).cancelPreparation(request)
         }
         verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `a request whose payment can't be prepared leaves the review of a link opened meanwhile open`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        for (failsAt in listOf("proof", "invoice")) {
+            val reached = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink(amountSats = request.amount.atomic)
+            val prepared = if (failsAt == "proof") Result.failure(AppError("Proof")) else Result.success(Unit)
+            whenever(paykitPaymentProofRepo.prepare(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+                .thenReturn(prepared)
+            whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer {
+                reached.await()
+                null
+            }
+            whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+            whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+                .thenReturn(Result.success(Unit))
+            whenever { privatePaykitRepo.releasePrivatePaymentList(testPublicKey, privateContext) }
+                .doSuspendableAnswer {
+                    reached.await()
+                    Result.success(Unit)
+                }
+            if (failsAt == "invoice") {
+                stubLnurlPayment("lnbcrt1unfetched", description = null, payResult = Result.success("hash"))
+                whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+                    .thenReturn(Result.failure(AppError("No invoice")))
+                setSendState(sut.sendUiState.value.copy(amount = request.amount.atomic))
+            }
+            setActiveContactPaymentContext(testPublicKey, privateContext, request)
+            setSendState(sut.sendUiState.value.copy(isPaymentRequest = true))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+            openLink(link)
+
+            sut.sendEffect.test {
+                reached.complete(Unit)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, failsAt)
+            assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount }, failsAt)
+        }
     }
 
     @Test

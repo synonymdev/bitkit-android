@@ -3720,10 +3720,13 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private fun notifyPaymentFailed(reason: PaymentFailureReason? = null) = toast(
+    private fun notifyPaymentFailed(reason: PaymentFailureReason? = null) =
+        notifyPaymentFailed(reason.toUserMessage(context))
+
+    private fun notifyPaymentFailed(description: String) = toast(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.wallet__toast_payment_failed_title),
-        description = reason.toUserMessage(context),
+        description = description,
         testTag = "PaymentFailedToast",
     )
 
@@ -7818,7 +7821,11 @@ class AppViewModel @Inject constructor(
                     return
                 }
             }
-            handlePaymentPreparationFailure(requireNotNull(proofPreparation.exceptionOrNull()), contactPaymentContext)
+            handlePaymentPreparationFailure(
+                requireNotNull(proofPreparation.exceptionOrNull()),
+                contactPaymentContext,
+                isSendCurrent = session == sendSession,
+            )
             return
         }
 
@@ -7864,7 +7871,8 @@ class AppViewModel @Inject constructor(
                 cancelPaymentProofPreparation(preparedPaymentProofRequest)
                 val message = getLnurlInvoiceFetchErrorMessage(it)
                 val error = AppError(message, it)
-                if (incomingPaymentRequest != null) {
+                val isSendCurrent = session == sendSession
+                if (incomingPaymentRequest != null && isSendCurrent) {
                     setSendEffect(
                         SendEffect.NavigateToError(
                             error.toSendFailureDetails(
@@ -7874,7 +7882,7 @@ class AppViewModel @Inject constructor(
                         ),
                     )
                 } else {
-                    handlePaymentPreparationFailure(error, contactPaymentContext)
+                    handlePaymentPreparationFailure(error, contactPaymentContext, isSendCurrent)
                 }
                 return
             }
@@ -9024,7 +9032,12 @@ class AppViewModel @Inject constructor(
                         .copy(message = context.getString(R.string.other__scan__error__expired))
                 else -> error.toSendFailureDetails(context, send.currentLightningPaymentRequest())
             }
-            setSendEffect(SendEffect.NavigateToError(failure))
+            if (session == sendSession) {
+                setSendEffect(SendEffect.NavigateToError(failure))
+            } else if (error !is LightningPaymentFailedError) {
+                // The event of a payment that failed on its way tells it.
+                notifyPaymentFailed(failure.message)
+            }
         }
     }
 
