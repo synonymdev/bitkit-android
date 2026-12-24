@@ -798,10 +798,15 @@ class AppViewModel @Inject constructor(
     private var activePaymentRequestPresentationGeneration: Long? = null
     private var paymentRequestIdentity: String? = null
     private var isPaymentRequestIdentityActivating = false
+
+    @Volatile
     private var isSubmittingPaymentRequest = false
+
+    @Volatile
     private var isSoftwarePaymentSubmissionActive = false
 
     // The confirmed send that holds the submission guard; dismissing that send releases the guard for the next one.
+    @Volatile
     private var confirmedPaymentSubmission: Any? = null
 
     // The prepared send whose mining fee is above the reviewed one, held until it is approved again or cancelled.
