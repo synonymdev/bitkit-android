@@ -42,14 +42,16 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
-     * request can end while the transaction waits for the node. Throws when the request can't be read.
+     * request can end, or the wallet be paused, while the transaction waits for the node. Throws when the request can't
+     * be read.
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
         val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
-        val paysFor = payment.paysFor ?: return {}
-        val reviewed = requests.review(request(paysFor) ?: throw OnchainSendBlockedError(attempt))
-        return { if (reviewed.refusal != null) throw OnchainSendBlockedError(attempt) }
+        val reviewed = payment.paysFor?.let {
+            requests.review(request(it) ?: throw OnchainSendBlockedError(attempt))
+        }
+        return { if (requests.isWalletPaused || reviewed?.refusal != null) throw OnchainSendBlockedError(attempt) }
     }
 
     /** Keeps that [attempt] was canceled, so its request is payable again once it can't confirm. */
@@ -58,9 +60,12 @@ class PaykitSavingsRetry @Inject constructor(
         rails.noteSavingsReleased(attemptId, attempt.releaseTxid, attempt.originalInputs.orEmpty())
     }
 
-    /** Whether the payment is undecided, not being released, and its request can still be paid. */
+    /**
+     * Whether the payment is undecided, not being released, and its request can still be paid. Never while the wallet
+     * is paused: the node sends a retry without asking Paykit, and the phone that goes on with the wallet may pay too.
+     */
     private suspend fun isOpen(attempt: OnchainSendAttempt): Boolean {
-        if (attempt.releaseApproved) return false
+        if (attempt.releaseApproved || requests.isWalletPaused) return false
         val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
