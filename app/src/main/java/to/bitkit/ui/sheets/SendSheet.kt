@@ -584,7 +584,9 @@ fun SendSheet(
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
                         is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm()
-                        is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
+                        is SendEffect.NavigateToUsdtReview -> navController.navigateOverSendApproval(
+                            SendRoute.UsdtReview
+                        )
                         is SendEffect.ShowPaykitConfirmation -> {
                             // Replace the other asset's confirmation, so Back never returns to its stale terms.
                             val replaced = when (it.route) {

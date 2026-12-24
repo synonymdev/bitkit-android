@@ -173,7 +173,7 @@ class SendSheetNavigationTest {
                 }
             }
             navController.navigateToSendAmount(start)
-            navController.navigateTo(SendRoute.UsdtReview)
+            navController.navigateOverSendApproval(SendRoute.UsdtReview)
             assertTrue(navController.popBackStack())
             assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
             repeat(2) {

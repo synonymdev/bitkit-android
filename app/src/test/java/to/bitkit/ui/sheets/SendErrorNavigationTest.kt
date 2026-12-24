@@ -56,6 +56,7 @@ class SendErrorNavigationTest {
                 composable<SendRoute.HardwareSign> {}
                 composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
+                composable<SendRoute.UsdtReview> {}
             }
         }
         if (startDestination != SendRoute.Confirm) {
@@ -163,6 +164,7 @@ class SendErrorNavigationTest {
             "amount" to { navigateToSendAmount(SendRoute.Recipient) },
             "quickpay" to { navigateOverSendApproval(SendRoute.QuickPay) },
             "withdraw" to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
+            "usdt" to { navigateOverSendApproval(SendRoute.UsdtReview) },
         )
         for ((below, approval) in approvals) {
             for ((name, open) in opened) {
@@ -182,7 +184,7 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `QuickPay and a withdrawal leave no earlier review behind`() {
+    fun `QuickPay, a withdrawal and a USDT review leave no earlier review behind`() {
         setContent(SendRoute.Recipient)
         val shown = listOf(
             listOf(SendRoute.Confirm),
@@ -190,7 +192,7 @@ class SendErrorNavigationTest {
             listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L)),
         )
         for (screens in shown) {
-            for (route in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+            for (route in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm, SendRoute.UsdtReview)) {
                 for (isOnlyReview in listOf(true, false)) {
                     show(listOfNotNull(SendRoute.Recipient.takeUnless { isOnlyReview }) + screens)
 
