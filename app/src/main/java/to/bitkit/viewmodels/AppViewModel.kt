@@ -3697,7 +3697,7 @@ class AppViewModel @Inject constructor(
 
     // An ordinary send of the hardware wallet can have handed a server the same transaction before.
     private suspend fun isRetained(signed: HwFundingSignedTx, walletId: String?): Boolean {
-        val record = hwRetainedSendRepo.record(walletId ?: return false).getOrElse { return true }
+        val record = hwRetainedSendRepo.record(walletId ?: return true).getOrElse { return true }
         return record?.serializedTx.equals(signed.serializedTx, ignoreCase = true)
     }
 

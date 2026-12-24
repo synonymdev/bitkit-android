@@ -16378,6 +16378,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
             assertEquals(mayBeOut, plan.firstValue.signedTransaction?.mayBeOut, "$record")
         }
+
+        // Without the wallet nothing tells.
+        setSendState(sut.sendUiState.value.copy(hardwareWalletId = null))
+        clearInvocations(paykitRequests)
+
+        sut.payRequestWithHardware(signed)
+
+        val plan = argumentCaptor<PaykitPaymentPlan>()
+        verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+        assertEquals(true, plan.firstValue.signedTransaction?.mayBeOut)
     }
 
     @Test
