@@ -1068,6 +1068,7 @@
     <string name="subscriptions__allowance_limit_title">Limit dosažen</string>
     <string name="subscriptions__allowance_monthly_allowance">Měsíční rozpočet</string>
     <string name="subscriptions__allowance_monthly_limit">Měsíční limit</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit už s tímto rozpočtem nemůže platit. Ukončete ho a nastavte nový. Do té doby se vás u každé žádosti nejprve zeptáme.</string>
     <string name="subscriptions__allowance_no_contacts">Nejprve přidejte kontakt. Rozpočty se vztahují na žádosti o platbu od vašich kontaktů.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} vám nastavil rozpočet</string>
     <string name="subscriptions__allowance_offer_accepted_title">Rozpočet přidán</string>
@@ -1104,7 +1105,7 @@
     <string name="subscriptions__allowances_empty_headline">Nastavte si\n&lt;accent&gt;rozpočty&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Záznamy vašich rozpočtů jsou starší než ty, které tato peněženka už použila. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
     <string name="subscriptions__allowances_paused_ended_description">Některé rozpočty jste mohli po této záloze ukončit. Než platby obnovíte, zkontrolujte seznam.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Tato peněženka byla obnovena ze zálohy. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
     <string name="subscriptions__allowances_paused_resume">Obnovit</string>
     <string name="subscriptions__allowances_paused_title">Automatické platby pozastaveny</string>
     <string name="subscriptions__cancel">Zrušit</string>

@@ -1064,6 +1064,7 @@
     <string name="subscriptions__allowance_limit_title">Limite Raggiunto</string>
     <string name="subscriptions__allowance_monthly_allowance">Budget mensile</string>
     <string name="subscriptions__allowance_monthly_limit">Limite mensile</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit non può più pagare con questo budget. Terminalo e impostane uno nuovo. Fino ad allora, ogni richiesta ti chiederà prima conferma.</string>
     <string name="subscriptions__allowance_no_contacts">Aggiungi prima un contatto. I budget coprono le richieste di pagamento dei tuoi contatti.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} ha impostato un budget per te</string>
     <string name="subscriptions__allowance_offer_accepted_title">Budget Aggiunto</string>
@@ -1100,7 +1101,7 @@
     <string name="subscriptions__allowances_empty_headline">Configura i tuoi\n&lt;accent&gt;budget&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">I dati dei tuoi budget sono più vecchi di quelli che questo wallet ha già usato. Le richieste chiederanno la tua approvazione finché non riprendi.</string>
     <string name="subscriptions__allowances_paused_ended_description">Potresti aver terminato alcuni budget dopo questo backup. Controlla l\'elenco prima di riprendere.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Questo wallet è stato ripristinato da un backup. Le richieste chiederanno la tua approvazione finché non riprendi.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Le richieste chiederanno la tua approvazione finché non riprendi.</string>
     <string name="subscriptions__allowances_paused_resume">Riprendi</string>
     <string name="subscriptions__allowances_paused_title">Pagamenti automatici in pausa</string>
     <string name="subscriptions__cancel">Annulla</string>

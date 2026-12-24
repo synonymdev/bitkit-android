@@ -1053,6 +1053,7 @@
     <string name="subscriptions__allowance_limit_title">Το όριο συμπληρώθηκε</string>
     <string name="subscriptions__allowance_monthly_allowance">Μηνιαίος προϋπολογισμός</string>
     <string name="subscriptions__allowance_monthly_limit">Μηνιαίο όριο</string>
+    <string name="subscriptions__allowance_needs_new_one">Το Bitkit δεν μπορεί πλέον να πληρώνει με αυτόν τον προϋπολογισμό. Τερματίστε τον και ορίστε έναν νέο. Μέχρι τότε, κάθε αίτημα θα ζητά πρώτα την έγκρισή σας.</string>
     <string name="subscriptions__allowance_no_contacts">Πρόσθεσε πρώτα μια επαφή. Οι προϋπολογισμοί καλύπτουν αιτήματα πληρωμής από τις επαφές σου.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} σού όρισε έναν προϋπολογισμό</string>
     <string name="subscriptions__allowance_offer_accepted_title">Ο προϋπολογισμός προστέθηκε</string>
@@ -1089,7 +1090,7 @@
     <string name="subscriptions__allowances_empty_headline">Ρύθμισε\n&lt;accent&gt;προϋπολογισμούς&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Τα αρχεία των προϋπολογισμών σου είναι παλαιότερα από αρχεία που έχει ήδη χρησιμοποιήσει αυτό το πορτοφόλι. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
     <string name="subscriptions__allowances_paused_ended_description">Ίσως τερμάτισες κάποιους προϋπολογισμούς μετά από αυτό το αντίγραφο ασφαλείας. Έλεγξε τη λίστα πριν συνεχίσεις.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Αυτό το πορτοφόλι επαναφέρθηκε από αντίγραφο ασφαλείας. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
     <string name="subscriptions__allowances_paused_resume">Συνέχεια</string>
     <string name="subscriptions__allowances_paused_title">Οι αυτόματες πληρωμές έχουν παυθεί</string>
     <string name="subscriptions__cancel">Ακύρωση</string>

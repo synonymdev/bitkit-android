@@ -1388,6 +1388,7 @@
     <string name="subscriptions__allowance_limit_title">Limit Reached</string>
     <string name="subscriptions__allowance_monthly_allowance">Monthly allowance</string>
     <string name="subscriptions__allowance_monthly_limit">Monthly limit</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit can no longer pay with this allowance. End it and set up a new one. Until then, every request asks you first.</string>
     <string name="subscriptions__allowance_no_contacts">Add a contact first. Allowances cover payment requests from your contacts.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} set up an allowance for you</string>
     <string name="subscriptions__allowance_offer_accepted_title">Allowance Added</string>
@@ -1424,7 +1425,7 @@
     <string name="subscriptions__allowances_empty_headline"><![CDATA[Set up\n<accent>allowances</accent>]]></string>
     <string name="subscriptions__allowances_paused_description">Your allowance records are older than ones this wallet has already used. Requests ask for your approval until you resume.</string>
     <string name="subscriptions__allowances_paused_ended_description">You may have ended some allowances after this backup. Check the list before you resume.</string>
-    <string name="subscriptions__allowances_paused_restore_description">This wallet was restored from a backup. Requests ask for your approval until you resume.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Requests ask for your approval until you resume.</string>
     <string name="subscriptions__allowances_paused_resume">Resume</string>
     <string name="subscriptions__allowances_paused_title">Automatic payments paused</string>
     <string name="subscriptions__cancel">Cancel</string>

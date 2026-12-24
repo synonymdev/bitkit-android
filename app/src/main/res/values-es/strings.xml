@@ -1065,6 +1065,7 @@
     <string name="subscriptions__allowance_limit_title">Límite alcanzado</string>
     <string name="subscriptions__allowance_monthly_allowance">Asignación mensual</string>
     <string name="subscriptions__allowance_monthly_limit">Límite mensual</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit ya no puede pagar con esta asignación. Finalícela y configure una nueva. Hasta entonces, cada solicitud requerirá antes su confirmación.</string>
     <string name="subscriptions__allowance_no_contacts">Primero añada un contacto. Las asignaciones cubren las solicitudes de pago de sus contactos.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} configuró una asignación para usted</string>
     <string name="subscriptions__allowance_offer_accepted_title">Asignación añadida</string>
@@ -1101,7 +1102,7 @@
     <string name="subscriptions__allowances_empty_headline">Configure\n&lt;accent&gt;asignaciones&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Tus registros de asignaciones son más antiguos que otros que este monedero ya ha usado. Las solicitudes pedirán tu aprobación hasta que reanudes.</string>
     <string name="subscriptions__allowances_paused_ended_description">Es posible que hayas finalizado algunas asignaciones después de esta copia de seguridad. Revisa la lista antes de reanudar.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Este monedero se ha restaurado desde una copia de seguridad. Las solicitudes pedirán tu aprobación hasta que reanudes.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Las solicitudes pedirán tu aprobación hasta que reanudes.</string>
     <string name="subscriptions__allowances_paused_resume">Reanudar</string>
     <string name="subscriptions__allowances_paused_title">Pagos automáticos en pausa</string>
     <string name="subscriptions__cancel">Cancelar</string>

@@ -1052,6 +1052,7 @@
     <string name="subscriptions__allowance_limit_title">Limite atingido</string>
     <string name="subscriptions__allowance_monthly_allowance">Mesada mensal</string>
     <string name="subscriptions__allowance_monthly_limit">Limite mensal</string>
+    <string name="subscriptions__allowance_needs_new_one">A Bitkit já não pode pagar com esta mesada. Termine-a e configure uma nova. Até lá, cada pedido pede primeiro a sua confirmação.</string>
     <string name="subscriptions__allowance_no_contacts">Adicione primeiro um contacto. As mesadas cobrem pedidos de pagamento dos seus contactos.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} configurou uma mesada para si</string>
     <string name="subscriptions__allowance_offer_accepted_title">Mesada adicionada</string>
@@ -1088,7 +1089,7 @@
     <string name="subscriptions__allowances_empty_headline">Configure\n&lt;accent&gt;mesadas&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Os registos das suas mesadas são mais antigos do que outros que esta carteira já usou. Os pedidos vão pedir a sua aprovação até retomar.</string>
     <string name="subscriptions__allowances_paused_ended_description">Pode ter terminado algumas mesadas depois desta cópia de segurança. Verifique a lista antes de retomar.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Esta carteira foi restaurada a partir de uma cópia de segurança. Os pedidos vão pedir a sua aprovação até retomar.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Os pedidos vão pedir a sua aprovação até retomar.</string>
     <string name="subscriptions__allowances_paused_resume">Retomar</string>
     <string name="subscriptions__allowances_paused_title">Pagamentos automáticos em pausa</string>
     <string name="subscriptions__cancel">Cancelar</string>

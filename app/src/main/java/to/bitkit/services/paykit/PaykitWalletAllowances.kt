@@ -93,6 +93,9 @@ class PaykitWalletAllowances internal constructor(
         private const val MONTH = "month"
         private const val NOT_RESUMED = "allowance_not_resumed_after_restore"
 
+        /** The generation of an account that never started again. */
+        private const val FIRST_GENERATION = 1uL
+
         /** Refusals of a proposal that say the contact takes no message from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
             setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
@@ -147,6 +150,9 @@ class PaykitWalletAllowances internal constructor(
 
     /** The Allowances whose executor doesn't resume, see [isNotResumed]: it isn't asked again. */
     private val notResumed = mutableSetOf<String>()
+
+    /** For each Allowance the generation of the account in which its executor answered, see [mayHaveStopped]. */
+    private val answeredIn = mutableMapOf<String, ULong>()
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -415,33 +421,41 @@ class PaykitWalletAllowances internal constructor(
 
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {
-        synchronized(lock) { notResumed.clear() }
+        synchronized(lock) {
+            notResumed.clear()
+            answeredIn.clear()
+        }
         reload(isExpected = false, keepsEntries = false)
     }
 
     /**
      * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
-     * [isNotResumed], stops; any other failure goes again after the next `receive`.
+     * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's.
      */
-    suspend fun afterReceive(wallet: NativeWallet) {
+    suspend fun afterReceive(wallet: NativeWallet, generation: ULong = FIRST_GENERATION) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
         val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet()
-        val waiting = views.filter { needsResume(it) && !it.resumeNeeded && it.record.toHex() in payable }
+        val waiting = views.filter {
+            it.record.toHex() in payable && !it.resumeNeeded && (needsResume(it) || mayHaveStopped(it, generation))
+        }
         var hasAnswered = false
         waiting.forEach { view ->
+            val id = view.record.toHex()
             runSuspendCatching {
                 sending(isRepeated = true) { wallet.resumeAllowanceExecutor(view.record) }
+                synchronized(lock) { answeredIn[id] = generation }
                 hasAnswered = true
             }.onFailure {
                 if (isNotResumed(it)) {
-                    synchronized(lock) { notResumed.add(view.record.toHex()) }
+                    synchronized(lock) { notResumed.add(id) }
                     hasAnswered = true
                 }
+                if (!PaykitWalletService.couldNotReach(it)) synchronized(lock) { answeredIn[id] = generation }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
@@ -455,6 +469,14 @@ class PaykitWalletAllowances internal constructor(
         if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
     }
+
+    /**
+     * Whether [view] may pay nothing any more since the account started again. Where the user can resume it the view
+     * says so, but where Paykit offers no resume only its executor's answer does.
+     */
+    private fun mayHaveStopped(view: AllowanceView, generation: ULong): Boolean =
+        generation > FIRST_GENERATION && isPayable(view) && view.consented && !view.confirmationNeeded &&
+            synchronized(lock) { answeredIn[view.record.toHex()] != generation }
 
     /** One that fails stays unanswered and goes again after the next `receive`. */
     private suspend fun acceptOffer(offer: PaykitAllowance, wallet: NativeWallet) {

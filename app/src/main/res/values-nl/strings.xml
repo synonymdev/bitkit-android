@@ -1065,6 +1065,7 @@
     <string name="subscriptions__allowance_limit_title">Limiet bereikt</string>
     <string name="subscriptions__allowance_monthly_allowance">Maandelijkse toelage</string>
     <string name="subscriptions__allowance_monthly_limit">Maandlimiet</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit kan niet meer betalen met deze toelage. Beëindig deze en stel een nieuwe in. Tot die tijd wordt u bij elk verzoek eerst om toestemming gevraagd.</string>
     <string name="subscriptions__allowance_no_contacts">Voeg eerst een contact toe. Toelagen gelden voor betaalverzoeken van uw contacten.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} heeft een toelage voor u ingesteld</string>
     <string name="subscriptions__allowance_offer_accepted_title">Toelage toegevoegd</string>
@@ -1101,7 +1102,7 @@
     <string name="subscriptions__allowances_empty_headline">Stel\n&lt;accent&gt;toelagen&lt;/accent&gt; in</string>
     <string name="subscriptions__allowances_paused_description">Je toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om je goedkeuring tot je hervat.</string>
     <string name="subscriptions__allowances_paused_ended_description">Je hebt na deze back-up mogelijk toelagen beëindigd. Controleer de lijst voordat je hervat.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Deze wallet is hersteld vanuit een back-up. Verzoeken vragen om je goedkeuring tot je hervat.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Verzoeken vragen om je goedkeuring tot je hervat.</string>
     <string name="subscriptions__allowances_paused_resume">Hervatten</string>
     <string name="subscriptions__allowances_paused_title">Automatische betalingen gepauzeerd</string>
     <string name="subscriptions__cancel">Annuleren</string>

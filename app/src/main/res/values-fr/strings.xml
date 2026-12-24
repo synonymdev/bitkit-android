@@ -1068,6 +1068,7 @@
     <string name="subscriptions__allowance_limit_title">Limite atteinte</string>
     <string name="subscriptions__allowance_monthly_allowance">Allocation mensuelle</string>
     <string name="subscriptions__allowance_monthly_limit">Limite mensuelle</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit ne peut plus payer avec cette allocation. Mettez-y fin et créez-en une nouvelle. D\'ici là, chaque demande nécessite d\'abord votre accord.</string>
     <string name="subscriptions__allowance_no_contacts">Ajoutez d\'abord un contact. Les allocations couvrent les demandes de paiement de vos contacts.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} vous a configuré une allocation</string>
     <string name="subscriptions__allowance_offer_accepted_title">Allocation ajoutée</string>
@@ -1104,7 +1105,7 @@
     <string name="subscriptions__allowances_empty_headline">Configurez\n&lt;accent&gt;vos allocations&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Vos données d\'allocations sont plus anciennes que celles que ce portefeuille a déjà utilisées. Les demandes attendront votre accord jusqu\'à la reprise.</string>
     <string name="subscriptions__allowances_paused_ended_description">Vous avez peut-être mis fin à certaines allocations après cette sauvegarde. Vérifiez la liste avant de reprendre.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Ce portefeuille a été restauré à partir d\'une sauvegarde. Les demandes attendront votre accord jusqu\'à la reprise.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Les demandes attendront votre accord jusqu\'à la reprise.</string>
     <string name="subscriptions__allowances_paused_resume">Reprendre</string>
     <string name="subscriptions__allowances_paused_title">Paiements automatiques en pause</string>
     <string name="subscriptions__cancel">Annuler</string>
