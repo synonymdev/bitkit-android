@@ -1826,11 +1826,6 @@ class PaykitWalletService @Inject constructor(
             }
             launch { contactLists.get().follow(wallet) }
             launch { locksReaders.get().run(wallet) }
-            launch {
-                besideFeed(wallet, "follow whether public endpoints are shared") {
-                    publicEndpoints.get().followSharing(wallet)
-                }
-            }
             // They go by the last read when several came meanwhile.
             launch {
                 reads.filterNotNull().collect { besideFeed(wallet, "follow a feed read") { followRead(wallet, it) } }
@@ -1839,6 +1834,13 @@ class PaykitWalletService @Inject constructor(
                 // Paykit resumes no payment before the records are listed.
                 reads.first { it?.isRead == true }
                 besideFeed(wallet, "resume payments") { followPayments(wallet) }
+            }
+            // A Ring sign-in shares nothing before it knows whether its pubky has a profile.
+            pubkyRepo.get().awaitRingAdoption()
+            launch {
+                besideFeed(wallet, "follow whether public endpoints are shared") {
+                    publicEndpoints.get().followSharing(wallet)
+                }
             }
             // An offer made without the node lacks what only the node knows, and the next read can be a while off.
             launch {

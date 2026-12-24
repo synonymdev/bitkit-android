@@ -316,8 +316,7 @@ class PubkyRepo @Inject constructor(
     )
 
     // Set through a Ring adoption, its rollback included, so nothing outside it acts on its sign-in meanwhile.
-    @Volatile
-    private var isAdoptingRingIdentity = false
+    private val isAdoptingRingIdentity = MutableStateFlow(false)
     private val deferredRestoreMutex = Mutex()
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
@@ -867,7 +866,7 @@ class PubkyRepo @Inject constructor(
 
     // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
     // sign-in is already visible.
-    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
+    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity.value && isCurrent(signIn)
 
     /**
      * Deletes the signed-in identity's Paykit v0.1 payment endpoints for a wallet wipe, restoring a deferred session
@@ -1201,6 +1200,11 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Waits for an adoption under way, which knows only as it ends whether its pubky has a profile to share for. */
+    suspend fun awaitRingAdoption() {
+        isAdoptingRingIdentity.first { !it }
+    }
+
     /** For an adoption Ring can't take back any more, see [abandonRingIdentity]: removes its Paykit v0.1 endpoints. */
     suspend fun completeRingAdoption(): Result<Unit> = withContext(ioDispatcher) {
         identityChange {
@@ -1218,7 +1222,7 @@ class PubkyRepo @Inject constructor(
             "Ring credential does not match '${redacted(pubky)}'"
         }
         var completed = false
-        isAdoptingRingIdentity = true
+        isAdoptingRingIdentity.update { true }
         try {
             val publicKey = rawPublicKey.ensurePubkyPrefix()
             keychain.upsertString(
@@ -1261,7 +1265,7 @@ class PubkyRepo @Inject constructor(
             try {
                 if (!completed) abandonAdoption()
             } finally {
-                isAdoptingRingIdentity = false
+                isAdoptingRingIdentity.update { false }
             }
         }
     }
@@ -3304,9 +3308,9 @@ class PubkyRepo @Inject constructor(
                     }
                 }
 
-                startSignIn(publicKey)
                 var pendingSaved = false
                 try {
+                    // Before the sign-in shows: the wallet opens with it, and shares nothing while this is pending.
                     settingsStore.setPubkyProfileSetupPending(true)
                     pendingSaved = true
                 } finally {
@@ -3323,6 +3327,7 @@ class PubkyRepo @Inject constructor(
                         }
                     }
                 }
+                startSignIn(publicKey)
                 paykitWalletService.startIfInUse()
                 notifyBackupStateChanged()
             }

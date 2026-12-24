@@ -2567,6 +2567,42 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an adoption is awaited until it is known whether the pubky has a profile`() = test {
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val lookup = CompletableDeferred<PubkyProfileSnapshot?>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+            .doSuspendableAnswer { lookup.await() }
+        sut.awaitRingAdoption()
+
+        val adoption = launch { sut.adoptRingIdentity(ringPubky) }
+        sut.publicKey.first { it != null }
+        val isPending = async {
+            sut.awaitRingAdoption()
+            profileSetupPending.value
+        }
+        advanceUntilIdle()
+        assertFalse(isPending.isCompleted)
+        // Pending opens the setup, which a pubky with a profile must not see.
+        assertFalse(profileSetupPending.value)
+
+        lookup.complete(null)
+        adoption.join()
+        assertTrue(isPending.await())
+    }
+
+    @Test
+    fun `an adoption that fails is awaited until it is undone`() = test {
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Offline") }
+
+        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+
+        sut.awaitRingAdoption()
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
     fun `an adoption that ring has to approve first is undone, but never a later sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val adopted = checkNotNull(sut.currentSignIn())
@@ -8319,6 +8355,23 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { signIn(any()) }
         assertTrue(profileSetupPending.value)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `a signup has its profile setup pending before its sign-in shows`() = test {
+        stubSignupKeys()
+        whenever(pubkyService.registerIdentity("secret", "homeserver", "invite")).thenReturn(mock<PubkyGrantSession>())
+        var signedInBefore: String? = "none"
+        whenever { settingsStore.setPubkyProfileSetupPending(true) }.thenAnswer {
+            signedInBefore = sut.publicKey.value
+            profileSetupPending.value = true
+        }
+
+        assertTrue(sut.approveSignupAuth(directSignupRequest()).isSuccess)
+
+        assertNull(signedInBefore)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(profileSetupPending.value)
     }
 
     @Test
