@@ -5374,6 +5374,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact seen with an app is forgotten with it, and all of them with the profile`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val contacts = setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        store.data = store.data.copy(contactsWithApp = mapOf(VALID_SELF_KEY to contacts))
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        assertEquals(mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_B)), store.data.contactsWithApp)
+
+        // Also when the deletion fails later on, which leaves the identity signed in.
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.deleteProfile().isFailure)
+
+        assertEquals(emptyMap(), store.data.contactsWithApp)
+    }
+
+    @Test
     fun `a contact is known as deleted before the wallet removes it, and no longer once that fails`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)

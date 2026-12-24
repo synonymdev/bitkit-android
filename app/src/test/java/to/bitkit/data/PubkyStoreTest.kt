@@ -91,8 +91,10 @@ class PubkyStoreTest {
             authorizedAppNames = mapOf("pubkyalice" to mapOf("07" to "shop.example")),
             disconnectedApps = mapOf("pubkyalice" to setOf("08")),
             contactPhotosInBackup = setOf("contact-photo:1"),
+            contactsWithApp = mapOf("pubkyalice" to setOf("pubkybob")),
         )
 
-        assertEquals(data.copy(ownerPublicKey = null, contactNames = emptyMap()), data.signedOut())
+        val expected = data.copy(ownerPublicKey = null, contactNames = emptyMap(), contactsWithApp = emptyMap())
+        assertEquals(expected, data.signedOut())
     }
 }

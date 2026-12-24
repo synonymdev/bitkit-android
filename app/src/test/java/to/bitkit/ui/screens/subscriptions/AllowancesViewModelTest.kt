@@ -228,6 +228,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contact picker keeps the order in which the contacts were found`() = test {
+        targets.emit(
+            PaykitPaymentRequestTargets(
+                targets = listOf(PaykitPaymentRequestTarget(MIA_KEY), PaykitPaymentRequestTarget(LEO_KEY)),
+                status = PaykitPaymentRequestTargetsStatus.Loaded,
+            )
+        )
+
+        assertEquals(listOf("Mia", "Leo"), loadedState().contacts.map { it.name })
+    }
+
+    @Test
     fun `a ledger alarm reads as paused with nothing to resume`() = test {
         pause.value = PaykitAllowancePause.LEDGER_BEHIND
         assertEquals(PaykitAllowancePause.LEDGER_BEHIND, loadedState().automaticPaymentPause)
