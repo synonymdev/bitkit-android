@@ -112,7 +112,8 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             val results = next.results.filter { seen.results[it.key] != it.value }
             val known = open.orEmpty()
             val entries = payments()
-            open = entries?.open()
+            // After a question that failed it stays unknown, or nothing would ask that again.
+            if (open != null) open = entries?.open()
             // A payment Paykit began without asking the payment method is open too, and refused until it is asked.
             return entries.orEmpty().any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
         }
