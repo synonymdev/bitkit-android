@@ -822,17 +822,18 @@ fun SubscriptionSheet(
                 onSubscribe = {
                     requestNotifications()
                     isAccepting = true
-                    val result = viewModel.subscribe(subscription)
-                    result.onSuccess { due ->
-                        if (due != null) {
-                            isOpeningPayment = true
-                            onPay(due)
-                        } else {
-                            route = SubscriptionRoute.Success(subscription.id)
-                        }
+                    try {
+                        viewModel.subscribe(subscription).onSuccess { due ->
+                            if (due != null) {
+                                isOpeningPayment = true
+                                onPay(due)
+                            } else {
+                                route = SubscriptionRoute.Success(subscription.id)
+                            }
+                        }.isSuccess
+                    } finally {
+                        isAccepting = false
                     }
-                    isAccepting = false
-                    result.isSuccess
                 },
             )
             is SubscriptionRoute.Success -> SubscriptionSuccess(onClose = onClose, paymentType = null)
@@ -855,8 +856,12 @@ fun SubscriptionSheet(
                 },
                 onCancel = {
                     isCancelling = true
-                    val result = viewModel.cancel(subscription)
-                    isCancelling = false
+                    // Leaving this step ends the call before it returns.
+                    val result = try {
+                        viewModel.cancel(subscription)
+                    } finally {
+                        isCancelling = false
+                    }
                     result.onSuccess { onClose() }.isSuccess
                 },
             )
