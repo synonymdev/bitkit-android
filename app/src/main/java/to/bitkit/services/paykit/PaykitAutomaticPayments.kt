@@ -536,8 +536,10 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         // Its contact can be removed while the request is looked at again.
         if (wallet()?.admitsContact(request.payee) != true) return
+        // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
+        val isTold = isEnabled.first()
         settle(request)
-        _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
+        if (isTold) _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
     private fun settle(request: PaykitIncomingRequest) {

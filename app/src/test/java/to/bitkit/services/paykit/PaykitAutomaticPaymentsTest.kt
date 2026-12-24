@@ -1684,6 +1684,33 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `no limit is told once allowances are off, and the request stays the user's`() = runTest {
+        val events = events()
+        startPaying()
+        val overMonth = receive(1)
+        pay = {
+            isEnabled.value = false
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        sut.afterReceive()
+
+        isEnabled.value = true
+        sut.afterReceive()
+        val overPayment = receive(2, sats = PER_PAYMENT + 1uL)
+        // While the request is looked at again.
+        onRequests = { isEnabled.value = false }
+        sut.pay()
+
+        onRequests = {}
+        isEnabled.value = true
+        sut.afterReceive()
+
+        assertEquals(listOf(overMonth), paid.map { it.first })
+        listOf(overMonth, overPayment).forEach { assertLeftToUser(it) }
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `a request that comes while the app is off screen is paid once it is back`() = runTest {
         startPaying()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
