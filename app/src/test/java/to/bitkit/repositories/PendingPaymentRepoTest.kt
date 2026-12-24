@@ -165,6 +165,26 @@ class PendingPaymentRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment is followed before its screen does only while that is open`() = test {
+        sut.follow("open") { true }
+        assertTrue(sut.tellsEnd("open", isPaid = true))
+        assertEquals(listOf(true), sut.leaveScreen())
+
+        sut.follow("closed") { false }
+        assertFalse(sut.tellsEnd("closed", isPaid = true))
+
+        // The screen closes, and leaves, while the payment is about to be followed.
+        var isOpen = true
+        sut.follow("closing") {
+            isOpen.also {
+                isOpen = false
+                sut.leaveScreen()
+            }
+        }
+        assertFalse(sut.tellsEnd("closing", isPaid = true))
+    }
+
+    @Test
     fun `an end that came before its pending screen goes to that screen`() = test {
         for ((isPaid, end) in listOf(
             true to PendingPaymentResolution.Success("hash"),

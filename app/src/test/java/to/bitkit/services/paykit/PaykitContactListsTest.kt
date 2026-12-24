@@ -49,6 +49,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.ext.createChannelDetails
+import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.ActivityRepo
@@ -232,6 +233,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         requests = Lazy { requests },
         parseInvoice = ::invoice,
         isOpen = { openWallet == null || it === openWallet },
+        enrolledAppId = { appId.toHex() },
         onQueued = { queued++ },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
@@ -1287,8 +1289,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         appId = byteArrayOf(2)
         val next = wallet()
-        open(restarted, next)
+        assertEquals(listOf(false, false), listOf(ALICE, BOB).map { restarted.hasSentList(it) }, "It got none yet")
+        // The feed is read before the first pass.
         restarted.listsReceived(next, setOf(CAROL))
+        open(restarted, next)
         assertEquals(listOf(false, false, true), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
     }
 

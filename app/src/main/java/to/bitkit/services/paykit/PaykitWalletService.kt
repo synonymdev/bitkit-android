@@ -1754,10 +1754,7 @@ class PaykitWalletService @Inject constructor(
         val restore = PaykitStoreRestore(
             steps = PaykitSdkStoreRestoreSteps(host, storeBackups::onRead),
             stateStore = stateStore,
-            deleteStore = {
-                keepRecords()
-                removeStore { store.delete() }
-            },
+            deleteStore = ::dropRemoved,
             load = ::loadStoreBackup,
             signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
@@ -1780,6 +1777,19 @@ class PaykitWalletService @Inject constructor(
         } finally {
             identitySecret.fill(0)
         }
+    }
+
+    /**
+     * Ends what the restored app of [state], which was removed, still has open, and deletes its store. The wallet
+     * backup keeps its requests as ended. The session Ring granted is good for that app alone, so the next one loses
+     * nothing.
+     */
+    @VisibleForTesting
+    internal suspend fun dropRemoved(state: PaykitEnrollmentState) {
+        state.appId?.let { requests.get().onAppRemoved(it, wallet = null) }
+        keepRecords()
+        removeStore { store.delete() }
+        state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
     private fun enrollmentFlow(host: WalletHost, store: WalletStore) = PaykitEnrollmentFlow(
@@ -2004,11 +2014,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Ends the reads of a [wallet] whose app was removed, and closes it. Where Pubky Ring did that, it is kept and the
-     * identity is disconnected. An identity made in Bitkit signs for its apps itself, so the next open enrolls a new
-     * one, beside what the removed one left. An app restored from a backup may have been removed, or have left, long
-     * before: the next open drops it and enrolls. The removed app's open requests end, as nobody can pay them any more.
-     * False when a removal can't be kept now.
+     * Ends the reads of a [wallet] whose app was removed, and closes it. Where Pubky Ring did that, it is kept, the
+     * session Ring granted the app ends and the identity is disconnected. An identity made in Bitkit signs for its apps
+     * itself, so the next open enrolls a new one, beside what the removed one left. An app restored from a backup may
+     * have been removed, or have left, long before: the next open drops it and enrolls. The removed app's open requests
+     * end, as nobody can pay them any more. False when a removal can't be kept now.
      */
     private suspend fun endRemoved(wallet: NativeWallet): Boolean = runSuspendCatching {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
@@ -2028,10 +2038,11 @@ class PaykitWalletService @Inject constructor(
         }
         // First, as an approval still kept for this app would count as a new one.
         ringSignIn.cancel()
-        stateStore.save(state.removed())
+        stateStore.save(state.removed().withoutRingSession())
         Logger.warn("Closed the Paykit wallet, as Pubky Ring removed Bitkit", context = TAG)
         scope.launch {
             shutdown()
+            state.ringSession?.let { ringSignIn.revoke(it) }
             pubkyRepo.get().disconnectRemovedIdentity(pubky)
                 .onFailure { Logger.warn("Failed to disconnect an identity Ring removed", it, context = TAG) }
         }

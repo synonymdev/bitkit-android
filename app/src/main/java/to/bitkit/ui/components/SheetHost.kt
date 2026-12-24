@@ -261,9 +261,19 @@ private fun rememberSheetHostState(
 ): SheetState {
     val currentDismissEnabled by rememberUpdatedState(dismissEnabled)
     val currentShouldExpand by rememberUpdatedState(shouldExpand)
+    var isHiding by remember { mutableStateOf(false) }
     return sheetState ?: rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { currentDismissEnabled || !currentShouldExpand || it != SheetValue.Hidden },
+        confirmValueChange = {
+            when (it) {
+                // Asked as the sheet begins to hide and once more when it is off screen, where a no would keep it open.
+                SheetValue.Hidden -> (isHiding || currentDismissEnabled || !currentShouldExpand)
+                    .also { canHide -> isHiding = canHide }
+
+                SheetValue.Expanded -> true.also { isHiding = false }
+                SheetValue.PartiallyExpanded -> true
+            }
+        },
     )
 }
 

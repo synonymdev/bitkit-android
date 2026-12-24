@@ -50,6 +50,17 @@ class PendingPaymentRepo @Inject constructor() {
     fun follow(attemptId: String) =
         attempts.update { if (attemptId in it) it else it + (attemptId to FollowedAttempt(paymentHash = null)) }
 
+    /**
+     * Follows it before its screen does, if [isScreenOpen]. A screen that closes meanwhile may have left already, and
+     * an attempt still followed then would end without a word.
+     */
+    fun follow(attemptId: String, isScreenOpen: () -> Boolean) {
+        if (!isScreenOpen()) return
+        follow(attemptId)
+        if (isScreenOpen()) return
+        attempts.update { if (it[attemptId] == FollowedAttempt(paymentHash = null)) it - attemptId else it }
+    }
+
     /** The screen of the Paykit attempt [attemptId] showed that it ended as [isPaid] says. */
     fun showedEnd(attemptId: String, isPaid: Boolean) =
         attempts.update { it + (attemptId to FollowedAttempt(paymentHash = null, isPaid = isPaid)) }
