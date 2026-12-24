@@ -74,7 +74,7 @@ class SendSheetNavigationTest {
             SendRoute.RecoveryPinCheck,
             SendRoute.Confirm,
             SendRoute.PinCheck,
-            SendRoute.HardwareSign,
+            SendRoute.HardwareSign(0L),
         )
         for (route in reviewRoutes) {
             assertFalse(requireNotNull(navController.currentDestination).isPaymentReview())

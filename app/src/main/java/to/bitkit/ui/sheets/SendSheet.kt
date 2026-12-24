@@ -270,11 +270,13 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+/** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
+internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
+    send.hardwareWalletId.takeIf { send.session == session }
+
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
-    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
-        ?.savedStateHandle
-        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+    returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
 
@@ -291,9 +293,11 @@ internal fun NavController.navigateToSendError(route: SendRoute.Error) {
     navigateTo(route)
 }
 
-/** Goes back to the review from the screens a swipe opened, and resets it for another swipe. */
+/** Goes back to the review from the screens a swipe opened, if one is shown, and resets it for another swipe. */
 internal fun NavController.returnToSendConfirm() {
-    popBackStack(SendRoute.Confirm, inclusive = false)
+    if (currentBackStackEntry?.destination?.isPaymentReview() == true) {
+        popBackStack(SendRoute.Confirm, inclusive = false)
+    }
     currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
         ?.savedStateHandle
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
@@ -301,10 +305,14 @@ internal fun NavController.returnToSendConfirm() {
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
+    val coversApproval = currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true
     navigateTo(SendRoute.Amount) {
         if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
             // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
             popUpTo(graph.id)
+        } else if (coversApproval) {
+            // Another send's PIN or signing, which Back never returns to.
+            popUpTo<SendRoute.Confirm> { inclusive = true }
         }
     }
 }
@@ -560,11 +568,12 @@ fun SendSheet(
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
                             val state = appViewModel.sendUiState.value
+                            if (state.session != it.session) return@collect
                             state.retainedSendToReplace?.let { walletId ->
                                 hwSendViewModel.consentToNewSignature(walletId, state.address, state.amount)
                             }
                             appViewModel.consumeRetainedSendConsent()
-                            navController.navigateTo(SendRoute.HardwareSign)
+                            navController.navigateTo(SendRoute.HardwareSign(it.session))
                         }
                         is SendEffect.PopBack -> navController.popBackStack(it.route, inclusive = false)
                         is SendEffect.PaymentSuccess -> {
@@ -855,10 +864,10 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.HardwareSign> {
+                composableWithDefaultTransitions<SendRoute.HardwareSign> { entry ->
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
-                    val walletId = uiState.hardwareWalletId ?: run {
-                        navController.popBackStack()
+                    val walletId = entry.toRoute<SendRoute.HardwareSign>().walletId(uiState) ?: run {
+                        LaunchedEffect(Unit) { navController.returnToSendConfirm() }
                         return@composableWithDefaultTransitions
                     }
                     val satsPerVByte = uiState.feeRates
@@ -987,6 +996,7 @@ fun SendSheet(
                             ?.savedStateHandle
                             ?.set(PIN_CHECK_RESULT_KEY, false)
                         navController.popBackStack()
+                        appViewModel.setSendEvent(SendEvent.CancelPayConfirmation)
                     }
                     BackHandler(onBack = { cancel() })
                     SendPinCheckScreen(
@@ -1285,7 +1295,7 @@ sealed interface SendRoute {
     data object Confirm : InternalOnly
 
     @Serializable
-    data object HardwareSign : InternalOnly
+    data class HardwareSign(val session: Long) : InternalOnly
 
     @Serializable
     data object Success : InternalOnly

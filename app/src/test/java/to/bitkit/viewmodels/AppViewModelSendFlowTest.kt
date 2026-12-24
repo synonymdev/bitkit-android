@@ -158,6 +158,7 @@ import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitRequestPayment
 import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -2336,11 +2337,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val sheet = sut.currentSheet.value
         sut.onSheetVisible(sheet)
         sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
-            assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
         clearInvocations(toastManager)
@@ -2373,7 +2374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertEquals(original, sut.sendUiState.value, "Retained fee, wallet and exact payment terms stay fixed")
             expectNoEvents()
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertNull(sut.sendUiState.value.showSanityWarningDialog)
             assertTrue(sut.sendUiState.value.shouldConfirmPay)
@@ -2382,7 +2383,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val toasts = argumentCaptor<Toast>()
             verify(toastManager, atLeast(0)).enqueue(toasts.capture())
             assertEquals(emptyList(), toasts.allValues, "Reopened payment must preserve request context on swipe")
-            assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
         verify(privatePaykitRepo, never()).beginPaymentRequest(any())
@@ -7602,7 +7603,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             expectNoEvents()
 
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             assertEquals(SendEffect.NavigateToCoinSelection, awaitItem())
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
             assertEquals(1_000uL, sut.sendUiState.value.amount)
@@ -7658,7 +7659,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.sendEffect.test {
             repeat(2) {
-                sut.setSendEvent(SendEvent.SwipeToPay)
+                swipeToPay()
                 assertEquals(SendEffect.NavigateToCoinSelection, awaitItem())
                 assertFalse(sut.sendUiState.value.shouldConfirmPay)
             }
@@ -7666,7 +7667,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.CoinSelectionContinue(selectedUtxos))
             assertEquals(SendEffect.NavigateToConfirm, awaitItem())
             sut.addTagToSelected("selected")
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
 
             assertEquals(selectedUtxos, sut.sendUiState.value.selectedUtxos)
@@ -7719,7 +7720,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.addTagToSelected("automatic")
             finishSelection.complete(Unit)
             advanceUntilIdle()
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
 
             assertEquals(selectedUtxos, sut.sendUiState.value.selectedUtxos)
@@ -7756,7 +7757,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
 
             sut.sendEffect.test {
-                sut.setSendEvent(SendEvent.SwipeToPay)
+                swipeToPay()
                 settingsReadStarted.await()
                 when (action) {
                     "reset" -> sut.resetSendState()
@@ -7813,7 +7814,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 )
 
                 sut.sendEffect.test {
-                    sut.setSendEvent(SendEvent.SwipeToPay)
+                    swipeToPay()
                     settingsReadStarted.await()
                     repeat(if (destination == "savings") 2 else 1) {
                         sut.setSendEvent(SendEvent.PaymentMethodSwitch)
@@ -7994,7 +7995,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
         )
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
 
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
@@ -8101,7 +8102,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.sendUiState.value.onchainFeeUi.sats)
             assertFalse(sut.sendUiState.value.isHardwareFeeReady)
             sut.sendEffect.test {
-                sut.setSendEvent(SendEvent.SwipeToPay)
+                swipeToPay()
                 sut.setSendEvent(SendEvent.PayConfirmed)
                 advanceUntilIdle()
                 assertFalse(sut.sendUiState.value.shouldConfirmPay)
@@ -8235,7 +8236,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     finishRead.complete(Unit)
                     advanceUntilIdle()
 
-                    assertEquals(replacement, sut.sendUiState.value)
+                    assertEquals(replacement.copy(session = sut.sendUiState.value.session), sut.sendUiState.value)
                     expectNoEvents()
                 }
             }
@@ -8337,13 +8338,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
 
         applyRetainedStatus(HwRetainedSendStatus.None)
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
 
         assertTrue(sut.sendUiState.value.shouldConfirmPay)
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PayConfirmed)
-            assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
         }
     }
 
@@ -8353,7 +8354,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         setSendState(retainedReviewState().copy(hardwareAvailableSats = 1_000uL))
         applyRetainedStatus(HwRetainedSendStatus.Blocking)
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
 
         assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
@@ -8372,7 +8373,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         applyRetainedStatus(HwRetainedSendStatus.Blocking)
 
         sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
 
@@ -8385,7 +8386,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
             expectNoEvents()
 
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
             expectNoEvents()
@@ -8403,7 +8404,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (change in changes) {
             setSendState(retainedReviewState())
             applyRetainedStatus(HwRetainedSendStatus.Blocking)
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.RETAINED_HARDWARE_SEND))
             advanceUntilIdle()
@@ -8418,7 +8419,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertNull(sut.sendUiState.value.retainedSendToReplace)
             assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
         }
@@ -8429,7 +8430,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubRetainedReviewFiatValue()
         setSendState(retainedReviewState())
         applyRetainedStatus(HwRetainedSendStatus.Blocking)
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.RETAINED_HARDWARE_SEND))
         advanceUntilIdle()
@@ -8450,7 +8451,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertNull(sut.sendUiState.value.retainedSendToReplace)
         assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
@@ -9247,7 +9248,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.sendUiState.value.isHardwareReviewReady)
 
         sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.shouldConfirmPay)
             assertNull(sut.sendUiState.value.showSanityWarningDialog)
@@ -9261,11 +9262,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             applyRetainedStatus(HwRetainedSendStatus.None)
             assertTrue(sut.sendUiState.value.isHardwareReviewReady)
 
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.shouldConfirmPay)
             sut.setSendEvent(SendEvent.PayConfirmed)
-            assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
         }
     }
 
@@ -16930,7 +16931,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openOnchainConfirm(reviewedFeeSats = 203)
         confirmPreparedPayment()
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         settlePreparedPayment()
         assertEquals(0, broadcasts)
         assertTrue(sut.sendUiState.value.shouldConfirmPay)
@@ -17052,7 +17053,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         confirmPreparedPayment()
         assertNull(sut.sendUiState.value.showSanityWarningDialog)
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         settlePreparedPayment()
 
         // 600 of fee is over half the 1 000 sent, which the 203 first reviewed was not.
@@ -17242,7 +17243,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openOnchainConfirm(reviewedFeeSats = 600)
         setSendState(sut.sendUiState.value.copy(isMaxAmount = true))
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
 
         assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
@@ -18594,7 +18595,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
         advanceUntilIdle()
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         // SendConfirmScreen sends PayConfirmed only once the swipe set shouldConfirmPay.
         if (sut.sendUiState.value.shouldConfirmPay) sut.setSendEvent(SendEvent.PayConfirmed)
@@ -18723,7 +18724,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
 
         assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
@@ -19782,7 +19783,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getString(R.string.common__error)).thenReturn("Error")
         val request = paymentRequest().copy(paymentDeadlineAt = Instant.parse("2026-10-06T12:00:00Z"))
         val privateContext = privatePaymentContext(7uL)
-        val sheet = Sheet.Send(SendRoute.HardwareSign)
+        val sheet = Sheet.Send(SendRoute.HardwareSign(0L))
         whenever(
             paykitPaymentProofRepo.failHardwareOnchainPaymentBeforeDispatch(
                 request,
@@ -19919,7 +19920,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 hardwareWalletId = "hardware-wallet",
             )
         )
-        val sheet = Sheet.Send(SendRoute.HardwareSign)
+        val sheet = Sheet.Send(SendRoute.HardwareSign(0L))
         sut.showSheet(sheet)
         advanceUntilIdle()
         assertTrue(sut.prepareHardwareContactPayment(signedTx = hardwareSignedReceipt()))
@@ -20035,7 +20036,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 hardwareWalletId = "hardware-wallet",
             )
         )
-        sut.showSheet(Sheet.Send(SendRoute.HardwareSign))
+        sut.showSheet(Sheet.Send(SendRoute.HardwareSign(0L)))
         advanceUntilIdle()
         assertTrue(sut.prepareHardwareContactPayment(signedTx = hardwareSignedReceipt()))
 
@@ -20073,7 +20074,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 isPaymentRequest = true
             )
         )
-        sut.showSheet(Sheet.Send(SendRoute.HardwareSign))
+        sut.showSheet(Sheet.Send(SendRoute.HardwareSign(0L)))
         advanceUntilIdle()
         assertTrue(sut.prepareHardwareContactPayment(signedTx = hardwareSignedReceipt()))
         assertFalse(sut.completeHardwareContactPayment(txid, walletId, request.id, testPublicKey))
@@ -24743,8 +24744,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
     }
 
+    private fun swipeToPay() = sut.setSendEvent(SendEvent.SwipeToPay(sut.sendUiState.value.session))
+
     private suspend fun TestScope.confirmCurrentPayment() {
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
@@ -24793,7 +24796,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     private fun TestScope.confirmPreparedPayment() {
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         settlePreparedPayment()
         sut.setSendEvent(SendEvent.PayConfirmed)
         settlePreparedPayment()
@@ -25951,7 +25954,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     private fun TestScope.confirmSwapRoutedPayment() {
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceBeforeHoldWatchDeadline()
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceBeforeHoldWatchDeadline()
@@ -27091,6 +27094,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
     }
 
+    private suspend fun acceptWithTerms(request: PaykitPaymentRequest, terms: PaykitRequestPayment) {
+        whenever(paykitPaymentRequestRepo.accept(request)).thenAnswer {
+            val field = AppViewModel::class.java.getDeclaredField("paykitPaymentTerms")
+            field.isAccessible = true
+            field.set(sut, terms)
+            Result.success(Unit)
+        }
+    }
+
     private fun TestScope.openLink(link: String) {
         sut.onScanResult(link)
         advanceUntilIdle()
@@ -27106,7 +27118,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any())
             }.doSuspendableAnswer { fee.await() }
             val link = reviewAndGetLink()
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             openLink(link)
 
@@ -27119,25 +27131,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a link opened after a swipe's release is not confirmed by that swipe`() = test {
+    fun `a swipe pays only the send it was made on`() = test {
         val link = reviewAndGetLink()
-        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        val earlier = sut.sendUiState.value
+        assertTrue(sut.onSendSwipeRelease(earlier))
         openLink(link)
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
 
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        sut.setSendEvent(SendEvent.SwipeToPay(earlier.session))
         advanceUntilIdle()
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
 
-        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         assertTrue(sut.sendUiState.value.shouldConfirmPay)
     }
 
     @Test
+    fun `a swipe is refused once another send has begun`() = test {
+        reviewAndGetLink()
+        val shown = sut.sendUiState.value
+        sendSessionField().setLong(sut, shown.session + 1)
+
+        assertFalse(sut.onSendSwipeRelease(shown))
+    }
+
+    @Test
     fun `a link opened while a swipe asks about its amount is not confirmed by that answer`() = test {
         val link = reviewAndGetLink(amountSats = 60_000u)
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
         openLink(link)
@@ -27153,13 +27175,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a link opened while a swipe asks for the PIN is paid only by a swipe of its own`() = test {
         stubSuccessfulOnchainSend(REGTEST_ADDRESS, 30_000u)
         val link = reviewAndGetLink()
-        sut.setSendEvent(SendEvent.SwipeToPay)
+        swipeToPay()
         advanceUntilIdle()
         assertTrue(sut.sendUiState.value.shouldConfirmPay)
         sut.setSendEvent(SendEvent.ClearPayConfirmation)
         openLink(link)
 
         sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+
+        confirmCurrentPayment()
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `a swipe whose warning or PIN was cancelled confirms nothing`() = test {
+        sut.setIsAuthenticated(true)
+        stubSuccessfulOnchainSend("bcrt1qreviewed", 60_000u)
+        reviewAndGetLink(amountSats = 60_000u)
+        swipeToPay()
+        advanceUntilIdle()
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.DismissAmountWarning)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+
+            swipeToPay()
+            advanceUntilIdle()
+            assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+            sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.OVER_HALF_BALANCE))
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.shouldConfirmPay)
+            sut.setSendEvent(SendEvent.ClearPayConfirmation)
+            sut.setSendEvent(SendEvent.CancelPayConfirmation)
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
             assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
@@ -27213,7 +27268,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertFalse(sut.onSendSwipeRelease(sut.sendUiState.value), link)
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             advanceUntilIdle()
             decoded.complete(scanned)
             advanceUntilIdle()
@@ -27360,7 +27415,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val privateContext = privatePaymentContext(7uL)
         val link = reviewAndGetLink(amountSats = request.amount.atomic)
         val read = CompletableDeferred<Unit>()
-        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        val deadline = Clock.System.now() + 1.days
+        acceptWithTerms(request, PaykitRequestPayment(request.amount, "quote", validFrom = null, expiresAt = deadline))
         whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
             .thenReturn(Result.success(Unit))
         whenever { paykitPaymentProofRepo.captureOriginalOnchainPayer(request) }.doSuspendableAnswer {
@@ -27400,7 +27456,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             orderId = anyOrNull(),
             transferContext = anyOrNull(),
             payerIdentity = eq(testPublicKey),
-            paymentDeadlineAt = anyOrNull(),
+            paymentDeadlineAt = eq(deadline),
             contactPublicKey = eq(testPublicKey),
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
@@ -27415,16 +27471,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
         )
+        verify(paykitPaymentProofRepo).completeOnchainPayment(
+            request,
+            "ab",
+            MethodId.P2wpkh.rawValue,
+            "bitkit",
+            OnchainSendOutcome.Accepted("ab"),
+            "quote",
+        )
     }
 
     @Test
-    fun `a link opened while a swiped request's proof is linked to its invoice leaves its tags`() = test {
+    fun `a link opened while a swiped request's proof is linked to its invoice leaves its tags and deadline`() = test {
         val request = paymentRequest()
         val privateContext = privatePaymentContext(7uL)
         val bolt11 = "lnbcrt1taggedrequest"
         val link = reviewAndGetLink()
         val linked = CompletableDeferred<Unit>()
+        val deadline = Clock.System.now() + 1.days
         reviewLightningRequest(request, privateContext, bolt11)
+        acceptWithTerms(request, PaykitRequestPayment(request.amount, "quote", validFrom = null, expiresAt = deadline))
         whenever {
             paykitPaymentProofRepo.associateLightningPayment(request, "010203", MethodId.Bolt11.rawValue, "bitkit")
         }.doSuspendableAnswer {
@@ -27455,10 +27521,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             channelId = anyOrNull(),
             walletId = any(),
         )
+        verify(lightningRepo)
+            .payInvoiceRecheckedAtSubmission(eq(bolt11), anyOrNull(), eq(deadline), anyOrNull(), any())
     }
 
     @Test
-    fun `a link opened while a hardware payment of a request is prepared leaves the amount of its receipt`() = test {
+    fun `a link opened while a hardware payment of a request is prepared starts no payment of it`() = test {
         pubkyPublicKey.value = testPublicKey
         val request = paymentRequest()
         val privateContext = privatePaymentContext(7uL)
@@ -27480,14 +27548,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         claimed.complete(Unit)
         prepared.join()
 
-        verify(paykitPaymentProofRepo).markOnchainPaymentStarted(
-            request,
-            "bcrt1qreviewed",
-            request.amount.atomic,
-            "hardware-wallet",
-            7uL,
-            hardwareSignedReceipt(),
-        )
+        verify(paykitPaymentProofRepo, never())
+            .markOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -27517,6 +27579,196 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(bolt11, error.failure.paymentRequest)
         }
         verify(activityRepo).savePendingLightningMessage("010203", "thanks")
+    }
+
+    @Test
+    fun `a link opened while the payment before it goes out can be paid`() = test {
+        val ended = CompletableDeferred<Unit>()
+        val link = reviewAndGetLink()
+        val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted("txid"))
+        stubOnchainSend("bcrt1qreviewed", 1_000u, sent, ended = ended)
+        confirmCurrentPayment()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        verifyOnchainSendCount(1)
+
+        openLink(link)
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 30_000u)
+        confirmCurrentPayment()
+
+        verifyOnchainSendCount(2)
+        ended.complete(Unit)
+    }
+
+    @Test
+    fun `a link opened while a hardware payment of a request is signed can be paid`() = test {
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 30_000u)
+        val link = reviewAndGetLink()
+        val request = paymentRequest()
+        setActiveContactPaymentContext(testPublicKey, privatePaymentContext(7uL), request)
+        setSendState(
+            sut.sendUiState.value.copy(
+                isPaymentRequest = true,
+                incomingPaymentRequestId = request.id,
+                hardwareWalletId = "hardware-wallet",
+            )
+        )
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
+            openLink(link)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        confirmCurrentPayment()
+
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `a payment keeps its own contact when another send is opened while it goes out`() = test {
+        for (hasContact in listOf(true, false)) {
+            val ended = CompletableDeferred<Unit>()
+            val txid = "txid-$hasContact"
+            val link = reviewAndGetLink()
+            val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted(txid))
+            stubOnchainSend("bcrt1qreviewed", 1_000u, sent, ended = ended)
+            if (hasContact) setActiveContactPaymentContext(testPublicKey)
+            confirmCurrentPayment()
+            openLink(link)
+            if (!hasContact) setActiveContactPaymentContext(testPublicKey)
+
+            ended.complete(Unit)
+            advanceUntilIdle()
+
+            val payments = if (hasContact) 1 else 0
+            verify(activityRepo, times(payments)).setContact(eq(testPublicKey), eq(txid), any(), any())
+            assertEquals(!hasContact, activeContactPaymentContext() != null)
+        }
+    }
+
+    @Test
+    fun `a pending payment keeps its own contact when another send is opened while it goes out`() = test {
+        val bolt11 = "lnbcrt1pendingcontact"
+        val ended = CompletableDeferred<Unit>()
+        val link = reviewAndGetLink()
+        whenever { lightningRepo.payInvoice(any(), anyOrNull()) }.doSuspendableAnswer {
+            ended.await()
+            Result.failure(PaymentPendingException("010203"))
+        }
+        setActiveContactPaymentContext(testPublicKey)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1_000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, 1_000u),
+            ),
+        )
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        openLink(link)
+
+        ended.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(testPublicKey, pendingContactPaymentContext("010203")?.publicKey)
+    }
+
+    @Test
+    fun `a request left before its acceptance is not accepted`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        for (isPrepared in listOf(false, true)) {
+            val reached = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink(amountSats = request.amount.atomic)
+            whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+            whenever {
+                paykitPaymentProofRepo.prepare(any(), any(), any(), any(), anyOrNull(), anyOrNull())
+            }.doSuspendableAnswer {
+                if (!isPrepared) reached.await()
+                Result.success(Unit)
+            }
+            whenever {
+                privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)
+            }.doSuspendableAnswer {
+                reached.await()
+                Result.success(Unit)
+            }
+            setActiveContactPaymentContext(testPublicKey, privateContext, request)
+            setSendState(sut.sendUiState.value.copy(isPaymentRequest = true))
+            confirmCurrentPayment()
+            openLink(link)
+
+            reached.complete(Unit)
+            advanceUntilIdle()
+
+            verify(paykitPaymentRequestRepo, times(if (isPrepared) 1 else 0)).claimForPayment(request)
+            verify(paykitPaymentRequestRepo, never()).accept(request)
+            verify(paykitPaymentProofRepo, times(if (isPrepared) 2 else 1)).cancelPreparation(request)
+        }
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `a payment that fails after a link opened leaves the review of the link open`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        for (failsAt in listOf("request", "payer", "send")) {
+            val reached = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink(amountSats = request.amount.atomic)
+            whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+            whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+                .thenReturn(Result.success(Unit))
+            whenever { paykitPaymentRequestRepo.syncPaymentProofs() }.doSuspendableAnswer {
+                if (failsAt == "request") reached.await()
+            }
+            whenever(paykitPaymentRequestRepo.isPending(any())).thenReturn(failsAt != "request")
+            whenever { paykitPaymentProofRepo.captureOriginalOnchainPayer(request) }.doSuspendableAnswer {
+                if (failsAt == "payer") {
+                    reached.await()
+                    Result.failure(AppError("Payer"))
+                } else {
+                    Result.success(testPublicKey)
+                }
+            }
+            val failure = Result.failure<OnchainSendOutcome>(OnchainSendNotDispatchedError(AppError("Funds")))
+            stubOnchainSend("bcrt1qreviewed", request.amount.atomic, failure, ended = reached)
+            setActiveContactPaymentContext(testPublicKey, privateContext, request)
+            setSendState(sut.sendUiState.value.copy(isPaymentRequest = true))
+            confirmCurrentPayment()
+            openLink(link)
+
+            reached.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, failsAt)
+            assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount }, failsAt)
+        }
+    }
+
+    @Test
+    fun `a lightning request that fails after a link opened leaves the review of the link open`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        val linked = CompletableDeferred<Unit>()
+        val link = reviewAndGetLink()
+        reviewLightningRequest(request, privateContext, "lnbcrt1failedrequest")
+        whenever {
+            paykitPaymentProofRepo.associateLightningPayment(request, "010203", MethodId.Bolt11.rawValue, "bitkit")
+        }.doSuspendableAnswer {
+            linked.await()
+            Result.failure(AppError("Proof"))
+        }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        openLink(link)
+
+        linked.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test
@@ -27551,7 +27803,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
             setSendState(reviewed)
 
-            sut.setSendEvent(SendEvent.SwipeToPay)
+            swipeToPay()
             runCurrent()
             // The PIN check, while a refresh estimates a higher fee
             setSendState(reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L)))
@@ -27722,8 +27974,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun setSendState(state: SendUiState) {
         val field = AppViewModel::class.java.getDeclaredField("_sendUiState")
         field.isAccessible = true
-        (field.get(sut) as MutableStateFlow<SendUiState>).value = state
+        (field.get(sut) as MutableStateFlow<SendUiState>).value = state.copy(session = sendSessionField().getLong(sut))
     }
+
+    private fun sendSessionField() =
+        AppViewModel::class.java.getDeclaredField("sendSession").apply { isAccessible = true }
 
     private fun setUnifiedState(
         amount: ULong = 0u,

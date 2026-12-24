@@ -20,6 +20,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.viewmodels.SendUiState
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -34,10 +36,12 @@ class SendErrorNavigationTest {
     private var isLoading = false
     private var swipe: () -> Unit = {}
 
-    private fun setContent() {
+    private fun setContent(startDestination: SendRoute = SendRoute.Confirm) {
         composeRule.setContent {
             navController = rememberNavController()
-            NavHost(navController, startDestination = SendRoute.Confirm) {
+            NavHost(navController, startDestination) {
+                composable<SendRoute.Recipient> {}
+                composable<SendRoute.Amount> {}
                 composable<SendRoute.Confirm> { entry ->
                     // Saved like the confirmation's own swipe state
                     var loading by rememberSaveable { mutableStateOf(false) }
@@ -47,7 +51,13 @@ class SendErrorNavigationTest {
                 }
                 composable<SendRoute.Error> {}
                 composable<SendRoute.PinCheck> {}
+                composable<SendRoute.HardwareSign> {}
+                composable<SendRoute.WithdrawConfirm> {}
             }
+        }
+        if (startDestination != SendRoute.Confirm) {
+            composeRule.runOnUiThread { navController.navigateTo(SendRoute.Confirm) }
+            composeRule.waitForIdle()
         }
         composeRule.runOnUiThread { swipe() }
         composeRule.waitForIdle()
@@ -89,5 +99,57 @@ class SendErrorNavigationTest {
 
         assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
         assertFalse(isLoading)
+    }
+
+    @Test
+    fun `a review opened over the PIN or signing of another send is the only one`() {
+        setContent()
+        for (route in listOf(SendRoute.PinCheck, SendRoute.HardwareSign(0L))) {
+            composeRule.runOnUiThread { swipe() }
+            composeRule.runOnUiThread { navController.navigateTo(route) }
+            composeRule.waitForIdle()
+
+            composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+            composeRule.waitForIdle()
+
+            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true, "$route")
+            assertNull(navController.previousBackStackEntry, "$route")
+            assertFalse(isLoading, "$route")
+        }
+    }
+
+    @Test
+    fun `back from an amount opened over the signing of another send never returns there`() {
+        setContent(SendRoute.Recipient)
+        composeRule.runOnUiThread { navController.navigateTo(SendRoute.HardwareSign(0L)) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.navigateToSendAmount(SendRoute.Recipient) }
+        composeRule.waitForIdle()
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
+        composeRule.runOnUiThread { navController.popBackStack() }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Recipient>() == true)
+    }
+
+    @Test
+    fun `another send's screen stays open when the swipe before it is refused`() {
+        setContent()
+        composeRule.runOnUiThread { navController.navigateTo(SendRoute.WithdrawConfirm) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.returnToSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true)
+    }
+
+    @Test
+    fun `the signing screen signs only the send it was opened for`() {
+        val send = SendUiState(session = 1L, hardwareWalletId = "hardware-wallet")
+
+        assertEquals("hardware-wallet", SendRoute.HardwareSign(1L).walletId(send))
+        assertNull(SendRoute.HardwareSign(0L).walletId(send))
     }
 }
