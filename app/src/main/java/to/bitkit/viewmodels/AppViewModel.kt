@@ -512,6 +512,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var usdtPayment: Pair<String, String>? = null
 
+    /** The last transaction a hardware wallet paid a contact with, and that contact. */
+    private var hardwareContactPayment: Pair<String, String>? = null
+
     private var maxRoutingFeeJob: Job? = null
 
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
@@ -3818,6 +3821,7 @@ class AppViewModel @Inject constructor(
             if (session == sendSession) onContactPaymentRefused(it, payment, session)
             return if (it == PaykitRefusal.CHANGED) HwRequestPayment.Changed else HwRequestPayment.NotSent
         }
+        hardwareContactPayment = txId to payment.publicKey
         return when ((result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }) {
             PaykitOutcomeRank.PAID -> HwRequestPayment.Sent(txId, isPending = false)
             PaykitOutcomeRank.FAILED -> {
@@ -8231,7 +8235,14 @@ class AppViewModel @Inject constructor(
     /** Tells how a payment signed on a hardware wallet went if Send shows another one by now, and whether it does. */
     fun tellReplacedHardwareSend(result: HwSendResult): Boolean {
         if (result.session == null || !isSendReplaced(result.session)) return false
-        if (result.isPending) notifySendUnresolved() else notifyOnchainSent()
+        if (result.isPending) {
+            notifySendUnresolved()
+            return true
+        }
+        notifyOnchainSent()
+        hardwareContactPayment?.takeIf { it.first == result.txId }?.let { (txId, publicKey) ->
+            setHardwareContact(publicKey, txId, result.walletId)
+        }
         return true
     }
 
@@ -8240,8 +8251,12 @@ class AppViewModel @Inject constructor(
         val walletId = details.activityWalletId?.takeIf { it != WalletScope.default } ?: return
         val txId = details.paymentHashOrTxId ?: return
         val payment = activeContactPayment ?: return
+        setHardwareContact(payment.publicKey, txId, walletId)
+    }
+
+    private fun setHardwareContact(publicKey: String, txId: String, walletId: String) {
         viewModelScope.launch {
-            activityRepo.setContact(payment.publicKey, txId, syncLdkPayments = false, walletId = walletId)
+            activityRepo.setContact(publicKey, txId, syncLdkPayments = false, walletId = walletId)
         }
     }
 

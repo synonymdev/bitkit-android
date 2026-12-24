@@ -15221,6 +15221,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hardware payment gets the contact of its own send only`() = test {
+        val other = PaykitPayment(PAID, paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid"))
+        whenever { payReviewedRequest() }.thenReturn(other)
+        openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+        val session = sut.sendUiState.value.session
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        val txId = assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed)).txId
+        val next = incomingRequest(PaykitBitcoin.amount(30_000u), id = 2).copy(payee = OTHER_PUBLIC_KEY)
+        openRequest(next, onchainDestination(30_000u))
+
+        val paid = HwSendResult(HARDWARE_WALLET_ID, txId, 20_000uL, session = session)
+        assertTrue(sut.tellReplacedHardwareSend(paid))
+        assertTrue(sut.tellReplacedHardwareSend(paid.copy(txId = "without a contact")))
+        advanceUntilIdle()
+
+        verifyBlocking(activityRepo) {
+            setContact(testPublicKey, txId, syncLdkPayments = false, walletId = HARDWARE_WALLET_ID)
+        }
+        verifyBlocking(activityRepo, times(1)) { setContact(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `a usdt payment goes on when a link takes the place of its review`() = test {
         val answer = CompletableDeferred<PaykitPayment>()
         var isPaid = false
@@ -18277,6 +18299,7 @@ private val NEAR_MAX_RETAINED = HwRetainedSend(
     observed = false,
 )
 private const val REGTEST_ADDRESS = "bcrt1qs04g2ka4pr9s3mv73nu32tvfy7r3cxd27wkyu8"
+private const val OTHER_PUBLIC_KEY = "pubky8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
 private const val OTHER_REGTEST_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 private const val PREPARED_FEE_ADDRESS = "bcrt1qpreparedfee"
 private const val OWN_NODE_ID = "02abababababababababababababababababababababababababababababababab"
