@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -17,8 +18,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @Config(application = Application::class, sdk = [34])
@@ -43,6 +46,7 @@ class SendErrorNavigationTest {
                     swipe = { loading = true }
                 }
                 composable<SendRoute.Error> {}
+                composable<SendRoute.PinCheck> {}
             }
         }
         composeRule.runOnUiThread { swipe() }
@@ -59,6 +63,31 @@ class SendErrorNavigationTest {
         composeRule.runOnUiThread { navController.popBackStack() }
         composeRule.waitForIdle()
 
+        assertFalse(isLoading)
+    }
+
+    @Test
+    fun `a review opened over a swiped one takes a swipe`() {
+        setContent()
+        assertTrue(isLoading)
+
+        composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertFalse(isLoading)
+        assertNull(navController.previousBackStackEntry)
+    }
+
+    @Test
+    fun `the PIN of a swipe that paid nothing returns to a review that takes a swipe`() {
+        setContent()
+        composeRule.runOnUiThread { navController.navigateTo(SendRoute.PinCheck) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.returnToSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
         assertFalse(isLoading)
     }
 }

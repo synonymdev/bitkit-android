@@ -270,6 +270,14 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+/** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
+internal fun NavController.navigateToSendConfirm() {
+    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
+        ?.savedStateHandle
+        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+    navigateTo(SendRoute.Confirm)
+}
+
 internal fun NavController.navigateToCoinSelection() {
     currentBackStackEntry?.savedStateHandle?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
     navigateTo(SendRoute.CoinSelection)
@@ -281,6 +289,14 @@ internal fun NavController.navigateToSendError(route: SendRoute.Error) {
         ?.savedStateHandle
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
     navigateTo(route)
+}
+
+/** Goes back to the review from the screens a swipe opened, and resets it for another swipe. */
+internal fun NavController.returnToSendConfirm() {
+    popBackStack(SendRoute.Confirm, inclusive = false)
+    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
+        ?.savedStateHandle
+        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
@@ -530,7 +546,7 @@ fun SendSheet(
                         is SendEffect.NavigateToAddress -> navController.navigateTo(SendRoute.Address)
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
-                        is SendEffect.NavigateToConfirm -> navController.navigateTo(SendRoute.Confirm)
+                        is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm()
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
                         is SendEffect.ShowPaykitConfirmation -> {
                             // Replace the other asset's confirmation, so Back never returns to its stale terms.
@@ -540,6 +556,7 @@ fun SendSheet(
                             }
                             navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
                         }
+                        is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
                             val state = appViewModel.sendUiState.value
