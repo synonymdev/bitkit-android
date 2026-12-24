@@ -3338,6 +3338,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restored wallet reads again at once when it is reconciled, and any other waits for its feed`() = feedTest {
+        for ((restored, reads) in listOf(reconciliation() to 2, null to 1)) {
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { report() }
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(restored))
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runWallet(wallet)
+            advanceTimeBy(1.seconds)
+
+            verifyBlocking(wallet, times(reads)) { receive() }
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `a wallet opened again finishes its reconciliation again, before its payments resume`() = test {
         val wallets = List(2) { mock<NativeWallet>() }
         for (wallet in wallets) {

@@ -1773,12 +1773,13 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
-     * Where nothing was restored it is done at once.
+     * Where nothing was restored it is done at once. Null once it was done before, and when it failed.
      */
-    private suspend fun finishReconciliation(wallet: NativeWallet) {
-        if (isReconciled(wallet)) return
-        runSuspendCatching {
-            when (val finish = settling { wallet.finishReconciliation() }) {
+    private suspend fun finishReconciliation(wallet: NativeWallet): ReconciliationFinish? {
+        if (isReconciled(wallet)) return null
+        return runSuspendCatching {
+            val finish = settling { wallet.finishReconciliation() }
+            when (finish) {
                 is ReconciliationFinish.Done -> {
                     requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
                     reconciledWallet = wallet
@@ -1786,11 +1787,12 @@ class PaykitWalletService @Inject constructor(
 
                 is ReconciliationFinish.Later -> Unit
             }
+            finish
         }.onFailure {
             // A wallet shut down under it has no feed left to read.
             if (it is WalletException.Closed) throw it
             Logger.warn("Failed to finish the Paykit reconciliation: '${describe(it)}'", context = TAG)
-        }
+        }.getOrNull()
     }
 
     /** Whether [wallet] has accounted for the payments from before it opened, as its last feed read found. */
@@ -1826,7 +1828,7 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // Payments can't resume before the records are listed.
         val isListed = report.recordsUnlisted == null
-        finishReconciliation(wallet)
+        val reconciliation = finishReconciliation(wallet)
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
@@ -1853,6 +1855,8 @@ class PaykitWalletService @Inject constructor(
             return false
         }
         listingDelay = LISTING_DELAY
+        // The next read asks the contacts to send again what the restored wallet lacks.
+        if (reconciliation is ReconciliationFinish.Done && reconciliation.report != null) return false
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
