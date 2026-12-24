@@ -112,6 +112,7 @@ class PaykitWalletStoreTest {
             putAll(NAMESPACE)
         }
         assertEquals(keys, scan("", namespace = "$NAMESPACE-2"))
+        assertEquals(emptyList(), scan("", limit = 0u))
     }
 
     // A search that reads every key gets slower with each payment.
@@ -120,6 +121,7 @@ class PaykitWalletStoreTest {
         newStore().get(NAMESPACE, key("a"))
         val database = File(tempFolder.root, "paykit.sqlite").path
         val range = listOf("(namespace=? AND key>? AND key<?)")
+        val openRange = listOf("(namespace=? AND key>?)")
 
         SQLiteDatabase.openDatabase(database, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             // What each step of the search looks up, without how this SQLite words the rest.
@@ -129,9 +131,17 @@ class PaykitWalletStoreTest {
             }
 
             for (after in listOf(null, "b", "b/1")) {
-                assertEquals(range, lookups(PaykitWalletStore.scanSql(key("b/"), after?.let(::key))), "after '$after'")
+                val sql = PaykitWalletStore.scanSql(key("b/"), after?.let(::key))
+                assertEquals(range, lookups(sql), "after '$after'")
+                // Beside a second lower bound, which the plan doesn't show, each page starts at the prefix again.
+                assertEquals(1, Regex("key >").findAll(sql).count(), "after '$after'")
             }
             assertEquals(range, lookups(PaykitWalletStore.deletePrefixSql(key("b/"))))
+            // No key comes behind these prefixes.
+            for (prefix in listOf("", "\u00FF\u00FF")) {
+                assertEquals(openRange, lookups(PaykitWalletStore.scanSql(prefix.raw(), null)), "'${prefix.hex()}'")
+                assertEquals(openRange, lookups(PaykitWalletStore.deletePrefixSql(prefix.raw())), "'${prefix.hex()}'")
+            }
         }
     }
 
