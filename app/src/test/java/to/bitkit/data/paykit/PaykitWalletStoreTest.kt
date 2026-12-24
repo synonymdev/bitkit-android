@@ -15,6 +15,7 @@ import to.bitkit.services.paykit.PaykitJsonFile
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.ProviderException
+import java.util.Locale
 import javax.crypto.AEADBadTagException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -261,7 +262,7 @@ class PaykitWalletStoreTest {
     @Test
     fun `a store whose values the Keystore sealed one by one gets its own key and reads the same`() {
         val directory = tempFolder.newFolder()
-        val values = (1..300).associate { "a/%03d".format(it) to "value $it" }
+        val values = (1..300).associate { "a/%03d".format(Locale.ROOT, it) to "value $it" }
         writeKeystoreSealed(directory, values)
         fun read(sut: PaykitWalletStore) = sut.scan(NAMESPACE, key("a/"), null, 1_000u)
             .associate { it.key.decodeToString() to it.value.decodeToString() }
@@ -324,6 +325,35 @@ class PaykitWalletStoreTest {
         cipher.hasKey = false
         assertNull(sut.get(NAMESPACE, key("a")))
         assertTrue(cipher.hasKey)
+    }
+
+    @Test
+    fun `a damaged key of the store reads as corrupt and stays`() {
+        val damages = mapOf<String, (ByteArray) -> ByteArray>(
+            "empty" to { ByteArray(0) },
+            "changed" to { sealed -> sealed.copyOf().also { it[0] = (it[0] + 1).toByte() } },
+            "of no bytes" to { FakeCipher().seal(ByteArray(0)) },
+            "of 16 bytes" to { FakeCipher().seal(ByteArray(16)) },
+        )
+        for ((name, damage) in damages) {
+            val directory = tempFolder.newFolder()
+            newStore(directory).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+                release(NAMESPACE, owner)
+            }
+            val sealed = damage(dataKeys(directory).single().hexToByteArray())
+            database(directory).use { it.execSQL("UPDATE data_key SET sealed = ?", arrayOf(sealed)) }
+            val before = entries(directory)
+            val sut = newStore(directory)
+            sut.acquire(NAMESPACE, owner)
+
+            assertFailsWith<StorageException.Corrupt>(name) { sut.commitIf(NAMESPACE, owner, listOf(put("b", "y"))) }
+            assertFailsWith<StorageException.Corrupt>(name) { sut.get(NAMESPACE, key("a")) }
+
+            assertEquals(before, entries(directory), name)
+            assertEquals(listOf(sealed.toHexString(HexFormat.UpperCase)), dataKeys(directory), name)
+        }
     }
 
     @Test
