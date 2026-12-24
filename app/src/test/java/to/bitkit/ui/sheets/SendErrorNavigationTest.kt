@@ -247,6 +247,31 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `QuickPay leaves no screen behind that can pay`() {
+        setContent()
+        val failure = SendRoute.Error(retryRoute = SendRetryRoute.QuickPay)
+        val shown = listOf(
+            listOf(SendRoute.Amount),
+            listOf(SendRoute.Amount, SendRoute.Confirm),
+            listOf(failure),
+            listOf(failure, SendRoute.Amount, SendRoute.Confirm, SendRoute.Amount, SendRoute.Confirm),
+        )
+        for (screens in shown) {
+            for (start in listOf(null, SendRoute.Recipient)) {
+                show(listOfNotNull(start) + screens)
+
+                composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.QuickPay) }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(navController.currentDestination?.hasRoute<SendRoute.QuickPay>() == true, "$screens")
+                assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, "$screens")
+                assertEquals(start == null, lower == null, "$screens")
+            }
+        }
+    }
+
+    @Test
     fun `QuickPay that is shown takes the next payment itself`() {
         setContent()
         show(listOf(SendRoute.QuickPay))

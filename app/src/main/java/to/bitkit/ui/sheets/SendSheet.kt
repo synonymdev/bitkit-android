@@ -335,7 +335,16 @@ internal fun NavController.navigateOverSendApproval(route: SendRoute) {
     leaveSendApproval()
     // QuickPay that is shown takes the next payment itself.
     if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
+}
+
+/** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
+private fun NavController.leavePayableScreens() {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
+    while (popBackStack(SendRoute.Confirm, inclusive = true)) Unit
+    while (popBackStack(SendRoute.UsdtReview, inclusive = true)) Unit
+    while (popBackStack<SendRoute.Error>(inclusive = true)) Unit
 }
 
 private fun NavController.leaveSendApproval() {

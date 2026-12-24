@@ -11,6 +11,12 @@ import android.net.Uri
 import android.nfc.NfcAdapter
 import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.ComposeNavigator
+import androidx.navigation.compose.composable
+import androidx.navigation.createGraph
+import androidx.test.core.app.ApplicationProvider
 import app.cash.turbine.test
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.FeeRates
@@ -261,6 +267,7 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
+import to.bitkit.ui.sheets.navigateOverSendApproval
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
@@ -13034,6 +13041,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verifyOnchainSendCount(2)
         ended.complete(Unit)
+    }
+
+    @Test
+    fun `one payment link can't be paid twice from Send`() = test {
+        val reviewed = "lnbcrt1reviewed"
+        val link = "lnurl1fixedquickpay"
+        val data = LnurlPayData(link, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val invoice = lightningInvoice("lnbcrt1second", 1_000u)
+        whenever(coreService.decode(link)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(Result.success(invoice))
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).thenReturn(Result.success("second"))
+        stubLightningScan(reviewed, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(reviewed)
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        val navController = NavHostController(ApplicationProvider.getApplicationContext()).apply {
+            navigatorProvider.addNavigator(ComposeNavigator())
+            graph = createGraph(startDestination = SendRoute.Confirm) {
+                composable<SendRoute.Amount> {}
+                composable<SendRoute.Confirm> {}
+                composable<SendRoute.UsdtReview> {}
+                composable<SendRoute.QuickPay> {}
+                composable<SendRoute.Error> {}
+            }
+        }
+        enableQuickPay()
+        sut.sendEffect.test {
+            sut.onScanResult(link)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToQuickPay, expectMostRecentItem())
+        }
+        navController.navigateOverSendApproval(SendRoute.QuickPay)
+        assertEquals(QuickPayData.LnurlPay(1_000u, data), sut.quickPayData.value?.data)
+
+        navController.popBackStack()
+        val isReviewShown = navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true
+        if (isReviewShown) confirmCurrentPayment()
+
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+        assertFalse(isReviewShown)
     }
 
     @Test
