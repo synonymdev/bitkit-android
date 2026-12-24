@@ -1356,6 +1356,48 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a save that fails leaves a withdrawal still owed to be tried again`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+        now += 1.hours
+
+        sut.contactsSaving(wallet, listOf(ALICE))
+        runCurrent()
+        assertTrue("address" in steps, "The list is made beside the save")
+        assertFalse("withdraw" in steps, "It would take back the list just made")
+        sut.contactsSaved()
+        read()
+
+        assertEquals(1, steps.count { it == "withdraw" }, "Alice was deleted and still holds the list sent before")
+        assertFalse(sut.hasListsToWithdraw)
+    }
+
+    @Test
+    fun `nothing is withdrawn any more once a contact saved again got their new list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+        seen()
+        now += 1.hours
+
+        sut.contactsSaving(wallet, listOf(ALICE))
+        runCurrent()
+        save(wallet, ALICE_BYTES)
+        assertEquals(listOf(ALICE to list(2)), seen())
+        // Removed in another app of the identity since.
+        peers.clear()
+        now += 1.hours
+        read()
+
+        assertFalse("withdraw" in steps)
+    }
+
+    @Test
     fun `a contact removed or blocked right after their save gets no list`() = test {
         val wallet = wallet()
         open(wallet = wallet)

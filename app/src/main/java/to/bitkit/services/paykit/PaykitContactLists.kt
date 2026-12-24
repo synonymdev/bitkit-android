@@ -465,6 +465,8 @@ class PaykitContactLists internal constructor(
                         lists = it.lists + (contact to list.copy(isSent = true)),
                         paymentHashes = it.paymentHashes +
                             (contact to it.paymentHashes[contact].orEmpty().filter { hash -> hash != replaced }),
+                        // Paykit replaced the one still to be withdrawn.
+                        withdrawing = it.withdrawing - contact,
                     )
                 }
             }
@@ -691,7 +693,6 @@ class PaykitContactLists internal constructor(
         it.copy(
             lists = it.lists + (contact to list),
             paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
-            withdrawing = it.withdrawing - contact,
         )
     }
 
@@ -729,10 +730,12 @@ class PaykitContactLists internal constructor(
     private fun routes(): Any =
         sparkRepo.get().state.value.isReady to lightningRepo.get().getChannels()?.map { it.channelId to it.isUsable }
 
-    // A removed contact could pay the list they hold until it expires.
+    // A removed contact could pay the list they hold until it expires. One being saved again gets the next instead.
     private suspend fun repeatWithdrawals(open: OpenWallet, contacts: List<String>): Boolean =
         (record().withdrawing - contacts.toSet()).filterNot { isPaused(it) }.count { contact ->
-            mutex.withLock { contact in record().withdrawing && withdraw(open.native, contact) }
+            mutex.withLock {
+                contact in record().withdrawing && !added.containsKey(contact) && withdraw(open.native, contact)
+            }
         } > 0
 
     // Forgotten first, so a contact whose removal is cut short gets a new list. A failure stops no removal: the passes
@@ -789,7 +792,7 @@ data class PaykitContactListsRecord(
     val lists: Map<String, PaykitContactList> = emptyMap(),
     /** The payment hashes of the invoices each contact got, the latest last, kept after their list is gone. */
     val paymentHashes: Map<String, List<String>> = emptyMap(),
-    /** Those whose list Paykit still has to withdraw. */
+    /** Those whose list Paykit still has to withdraw, until one saved again got the next. */
     val withdrawing: Set<String> = emptySet(),
     /** Those who ever sent the app a list, also after they were removed. */
     val senders: Set<String> = emptySet(),
