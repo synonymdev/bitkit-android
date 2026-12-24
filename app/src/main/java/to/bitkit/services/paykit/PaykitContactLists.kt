@@ -95,6 +95,9 @@ class PaykitContactLists internal constructor(
         /** How long an address the server showed no money on isn't asked about again. */
         private val BALANCE_MAX_AGE = 1.days
 
+        /** How long after a sync the server counts as reachable. The node syncs every ten seconds. */
+        private val SYNC_MAX_AGE = 1.minutes
+
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
 
@@ -276,9 +279,11 @@ class PaykitContactLists internal constructor(
         val dueHere = dueContacts(open, contacts, lists, paid.reasons)
         // The server isn't asked about a list that is replaced anyway.
         val kept = lists.filterKeys { (dueHere[it] ?: LIGHTNING_READY) == LIGHTNING_READY }
-        val due = dueHere + if (hasNewActivities) fundedContacts(kept) else emptyMap()
+        val funded = if (hasNewActivities) fundedLists(kept) else PaidLists()
+        val due = dueHere + funded.reasons
         val left = makeLists(open, due)
-        open.checkedActivities = activities.takeIf { left.isEmpty() && paid.unchecked.isEmpty() }
+        val isChecked = left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
+        open.checkedActivities = activities.takeIf { isChecked }
         // A list that can't be used any more doesn't go out, nor does one that may be paid already. One that only lacks
         // an invoice can be paid as it is.
         val replaced = due.keys - left
@@ -467,7 +472,7 @@ class PaykitContactLists internal constructor(
 
     // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
     // server does, with a request per address, so each is asked about once the app starts and then once a day.
-    private suspend fun fundedContacts(lists: Map<String, PaykitContactList>): Map<String, String> {
+    private suspend fun fundedLists(lists: Map<String, PaykitContactList>): PaidLists {
         val nowMs = clock.nowMs()
         balanceChecks.keys.retainAll(record().lists.values.mapTo(mutableSetOf()) { it.address })
         val due = lists.values.map { it.address }.filter { address ->
@@ -475,12 +480,26 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        if (due.isNotEmpty()) {
-            addressReservationRepo.get().areFunded(due).forEach { (address, isFunded) ->
-                balanceChecks[address] = BalanceCheck(isFunded, nowMs)
-            }
-        }
-        return lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" }
+        val unasked = due.dropWhile { askServer(it, nowMs) }
+        return PaidLists(
+            reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" },
+            unchecked = lists.filterValues { it.address in unasked }.keys,
+        )
+    }
+
+    // False when the server can't be reached. The node then says no for every address, after a long wait.
+    private suspend fun askServer(address: String, nowMs: Long): Boolean {
+        if (!isServerReachable()) return false
+        val isFunded = addressReservationRepo.get().isFunded(address)
+        if (isFunded != true && !isServerReachable()) return false
+        isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
+        return true
+    }
+
+    // A sync the clock shows as still to come is from before it was set back.
+    private fun isServerReachable(): Boolean {
+        val syncedAt = lightningRepo.get().lastOnchainSyncAt ?: return false
+        return clock.now() in syncedAt..syncedAt + SYNC_MAX_AGE
     }
 
     // Null when it can't be told now.
