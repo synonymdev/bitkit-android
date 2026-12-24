@@ -121,7 +121,9 @@ private fun AllowancesContent(
     var footerHeight by remember { mutableStateOf(0.dp) }
     // While another phone goes on with the wallet nothing can be resumed here.
     val pausedCard: (@Composable () -> Unit)? = walletPausedCard ?: uiState.automaticPaymentPause?.let { pause ->
-        { AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isWorking, onClickResume = onClickResume) }
+        @Composable {
+            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isWorking, onClickResume = onClickResume)
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
