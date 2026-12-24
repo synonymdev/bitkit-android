@@ -1986,6 +1986,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `one sending pass follows the first read, however long it takes to show it`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(requests.showRead(wallet, hasEvents = false)).doSuspendableAnswer { delay(1.seconds) }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        advanceTimeBy(30.seconds)
+
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(wallet, times(1)) { flush() }
+    }
+
+    @Test
     fun `a read that began before the last one was looked at says so to the automatic payments`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { report() }

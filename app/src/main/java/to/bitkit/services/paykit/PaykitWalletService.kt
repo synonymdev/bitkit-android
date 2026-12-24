@@ -1712,22 +1712,23 @@ class PaykitWalletService @Inject constructor(
         Logger.warn("Failed to keep that Bitkit was removed: '${describe(it)}'", context = TAG)
     }.getOrDefault(false)
 
-    /**
-     * Runs a [call] that settles payments. It can change what is listed and leave messages to send, also when it fails
-     * or tells nothing.
-     */
+    /** Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing. */
     private suspend fun <T> settling(call: suspend () -> T): T = try {
         call()
     } finally {
         requests.get().expireReads()
-        sendQueued()
     }
 
     /** Lets Paykit ask how its open payments ended and handles what it learned. False when it couldn't ask. */
     private suspend fun resumePayments(wallet: NativeWallet): Boolean {
         letListsBeRead(wallet)
         return runSuspendCatching {
-            val outcomes = settling { wallet.resumePayments() }
+            // It can leave messages to send, also when it fails.
+            val outcomes = try {
+                settling { wallet.resumePayments() }
+            } finally {
+                sendQueued()
+            }
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
             requests.get().handleOutcomes(outcomes, wallet)
             // The payment method tells nothing once the node stopped under it.
@@ -1796,6 +1797,7 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // Payments can't resume before the records are listed.
         val isListed = report.recordsUnlisted == null
+        val wasReconciled = isReconciled(wallet)
         val reconciliation = finishReconciliation(wallet)
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
@@ -1810,7 +1812,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(FeedRead(number, end, isListed, isRead = isListed && (report.stopped || !report.more), isAtEnd))
-        passes.onRead(report)
+        passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)

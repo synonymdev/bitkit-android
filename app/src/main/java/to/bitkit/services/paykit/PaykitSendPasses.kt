@@ -33,10 +33,13 @@ class PaykitSendPasses {
         }
     }
 
-    /** The feed was read. What that brought can let a message go out, or left one to send. */
-    fun onRead(report: WalletReceiveReport) {
+    /**
+     * The feed was read. What that brought can let a message go out, or left one to send, and so can payments that were
+     * settled with it.
+     */
+    fun onRead(report: WalletReceiveReport, mayHaveSettled: Boolean = false) {
         val read = report.generation to report.sequence
-        if (read != lastRead) ask()
+        if (mayHaveSettled || read != lastRead) ask()
         lastRead = read
     }
 
