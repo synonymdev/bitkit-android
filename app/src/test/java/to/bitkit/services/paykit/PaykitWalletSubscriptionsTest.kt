@@ -1330,6 +1330,44 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period's payment in doubt goes out again only while its payee isn't blocked`() = runTest {
+        withDays {
+            nowMs = 1
+            val retry = PaykitSavingsRetry(sut, mock(), mock(), clock)
+            val send = refusedPaykitSend(ATTEMPT_ID)
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = "endpoint",
+                    payload = "address",
+                    amountValue = "1",
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0,
+                    paysFor = PaykitIncomingRequest.key(subscription().id, day(0)),
+                )
+            )
+            val payment = paymentEntry(day(0), PaymentStage.PAYING)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            assertEquals(listOf(true, true, true), retry.answers(send))
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            // Paykit marks only a running one as blocked: an ended one, and one a restore holds, keep their status.
+            val blocked =
+                listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.ENDED, RecurringRequestStatus.HELD)
+            for (status in blocked) {
+                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(status = status)))
+                assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
+                assertEquals(listOf(false, false, false), retry.answers(send), "$status")
+            }
+
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            assertEquals(listOf(true, true, true), retry.answers(send))
+        }
+    }
+
+    @Test
     fun `the wallet's keys are the unpaid periods, and the subscription's own while its payee is blocked`() = runTest {
         withDays {
             nowMs = DAY + 1
