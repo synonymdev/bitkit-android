@@ -3330,6 +3330,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `going on here opens the wallet from the other phone's backup, or as it was when that fails`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
+        whenever(storeBackupStore.load(any())).thenReturn(copy)
+        for (isRestored in listOf(true, false)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runIfCurrent(pausedWallet(), isCurrent = true)
+            val opened = if (isRestored) mock<NativeWallet>() else pausedWallet()
+            val starts = mutableListOf<Pair<PaykitStoreCopy?, Boolean>>()
+
+            val result = service.useThisPhone {
+                // The open takes both: the backup, and the one restore of the signer, which the other phone has.
+                starts += service.takenBack to service.mayRestoreSigner { true }
+                if (isRestored || starts.size == 2) service.runIfCurrent(opened, isCurrent = true)
+            }
+
+            assertEquals(isRestored, result.isSuccess)
+            assertSame(opened, service.nativeWallet)
+            assertEquals(listOfNotNull(copy to true, (null to false).takeUnless { isRestored }), starts)
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `what the wallet gave counts on while it closes and opens again, and no more once its store goes`() = test {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))

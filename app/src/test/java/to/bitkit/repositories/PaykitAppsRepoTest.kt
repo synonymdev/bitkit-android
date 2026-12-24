@@ -1298,6 +1298,18 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a disconnect whose signer can't be restored again is not finished by what another device did`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        signer.revokeFailure = WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw PaykitSignerRestoreUsed() }
+
+        assertIsSameKind(PaykitSignerRestoreUsed(), sut.disconnect(SHOP.appId).exceptionOrNull())
+
+        assertEquals(listOf("revoke 07"), signer.disconnects)
+        assertTrue(stored.value.disconnectedApps.isEmpty())
+    }
+
+    @Test
     fun `a call that finds the signer's records damaged is made again once they are restored`() = test {
         val damaged = WalletException.SignerRestoreRequired()
         signer.listed = listOf(app(SHOP.appId))
