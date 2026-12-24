@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.filterNotNull
 import to.bitkit.R
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
@@ -254,13 +253,7 @@ private fun RecoveryAuthorization(
     val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
     val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
     val isBiometrySupported = rememberBiometricAuthSupported()
-    LaunchedEffect(savedStateHandle) {
-        savedStateHandle.getStateFlow<Boolean?>(RECOVERY_PIN_CHECK_RESULT_KEY, null)
-            .filterNotNull().collect { successful ->
-                savedStateHandle.remove<Boolean>(RECOVERY_PIN_CHECK_RESULT_KEY)
-                viewModel.answerRecoveryPin(successful)
-            }
-    }
+    LaunchedEffect(savedStateHandle) { viewModel.followRecoveryPin(savedStateHandle) }
     LaunchedEffect(uiState.recoveryApproval) {
         if (viewModel.openRecoveryPin()) onNavigateToPin()
     }
