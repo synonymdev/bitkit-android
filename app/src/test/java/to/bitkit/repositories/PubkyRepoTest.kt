@@ -2126,6 +2126,8 @@ class PubkyRepoTest : BaseUnitTest() {
         // The wallet closes too once the sign-in has ended.
         assertEquals(signIn, backedUp)
         inOrder(backupRepo, paykitWalletService) {
+            // The requests don't stay on screen for as long as the backup takes.
+            verify(paykitWalletService).endLists()
             verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
             verifyBlocking(paykitWalletService) { signOut() }
         }
@@ -2264,6 +2266,7 @@ class PubkyRepoTest : BaseUnitTest() {
             assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
 
             inOrder(backupRepo, paykitWalletService) {
+                verify(paykitWalletService).endLists()
                 verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
                 verifyBlocking(paykitWalletService) { signOut() }
             }

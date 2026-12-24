@@ -1497,16 +1497,21 @@ class PaykitWalletService @Inject constructor(
 
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
-        hasSignedOut = true
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.
         openSigningWallet?.close()
         // So do the lists, as the wallet finishes its call and takes back what the identity shares before it closes.
+        endLists()
+        stop(block)
+    }
+
+    /** Empties the lists of an identity that signs out. Its wallet can stay open, as for the store's last backup. */
+    fun endLists() {
+        hasSignedOut = true
         requests.get().onStoreReplaced()
         requests.get().notifyChanged()
         allowances.get().reload()
-        stop(block)
     }
 
     // The generation moves at the call, so a start in flight ends. The rest runs in this service's own scope: a caller

@@ -3667,6 +3667,8 @@ class PubkyRepo @Inject constructor(
     // is paused, the backup is the other phone's.
     private suspend fun finishPaykitStoreBackup() {
         if (paykitWalletService.isPaused.value) return
+        // The backup only needs the wallet, so the requests don't stay on screen for it.
+        paykitWalletService.endLists()
         runSuspendCatching {
             withTimeoutOrNull(LAST_STORE_BACKUP_TIMEOUT) { backupRepo.get().finishPaykitStoreBackup().getOrThrow() }
                 ?: Logger.warn("Gave up backing up the Paykit store before a sign-out", context = TAG)
