@@ -187,9 +187,12 @@ class PaykitBackedUpRecords @Inject constructor(
         if (!(current + stored).hasSignerIdsOf(current)) _signerIdMerges.update { it + 1 }
     }
 
-    /** Keeps the records for the wallet backup before the store they are next to is deleted. */
-    suspend fun keep() {
-        val own = own()
+    /**
+     * Keeps the records for the wallet backup before the store they are next to is deleted. [leftIdentity] is whose
+     * they are once its enrollment went.
+     */
+    suspend fun keep(leftIdentity: ByteArray? = null) {
+        val own = own(leftIdentity)
         saved.update { own + it }
     }
 
@@ -207,8 +210,8 @@ class PaykitBackedUpRecords @Inject constructor(
 
     // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then
     // whose requests were read.
-    private fun own(): PaykitWalletBackup {
-        val identity = identity()
+    private fun own(leftIdentity: ByteArray? = null): PaykitWalletBackup {
+        val identity = leftIdentity ?: identity()
         val sentReceipts = decoded("receipts") { receipts.get().sent() }.orEmpty()
         val own = PaykitWalletBackup.of(
             usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
@@ -217,7 +220,7 @@ class PaykitBackedUpRecords @Inject constructor(
                 .mapValues { requestJson.encodeToJsonElement(it.value) },
             identity = identity,
         )
-        if (!identity.contentEquals(identity())) throw WalletBackupSnapshotChanged()
+        if (leftIdentity == null && !identity.contentEquals(identity())) throw WalletBackupSnapshotChanged()
         return own
     }
 

@@ -7,7 +7,6 @@ import com.synonym.paykit.WalletException
 import to.bitkit.R
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
-import to.bitkit.repositories.AppLabelTakenError
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
@@ -20,6 +19,9 @@ import to.bitkit.usecases.isBeforeSending
 
 /** How Paykit names each part of an app's sign-in link that it refuses. */
 private const val APP_LINK_FIELD = "sign-in link"
+
+/** Paykit's code when another app of the identity holds the label a shop asks for. */
+private const val LABEL_TAKEN = "label_taken"
 
 /** Characters shown from each end of the pubky a request names. */
 private const val SIGNER_EDGE_LENGTH = 4
@@ -47,12 +49,15 @@ fun Throwable.localizedPubkyAuthMessage(context: Context): String? {
 private fun WalletException.isInvalidAppLink() =
     this is WalletException.InvalidInput && field.startsWith(APP_LINK_FIELD)
 
+/** Whether another app is connected under the label of the one to approve, which leaves nothing approved. */
+private fun WalletException.isLabelTaken() = this is WalletException.Permanent && failure.code() == LABEL_TAKEN
+
 /** Whether an app's sign-in link was refused for good, so that authorizing it again can't help. */
 fun Throwable.isRefusedAppLink() =
-    this is AppLabelTakenError || isBeforeSending() || this is WalletException.ApprovalRefused ||
+    isBeforeSending() || this is WalletException.ApprovalRefused ||
         this is PaykitRingShopTimedOutError || this is PaykitRingLinkError ||
         this is PubkyAuthRequestError.InvalidBitkitClaimCapabilities ||
-        this is WalletException && isInvalidAppLink()
+        this is WalletException && (isInvalidAppLink() || isLabelTaken())
 
 private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyRingAuthTimeoutError -> R.string.profile__auth_error_timeout
@@ -63,10 +68,10 @@ private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyAuthRequestError.UnsupportedBitkitClaim -> R.string.profile__auth_error_unsupported_claim
     PubkyAuthRequestError.InvalidBitkitClaimCapabilities -> R.string.profile__auth_error_invalid_capabilities
     is PubkyException.SignupCodeRejected -> R.string.profile__auth_error_signup_code_rejected
-    is AppLabelTakenError -> R.string.pubky_auth__service_label_taken
     is WalletException.NotSigner -> R.string.pubky_auth__service_other_signer
     is WalletException.UpdateRequired -> R.string.profile__update_required
     is WalletException if isInvalidAppLink() -> R.string.profile__auth_error_invalid_url
+    is WalletException if isLabelTaken() -> R.string.pubky_auth__service_label_taken
     is WalletException.ApprovalRefused,
     is PaykitRingShopTimedOutError,
     is PaykitRingLinkError,

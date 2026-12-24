@@ -86,6 +86,9 @@ class PaykitWalletAllowancesTest {
     private val walletBackup = PaykitWalletBackupStore(keychain, Json)
     private val isEnabled = MutableStateFlow(true)
     private var storeChanges = 0
+
+    /** Whether the feed is read at once, for each failed call that can have left a message. */
+    private val messagesLeft = mutableListOf<Boolean>()
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
@@ -100,6 +103,7 @@ class PaykitWalletAllowancesTest {
             receive = { onReceive() },
             requestsOf = { requestsOf(it) },
             onStoreChanged = { storeChanges++ },
+            onMessageLeft = { messagesLeft += it },
             isWalletExpected = { isWalletExpected },
         )
     }
@@ -797,8 +801,8 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `an executor that isn't resumed is left until a reset`() = runTest {
-        val notResumed = WalletException.Permanent(
-            mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" },
+        val notResumed = WalletException.NeedsUser(
+            mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" },
         )
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(notResumed)
@@ -820,7 +824,7 @@ class PaykitWalletAllowancesTest {
         sut.afterReceive(wallet)
         assertEquals(true, sut.entries.value?.single()?.canPayHere, "A later read may still let it")
 
-        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" }
+        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" }
         val setUpBeforeLoss = mock<WalletFailure> { on { code() } doReturn "not_automatic" }
         listOf(WalletException.NeedsUser(notResumed), WalletException.Permanent(setUpBeforeLoss)).forEach {
             sut.reset()
@@ -920,6 +924,54 @@ class PaykitWalletAllowancesTest {
         sut.afterReceive(wallet)
         assertEquals(0, storeChanges)
     }
+
+    @Test
+    fun `a failed change of an allowance that can have left a message has the feed read before that is sent`() =
+        runTest {
+            val asked = allowance(AllowanceStatus.PROPOSED)
+            val accepted = allowance(AllowanceStatus.ACCEPTED)
+            val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(hold = mock())
+            val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
+                "an allowance proposed" to (accepted to { sut.propose(CONTACT, TERMS, LIMITS) }),
+                "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()) }),
+                "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()) }),
+                "an allowance ended" to (accepted to { sut.end(RECORD.toHex()) }),
+                "an allowance resumed" to (paused to { sut.resumeAutomaticPayments(sut.paused) }),
+            )
+            // The feed makes these again with its next read, which comes as usual.
+            val repeated = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
+                "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
+                "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
+            )
+            val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
+            val errors = mapOf(
+                WalletException.OutcomeUnknown(mock()) to true,
+                WalletException.NeedsUser(keptBatch) to true,
+                WalletException.NotSent(mock()) to false,
+            )
+            for ((error, isLeft) in errors) {
+                whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+                whenever(wallet.acceptExecutableAllowance(any(), any())).thenAnswer { throw error }
+                whenever(wallet.rejectAllowance(any())).thenAnswer { throw error }
+                whenever(wallet.endAllowance(any())).thenAnswer { throw error }
+                whenever(wallet.confirmAllowanceExecutor(any(), any())).thenAnswer { throw error }
+                whenever(wallet.acceptAllowance(any())).thenAnswer { throw error }
+                whenever(wallet.resumeAllowanceExecutor(any())).thenAnswer { throw error }
+                for ((name, change) in changes + repeated) {
+                    val (view, act) = change
+                    whenever(wallet.allowances()).thenReturn(allowanceList(view))
+                    sut.refresh()
+                    storeChanges = 0
+                    messagesLeft.clear()
+
+                    act()
+
+                    val expected = listOf(name !in repeated).takeIf { isLeft }.orEmpty()
+                    assertEquals(expected, messagesLeft, "$name: $error")
+                    assertEquals(0, storeChanges, "$name: $error")
+                }
+            }
+        }
 
     @Test
     fun `subscribed covers every running status, and held ones only with a period record`() {

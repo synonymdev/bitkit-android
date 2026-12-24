@@ -67,6 +67,8 @@ data class PaykitIncomingRequest(
     val isAutoPaid: Boolean = false,
     /** An Allowance pays it by itself, now or once it can, so it never opens on its own. */
     val awaitsAutomaticPayment: Boolean = false,
+    /** The user declined it, which Paykit kept to send it later: it is open again if that is refused for good. */
+    val isEndKept: Boolean = false,
     /** A recurring request's periods; null for a one-time request. */
     val recurrence: Recurrence? = null,
     /** The Billing Period a payment now pays: a proposal's first, or the due one a [duePayments] entry is for. */
@@ -85,7 +87,7 @@ data class PaykitIncomingRequest(
     val duePeriods: List<BillingPeriod> = emptyList(),
     /** The due periods an attempt may already have paid, never offered again. */
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
-    /** Those of [unclearPeriods] this wallet's own attempt is still open for. */
+    /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
@@ -202,7 +204,8 @@ data class PaykitIncomingRequest(
         /**
          * A recurring request. A proposal is payable for the Billing Period containing [nowMs], or its first before
          * that starts. Subscribing schedules nothing: each period since the acceptance that the user neither paid nor
-         * dismissed is due while it can be paid, and the user pays it. An attempt on one of [attempted] is still open.
+         * dismissed is due while it can be paid, and the user pays it. This wallet is paying those of [attempted] too,
+         * though Paykit may not know it yet.
          */
         fun from(
             request: RecurringRequest,
@@ -215,7 +218,8 @@ data class PaykitIncomingRequest(
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
-            val unclear = attempted + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaid = attempted + request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
+            val unclear = beingPaid + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
             val isCanceled = request.status == RecurringRequestStatus.CANCELLED
             val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
@@ -264,7 +268,7 @@ data class PaykitIncomingRequest(
                 acceptedAtMs = acceptedAtMs,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
-                attemptedPeriods = open.filterTo(mutableSetOf()) { it in attempted },
+                attemptedPeriods = open.filterTo(mutableSetOf()) { it in beingPaid },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,
@@ -298,6 +302,15 @@ data class PaykitIncomingRequest(
             RecurringRequestStatus.OPEN, RecurringRequestStatus.REJECTED, RecurringRequestStatus.CANCELLED,
             RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER,
             -> false
+        }
+
+        /** [request] as it is once the user ended it, unless it says already how it ended. */
+        fun ended(request: RecurringRequest): RecurringRequest = when {
+            isSubscribed(request) -> request.copy(status = RecurringRequestStatus.CANCELLED)
+            request.status == RecurringRequestStatus.OPEN || request.status == RecurringRequestStatus.HELD ->
+                request.copy(status = RecurringRequestStatus.REJECTED)
+
+            else -> request
         }
 
         /** Whether Paykit pays nothing of it, as its record contradicts itself. */
@@ -347,6 +360,10 @@ data class PaykitIncomingRequest(
     val usdtUnits: ULong? get() = PaykitUsdtProfile.units(amount)
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
+
+    /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
+    fun declined(): PaykitIncomingRequest =
+        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean
@@ -520,25 +537,26 @@ enum class PaykitFeedReadEnd {
     /** The next read goes on. */
     MORE,
 
-    /** Something still waits, so what the wallet's records lack may yet come. */
+    /** At the end of the feed, but a message in it waits for another record, so what it brings isn't there yet. */
+    DEFERRED,
+
+    /** Something else still waits, so what the wallet's records lack may yet come. */
     INCOMPLETE,
     ;
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val hasWaiting = report.events.any {
-                when (val data = it.data) {
-                    is WalletEventData.Delivery -> data.event is DeliveryEvent.KeptBatchesWaiting
-                    // A message that waits for another record isn't in the records yet.
-                    is WalletEventData.Inbox -> data.event is InboxEvent.ProtocolDeferred
-                    else -> false
-                }
+            val events = report.events.map { it.data }
+            val keepsBatches = events.any {
+                it is WalletEventData.Delivery && it.event is DeliveryEvent.KeptBatchesWaiting
             }
+            val isDeferred = events.any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
             return when {
                 // Entries a refused certificate holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || hasWaiting -> INCOMPLETE
+                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                isDeferred -> DEFERRED
                 else -> COMPLETE
             }
         }
@@ -585,6 +603,11 @@ data class PaykitSentRequest(
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
+    /**
+     * Whether Paykit kept the cancel that ended it, to send it later. It can still be refused for good, so its record
+     * decides once nothing waits any more.
+     */
+    val isCancelKept: Boolean = false,
     /** The message that carries its receipt, once [PaykitReceipts] keeps it. */
     val receiptMsgId: String? = null,
     /** A subscription's frequency; null for a one-time request. */
@@ -656,6 +679,9 @@ data class PaykitSentRequest(
         record = record.record.toHex(),
         status = if (status == Status.SENDING) Status.REQUESTED else status,
     )
+
+    /** The request as it goes on once its kept cancel was sent or refused, for its record to say how it stands. */
+    fun reopened() = copy(status = Status.REQUESTED, isCancelKept = false)
 
     /**
      * The request that never went out, also when it was canceled meanwhile with its app; one paid all the same, at an

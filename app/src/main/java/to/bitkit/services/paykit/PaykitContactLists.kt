@@ -283,17 +283,16 @@ class PaykitContactLists internal constructor(
     /**
      * Withdraws every contact's list, as the end of a sign-in and a wipe do, so each gets a new one at the next
      * sign-in. One that couldn't be withdrawn, also when the time for it ran out, is tried again then: it can be paid
-     * until it expires, and the money still arrives. Returns whether there were any.
+     * until it expires, and the money still arrives.
      */
-    suspend fun withdrawAll(wallet: NativeWallet): Boolean {
+    suspend fun withdrawAll(wallet: NativeWallet) {
         try {
-            if (!record().hasLists) return false
+            if (!record().hasLists) return
             // Before the first pass they can be those of an app removed since, which this one can't take back.
             val appId = wallet.appId().toHex()
             change { it.of(appId) }
             val contacts = record().run { lists.keys + withdrawing }
             contacts.forEach { mutex.withLock { withdraw(wallet, it) } }
-            return contacts.isNotEmpty()
         } finally {
             change { it.copy(lists = emptyMap(), withdrawing = it.withdrawing + it.lists.keys) }
             sendPauses.clear()
