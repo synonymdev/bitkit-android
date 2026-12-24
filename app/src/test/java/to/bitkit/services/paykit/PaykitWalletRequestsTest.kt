@@ -95,6 +95,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
@@ -1334,6 +1335,55 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `an end the feed brings right after an open answer is told once, by the screen or by the app`() = runTest {
+        val answers = listOf(
+            PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")),
+            PaymentDecision.Outcome(PaymentOutcome.Uncertain("attempt")),
+            PaymentDecision.Error(WalletException.OutcomeUnknown(failure("timeout"))),
+        )
+        val ends = mapOf(
+            PaymentOutcome.Paid("attempt", "message") to PaykitAppOutcomeEffects.Notice.PAID,
+            PaymentOutcome.Failed("attempt", "no route") to PaykitAppOutcomeEffects.Notice.FAILED,
+        )
+        whenever(wallet.payments()).thenReturn(emptyList())
+        for ((index, answer) in answers.withIndex()) {
+            for ((end, notice) in ends) {
+                for (closes in listOf("never", "before the answer", "before the end", "after the end")) {
+                    File(folder.root, "outcomes.json").delete()
+                    val pending = PendingPaymentRepo()
+                    val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+                    val effects = PaykitAppOutcomeEffects(
+                        checks(),
+                        linkContact = { _, _ -> },
+                        notify = { notice, _ -> told += notice },
+                        isToldByApp = pending::tellsEnd,
+                        follow = pending::follow,
+                    )
+                    sut = createSut(effects = effects)
+                    var isShown = true
+                    whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                        stage.began("attempt")
+                        isShown = closes != "before the answer"
+                        PaymentResult(answer, emptyList())
+                    }
+                    val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+                    sut.pay(RequestId(PAYER_BYTES, HASH), plan, reviewed) { isShown }
+                    told.clear()
+
+                    if (closes == "before the end") assertEquals(emptyList(), pending.leaveScreen())
+                    sut.handleOutcomes(listOf(end), wallet)
+
+                    val case = "Answer $index, $notice, closes: $closes"
+                    val isLeftToScreen = closes == "never" || closes == "after the end"
+                    assertEquals(if (isLeftToScreen) emptyList() else listOf(notice), told, case)
+                    val isPaid = end is PaymentOutcome.Paid
+                    assertEquals(if (isLeftToScreen) listOf(isPaid) else emptyList(), pending.leaveScreen(), case)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `an end is told at once when nobody looked at the payment as the feed brought it`() = runTest {
         val paid: PaymentOutcome = PaymentOutcome.Paid("attempt", "message")
         val told = mutableListOf<Pair<PaymentOutcome, Boolean>>()
@@ -1411,6 +1461,8 @@ class PaykitWalletRequestsTest {
             attempt: PaykitMethodAttempt?,
             isShown: Boolean,
         ) = onApply(outcome, isShown)
+
+        override fun leaveToScreen(attemptId: String, isShown: () -> Boolean) = Unit
 
         override suspend fun keepUnanswered(
             attempt: PaykitMethodAttempt,
@@ -3306,6 +3358,8 @@ class PaykitWalletRequestsTest {
                 yield()
                 applied += outcome
             }
+
+            override fun leaveToScreen(attemptId: String, isShown: () -> Boolean) = Unit
 
             override suspend fun keepUnanswered(
                 attempt: PaykitMethodAttempt,
