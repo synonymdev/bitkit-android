@@ -445,8 +445,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2.
-     * One being paid, or that a payment may have gone out for, reads as being paid. Automatic payments ask the wallet
-     * itself, not [isShared]: what a feed read still under way has brought counts for them too.
+     * One being paid, or that a payment may have gone out for, reads as being paid. An automatic payment asks the
+     * wallet itself just before it, not [isShared]: what a feed read still under way has brought counts for it too.
      */
     suspend fun receivedRequests(isShared: Boolean = true): List<PaykitIncomingRequest> = incomingExpiry.reading {
         val nowMs = clock.nowMs()
@@ -1609,7 +1609,8 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun showRead(wallet: NativeWallet, hasEvents: Boolean) {
         // What the read left unsaid, such as a restore accounted for, only shows once a list is read again.
-        if (isBlockListChanged(wallet) || hasEvents) notifyChanged() else news.incrementAndGet()
+        news.incrementAndGet()
+        if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
     }
 
     /** Reads what the lists show since the last news, unless one of them did already. */

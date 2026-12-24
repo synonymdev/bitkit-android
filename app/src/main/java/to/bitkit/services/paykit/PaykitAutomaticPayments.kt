@@ -228,10 +228,10 @@ class PaykitAutomaticPayments internal constructor(
         if (isAtEnd) reads.trySend(Unit)
     }
 
-    private suspend fun receivedRequests() = requests().receivedRequests(isShared = false)
-
-    private suspend fun awaitEnd(paying: List<PaykitAllowance>) =
-        unanswered(receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
+    private suspend fun awaitEnd(paying: List<PaykitAllowance>) {
+        if (paying.isEmpty()) return
+        unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
+    }
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
@@ -282,7 +282,9 @@ class PaykitAutomaticPayments internal constructor(
             kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
         }
         if (active == null || !requests().isSynced) return emptyList()
-        val (ended, open) = receivedRequests().partition { it.status in ENDED }
+        // What is there as one starts stays the user's, also what a feed read still under way has brought.
+        val received = requests().receivedRequests(isShared = starting.isEmpty())
+        val (ended, open) = received.partition { it.status in ENDED }
         val answered = requests().triedRequests() + settled
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
@@ -384,7 +386,8 @@ class PaykitAutomaticPayments internal constructor(
 
     /** Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. */
     private suspend fun isStillUnanswered(request: PaykitIncomingRequest, paying: List<PaykitAllowance>): Boolean {
-        val current = receivedRequests().firstOrNull { it.key == request.key } ?: return false
+        val received = requests().receivedRequests(isShared = false)
+        val current = received.firstOrNull { it.key == request.key } ?: return false
         // The payment that asks this holds the request, so it reads as being paid.
         val isHeld = current.status == PaykitIncomingRequest.Status.BEING_PAID &&
             requests().isPayingAutomatically(current.key)
@@ -398,7 +401,7 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun payCovered(atStart: List<PaykitAllowance>) {
         // Allowances pay only bitcoin amounts.
-        val unanswered = unanswered(receivedRequests(), atStart)
+        val unanswered = unanswered(requests().receivedRequests(), atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {

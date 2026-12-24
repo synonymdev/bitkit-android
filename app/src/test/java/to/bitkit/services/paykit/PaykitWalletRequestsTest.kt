@@ -633,12 +633,12 @@ class PaykitWalletRequestsTest {
         val open = request(1, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(requestList(open))
         val reviewed = sut.review(sut.incomingRequests().single())
-        sut.afterReceive(wallet)
+        followRead()
         assertNull(reviewed.refusal)
 
         val cancelled = request(1, OneTimeRequestStatus.CANCELLED)
         whenever(wallet.requests()).thenReturn(requestList(cancelled))
-        sut.afterReceive(wallet)
+        followRead()
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, reviewed.refusal)
     }
@@ -654,7 +654,7 @@ class PaykitWalletRequestsTest {
         val open = start()
         val beingPaid = incoming(id, OneTimeRequestStatus.BEING_PAID_HERE)
         whenever(wallet.requests()).thenReturn(requestList(beingPaid))
-        sut.afterReceive(wallet)
+        followRead()
         assertNull(open.refusal)
 
         val endings = listOf(
@@ -665,19 +665,19 @@ class PaykitWalletRequestsTest {
         for (request in endings) {
             val ended = start()
             whenever(wallet.requests()).thenReturn(requestList(request))
-            sut.afterReceive(wallet)
+            followRead()
             assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, ended.refusal)
         }
 
         val blocked = start()
         whenever(wallet.requests()).thenReturn(requestList(beingPaid))
         whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
-        sut.afterReceive(wallet)
+        followRead()
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
 
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         val unblocked = start()
-        sut.afterReceive(wallet)
+        followRead()
         assertNull(unblocked.refusal)
     }
 
@@ -695,6 +695,7 @@ class PaykitWalletRequestsTest {
         assertEquals(1, sut.sentRequests().size)
 
         whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        sut.notifyChanged()
 
         assertEquals(listOf(beingPaid.id), sut.incomingRequests().map { it.id })
         assertTrue(sut.sentRequests().isEmpty())
@@ -709,8 +710,15 @@ class PaykitWalletRequestsTest {
 
         // Paykit keeps the status of what a restore holds, whoever the payee is.
         whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        sut.notifyChanged()
 
         assertTrue(sut.incomingRequests().isEmpty())
+    }
+
+    /** The feed shows what a read brought before the app acts on it. */
+    private suspend fun followRead() {
+        sut.showRead(wallet, hasEvents = true)
+        sut.afterReceive(wallet)
     }
 
     private fun incoming(
@@ -1228,12 +1236,14 @@ class PaykitWalletRequestsTest {
             val paid = request(2, OneTimeRequestStatus.PAID)
             whenever(wallet.requests()).thenReturn(requestList(paid, leftOut = 1uL))
             repeat(2) {
+                sut.notifyChanged()
                 val unread = sut.incomingRequests().last()
                 assertEquals(listed.copy(isUnread = true), unread)
                 assertFalse(unread.isPayable)
             }
 
             whenever(wallet.requests()).thenReturn(requestList(request))
+            sut.notifyChanged()
             assertEquals(listOf(listed), sut.incomingRequests())
         }
 
@@ -1289,6 +1299,7 @@ class PaykitWalletRequestsTest {
         openWallet = wallet
         assertEquals(1, sut.incomingRequests().size)
         whenever(wallet.requests()).thenReturn(requestList())
+        sut.notifyChanged()
         assertEquals(emptyList(), sut.incomingRequests())
     }
 
@@ -1510,6 +1521,7 @@ class PaykitWalletRequestsTest {
             val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop", metadata = metadata)
             val contact = request(2, OneTimeRequestStatus.OPEN, metadata = metadata)
             whenever(wallet.requests()).thenReturn(requestList(shop, contact))
+            sut.notifyChanged()
             assertEquals(listOf(note, note), sut.incomingRequests().map { it.note }, metadata)
         }
     }
@@ -1760,6 +1772,7 @@ class PaykitWalletRequestsTest {
 
         val failed = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L, rail = LightningRail.Ldk)
         whenever(rails.lightningPayment("abcd", LightningRail.Ldk)).thenReturn(failed)
+        relaunched.notifyChanged()
         assertEquals(key, PaymentRequestItem.from(relaunched.incomingRequests().single()).payable?.key)
     }
 

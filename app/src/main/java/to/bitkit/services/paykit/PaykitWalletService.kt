@@ -1613,9 +1613,11 @@ class PaykitWalletService @Inject constructor(
     // for a long one that came first. Nothing keeps that waiting for good, though.
     private suspend fun letListsBeRead(wallet: NativeWallet) = withTimeoutOrNull(LISTS_FIRST) {
         followedRead.first { it >= handedRead }
-        runSuspendCatching { requests.get().readLists(wallet) }
-            .onFailure { Logger.debug("Read no Paykit lists first: '${describe(it)}'", context = TAG) }
+        readLists(wallet)
     }
+
+    private suspend fun readLists(wallet: NativeWallet) = runSuspendCatching { requests.get().readLists(wallet) }
+        .onFailure { Logger.debug("Read no Paykit lists first: '${describe(it)}'", context = TAG) }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.
     private suspend fun besideFeed(name: String, block: suspend () -> Unit) {
@@ -1828,6 +1830,8 @@ class PaykitWalletService @Inject constructor(
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
+        // The screens ask for what this brought right now, and the next read would take the wallet before them.
+        if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(FeedRead(number, end, isListed, isRead = isListed && (report.stopped || !report.more), isAtEnd))
         passes.onRead(report)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.

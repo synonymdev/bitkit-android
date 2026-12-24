@@ -44,11 +44,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -404,6 +406,32 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(request), paid.map { it.first })
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
+    fun `a covered request that can't be paid yet has the wallet asked once more than its list needs`() = runTest {
+        startPaying()
+        payingWallet.isReady = false
+        receive(1)
+        clearInvocations(nativeWallet)
+
+        sut.afterReceive()
+        requests.incomingRequests()
+
+        // One read for all who list it, and one just before it would be paid.
+        verify(nativeWallet, times(2)).requests()
+    }
+
+    @Test
+    fun `without an allowance that pays the wallet is asked once for all`() = runTest {
+        requests.onSynced()
+        entries.value = emptyList()
+        receive(1)
+
+        sut.afterReceive()
+        requests.incomingRequests()
+
+        verify(nativeWallet, times(1)).requests()
     }
 
     @Test
@@ -1494,6 +1522,7 @@ class PaykitAutomaticPaymentsTest {
     /** A read of the feed, which must not wait for a payment. */
     private fun TestScope.readOn() {
         val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            requests.showRead(nativeWallet, hasEvents = false)
             sut.onReceived(isAtEnd = true, hasBegunSince = true)
         }
         assertTrue(reading.isCompleted, "The feed waits")
@@ -1501,6 +1530,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
+        requests.showRead(nativeWallet, hasEvents = false)
         onReceived(isAtEnd = true, hasBegunSince = true)
         pay()
     }
@@ -1577,6 +1607,8 @@ class PaykitAutomaticPaymentsTest {
             receipt = null,
             allowance = null,
         )
+        // What the feed brings expires what the lists last read.
+        requests.notifyChanged()
         return PaykitIncomingRequest.key(id)
     }
 

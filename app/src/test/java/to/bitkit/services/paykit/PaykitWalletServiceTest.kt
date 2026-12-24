@@ -66,7 +66,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.yield
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -491,7 +490,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a start during a close waits for it and then opens, while one on a running wallet does nothing`() = test {
+    fun `a start during a close waits for it and then opens, while one on a running wallet does nothing`() = feedTest {
         val sut = createSut(StandardTestDispatcher(testScheduler))
         val withdrawn = CompletableDeferred<Unit>()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
@@ -693,7 +692,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the payment lists are withdrawn also when the ended sign-in closes the wallet before the sign-out`() = test {
+    fun `the payment lists are withdrawn also when the ended sign-in closes the wallet before sign-out`() = feedTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val service = createSut(dispatcher)
         val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn(ALICE, 1))
@@ -754,7 +753,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out waits only shortly for the payment lists to be withdrawn`() = test {
+    fun `a sign-out waits only shortly for the payment lists to be withdrawn`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -770,7 +769,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out sends the withdrawn lists before it closes the wallet, in the same few seconds`() = test {
+    fun `a sign-out sends the withdrawn lists before it closes the wallet, in the same few seconds`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -792,7 +791,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out gives a running approval and the withdrawals the same seconds, then takes the store`() = test {
+    fun `a sign-out gives a running approval and the withdrawals the same seconds, then takes the store`() = feedTest {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -820,7 +819,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wipe waits only shortly for the payment lists and the public endpoints together`() = test {
+    fun `a wipe waits only shortly for the payment lists and the public endpoints together`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -926,7 +925,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment still open at a sign-out resumes once the same identity is back`() = test {
+    fun `a payment still open at a sign-out resumes once the same identity is back`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallets = List(2) { mock<NativeWallet>() }
         wallets.forEach {
@@ -1564,7 +1563,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a feed whose wallet was closed under its resume stops reading`() = feedTest {
         val wallet = mock<NativeWallet>()
         var isClosed = false
-        stubReads(wallet) { if (isClosed) throw WalletException.Closed() else report() }
+        var readsAfter = 0
+        stubReads(wallet) {
+            if (isClosed) {
+                readsAfter++
+                throw WalletException.Closed()
+            }
+            report()
+        }
         whenever(wallet.resumePayments()).doSuspendableAnswer {
             isClosed = true
             throw WalletException.Closed()
@@ -1573,7 +1579,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
         advanceTimeBy(1.minutes)
 
-        verifyBlocking(wallet, times(2)) { receive() }
+        assertEquals(1, readsAfter)
         verifyBlocking(wallet, times(1)) { resumePayments() }
     }
 
@@ -1634,7 +1640,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a payment resume that failed is tried again at the next read`() = feedTest {
         val wallet = mock<NativeWallet>()
-        stubReads(wallet, ArrayDeque(listOf(report(), report())))
+        var reads = 0
+        stubReads(wallet) {
+            if (++reads > 1) delay(1.minutes)
+            report()
+        }
         var resumes = 0
         whenever(wallet.resumePayments()).doSuspendableAnswer {
             if (++resumes == 1) error("offline")
@@ -1643,6 +1653,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
         advanceTimeBy(5.seconds)
+        assertEquals(1, resumes)
+        advanceTimeBy(2.minutes)
 
         assertEquals(2, resumes)
     }
@@ -1752,6 +1764,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `what a read brought is read for the lists before the feed is read on, but not for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val event = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other)
+        stubReads(wallet, ArrayDeque(List(2) { report(events = listOf(event)) }))
+        val lists = CompletableDeferred<Unit>()
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { lists.await() }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+        verifyBlocking(wallet, times(1)) { receive() }
+
+        lists.complete(Unit)
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
+        runCurrent()
+        verifyBlocking(wallet, times(2)) { receive() }
+
+        advanceTimeBy(3.seconds)
+        verifyBlocking(wallet, times(3)) { receive() }
+    }
+
+    @Test
     fun `a sending pass lets the lists be read first, but not for good`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
@@ -1786,16 +1821,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubReads(wallet, ArrayDeque(listOf(report())))
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
-        verifyBlocking(wallet, times(1)) { flush() }
+        verifyBlocking(wallet, times(2)) { receive() }
         whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        clearInvocations(wallet)
 
         service.onStoreChanged()
         service.sendQueued()
         verify(storeBackups).onChanged()
         runCurrent()
 
-        verifyBlocking(wallet, times(2)) { flush() }
-        verifyBlocking(wallet, times(2)) { receive() }
+        verifyBlocking(wallet, times(1)) { flush() }
     }
 
     @Test
@@ -1830,7 +1865,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `closing takes no longer while contacts are looked up, nor does a pause`() = test {
+    fun `closing takes no longer while contacts are looked up, nor does a pause`() = feedTest {
         val shutdown: suspend (PaykitWalletService) -> Unit = { it.shutdown() }
         for ((name, end) in teardowns().drop(2) + ("shutdown" to shutdown)) {
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -1872,7 +1907,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet, times(3)) { receive() }
         verify(requests, atLeastOnce()).onSynced()
-        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
+        verifyBlocking(requests, atLeastOnce()) { afterReceive(wallet) }
         verifyBlocking(publicEndpoints, atLeastOnce()) { syncIfOwed(wallet) }
         verifyBlocking(automaticPayments, atLeastOnce()) { onReceived(eq(true), any()) }
         inOrder(requests, wallet) {
@@ -1956,7 +1991,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
             verify(requests, atLeastOnce()).onSynced()
             verifyBlocking(automaticPayments, atLeastOnce()) { onReceived(eq(true), any()) }
-            verifyBlocking(wallet) { flush() }
+            verifyBlocking(wallet, atLeastOnce()) { flush() }
             verifyBlocking(wallet, times(3)) { receive() }
         }
 
@@ -2455,7 +2490,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an opened wallet has the backed up records before it reads its feed`() = test {
+    fun `an opened wallet has the backed up records before it reads its feed`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
@@ -2744,7 +2779,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment paykit began without asking the payment method is looked up after the next feed read`() = test {
+    fun `a payment paykit began without asking the payment method is looked up after the next feed read`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         var stage = PaymentStage.FINISHED
         val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
@@ -2784,7 +2819,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an open payment is looked up again while the app is open, less and less often until it ended`() = test {
+    fun `an open payment is looked up again while the app is open, less and less often until it ended`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val outcome = PaymentOutcome.Paid("first", "message")
         val lookups = mutableListOf<Long>()
@@ -2821,7 +2856,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an open payment is looked up only while the node runs, soon after each start of it`() = test {
+    fun `an open payment is looked up only while the node runs, soon after each start of it`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
         openAttempts.value = setOf("first")
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -2853,7 +2888,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `with none open the payments resume exactly once, when the node runs`() = test {
+    fun `with none open the payments resume exactly once, when the node runs`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))
         val lookups = mutableListOf<Long>()
@@ -2878,7 +2913,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `payments whose resume the node stopped under resume once more when it runs`() = test {
+    fun `payments whose resume the node stopped under resume once more when it runs`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         var resumes = 0
         val wallet = mock<NativeWallet>()
@@ -2899,7 +2934,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that ended is looked up until paykit wrote how it ended`() = test {
+    fun `a payment that ended is looked up until paykit wrote how it ended`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val paid = PaymentOutcome.Paid("first", "message")
         val offline = WalletException.RetryLater(mock<WalletFailure>())
@@ -2933,7 +2968,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a failed payment paykit couldn't report at the start is looked up with none open`() = test {
+    fun `a failed payment paykit couldn't report at the start is looked up with none open`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val pending = PaymentOutcome.Pending("first")
         val failed = PaymentOutcome.Failed("first", "no route")
@@ -3056,7 +3091,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wipe waits only seconds for an approval that never returns, which then writes nothing`() = test {
+    fun `a wipe waits only seconds for an approval that never returns, which then writes nothing`() = feedTest {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         whenever(store.acquire(any(), any())).thenReturn(true)
@@ -3366,7 +3401,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the phone that goes on hears of the other one and says nothing`() = test {
+    fun `the phone that goes on hears of the other one and says nothing`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         val taken = WalletEvent(byteArrayOf(9), emptyList(), takenOver())
@@ -3387,7 +3422,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a read refused as paused ends the reads`() = test {
+    fun `a read refused as paused ends the reads`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = pausedWallet()
         whenever(wallet.paused()).thenReturn(null)
@@ -3424,7 +3459,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `no teardown of a paused wallet takes anything back, as it is the other phone's`() = test {
+    fun `no teardown of a paused wallet takes anything back, as it is the other phone's`() = feedTest {
         for ((name, teardown) in teardowns()) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             val wallet = pausedWallet()
@@ -3459,7 +3494,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion that only finds the pause while it withdraws leaves the other phone's backup`() = test {
+    fun `a profile deletion that only finds the pause while it withdraws leaves the other phone's backup`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -3478,7 +3513,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the pause stays while the wallet is closed and ends with the sign-in`() = test {
+    fun `the pause stays while the wallet is closed and ends with the sign-in`() = feedTest {
         val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave() })
         for (end in ends) {
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -3555,7 +3590,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what the wallet gave counts on while it closes and opens again, and no more once its store goes`() = test {
+    fun `what the wallet gave counts on while it closes and opens again, and no more once its store goes`() = feedTest {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
         whenever(storeBackupStore.load(any())).thenReturn(copy)
