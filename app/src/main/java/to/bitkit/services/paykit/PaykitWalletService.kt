@@ -681,9 +681,19 @@ class PaykitWalletService @Inject constructor(
 
     // The user can sign in with another pubky while the session of the open wallet's never came.
     private suspend fun closeOfAnotherKey() {
-        val open = uncheckedOpen ?: return
+        // Under the lock, so the wallet of an open still under way counts too.
+        val open = mutex.withLock { uncheckedOpen } ?: return
         val key = identityKey() ?: return
-        if (key.secretKeyHex != open.secretKeyHex) stop { if (nativeWallet === open.wallet) shutdownLocked() }
+        if (key.secretKeyHex == open.secretKeyHex) return
+        stop {
+            if (nativeWallet !== open.wallet) return@stop
+            _signInId.update { it + 1 }
+            shutdownLocked()
+            reminders.get().removeAll()
+            forgetOffer()
+            forgetWallet()
+            allowSignerRestore()
+        }
     }
 
     // Closes a wallet that opened before its session once that is known to be of no use to it. Without an answer, as

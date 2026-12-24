@@ -490,6 +490,58 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in with another pubky closes also the wallet an open under way still brings`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(store.exists).thenReturn(true)
+        stubEnrollment(ownEnrollment())
+        awaitsSession.value = true
+        var key = SECRET_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            delay(5.seconds)
+            service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+            throw AppError("open")
+        }
+        whenever(pubkyService.publicKeyFromSecret("cc")).thenAnswer { throw AppError("open") }
+        val first = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+
+        key = "cc"
+        awaitsSession.value = false
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
+        whenever(pubkyRepo.ensureDispatchSession(eq("cc"), any())).thenReturn(Result.success(Unit))
+        service.start(DISPATCH_ORIGIN)
+
+        first.join()
+        verifyBlocking(wallet) { shutdown() }
+        assertNull(service.nativeWallet)
+        verifyBlocking(pubkyService) { publicKeyFromSecret("cc") }
+    }
+
+    @Test
+    fun `what this phone kept of a pubky goes with its wallet when another one signed in`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("cc")
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
+        whenever(pubkyRepo.ensureDispatchSession(eq("cc"), any())).thenReturn(Result.failure(AppError("offline")))
+        service.runIfCurrent(pausedWallet(), isCurrent = true, openedWith = SECRET_KEY)
+        runCurrent()
+        assertTrue(service.isPaused.value)
+        clearInvocations(reminders)
+
+        service.start(DISPATCH_ORIGIN)
+
+        assertFalse(service.isPaused.value)
+        verify(reminders).removeAll()
+        verify(allowances).reset()
+        verify(automaticPayments).reset()
+        verifyBlocking(publicEndpoints) { forgetOffer() }
+        verifyBlocking(publicEndpoints, never()) { withdraw(any()) }
+    }
+
+    @Test
     fun `the homeserver's session is waited for only while it is restored and the wallet is in use`() = test {
         val session = MutableStateFlow<String?>(null)
         whenever(pubkyService.sessionSecret(ALICE)).thenAnswer { session.value }
