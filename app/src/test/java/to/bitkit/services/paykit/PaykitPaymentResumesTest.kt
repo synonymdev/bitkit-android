@@ -150,6 +150,18 @@ class PaykitPaymentResumesTest {
     }
 
     @Test
+    fun `a resume that failed is tried again although another payment ended meanwhile`() = runTest {
+        follow { false }
+        advanceTimeBy(10.seconds)
+        assertEquals(listOf(0L), resumed())
+
+        news.update { it.begun().ended(isDecided = true) }
+        advanceTimeBy(61.seconds)
+
+        assertEquals(listOf(70L), resumed())
+    }
+
+    @Test
     fun `the same wallet opened again asks only when something was open, or after it was forgotten`() = runTest {
         suspend fun open(wallet: String): Int {
             resumedAt.clear()

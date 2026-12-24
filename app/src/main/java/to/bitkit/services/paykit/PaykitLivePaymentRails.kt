@@ -47,6 +47,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
+import to.bitkit.ext.isProvenHardwareRefusal
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.TransactionSpeed
@@ -692,10 +693,13 @@ class PaykitLivePaymentRails @Inject constructor(
             spending.notePrepared(attemptId, transaction.txid)
             isHandedOver = true
         }.onFailure {
+            // A refusal says only that this broadcast failed, not one before it.
+            val isRefused = it.isProvenHardwareRefusal() && !transaction.mayBeOut &&
+                !spending.mayBeOutForAnother(attemptId, transaction.txid)
             val isUnsent = !isHandedOver || it.isDefiniteHardwarePreBroadcastFailure() ||
-                it.isHardwareBroadcastNotSubmitted()
+                it.isHardwareBroadcastNotSubmitted() || isRefused
             if (mayBeOut || !isUnsent) throw PaykitRailInDoubt()
-            spending.noteNotSent(attemptId)
+            spending.noteSignedNotSent(attemptId)
             throw PaykitRailNotSent("signed transaction not broadcast", PaykitPaymentFailure.of(it))
         }
         spending.noteSent(attemptId, transaction.txid)

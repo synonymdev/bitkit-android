@@ -191,6 +191,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { openPayments() } doReturn openAttempts
         on { journal } doReturn methodJournal
         on { paymentNews } doReturn paymentNews
+        onBlocking { receive(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).receive() }
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
         onBlocking { activeSubscriptions() } doReturn emptySet()
@@ -502,7 +503,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { awaitCancellation() }
+        var isOpening = false
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            // The start first asks whose wallet is installed, before it opens it.
+            if (!isOpening) return@doSuspendableAnswer ALICE.also { isOpening = true }
             delay(5.seconds)
             service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
             throw AppError("open")
@@ -1146,7 +1150,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertSame(wallet, service.listedWallet)
             clearInvocations(requests, allowances)
 
-            val ended = launch { end(service) }
+            val ended = launch(start = CoroutineStart.UNDISPATCHED) { end(service) }
             runCurrent()
 
             assertNull(service.listedWallet)
@@ -1156,6 +1160,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(ended.isCompleted)
             ended.join()
         }
+    }
+
+    @Test
+    fun `the lists end before the sign-out closes the wallet, which its last backup needs`() = test {
+        val wallet = runningWallet()
+        clearInvocations(requests, allowances)
+
+        sut.endLists()
+
+        assertNull(sut.listedWallet)
+        verify(requests).onStoreReplaced()
+        verify(requests).notifyChanged()
+        verify(allowances).reload()
+        assertSame(wallet, sut.nativeWallet)
+        verify(wallet, never()).shutdown()
     }
 
     @Test
@@ -3680,6 +3699,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment paykit hasn't finished resumes once while the node is off, also with none open here`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val payment = paymentEntry { PaymentStage.RAIL_PAID }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+
+        verifyBlocking(wallet, times(1)) { resumePayments() }
+    }
+
+    @Test
     fun `with none open the payments resume exactly once, when the node runs`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -4657,13 +4692,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             clearInvocations(requests, allowances)
             val calls = mutableListOf<String>()
             whenever(requests.onStoreReplaced())
-                .thenAnswer { calls += "replaced, open: ${service.nativeWallet != null}" }
+                .thenAnswer { calls += "replaced, listed: ${service.listedWallet != null}" }
             whenever(requests.onReset()).thenAnswer { calls += "reset" }
 
             end(service)
 
-            val expected = if (name == "shutdown") listOf("reset") else listOf("replaced, open: false", "reset")
-            assertEquals(expected, calls.take(expected.size), name)
+            val expected = if (name == "shutdown") listOf("reset") else listOf("replaced, listed: false", "reset")
+            assertEquals(expected, calls.distinct().take(expected.size), name)
             verify(allowances, atLeastOnce().description(name)).reload(keepsEntries = name == "shutdown")
         }
     }
