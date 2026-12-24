@@ -52,14 +52,10 @@ class AuthorizedAppsViewModel @Inject constructor(
             paykitAppsRepo.loadApps()
                 .onSuccess { apps -> _uiState.update { it.withApps(apps) } }
                 .onFailure { error ->
+                    val refused = error.refusedState()
                     _uiState.update {
                         when {
-                            error is WalletException.NotSigner ->
-                                it.withoutSigner(AuthorizedAppsLoadState.OTHER_SIGNER)
-
-                            error is WalletException.UpdateRequired ->
-                                it.withoutSigner(AuthorizedAppsLoadState.UPDATE_REQUIRED)
-
+                            refused != null -> it.withoutSigner(refused)
                             it.loadState == AuthorizedAppsLoadState.LOADED -> it
                             else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
                         }
@@ -94,9 +90,7 @@ class AuthorizedAppsViewModel @Inject constructor(
                     if (loadJob?.isActive == true) reload()
                 }
                 .onFailure { error ->
-                    if (error is WalletException.NotSigner) {
-                        _uiState.update { it.withoutSigner(AuthorizedAppsLoadState.OTHER_SIGNER) }
-                    }
+                    error.refusedState()?.let { refused -> _uiState.update { it.withoutSigner(refused) } }
                     showDisconnectFailed(error)
                 }
             _uiState.update { it.copy(disconnectingAppIds = (it.disconnectingAppIds - app.appId).toImmutableSet()) }
@@ -123,6 +117,12 @@ class AuthorizedAppsViewModel @Inject constructor(
             selectedAppId = app?.appId,
             isConfirmingDisconnect = isConfirmingDisconnect && app != null && loaded.canDisconnect(app),
         )
+    }
+
+    private fun Throwable.refusedState(): AuthorizedAppsLoadState? = when (this) {
+        is WalletException.NotSigner -> AuthorizedAppsLoadState.OTHER_SIGNER
+        is WalletException.UpdateRequired -> AuthorizedAppsLoadState.UPDATE_REQUIRED
+        else -> null
     }
 
     // Another device or a newer version signs for the pubky now, so nothing here can be disconnected.
