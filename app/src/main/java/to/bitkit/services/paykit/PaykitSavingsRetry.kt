@@ -68,8 +68,13 @@ class PaykitSavingsRetry @Inject constructor(
         return request != null && !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }
 
-    /** The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it. */
+    /**
+     * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: its record
+     * contradicts itself or its payee is blocked. The lists keep those a payment may have gone out for.
+     */
     private suspend fun request(paysFor: String): PaykitIncomingRequest? = runSuspendCatching {
-        if (PaykitIncomingRequest.isPeriod(paysFor)) requests.duePayments() else requests.incomingRequests()
-    }.getOrNull()?.firstOrNull { it.key == paysFor && !it.isContradictory }
+        val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
+        val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
+        listed.firstOrNull { it.key == paysFor && !it.isContradictory }?.takeUnless { requests.isPayeeBlocked(it) }
+    }.getOrNull()
 }

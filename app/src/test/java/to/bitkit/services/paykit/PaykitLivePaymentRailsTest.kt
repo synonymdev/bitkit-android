@@ -506,6 +506,7 @@ class PaykitLivePaymentRailsTest {
             val requests = mock<PaykitWalletRequests>()
             whenever(requests.journal).thenReturn(journal)
             whenever(requests.incomingRequests()).thenReturn(listOf(request))
+            whenever(requests.isPayeeBlocked(request)).thenReturn(false)
             val scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest")
             val method = PaykitWalletPaymentMethod(sut, usdt = null, journal = journal, scope = scope)
             val retry = PaykitSavingsRetry(requests, sut, repo, Clock.System)

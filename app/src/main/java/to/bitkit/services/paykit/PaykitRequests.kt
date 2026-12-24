@@ -94,7 +94,7 @@ data class PaykitIncomingRequest(
     val conversion: RequestConversion? = null,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
-    /** The user subscribed, but Paykit pays nothing of it, as its record contradicts itself. */
+    /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
     val isContradictory: Boolean = false,
 ) {
     enum class Status {
@@ -170,6 +170,7 @@ data class PaykitIncomingRequest(
             isMerchantRequest = request.label != null,
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
+            isContradictory = request.divergent,
         )
 
         @Suppress("CyclomaticComplexMethod")
