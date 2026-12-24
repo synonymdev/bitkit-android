@@ -721,13 +721,15 @@ class PaykitWalletRequestsTest {
             }
             verify(wallet, times(1)).rejectRequest(any(), anyOrNull())
 
-            // Paykit drops what it kept once the server refuses that for good.
-            read()
-            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
-            assertTrue(request.key in sut.triedRequests(), "No Allowance pays what the user declined")
+            // Paykit drops what it kept once the server refuses that for good, whatever else still waits.
+            for (report in listOf(receiveReport(deferred()), receiveReport())) {
+                read(report)
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+                assertTrue(request.key in sut.triedRequests(), "No Allowance pays what the user declined")
 
-            sut.decline(request.id)
-            assertEquals(PaykitIncomingRequest.Status.DECLINED, status())
+                sut.decline(request.id)
+                assertEquals(PaykitIncomingRequest.Status.DECLINED, status())
+            }
             sut.forgetPayments()
             sut.notifyChanged()
             assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(), "Another store knows nothing of it")

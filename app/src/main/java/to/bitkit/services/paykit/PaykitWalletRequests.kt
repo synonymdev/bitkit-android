@@ -1648,7 +1648,7 @@ class PaykitWalletRequests internal constructor(
                     return SoldActivity(activity.own(wallet), isComplete = activity.leftOut == 0uL)
                 }
 
-                PaykitFeedReadEnd.INCOMPLETE -> return null
+                PaykitFeedReadEnd.DEFERRED, PaykitFeedReadEnd.INCOMPLETE -> return null
                 PaykitFeedReadEnd.MORE -> Unit
             }
         }
@@ -1876,18 +1876,20 @@ class PaykitWalletRequests internal constructor(
         return try {
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                if (PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE) onKeptSent(ends, cancels)
+                onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
             }
         } finally {
             readsUnderWay.decrementAndGet()
         }
     }
 
-    // What Paykit kept was sent or refused for good by now, so the records say how the requests stand.
-    private fun onKeptSent(ends: Set<String>, cancels: Set<String>) = synchronized(keptEndsLock) {
-        keptEnds -= ends
-        keptCancels -= cancels
-    }
+    // After a read to the [end] what Paykit kept was sent or refused for good, so the records say how the requests
+    // stand. A message that waits then can still be the payer's answer to an order.
+    private fun onKeptSent(ends: Set<String>, cancels: Set<String>, end: PaykitFeedReadEnd) =
+        synchronized(keptEndsLock) {
+            if (end == PaykitFeedReadEnd.COMPLETE || end == PaykitFeedReadEnd.DEFERRED) keptEnds -= ends
+            if (end == PaykitFeedReadEnd.COMPLETE) keptCancels -= cancels
+        }
 
     /** The orders whose kept cancel was sent or refused for good by now, by ID. */
     private fun decidedCancels(wallet: NativeWallet): Set<String> {

@@ -5,6 +5,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
@@ -467,7 +468,13 @@ class PaykitWalletSubscriptionsTest {
                     // Nothing was read yet that could say it.
                     sut.followOrders(wallet)
                     assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status, name)
-                    for (report in listOf(report(more = true), report(stopped = true), report(keptBatches()))) {
+                    val unfinished = listOf(
+                        report(more = true),
+                        report(stopped = true),
+                        report(keptBatches()),
+                        report(deferred()),
+                    )
+                    for (report in unfinished) {
                         read(report)
                         assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status, name)
                     }
@@ -1794,6 +1801,12 @@ class PaykitWalletSubscriptionsTest {
 
     private fun keptBatches() =
         WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code")))
+
+    private fun deferred() = WalletEvent(
+        ByteArray(1),
+        emptyList(),
+        WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance")),
+    )
 
     /** Reads the feed, while [meanwhile] happens, and follows what that brought. */
     private suspend fun read(report: WalletReceiveReport = report(), meanwhile: suspend () -> Unit = {}) {

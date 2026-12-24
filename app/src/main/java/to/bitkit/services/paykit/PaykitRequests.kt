@@ -532,25 +532,26 @@ enum class PaykitFeedReadEnd {
     /** The next read goes on. */
     MORE,
 
-    /** Something still waits, so what the wallet's records lack may yet come. */
+    /** At the end of the feed, but a message in it waits for another record, so what it brings isn't there yet. */
+    DEFERRED,
+
+    /** Something else still waits, so what the wallet's records lack may yet come. */
     INCOMPLETE,
     ;
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val hasWaiting = report.events.any {
-                when (val data = it.data) {
-                    is WalletEventData.Delivery -> data.event is DeliveryEvent.KeptBatchesWaiting
-                    // A message that waits for another record isn't in the records yet.
-                    is WalletEventData.Inbox -> data.event is InboxEvent.ProtocolDeferred
-                    else -> false
-                }
+            val events = report.events.map { it.data }
+            val keepsBatches = events.any {
+                it is WalletEventData.Delivery && it.event is DeliveryEvent.KeptBatchesWaiting
             }
+            val isDeferred = events.any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
             return when {
                 // Entries a refused certificate holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || hasWaiting -> INCOMPLETE
+                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                isDeferred -> DEFERRED
                 else -> COMPLETE
             }
         }
