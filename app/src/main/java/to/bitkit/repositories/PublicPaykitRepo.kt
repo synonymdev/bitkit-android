@@ -252,9 +252,10 @@ class PublicPaykitRepo @Inject constructor(
         combine(
             settingsStore.data,
             settingsStore.isPubkyProfileSetupPending,
+            settingsStore.isPubkyProfileUnread,
             settingsStore.deletedPubkyProfile,
-        ) { settings, isSetupPending, deleted ->
-            settings.sharesPublicPaykitEndpoints && !isSetupPending && deleted == null
+        ) { settings, isSetupPending, isUnread, deleted ->
+            settings.sharesPublicPaykitEndpoints && !isSetupPending && !isUnread && deleted == null
         }.distinctUntilChanged().drop(1).collect {
             runSuspendCatching { syncIfOwed(wallet) }.onFailure {
                 Logger.warn(
@@ -297,9 +298,9 @@ class PublicPaykitRepo @Inject constructor(
         // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
         val wasOwed = isSyncOwed.getAndSet(false)
         val settings = settingsStore.data.first()
-        // A profile this wallet deleted shares nothing, as one still being set up.
+        // A profile this wallet deleted shares nothing, as one still being set up, or not known to be there yet.
         val isSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
-            settingsStore.deletedPubkyProfile.first() != null
+            settingsStore.isPubkyProfileUnread.first() || settingsStore.deletedPubkyProfile.first() != null
         val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
         val inputs = readInputs(settings)
         // A profile still being set up shares nothing yet: its owner hasn't chosen to.

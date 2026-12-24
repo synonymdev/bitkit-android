@@ -124,7 +124,7 @@ class SendSheetNavigationTest {
             SendRoute.RecoveryPinCheck,
             SendRoute.Confirm,
             SendRoute.PinCheck,
-            SendRoute.HardwareSign,
+            SendRoute.HardwareSign(0L),
         )
         for (route in reviewRoutes) {
             assertFalse(requireNotNull(navController.currentDestination).isPaymentReview())
@@ -152,7 +152,7 @@ class SendSheetNavigationTest {
         }
         val routes = mapOf(
             SendRoute.PinCheck to false,
-            SendRoute.HardwareSign to false,
+            SendRoute.HardwareSign(0L) to false,
             SendRoute.QuickPay to false,
             SendRoute.UsdtReview to false,
             SendRoute.Pending(paymentHash = "payment", amount = 1000, walletId = "wallet0") to true,
@@ -219,7 +219,7 @@ class SendSheetNavigationTest {
 
     @Test
     fun `a payment to approve again returns from the hardware wallet to a review ready to swipe`() {
-        for (opened in listOf(null, SendRoute.HardwareSign)) {
+        for (opened in listOf(null, SendRoute.HardwareSign(0L))) {
             val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
                 setViewModelStore(ViewModelStore())
                 navigatorProvider.addNavigator(ComposeNavigator())

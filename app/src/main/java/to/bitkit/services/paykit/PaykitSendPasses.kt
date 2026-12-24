@@ -19,7 +19,8 @@ class PaykitSendPasses {
     // One asked for during a pass follows it, as a pass doesn't always try what is queued meanwhile.
     private val asked = Channel<Unit>(Channel.CONFLATED)
 
-    // Where the last read of the feed ended, null after one that failed.
+    // Where the last read of the feed ended, null when the next one asks for a pass in any case.
+    @Volatile
     private var lastRead: Pair<ULong, ULong>? = null
 
     /**
@@ -49,8 +50,8 @@ class PaykitSendPasses {
         lastRead = read
     }
 
-    /** A read that goes through after one that failed asks for a pass, as the last one may have failed too. */
-    fun onReadFailed() {
+    /** The next read that goes through asks for a pass, whatever it brings. */
+    fun askAfterRead() {
         lastRead = null
     }
 

@@ -88,6 +88,12 @@ class SettingsStore @Inject constructor(
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
 
+    /**
+     * Whether an identity signed in whose profile look-up never ended, as when the app was closed during it: until it
+     * is known whether there is a profile, it publishes nothing.
+     */
+    val isPubkyProfileUnread: Flow<Boolean> = localStore.data.map { it[PUBKY_PROFILE_UNREAD_KEY] ?: false }
+
     /** The identity whose pubky.app profile this wallet deleted while it stayed signed in: it publishes nothing. */
     val deletedPubkyProfile: Flow<String?> = localStore.data.map { it[DELETED_PUBKY_PROFILE_KEY] }
 
@@ -172,8 +178,16 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
     }
 
+    /** Set once it is known whether there is a profile, so it ends [isPubkyProfileUnread]. */
     suspend fun setPubkyProfileSetupPending(value: Boolean) {
-        localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
+        localStore.edit {
+            it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value
+            it.remove(PUBKY_PROFILE_UNREAD_KEY)
+        }
+    }
+
+    suspend fun setPubkyProfileUnread() {
+        localStore.edit { it[PUBKY_PROFILE_UNREAD_KEY] = true }
     }
 
     suspend fun setDeletedPubkyProfile(publicKey: String?) {
@@ -224,6 +238,7 @@ class SettingsStore @Inject constructor(
         private val ALLOWANCES_ENABLED_AT_KEY = longPreferencesKey("allowances_enabled_at_ms")
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
+        private val PUBKY_PROFILE_UNREAD_KEY = booleanPreferencesKey("pubky_profile_unread")
         private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")
     }
 }

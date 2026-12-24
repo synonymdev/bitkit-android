@@ -13,7 +13,9 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import to.bitkit.R
 import to.bitkit.utils.BiometricCrypto
 import to.bitkit.utils.Logger
@@ -39,7 +41,7 @@ fun BiometricPrompt(
     LaunchedEffect(Unit) {
         // authenticate() is dropped silently after onSaveInstanceState, e.g. when composed while stopped
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
-        verifyBiometric(
+        val prompt = verifyBiometric(
             activity = context,
             title = title,
             cancelButtonText = cancelButtonText,
@@ -53,13 +55,18 @@ fun BiometricPrompt(
             },
             onAuthError = { errorCode, errorMessage ->
                 Logger.debug("Biometric auth error: code = '$errorCode', message = '$errorMessage'")
-                onError?.invoke()
+                if (isActive) onError?.invoke()
             },
             onUnsupported = {
                 Logger.debug("Biometric auth unsupported")
                 onUnsupported?.invoke()
             },
         )
+        try {
+            awaitCancellation()
+        } finally {
+            prompt?.cancelAuthentication()
+        }
     }
 }
 
@@ -71,9 +78,9 @@ fun verifyBiometric(
     onAuthFailed: (() -> Unit),
     onAuthError: ((errorCode: Int, errString: CharSequence) -> Unit),
     onUnsupported: () -> Unit,
-) {
+): BiometricPrompt? {
     if (isBiometricAuthSupported(activity)) {
-        launchBiometricPrompt(
+        return launchBiometricPrompt(
             activity = activity,
             title = title,
             cancelButtonText = cancelButtonText,
@@ -83,6 +90,7 @@ fun verifyBiometric(
         )
     } else {
         onUnsupported()
+        return null
     }
 }
 
@@ -106,7 +114,7 @@ private fun launchBiometricPrompt(
     onAuthSucceed: () -> Unit,
     onAuthFailed: (() -> Unit),
     onAuthError: ((errorCode: Int, errString: CharSequence) -> Unit),
-) {
+): BiometricPrompt {
     val biometricCrypto = BiometricCrypto()
     val executor = ContextCompat.getMainExecutor(activity)
 
@@ -148,4 +156,5 @@ private fun launchBiometricPrompt(
         Logger.error("Failed to create crypto object", e)
         onAuthError(-1, "Failed to initialize secure biometric prompt")
     }
+    return biometricPrompt
 }

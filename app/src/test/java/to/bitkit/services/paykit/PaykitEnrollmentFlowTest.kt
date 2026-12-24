@@ -434,6 +434,24 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app that joined as its start was cancelled opens at the next start, without another approval`() = test {
+        stateStore.holdInstalled = CompletableDeferred()
+        val enrolling = launch { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false } }
+        stateStore.savingInstalled.await()
+        enrolling.cancelAndJoin()
+        val saved = checkNotNull(stateStore.state)
+        assertNull(saved.appId)
+
+        stateStore.holdInstalled = null
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+
+        assertEquals(setOf(saved.reference), steps.references.toSet())
+        assertEquals(1, steps.approvals)
+        assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+        assertEquals(true, stateStore.state?.isEnrolledUnread)
+    }
+
+    @Test
     fun `bitkit asks once for every scope its paykit flows use`() {
         val scopes = bitkitWalletScopes
 
@@ -501,6 +519,9 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         val authSecrets = mutableListOf<String>()
         val capabilities = mutableListOf<String>()
 
+        // What Paykit's store keeps as joined, also when nobody got the wallet.
+        private val joined = mutableSetOf<String>()
+
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
             references += reference.toHex()
             return EnrollmentInfo(APP_ID, "/pub/app/record")
@@ -517,6 +538,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             clientKeys += clientKey.toHex()
             authSecrets += authSecret.toHex()
             this.capabilities += capabilities
+            if (reference.toHex() in joined) throw WalletException.EnrollmentUnavailable()
             return EnrollmentRequest(APP_ID, ByteArray(32), byteArrayOf(1))
         }
 
@@ -556,6 +578,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         override suspend fun complete(reference: ByteArray): String {
             references += reference.toHex()
+            joined += reference.toHex()
             return "wallet"
         }
 

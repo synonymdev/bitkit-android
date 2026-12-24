@@ -15,6 +15,7 @@ import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -83,10 +84,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         private val SIGNER_ID = ByteArray(16) { 9 }
         private val SHOP = PubkyAuthShop(appId = "07", label = "shop-1", requestHash = "0a")
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
-        private val SHOP_SCOPES = scopes(SHOP.label)
-
-        private fun scopes(label: String) =
-            listOf(AppScope.RequestLabel(label), AppScope.Settlements, AppScope.Contacts)
+        private val SHOP_SCOPES =
+            listOf(AppScope.RequestLabel(SHOP.label), AppScope.Settlements, AppScope.Contacts)
     }
 
     private val signInIds = MutableStateFlow(0L)
@@ -120,7 +119,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `the wallet is opened and the homeserver record republished before anything is signed`() = test {
-        assertSame(wallet, sut.open(LINK, SHOP, SELLER).getOrThrow())
+        assertSame(wallet, sut.open(LINK, SELLER).getOrThrow())
         assertTrue(signer.approved.isEmpty())
 
         assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
@@ -140,7 +139,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
         whenever(pubkyRepo.checkExpectedSigner(LINK)).thenReturn(Result.failure(mismatch))
 
-        assertEquals(mismatch, sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertEquals(mismatch, sut.open(LINK, SELLER).exceptionOrNull())
 
         verifyBlocking(walletService, never()) { startSigner() }
     }
@@ -149,7 +148,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a pubky another app signs for is refused here before anything is shared or approved`() = test {
         whenever(walletService.startSigner()).doSuspendableAnswer { throw WalletException.NotSigner() }
 
-        assertIs<WalletException.NotSigner>(sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertIs<WalletException.NotSigner>(sut.open(LINK, SELLER).exceptionOrNull())
 
         assertTrue(signer.reviewed.isEmpty())
         assertTrue(signer.approved.isEmpty())
@@ -158,14 +157,14 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     @Test
     fun `only the pubky the user saw is asked and approves, and only on the wallet it was reviewed on`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch(OTHER)
-        assertEquals(mismatch, sut.open(LINK, SHOP, "pubky$OTHER").exceptionOrNull())
-        assertEquals(PubkyAuthRequestError.RequesterChanged, sut.open(LINK, SHOP, null).exceptionOrNull())
+        assertEquals(mismatch, sut.open(LINK, "pubky$OTHER").exceptionOrNull())
+        assertEquals(PubkyAuthRequestError.RequesterChanged, sut.open(LINK, null).exceptionOrNull())
         verifyBlocking(walletService, never()) { startSigner() }
 
         // Another pubky signed in while the wallet opened, or after it did.
         doReturn(PaykitSigningWallet(mock(), OTHER, 0) {}).whenever(walletService).signingWallet()
         val left = PubkyAuthRequestError.SignerMismatch(SELLER)
-        assertEquals(left, sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertEquals(left, sut.open(LINK, SELLER).exceptionOrNull())
         assertTrue(signer.reviewed.isEmpty())
 
         // The same pubky's wallet opened anew meanwhile.
@@ -180,7 +179,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val refused = WalletException.InvalidInput("sign-in link relay")
         signer.reviewFailures += refused
 
-        assertEquals(refused, sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertEquals(refused, sut.open(LINK, SELLER).exceptionOrNull())
 
         assertEquals(listOf(LINK), signer.reviewed)
         assertTrue(signer.approved.isEmpty())
@@ -191,7 +190,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         signer.grantPaths = listOf(GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null))
         val refused = PubkyAuthRequestError.InvalidBitkitClaimCapabilities
 
-        assertEquals(refused, sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertEquals(refused, sut.open(LINK, SELLER).exceptionOrNull())
         assertEquals(refused, approve().exceptionOrNull())
 
         assertEquals(listOf(LINK, LINK), signer.reviewed)
@@ -1118,7 +1117,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `an app's name is kept only when its link is approved`() = test {
         stored.value = PubkyStoreData(authorizedAppNames = names("earlier.example"))
         val before = stored.value
-        sut.open(LINK, SHOP, SELLER).getOrThrow()
+        sut.open(LINK, SELLER).getOrThrow()
         assertEquals(before, stored.value)
         signer.reviewFailures += WalletException.RuntimeUnavailable()
         approve()
@@ -1152,25 +1151,13 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `a label another connected app uses is refused before anything is shared`() = test {
-        signer.listed = listOf(app("08", scopes = SHOP_SCOPES))
+        val refused = WalletException.Permanent(mock<WalletFailure> { on { code() } doReturn "label_taken" })
+        signer.reviewFailures += refused
 
-        assertIs<AppLabelTakenError>(sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertSame(refused, sut.open(LINK, SELLER).exceptionOrNull())
 
         assertTrue(stored.value.authorizedAppNames.isEmpty())
         verifyBlocking(pubkyService, never()) { republishIdentityIfNeeded() }
-    }
-
-    @Test
-    fun `a label is free once its app was disconnected, for the same app and for another label`() = test {
-        signer.listed = listOf(
-            app(SHOP.appId, scopes = SHOP_SCOPES),
-            app("08", AppStandingView.Removed, SHOP_SCOPES),
-            app("09", AppStandingView.Revoking(atDispatch = true), SHOP_SCOPES),
-            app("0a", scopes = scopes("shop-2")),
-            app("0b", scopes = null),
-        )
-
-        assertSame(wallet, sut.open(LINK, SHOP, SELLER).getOrThrow())
     }
 
     @Test
@@ -1357,12 +1344,11 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `an approval isn't made again under a label that the restored records name for another app`() = test {
+        val refused = WalletException.Permanent(mock<WalletFailure> { on { code() } doReturn "label_taken" })
         signer.approveFailures += WalletException.SignerRestoreRequired()
-        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer {
-            signer.listed = listOf(app("08", scopes = SHOP_SCOPES))
-        }
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { signer.reviewFailures += refused }
 
-        assertIs<AppLabelTakenError>(approve().exceptionOrNull())
+        assertSame(refused, approve().exceptionOrNull())
 
         assertEquals(1, signer.approved.size)
     }

@@ -150,7 +150,7 @@ class ConnectShopUseCase @Inject constructor(
             }
             return@runSuspendCatching null
         }
-        val wallet = paykitAppsRepo.open(request.rawUrl, shop, choice.seller).getOrElse {
+        val wallet = paykitAppsRepo.open(request.rawUrl, choice.seller).getOrElse {
             // Only for the pubky the seller saw, though another one may have signed in since.
             val ringPubky = walletService.ringPubky()?.takeIf { pubky ->
                 it is WalletException.NotSigner && PubkyPublicKeyFormat.matches(pubky, choice.seller)

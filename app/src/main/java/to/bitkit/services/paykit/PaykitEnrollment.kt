@@ -302,7 +302,12 @@ class PaykitEnrollmentFlow<W>(
 
         val info = steps.begin(reference)
         val capabilities = "${info.appRecordPath}:rw"
-        val request = steps.prepare(reference, clientId, clientKey, capabilities, authSecret)
+        val request = try {
+            steps.prepare(reference, clientId, clientKey, capabilities, authSecret)
+        } catch (_: WalletException.EnrollmentUnavailable) {
+            // The app joined, but its start ended before the marker said so. Completing it again opens the same app.
+            return steps.install(state, info.appId, stateStore)
+        }
         val approve = suspend {
             steps.approveOwn(
                 identitySecret = identitySecret,
