@@ -1171,7 +1171,8 @@ class PaykitWalletRequests internal constructor(
                 val outcomes = (payment.outcomes + listOfNotNull(answer)).sortedByDescending(PaykitOutcomeRank::of)
                 // Before the feed can bring the end, which would then be told next to the screen that shows it.
                 if (leavesEndToScreen(result)) {
-                    payment.attemptId?.let { effects()?.leaveToScreen(it, payment.isShown) }
+                    val attemptId = answer?.let(PaykitOutcomeRank::attemptId) ?: payment.attemptId
+                    attemptId?.let { effects()?.leaveToScreen(it, payment.isShown) }
                 }
                 applyOutcomes(outcomes, wallet) { payment.isShown() && isLeftToScreen(it, result) }
             }

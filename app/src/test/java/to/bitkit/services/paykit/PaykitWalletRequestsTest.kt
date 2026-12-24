@@ -1396,6 +1396,31 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the end of a payment begun earlier is left to the screen that was answered with it`() = runTest {
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks(),
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> told += notice },
+            isToldByApp = pending::tellsEnd,
+            follow = pending::follow,
+        )
+        sut = createSut(effects = effects)
+        whenever(wallet.payments()).thenReturn(emptyList())
+        // Paykit still has the earlier payment open, so the method begins none.
+        val open = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("earlier")), emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(open)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan, reviewed) { true }
+
+        sut.handleOutcomes(listOf(PaymentOutcome.Paid("earlier", "message")), wallet)
+
+        assertEquals(emptyList(), told)
+        assertEquals(listOf(true), pending.leaveScreen())
+    }
+
+    @Test
     fun `an end is told at once when nobody looked at the payment as the feed brought it`() = runTest {
         val paid: PaymentOutcome = PaymentOutcome.Paid("attempt", "message")
         val told = mutableListOf<Pair<PaymentOutcome, Boolean>>()
