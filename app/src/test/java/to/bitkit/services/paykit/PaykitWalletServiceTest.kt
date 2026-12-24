@@ -3353,6 +3353,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the session ring granted a dropped app ends, whether its identity, its scopes or its store changed`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val otherScopes = PaykitEnrollmentState("00", "00", "00", "0102", "pay", ALICE, "ring_session")
+        val cases = listOf(ringEnrollment(BOB) to true, otherScopes to true, ringEnrollment() to false)
+        for ((index, case) in cases.withIndex()) {
+            val (saved, hasStore) = case
+            whenever(store.exists).thenReturn(hasStore)
+            val stateStore = MemoryStateStore(saved)
+
+            assertNull(service.resumableEnrollment(stateStore, ALICE))
+            runCurrent()
+
+            assertNull(stateStore.load())
+            // Revoking the session sets the client up first.
+            verifyBlocking(pubkyService, times(index + 1)) { initialize() }
+        }
+    }
+
+    @Test
     fun `the store of a sign-in ring approved is kept for its installation, whatever the start before left`() = test {
         whenever(store.hasFiles).thenReturn(true)
         fun saved(identity: String, session: String?) = whenever(

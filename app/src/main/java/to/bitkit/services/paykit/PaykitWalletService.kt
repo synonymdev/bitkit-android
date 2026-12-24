@@ -1613,7 +1613,7 @@ class PaykitWalletService @Inject constructor(
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.
             saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
-            stateStore.delete()
+            stateStore.drop(saved)
         }
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
@@ -1621,10 +1621,16 @@ class PaykitWalletService @Inject constructor(
         if (state == null && store.hasFiles && !ringSignIn.isApprovedFor(identity)) removeStore { store.delete() }
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
-            stateStore.delete()
+            stateStore.drop(state)
             return null
         }
         return state
+    }
+
+    // The app of [state] never opens again, so nothing writes with the session Ring granted it.
+    private suspend fun PaykitEnrollmentStateStore.drop(state: PaykitEnrollmentState) {
+        delete()
+        state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
     // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
