@@ -68,6 +68,11 @@ internal suspend fun NativeWallet.isAppRemoved(
     }
 }
 
+/** The backup [copy] another phone made of the app of [identity], which this phone goes on from. */
+class PaykitTakenBack(private val identity: String, val copy: PaykitStoreCopy) {
+    fun isOf(state: PaykitEnrollmentState): Boolean = state.isFor(identity) && state.appId == copy.appId.toHex()
+}
+
 /**
  * Opens an identity's Paykit app from the backup of its store where a new one would be enrolled, as on a restored
  * wallet: with its App ID, its approval, requests, payments and Allowances.
@@ -115,16 +120,21 @@ class PaykitStoreRestore<W>(
     }
 
     /**
-     * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [copy], over the
-     * store it has here, which keeps what only this phone holds. Null for the backup of another app, as when the
-     * identity changed while it was loaded.
+     * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [back], over the
+     * store it has here, which keeps what only this phone holds. Null for the backup of another identity or app.
      */
-    suspend fun takeBack(state: PaykitEnrollmentState, copy: PaykitStoreCopy): W? {
-        if (copy.appId.toHex() != state.appId) return null
+    suspend fun takeBack(state: PaykitEnrollmentState, back: PaykitTakenBack): W? {
+        if (!back.isOf(state)) return null
+        val copy = back.copy
         val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
         // Marked before, so a kill right after the restore still brings back the signer, which is the other phone's.
         stateStore.save(state.restored(copy.appId, signerId(identity)))
-        val wallet = steps.restore(copy)
+        val wallet = runCatching { steps.restore(copy) }.getOrElse {
+            // The app opens as before, so nothing is owed the first read after a restore.
+            withContext(NonCancellable) { runSuspendCatching { stateStore.save(state) } }
+                .onFailure { e -> Logger.error("Failed to put the Paykit enrollment back", e, context = TAG) }
+            throw it
+        }
         Logger.info("Took the Paykit store back from its backup", context = TAG)
         return wallet
     }

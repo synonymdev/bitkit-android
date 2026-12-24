@@ -80,12 +80,25 @@ class PaykitStoreBackupTest {
     fun `only the app that ended loses its store`() {
         val backup = PaykitStoreBackup.decode(null).with(identity, copy(1uL, 1uL)).with(other, copy(2uL, 2uL))
 
-        val left = assertNotNull(backup.without(identity, appId))
+        val left = assertNotNull(backup.without(identity, appId, 1uL, 1uL))
         assertNull(left.copyOf(identity))
         assertNotNull(left.copyOf(other))
-        assertNull(backup.without(identity, ByteArray(16)), "Another phone's app")
-        assertNull(left.without(identity, appId), "Nothing is stored")
-        assertNull(decode(shared.replace(""""version":1""", """"version":2""")).without(identity, appId))
+        assertNull(backup.without(identity, ByteArray(16), 1uL, 1uL), "Another phone's app")
+        assertNull(left.without(identity, appId, 1uL, 1uL), "Nothing is stored")
+        val later = decode(shared.replace(""""version":1""", """"version":2"""))
+        assertNull(later.without(identity, appId, ULong.MAX_VALUE, ULong.MAX_VALUE))
+    }
+
+    @Test
+    fun `an app that ended loses no store from later in its feed`() {
+        val backup = PaykitStoreBackup.decode(null).with(identity, copy(3uL, 5uL))
+
+        for ((generation, sequence) in listOf(3uL to 4uL, 2uL to 9uL)) {
+            assertNull(backup.without(identity, appId, generation, sequence), "$generation/$sequence")
+        }
+        for ((generation, sequence) in listOf(3uL to 5uL, 3uL to 6uL, 4uL to 0uL)) {
+            assertNotNull(backup.without(identity, appId, generation, sequence), "$generation/$sequence")
+        }
     }
 
     @Test

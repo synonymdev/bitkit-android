@@ -7,6 +7,7 @@ import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.ResumedAppApproval
 import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
@@ -278,7 +279,7 @@ class PaykitAppsRepo @Inject constructor(
             walletService.startSigner()
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
-            withSigner(wallet) { it.reviewApp(authUrl) }.close()
+            withSigner(wallet) { it.review(authUrl) }.close()
             requireFreeLabel(wallet, shop)
             pubkyService.republishIdentityIfNeeded()
             wallet
@@ -321,7 +322,7 @@ class PaykitAppsRepo @Inject constructor(
         link: String,
         appId: String,
         clientId: String,
-    ): AppApprovalOutcome = callSigner(wallet) { it.reviewApp(authUrl) }.use { app ->
+    ): AppApprovalOutcome = callSigner(wallet) { it.review(authUrl) }.use { app ->
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
         saveName(wallet, appId, clientId)
         try {
@@ -332,6 +333,16 @@ class PaykitAppsRepo @Inject constructor(
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
             resumeAfterFailedSave(wallet, appId, link) ?: throw e
         }
+    }
+
+    // Every review goes through here. The sheet names a shop's rights alone, so a link that asks for the user's files
+    // too is refused.
+    private suspend fun PaykitSigner.review(authUrl: String): ReviewedApp {
+        val app = reviewApp(authUrl)
+        if (app.summary().grantPaths.isEmpty()) return app
+        app.close()
+        Logger.warn("Refused an app that asks for the user's files too", context = TAG)
+        throw PubkyAuthRequestError.InvalidBitkitClaimCapabilities
     }
 
     // The pubky may have changed since the user saw it, as when they signed in with another one meanwhile.
