@@ -87,6 +87,9 @@ class PaykitRingSignerTest : BaseUnitTest() {
         enrollments.save(installed.withRingSession("session"))
         assertNull(sut.load(), "Approved by Ring")
 
+        enrollments.save(installed.withRingSession("session").withoutRingSession())
+        assertNull(sut.load(), "Approved by Ring before the last sign-out")
+
         enrollments.save(PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)))
         assertNull(sut.load(), "Set up for another pubky")
     }

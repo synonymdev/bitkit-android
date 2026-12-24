@@ -195,6 +195,7 @@ class PaykitWalletSubscriptionsTest {
             draft = it.getArgument<RequestDraft>(1)
             SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
         }
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
         nowMs = DAY
 
         val sent = sut.sendSubscription(
@@ -222,6 +223,7 @@ class PaykitWalletSubscriptionsTest {
         assertEquals(PaykitSubscriptionMetadata(description = "Every week", iconUri = "pubky://icon"), metadata)
         assertEquals("Gym", payeeNote(sentDraft.metadataJson, label = null, sentDraft.paymentReference))
         assertEquals(listOf(sent), orders.load())
+        assertNull(sent.appId, "It is paid to what any app of the identity shares")
         assertEquals("Every week", sent.description)
     }
 

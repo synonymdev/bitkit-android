@@ -637,15 +637,18 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // An app Ring approved has the session Ring granted it. Any other is approved with the identity's key, which writes
-    // through the identity's own session.
+    // An app Ring approved has the session Ring granted it until its identity signs out. From then on it writes through
+    // the identity's own session, as one approved with the identity's key does.
     private suspend fun ensureSession(key: IdentityKey, isCurrent: () -> Boolean): Result<Unit> = runSuspendCatching {
-        if (key.ringPubky != null && isApprovedByRing(key.ringPubky)) return@runSuspendCatching
+        if (key.ringPubky != null && hasRingSession(key.ringPubky)) return@runSuspendCatching
         pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
     }
 
-    private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
+    private fun hasRingSession(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
         KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky) != null
+
+    private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { it.isFor(pubky) && it.isRingApproved } == true
 
     /**
      * Whether a wipe has to be finished first, or a wallet restore: until that ends, the signer its backup names may be
@@ -1170,12 +1173,14 @@ class PaykitWalletService @Inject constructor(
     /**
      * Sign-out or an identity switch: the contacts' payment lists and the public endpoints are withdrawn, then the
      * wallet stops, and its enrollment and store stay on this device, so the same identity opens the same app again
-     * when it signs in.
+     * when it signs in. The session Pubky Ring granted for it ends, as the identity's own does.
      */
     suspend fun signOut() = endSignIn {
         closeLocked()
         forgetWallet()
         allowSignerRestore()
+        runSuspendCatching { ringSignIn.endSession() }
+            .onFailure { Logger.warn("Failed to forget the session Ring granted", it, context = TAG) }
     }
 
     /**
@@ -1194,6 +1199,7 @@ class PaykitWalletService @Inject constructor(
             stateStore.delete()
         }
         val mayBePaused = closeLocked(leaving = state)
+        state?.ringSession?.let { ringSignIn.revoke(it) }
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn
@@ -1754,12 +1760,14 @@ class PaykitWalletService @Inject constructor(
      * Ends the reads of a [wallet] whose app was removed, and closes it. Where Pubky Ring did that, it is kept and the
      * identity is disconnected. An identity made in Bitkit signs for its apps itself, so the next open enrolls a new
      * one, beside what the removed one left. An app restored from a backup may have been removed, or have left, long
-     * before: the next open drops it and enrolls. False when a removal can't be kept now.
+     * before: the next open drops it and enrolls. The removed app's open requests end, as nobody can pay them any more.
+     * False when a removal can't be kept now.
      */
     private suspend fun endRemoved(wallet: NativeWallet): Boolean = runSuspendCatching {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()?.takeIf { it.appId == wallet.appId().toHex() }
-            ?: return@runSuspendCatching false
+        val appId = wallet.appId().toHex()
+        val state = stateStore.load()?.takeIf { it.appId == appId } ?: return@runSuspendCatching false
+        requests.get().onAppRemoved(appId, wallet)
         val pubky = ringPubky()?.takeIf { state.isFor(it) }
         if (state.isRestoredUnread || pubky == null) {
             if (!state.isRestoredUnread) stateStore.save(state.removed())

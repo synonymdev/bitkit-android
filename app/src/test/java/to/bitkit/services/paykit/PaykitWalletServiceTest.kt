@@ -84,6 +84,7 @@ import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
@@ -1300,6 +1301,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out forgets the session ring granted, and the app then opens with the identity's own`() = test {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw AppError("stops here") }
+        stubEnrollment(ringEnrollment())
+        val saved = argumentCaptor<String>()
+
+        sut.signOut()
+
+        verifyBlocking(keychain) { upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), saved.capture()) }
+        assertFalse("ringSession" in saved.firstValue)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(saved.firstValue)
+        assertEquals("0102", Json.decodeFromString<PaykitEnrollmentState>(saved.firstValue).appId)
+        sut.start(DISPATCH_ORIGIN)
+        verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(RING_KEY), any()) }
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+    }
+
+    @Test
     fun `an app ring removed never opens again, and ring is asked without a session or a key check`() = test {
         stubRingIdentity()
         stubEnrollment(ringEnrollment().removed())
@@ -1402,7 +1421,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a removal is kept, closes the wallet and disconnects the identity once`() = test {
+    fun `a removal is kept, ends its requests, closes the wallet and disconnects the identity once`() = test {
         stubRingIdentity()
         stubEnrollment(ringEnrollment())
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
@@ -1422,6 +1441,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
         verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+        verify(requests, times(1)).onAppRemoved("0102", wallet)
         verify(store, never()).delete()
     }
 
@@ -1468,6 +1488,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+        verify(requests, never()).onAppRemoved(any(), any())
     }
 
     @Test
@@ -1486,6 +1507,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 argThat { Json.decodeFromString<PaykitEnrollmentState>(this).isRemoved },
             )
         }
+        verify(requests).onAppRemoved("0102", wallet)
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
         verify(store, never()).delete()
     }

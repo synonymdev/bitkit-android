@@ -29,7 +29,8 @@ import java.security.SecureRandom
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
  * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
- * Pubky Ring granted the app it approved, null for one approved with the identity's key. [removedAppId] is
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key and once a sign-out ended it. A
+ * Ring-approved app without one writes through the identity's own session. [removedAppId] is
  * the App ID whose approval was taken back: that app never opens again, and Ring, or for an identity made in Bitkit its
  * own key, approves a new one. The next app's marker still names it, as the store holds what it left.
  */
@@ -52,6 +53,8 @@ class PaykitEnrollmentState(
     val removedAppId: String? = null,
     /** Enrolled, and the feed not read whole since: until then the new store doesn't know whom the user blocked. */
     val isEnrolledUnread: Boolean = false,
+    /** Whether Pubky Ring approved the app, which stays so when its session ends. */
+    val isRingApproved: Boolean = ringSession != null,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -79,7 +82,9 @@ class PaykitEnrollmentState(
 
     fun withSigner() = changed(missingSignerId = null)
 
-    fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret)
+    fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret, isRingApproved = true)
+
+    fun withoutRingSession() = changed(ringSession = null)
 
     fun removed() = changed(removedAppId = appId)
 
@@ -93,6 +98,7 @@ class PaykitEnrollmentState(
         missingSignerId: String? = this.missingSignerId,
         removedAppId: String? = this.removedAppId,
         isEnrolledUnread: Boolean = this.isEnrolledUnread,
+        isRingApproved: Boolean = this.isRingApproved,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -105,6 +111,7 @@ class PaykitEnrollmentState(
         missingSignerId,
         removedAppId,
         isEnrolledUnread,
+        isRingApproved,
     )
 
     val isRemoved: Boolean get() = appId != null && removedAppId == appId
