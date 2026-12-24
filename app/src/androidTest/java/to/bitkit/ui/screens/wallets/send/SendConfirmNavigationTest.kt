@@ -114,6 +114,7 @@ class SendConfirmNavigationTest {
                                 savedStateHandle = entry.savedStateHandle,
                                 uiState = state.value,
                                 isNodeRunning = true,
+                                canAutoStart = true,
                                 canGoBack = false,
                                 onBack = {},
                                 onEvent = { event ->

@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.NativeWallet
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
@@ -27,6 +28,7 @@ import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
@@ -74,9 +76,11 @@ class PaykitAutomaticPayments internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
-    private val isAppOnScreen: Flow<Boolean>,
+    /** When they were last switched on, see `SettingsStore.allowancesEnabledAtMs`. */
+    private val enabledAtMs: Flow<Long>,
     /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
-    private val reconciliation: (NativeWallet) -> PaykitReconciliation,
+    private val isReconciled: (NativeWallet) -> Boolean,
+    private val isAppOnScreen: Flow<Boolean>,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -144,15 +148,16 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
-        wallet = { walletService.get().nativeWallet },
+        wallet = { walletService.get().payingWallet },
         requests = { requests.get() },
         allowances = allowances,
         journal = journal,
         lightning = LightningPayingWallet(lightningRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
+        enabledAtMs = settingsStore.allowancesEnabledAtMs,
+        isReconciled = { walletService.get().isReconciled(it) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
-        reconciliation = { walletService.get().reconciliation(it) },
     )
 
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
@@ -203,19 +208,19 @@ class PaykitAutomaticPayments internal constructor(
     private var unstarted = emptySet<String>()
 
     /**
-     * After each `receive`: Paykit first settles what a restore left open, which can take several, then [follow] pays.
-     * Which Allowances pay is noted here, so a request that comes while an earlier payment runs is covered as well: one
-     * that is new, or goes on after a pause, starts once a read that began after that got to the end of the feed.
-     * Nothing is paid before the feed was read to its end, as the payee can cancel a request further on in it. A feed
-     * that stopped may not get there, so what an Allowance would pay is shown once it waited long enough.
+     * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted
+     * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
+     * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
+     * read to its end, as the payee can cancel a request further on in it. A feed that stopped may not get there, so
+     * what an Allowance would pay is shown once it waited long enough.
      */
     suspend fun onReceived(isAtEnd: Boolean) {
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
-                    val paying = if (wallet() == null) emptyList() else review(if (isAtEnd) unstarted else emptySet())
+                    review(if (isAtEnd) unstarted else emptySet())
                     unstarted = findUnstarted()
-                    if (!isAtEnd) awaitEnd(paying)
+                    if (!isAtEnd) awaitEnd(coveringAllowances())
                 }
             }
         }
@@ -224,8 +229,6 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun awaitEnd(paying: List<PaykitAllowance>) =
         unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
-
-    private fun isReconciled(wallet: NativeWallet) = reconciliation(wallet) == PaykitReconciliation.DONE
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
@@ -242,7 +245,8 @@ class PaykitAutomaticPayments internal constructor(
     // the next one and be the user's.
     private suspend fun startNew(wallet: NativeWallet): List<PaykitAllowance> {
         val (paying, new) = reviewMutex.withLock { review() to findUnstarted() }
-        if (new.isEmpty() || !requests().isSynced || !requests().readToEnd(wallet)) return paying
+        if (new.isEmpty() || !requests().isSynced) return paying
+        if (!requests().readToEnd(wallet)) return paying.also { awaitEnd(coveringAllowances()) }
         return reviewMutex.withLock { review(starting = new) }
     }
 
@@ -254,42 +258,69 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     /**
-     * The Allowances this wallet pays under now. When one starts to pay, or goes on after a pause, the requests of its
-     * contact that are already there stay the user's: they may have been shown for a decision. Only the ones in
-     * [starting] do, which a read to the end of the feed began after, as a request from before could still turn up
-     * otherwise. A request the user began to pay stays theirs as well, also after a restart. While the Allowances can't
-     * be read nothing is noted, or the ones that paid before would count as new after it.
+     * The Allowances this wallet pays under now. Each pays what its contact asks for after its acceptance or, where it
+     * had stopped, after it goes on. What is already there then may have been shown for a decision, so it stays the
+     * user's. Only the ones in [starting] start, which a read to the end of the feed began after, as a request from
+     * before could still turn up otherwise. A request the user began to pay stays theirs as well, also after a restart.
+     * While the Allowances can't be read nothing is noted, or the ones that paid before would count as stopped. For the
+     * same reason one that is missing hasn't stopped, and a missing request is still whose it was: Paykit may only be
+     * unable to open its record right now.
      */
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
-        val active = activeAllowances()
-        journal.update { it.copy(paying = it.paying intersect active.ids) }
-        if (!requests().isSynced) return emptyList()
+        // One that closed meanwhile stopped nothing.
+        if (wallet() == null) return emptyList()
+        val active = activeWhileEnabled()
+        val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
+        journal.update { kept ->
+            // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
+            val accepted = listed.filter {
+                it.acceptedAtMs != null && it.lifecycle != AllowanceStatus.AWAITING_CONFLICT_CHECK
+            }.ids
+            kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
+        }
+        if (active == null || !requests().isSynced) return emptyList()
         val (ended, open) = requests().receivedRequests().partition { it.status in ENDED }
         val answered = requests().triedRequests() + settled
+        val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
-            val started = active.filter { it.id in starting && it.id !in kept.paying }
-            val manual = open.filter { request -> request.key in answered || started.any { it.isFrom(request) } }
+            val started = active.filter { it.id in starting && !kept.isPaying(it) }
+            val resumed = started.filter { kept.startOf(it) == null }
+            val manual = open.filter { request -> request.key in answered || resumed.any { it.isFrom(request) } }
             kept.copy(
-                paying = kept.paying + started.ids,
+                startedAtMs = kept.startedAtMs + started.associate { it.id to (kept.startOf(it) ?: nowMs) },
                 // One that isn't listed, as while its payee is blocked, can come back.
                 manualRequests = kept.manualRequests - ended.keys + manual.keys,
             )
         }
-        return active.filter { it.id in kept.paying }
+        return active.filter { kept.isPaying(it) }
     }
 
-    private suspend fun findUnstarted(): Set<String> = activeAllowances().ids - journal.read().paying
+    private suspend fun findUnstarted(): Set<String> {
+        val kept = journal.read()
+        return activeAllowances().filterNot { kept.isPaying(it) }.ids
+    }
 
     private suspend fun payingAllowances(): List<PaykitAllowance> {
         val kept = journal.read()
-        return activeAllowances().filter { it.id in kept.paying }
+        return activeAllowances().filter { kept.isPaying(it) }
     }
 
-    private suspend fun activeAllowances(): List<PaykitAllowance> {
-        val wallet = wallet()
-        if (wallet == null || !isEnabled.first()) return emptyList()
-        // It can't tell what was paid before it opened, so every request asks the user.
-        if (reconciliation(wallet) == PaykitReconciliation.NEEDS_USER) return emptyList()
+    /** The ones that pay, and the new ones that pay from their acceptance on, once the feed is read to its end. */
+    private suspend fun coveringAllowances(): List<PaykitAllowance> {
+        val kept = journal.read()
+        return activeAllowances().filter { kept.startOf(it) != null }
+    }
+
+    private fun List<PaykitAllowance>.anyStartedAfter(
+        request: PaykitIncomingRequest,
+        kept: PaykitAllowanceState,
+    ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startOf(it) }.any { request.createdAtMs < it }
+
+    private suspend fun activeAllowances(): List<PaykitAllowance> = wallet()?.let { activeWhileEnabled() }.orEmpty()
+
+    /** The Allowances this wallet can pay under, as last read, null while the user has automatic payments off. */
+    private suspend fun activeWhileEnabled(): List<PaykitAllowance>? {
+        if (!isEnabled.first()) return null
         val now = clock.now()
         return allowances.current().filter {
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
@@ -307,12 +338,14 @@ class PaykitAutomaticPayments internal constructor(
     /** Which of the [incoming] requests an Allowance pays. [tried] are the ones a payment was already begun for. */
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {
         val kept = journal.read()
-        val paying = activeAllowances().filter { it.id in kept.paying }
-        val covered = incoming.filter { isUnanswered(it, tried, kept, paying) && paying.anyCovers(it) }
-        val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
-        val ready = paying.filter { it.isReadyToPay }
+        val covering = coveringAllowances()
+        val sinceMs = enabledAtMs.first()
+        val covered = incoming.filter { isUnanswered(it, tried, kept, covering, sinceMs) && covering.anyCovers(it) }
+        val isPaying = requests().isSynced && wallet()?.let(isReconciled) == true
+        val ready = covering.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
-            isPaying && request.sats?.let(::canPay) == true && ready.anyCovers(request) && !hasWaitedLong(request)
+            isPaying && !request.isUnread && request.sats?.let(::canPay) == true && ready.anyCovers(request) &&
+                !hasWaitedLong(request)
         }
         return PaykitCoveredRequests(
             beingPaid = beingPaid.map { it.key }.toSet(),
@@ -330,9 +363,11 @@ class PaykitAutomaticPayments internal constructor(
         tried: Set<String>,
         kept: PaykitAllowanceState,
         paying: List<PaykitAllowance>,
+        sinceMs: Long,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
+        request.createdAtMs >= sinceMs &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != paying.ids
+        refusedUnder[request.key] != paying.ids && !paying.anyStartedAfter(request, kept)
 
     private suspend fun unanswered(
         requests: List<PaykitIncomingRequest>,
@@ -340,7 +375,8 @@ class PaykitAutomaticPayments internal constructor(
     ): List<PaykitIncomingRequest> {
         val tried = requests().triedRequests()
         val kept = journal.read()
-        return requests.filter { isUnanswered(it, tried, kept, paying) }
+        val sinceMs = enabledAtMs.first()
+        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs) }
     }
 
     /** Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. */

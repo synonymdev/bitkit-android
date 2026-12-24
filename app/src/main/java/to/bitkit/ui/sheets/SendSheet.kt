@@ -59,6 +59,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.SparkState
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.SyncNodeVariant
@@ -66,7 +67,10 @@ import to.bitkit.ui.components.SyncNodeView
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.scanner.QrScanningScreen
+import to.bitkit.ui.screens.subscriptions.SubscriptionFirstPaymentProgress
+import to.bitkit.ui.screens.subscriptions.SubscriptionSuccess
 import to.bitkit.ui.screens.wallets.send.AddTagScreen
+import to.bitkit.ui.screens.wallets.send.AutoPayOverlay
 import to.bitkit.ui.screens.wallets.send.HwSendSignScreen
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.send.PIN_CHECK_RESULT_KEY
@@ -182,12 +186,7 @@ internal fun waitsForNode(
     destination: NavDestination? = null,
     isPaykitPayment: Boolean = false,
 ): Boolean {
-    if (destination?.hasRoute<SendRoute.Pending>() == true ||
-        destination?.hasRoute<SendRoute.Success>() == true ||
-        destination?.hasRoute<SendRoute.Error>() == true
-    ) {
-        return false
-    }
+    if (destination?.isPaymentResult() == true) return false
     if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
@@ -245,10 +244,13 @@ internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
 internal fun forwardsAmountEvent(event: SendEvent, isAmountActive: Boolean): Boolean =
     event !is SendEvent.EstimateMaxRoutingFee || isAmountActive
 
+/** Whether [this] shows a payment as sent, pending or failed. A USDT payment shows it on its review. */
+internal fun NavDestination.isPaymentResult(): Boolean =
+    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>()
+
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
-    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
-        hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
+    isPaymentResult() || hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
 /** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
 internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
@@ -292,6 +294,13 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
+/** Shows [route] in place of the confirmation there is, so Back never returns to its stale terms. */
+internal fun NavController.replaceSendConfirmation(route: SendRoute) {
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
+}
+
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     navigateTo(SendRoute.Amount) {
@@ -316,8 +325,18 @@ fun SendSheet(
     hardwareWalletId: String? = null,
     canPayContacts: Boolean = false,
     preparingRequest: PaykitIncomingRequest? = null,
+    /** The subscription this pays the first time, which the user just accepted. */
+    startedSubscription: PaykitSubscription? = null,
     onConfirmLockChange: (Boolean) -> Unit = {},
 ) {
+    val autoPayContent = startedSubscription?.let<PaykitSubscription, @Composable () -> Unit> { subscription ->
+        {
+            SubscriptionFirstPaymentProgress(
+                subscription = subscription,
+                contact = remember(subscription) { appViewModel.contactProfile(subscription.counterparty) },
+            )
+        }
+    }
     val context = LocalContext.current
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
@@ -377,6 +396,11 @@ fun SendSheet(
     }
     DisposableEffect(Unit) {
         onDispose { appViewModel.onSendApprovalChange(false) }
+    }
+    val isResultShown = entry?.destination?.isPaymentResult() == true
+    DisposableEffect(isResultShown) {
+        if (isResultShown) appViewModel.onPaymentResultShown(true)
+        onDispose { if (isResultShown) appViewModel.onPaymentResultShown(false) }
     }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
@@ -494,14 +518,7 @@ fun SendSheet(
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
                         is SendEffect.NavigateToConfirm -> navController.navigateTo(SendRoute.Confirm)
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
-                        is SendEffect.ShowPaykitConfirmation -> {
-                            // Replace the other asset's confirmation, so Back never returns to its stale terms.
-                            val replaced = when (it.route) {
-                                SendRoute.Confirm -> SendRoute.UsdtReview
-                                else -> SendRoute.Confirm
-                            }
-                            navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
-                        }
+                        is SendEffect.ShowPaykitConfirmation -> navController.replaceSendConfirmation(it.route)
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
@@ -584,6 +601,7 @@ fun SendSheet(
                         },
                         onDone = { appViewModel.hideSheet() },
                         onLockChange = onConfirmLockChange,
+                        autoPayContent = autoPayContent,
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.Amount> { entry ->
@@ -681,6 +699,10 @@ fun SendSheet(
                     }
                 }
                 composableWithDefaultTransitions<SendRoute.Confirm> {
+                    if (preparingRequest != null && autoPayContent != null) {
+                        AutoPayOverlay(isVisible = true, content = autoPayContent)
+                        return@composableWithDefaultTransitions
+                    }
                     if (preparingRequest != null) {
                         SendConfirmContent(
                             uiState = SendUiState(),
@@ -725,6 +747,7 @@ fun SendSheet(
                             sparkCanPay = sparkCanPay,
                             isSubmitted = isSendSwipeRunning,
                         ),
+                        canAutoStart = !isOffline && !shouldShowSyncOverlay && !awaitsSavingsSync,
                         isAwaitingSavingsSync = awaitsSavingsSync,
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
@@ -746,6 +769,7 @@ fun SendSheet(
                         onLockChange = onConfirmLockChange,
                         onApprovalChange = { isApproving -> isConfirmApproving = isApproving },
                         onSwipeRelease = appViewModel::onSendSwipeRelease,
+                        autoPayContent = autoPayContent,
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.HardwareSign> {
@@ -779,6 +803,14 @@ fun SendSheet(
                 composableWithDefaultTransitions<SendRoute.Success> {
                     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val sendDetail by appViewModel.successSendUiState.collectAsStateWithLifecycle()
+                    if (sendUiState.isInitialSubscriptionPayment) {
+                        SubscriptionSuccess(
+                            onClose = { appViewModel.hideSheet() },
+                            paymentType = sendDetail.type,
+                            modifier = Modifier.gradientBackground()
+                        )
+                        return@composableWithDefaultTransitions
+                    }
                     NewTransactionSheetView(
                         details = sendDetail,
                         onCloseClick = { appViewModel.hideSheet() },
@@ -997,9 +1029,23 @@ fun SendSheet(
                     val isRetrying by walletViewModel.isRetryingLightningPayment.collectAsStateWithLifecycle()
                     val scope = rememberCoroutineScope()
                     SendErrorScreen(
-                        title = stringResource(route.failureTitle(sendUiState.payMethod)),
-                        message = route.message,
+                        title = stringResource(
+                            if (sendUiState.isInitialSubscriptionPayment) {
+                                R.string.subscriptions__first_payment_failed
+                            } else {
+                                route.failureTitle(sendUiState.payMethod)
+                            }
+                        ),
+                        message = if (sendUiState.isInitialSubscriptionPayment) {
+                            stringResource(R.string.subscriptions__first_payment_failed_description)
+                        } else {
+                            route.message
+                        },
                         isRetrying = isRetrying,
+                        retryText = stringResource(R.string.subscriptions__retry_payment)
+                            .takeIf { sendUiState.isInitialSubscriptionPayment },
+                        secondaryText = stringResource(R.string.wallet__payment_requests_not_now)
+                            .takeIf { sendUiState.isInitialSubscriptionPayment },
                         onRetry = {
                             if (isRetrying) return@SendErrorScreen
                             scope.launch {
@@ -1028,6 +1074,11 @@ fun SendSheet(
                             }
                         },
                         onContactSupport = {
+                            // Its second button is "Not Now".
+                            if (sendUiState.isInitialSubscriptionPayment) {
+                                appViewModel.hideSheet()
+                                return@SendErrorScreen
+                            }
                             appViewModel.navigateToReportIssue(
                                 route.supportMessage(
                                     paymentMethod = route.supportPaymentMethod(sendUiState.payMethod),

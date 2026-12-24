@@ -44,6 +44,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalCurrencies
+import to.bitkit.ui.screens.subscriptions.WalletPausedCard
 import to.bitkit.ui.theme.AppThemeSurface
 import java.util.Locale
 import kotlin.test.assertEquals
@@ -163,6 +164,15 @@ class PaymentRequestsScreenTest {
 
         composeTestRule.onNodeWithText("Dismiss").assertDoesNotExist()
         composeTestRule.onNodeWithText("Pay").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aListThatNeverLoadedWhileAnotherPhoneGoesOnStillShowsTheCard() {
+        setContent(PaymentRequestsUiState(), walletPausedCard = { WalletPausedCard(false, onClickUseThisPhone = {}) })
+
+        composeTestRule.onNodeWithText("Payments paused on this phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Use This Phone").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestsLoading").assertIsDisplayed()
     }
 
     @Test
@@ -449,6 +459,7 @@ class PaymentRequestsScreenTest {
         onDismiss: (PaykitIncomingRequest) -> Unit = {},
         onRequestPayment: () -> Unit = {},
         onDetails: (String) -> Unit = {},
+        walletPausedCard: (@Composable () -> Unit)? = null,
     ) = composeTestRule.setContent {
         PaymentRequestsTestSurface(currencies) {
             PaymentRequestsContent(
@@ -459,6 +470,7 @@ class PaymentRequestsScreenTest {
                 onDismiss = onDismiss,
                 onRequestPayment = onRequestPayment,
                 onDetails = onDetails,
+                walletPausedCard = walletPausedCard,
             )
         }
     }

@@ -45,6 +45,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -70,14 +71,19 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> { on { changes } doReturn MutableSharedFlow() }
     private val lightningRepo = mock<LightningRepo>()
-    private val walletRepo = mock<WalletRepo> { on { getOnchainAddress() } doReturn "" }
+    private val walletRepo = mock<WalletRepo> {
+        on { getOnchainAddress() } doReturn ""
+        onBlocking { prepareRequestAddress(any()) } doSuspendableAnswer { Result.success("bcrt1qfirst") }
+    }
     private val currencyState = MutableStateFlow(CurrencyState())
     private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn currencyState }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
     private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
     private val receivingMethods = MutableStateFlow(listOf(LIGHTNING, ONCHAIN))
+    private val lightningInboundSats = MutableStateFlow<ULong?>(null)
     private val receivingMethodsRepo = mock<PaykitReceivingMethodsRepo> {
         on { paykitReceivingMethods } doReturn receivingMethods
+        on { lightningInboundSats } doReturn lightningInboundSats
     }
     private val clock = mock<Clock> { on { now() } doReturn NOW }
 
@@ -149,6 +155,59 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val endpoints = argumentCaptor<List<ListEndpoint>>()
         verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture())
         assertEquals(listOf("bcrt1qfirst", "bcrt1qsecond"), endpoints.allValues.map { it.single().payload })
+    }
+
+    @Test
+    fun `the address is prepared once the contact is known, before there is an amount`() = test {
+        val sut = createSut()
+        verify(walletRepo, never()).prepareRequestAddress(any())
+
+        sut.start(PAYER)
+        verify(walletRepo).prepareRequestAddress(PAYER)
+
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.setNote("Dinner")
+        verify(walletRepo, times(1)).prepareRequestAddress(any())
+
+        sut.selectRecipient("pubkyother")
+        verify(walletRepo).prepareRequestAddress("pubkyother")
+    }
+
+    @Test
+    fun `an address is prepared only for a request that takes one`() = test {
+        receivingMethods.value = listOf(LIGHTNING, USDT)
+        val sut = createSut()
+        sut.prefill(100uL, "Dinner")
+        sut.selectRecipient(PAYER)
+        // Below the dust limit there is no on-chain way to pay.
+        receivingMethods.value = listOf(LIGHTNING, ONCHAIN, USDT)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        verify(walletRepo, never()).prepareRequestAddress(any())
+
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        verify(walletRepo).prepareRequestAddress(PAYER)
+    }
+
+    @Test
+    fun `two quick taps on Send take one address and send one request`() = test {
+        val address = CompletableDeferred<Result<String>>()
+        whenever(walletRepo.newRequestAddress(PAYER)).doSuspendableAnswer { address.await() }
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
+            PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
+        )
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+
+        repeat(2) { sut.send() }
+        address.complete(Result.success("bcrt1qfirst"))
+        advanceUntilIdle()
+
+        verify(walletRepo, times(1)).newRequestAddress(any())
+        verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any())
     }
 
     @Test
@@ -320,6 +379,27 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val paused = pausedWalletError()
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer { throw paused }
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
+        assertFalse(sut.uiState.value.isSending)
+    }
+
+    @Test
     fun `a dollar request without a usable rate says so and sends nothing`() = test {
         whenever(context.getString(R.string.wallet__payment_request_rate_unavailable)).thenReturn("no rate")
         val sut = createSut()
@@ -390,6 +470,22 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
         assertFalse(sut.uiState.value.isSending)
         assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a request offers spending only while the channels can take its amount in`() = test {
+        val sut = createSut()
+        lightningInboundSats.value = 10_000uL
+        sut.startFromContacts()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        assertEquals(listOf(ONCHAIN), sut.uiState.value.selectedMethods)
+
+        sut.prefill(25_000uL, "")
+        assertEquals(listOf(ONCHAIN), sut.uiState.value.selectedMethods)
+
+        // Spark connected, which takes any amount.
+        lightningInboundSats.value = null
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
     }
 
     @Test

@@ -18,6 +18,7 @@ import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.paykit.PaykitRingLinkError
 import to.bitkit.services.paykit.PaykitRingShopTimedOutError
+import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -50,6 +51,8 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             PubkyCompanionClaimException.InvalidClaim("x") to R.string.profile__auth_approval_service_sign_in_again,
             PubkyCompanionClaimException.RelayDeliveryFailure("x") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
+            WalletException.UpdateRequired() to R.string.profile__update_required,
+            PaykitSignerRestoreUsed() to R.string.pubky_auth__identity_unavailable_desc,
             AppLabelTakenError() to R.string.pubky_auth__service_label_taken,
             PaykitRingShopTimedOutError() to R.string.profile__auth_approval_service_sign_in_again,
             PaykitRingLinkError() to R.string.profile__auth_approval_service_sign_in_again,

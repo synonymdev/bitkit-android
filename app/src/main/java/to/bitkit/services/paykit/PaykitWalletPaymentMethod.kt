@@ -2,7 +2,6 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.EndpointCandidate
-import com.synonym.paykit.EndpointFailure
 import com.synonym.paykit.EndpointSupport
 import com.synonym.paykit.MethodDeclaration
 import com.synonym.paykit.MethodException
@@ -14,6 +13,7 @@ import com.synonym.paykit.MethodTransfer
 import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.SelectedEndpoints
+import com.synonym.paykit.UndecidedEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -437,28 +437,27 @@ class PaykitWalletPaymentMethod(
 
     /**
      * An endpoint this payment never goes to is in neither list: Paykit then pays another, or says that the payee
-     * offers none this wallet pays. A failure says that this wallet can't pay it now, so Paykit asks the payee for
-     * nothing.
+     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing.
      */
-    override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
+    override fun selectEndpoints(candidates: List<EndpointCandidate>, requestedAmount: Amount?): SelectedEndpoints {
         val preview = rails.preview()
         val staged = rails.stagedPlan()
         // The review of a request with rates showed what it comes to in USDT.
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
-        val supported = candidates.filter { isPayable(it, amount, hasRates) }
-        if (preview != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        val supported = candidates.filter { isPayable(it, requestedAmount, hasRates) }
+        if (preview != null) return SelectedEndpoints(previewed(supported, requestedAmount), emptyList())
         if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
-        val plan = staged?.takeIf { isSelecting(it, amount) }
+        val plan = staged?.takeIf { isSelecting(it, requestedAmount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
         return SelectedEndpoints(
             payable = covered.sortedBy { rank(it.identifier) }.map { it.id },
-            failures = short.map { notNow(it, "balance too low") },
+            undecided = short.map { notNow(it, "balance too low") },
         )
     }
 
     private fun notNow(candidate: EndpointCandidate, reason: String) =
-        EndpointFailure(candidate.id, MethodException.NotSubmitted(reason))
+        UndecidedEndpoint(candidate.id, MethodException.NotSubmitted(reason))
 
     private fun isSelecting(plan: PaykitPaymentPlan, amount: Amount?): Boolean {
         if (plan.isFor(amount)) return true

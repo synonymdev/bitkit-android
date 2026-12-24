@@ -102,6 +102,28 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun aListThatNeverLoadedWhileAnotherPhoneGoesOnStillShowsTheCard() {
+        composeTestRule.setContent {
+            AppThemeSurface {
+                SubscriptionsContent(
+                    uiState = SubscriptionsUiState(hasLoaded = false),
+                    contacts = persistentListOf(),
+                    now = Instant.parse("2027-01-15T08:00:00Z"),
+                    onBack = {},
+                    onSubscription = {},
+                    onCreateSubscription = {},
+                    walletPausedCard = { WalletPausedCard(isWorking = false, onClickUseThisPhone = {}) },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Payments paused on this phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Use This Phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("At the moment, you don’t have any active subscriptions from any providers.")
+            .assertDoesNotExist()
+    }
+
+    @Test
     fun hiddenAllowancesLeaveOverviewAndPaymentsTabs() {
         composeTestRule.setContent {
             AppThemeSurface {

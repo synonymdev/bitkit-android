@@ -11,7 +11,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -103,7 +102,6 @@ class PaykitBackedUpRecordsTest {
                 file("outcomes.json"),
                 MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
             ) { emptyMap() },
-            dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
             walletBackup = saved,
             plans = PaykitPaymentPlans(),
             effects = { null },
@@ -183,6 +181,7 @@ class PaykitBackedUpRecordsTest {
         attemptId = order.attemptId,
         status = PayeeStatus.PROOF_RECEIVED,
         stopReason = null,
+        stoppedBy = null,
         divergent = false,
         recurring = false,
         recurrence = null,
@@ -259,7 +258,7 @@ class PaykitBackedUpRecordsTest {
     fun `a restored request reads paid in usdt at once, also when Paykit has no record of it`() = runTest {
         enroll(IDENTITY)
         val receipted = proven(sampleOrders().last()).copy(status = PayeeStatus.RECEIPTED)
-        for (activity in listOf(emptyList(), listOf(receipted))) {
+        for (activity in listOf(activityList(), activityList(receipted))) {
             whenever(wallet.payeeActivity()).thenReturn(activity)
             orders.save(emptyList())
             saved.update { PaykitWalletBackup(sample) }
@@ -292,7 +291,7 @@ class PaykitBackedUpRecordsTest {
             val restored = orders.load().single()
             assertNull(restored.usdtResult)
             whenever(wallet.payeeActivity())
-                .thenReturn(listOf(proven(restored).copy(status = PayeeStatus.RECEIPTED, attemptId = "attempt")))
+                .thenReturn(activityList(proven(restored).copy(status = PayeeStatus.RECEIPTED, attemptId = "attempt")))
             whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
                 requests.onPaymentVerified("attempt", listOf(sample.transfer()), restored.usdtReceived)
                 RECEIPT
@@ -532,7 +531,7 @@ class PaykitBackedUpRecordsTest {
         requests.restore(listOf(order), wallet)
         requests.restore(listOf(order), wallet)
         assertEquals(3, version())
-        whenever(wallet.payeeActivity()).thenReturn(listOf(proven(order)))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(proven(order)))
         whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
             requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
             null

@@ -95,6 +95,21 @@ class PaymentRequestActionsTest {
         assertFalse(isCutOff(WARNING))
     }
 
+    @Test
+    fun `a paid card with a payment to check keeps its note on one line`() {
+        val note = "Dinner and drinks ".repeat(14).trim()
+        val paid = REQUEST.copy(
+            statusRes = R.string.wallet__payment_request_needs_check,
+            note = note,
+            isPaid = true,
+            payable = null,
+        )
+        // The history gives the note as the subtitle.
+        setContent(fontScale = 1f) { PaymentRequestCard(request = paid, contact = CONTACT, subtitle = note) }
+
+        assertEquals(1, lineCount(note))
+    }
+
     @Composable
     private fun CheckedCard() {
         val checked = REQUEST.copy(statusRes = R.string.wallet__payment_request_needs_check, payable = null)

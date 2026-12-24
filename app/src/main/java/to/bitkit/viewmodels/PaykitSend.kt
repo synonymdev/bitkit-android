@@ -15,6 +15,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt.Rail
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.utils.AppError
 
 /** The payment to a contact that the Send sheet reviews, with the ways Paykit can make it now. */
@@ -23,6 +24,8 @@ data class ContactPaymentContext(
     /** The contact's request it pays, null for a payment nobody asked for. */
     val request: PaykitIncomingRequest? = null,
     val destinations: List<PaykitDestination> = emptyList(),
+    /** Whether [request] is the first payment of a subscription, approved with it. */
+    val isFirstPayment: Boolean = false,
 ) {
     /** What Paykit pays: the key of the request, or the contact without one. */
     val id: String get() = request?.key ?: publicKey
@@ -42,6 +45,19 @@ data class ContactPaymentContext(
      */
     fun destination(state: SendUiState): PaykitDestination? =
         destinations.firstOrNull { it.rail == state.paykitRail }?.takeIf { it.costsShown(state) }
+
+    /**
+     * Whether the way reviewed in [state] costs what the subscription itself said: the amount asked, or as many USDT as
+     * it asks dollars.
+     */
+    fun costsAsSubscribed(state: SendUiState): Boolean {
+        val way = destination(state) ?: return false
+        val asked = request?.amount?.toPaykitAmount() ?: return false
+        if (asked.asset == PaykitAsset.USD) {
+            return way.amount.toPaykitAmount()?.takeIf { it.asset == PaykitAsset.USDT }?.value == asked.value
+        }
+        return request.conversion == null && way.confirmations.none(PaykitDestination::isShownInReview)
+    }
 
     /** Whether Paykit was asked for the amount [state] shows, and not only for the ways there are to pay. */
     fun isPreviewed(state: SendUiState): Boolean =
@@ -201,13 +217,21 @@ internal enum class PaykitRefusal(
         R.string.wallet__toast_payment_failed_title,
     ),
     REFUSED(R.string.wallet__payment_request_refused, "PaymentRequestRefusedToast"),
+
+    /** Another phone goes on with the wallet, in the words of its card. */
+    PAUSED(
+        R.string.subscriptions__phone_paused_description,
+        "WalletPausedToast",
+        R.string.subscriptions__phone_paused_title,
+    ),
     ;
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
-    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED
+    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED || this == PAUSED
 
     @StringRes
-    fun title(isRequest: Boolean): Int = if (isRequest) requestTitle else R.string.slashtags__error_pay_title
+    fun title(isRequest: Boolean): Int =
+        if (isRequest || this == PAUSED) requestTitle else R.string.slashtags__error_pay_title
 
     @StringRes
     fun description(isRequest: Boolean): Int =
@@ -216,7 +240,7 @@ internal enum class PaykitRefusal(
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
             "waiting_for_list", "records_unlisted", "records_not_listed", "read_again",
-            "call_again", "scope_keys_awaited", "value_awaits_key", "no_service_time",
+            "call_again", "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
 
             "deadline_passed", "payment_time_outside" -> EXPIRED
@@ -229,6 +253,7 @@ internal enum class PaykitRefusal(
             -> UNAVAILABLE
 
             "destination_changed", "public_endpoint_changed" -> CHANGED
+            "paused" -> PAUSED
             else -> REFUSED
         }
     }

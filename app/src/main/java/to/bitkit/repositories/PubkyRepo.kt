@@ -287,6 +287,12 @@ class PubkyRepo @Inject constructor(
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
 
+        /** How long a profile deletion waits for the Paykit app to leave and its store to go. */
+        private val LEAVE_PAYKIT_TIMEOUT = 15.seconds
+
+        /** The part of it that the end of the session on the homeserver has for itself. */
+        private val SIGN_OUT_REVOKE_TIMEOUT = 2.seconds
+
         // pubky.app profile limits (pubky-app-specs), applied to a profile written without a base.
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
         private const val PUBKY_APP_BIO_MAX_LENGTH = 160
@@ -888,9 +894,11 @@ class PubkyRepo @Inject constructor(
     private suspend fun initializeSession(notifyFailure: Boolean = true): Boolean {
         _isRestoringSession.update { true }
         try {
+            // The user chose to end it in Ring, so the key Ring shares doesn't sign it in again.
+            val isRemoved = isRemovedByRing()
             val savedSession = runSuspendCatching { keychain.loadString(Keychain.Key.PAYKIT_SESSION.name) }
             val importedSession = runSuspendCatching {
-                ensureServiceInitialized(savedSession.getOrNull())
+                ensureServiceInitialized(savedSession.getOrNull().takeUnless { isRemoved })
             }.onFailure {
                 Logger.error("Failed to initialize Pubky", it, context = TAG)
                 deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPubkyTemporarilyUnavailable() }
@@ -901,6 +909,7 @@ class PubkyRepo @Inject constructor(
 
             if (notifyFailure) _sessionRestorationFailed.update { false }
             val result = runSuspendCatching {
+                if (isRemoved) return@runSuspendCatching InitResult.RestorationFailed
                 val savedSessionSecret = savedSession.getOrThrow()
                 val storedSecretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
 
@@ -929,7 +938,10 @@ class PubkyRepo @Inject constructor(
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
                     )
-                    if (notifyFailure) _sessionRestorationFailed.update { result == InitResult.RestorationFailed }
+                    // The user was told of a removal when Bitkit found it.
+                    if (notifyFailure) {
+                        _sessionRestorationFailed.update { result == InitResult.RestorationFailed && !isRemoved }
+                    }
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
@@ -937,6 +949,29 @@ class PubkyRepo @Inject constructor(
             return result is InitResult.Restored
         } finally {
             _isRestoringSession.update { false }
+        }
+    }
+
+    private fun isRemovedByRing(): Boolean = runCatching { paykitWalletService.isRemovedByRing() }
+        .onFailure { Logger.warn("Failed to check whether Pubky Ring removed Bitkit", it, context = TAG) }
+        .getOrDefault(false)
+
+    /**
+     * Pubky Ring removed Bitkit from [pubky]: its profile is disconnected as after a session that can't be restored,
+     * and the user is told so. The identity stays saved, so its public profile still shows. Its session ends too, so
+     * nothing here acts for it any more.
+     */
+    suspend fun disconnectRemovedIdentity(pubky: String): Result<Unit> = withContext(ioDispatcher) {
+        identityChange {
+            withInitializedLock<Unit> {
+                if (!PubkyPublicKeyFormat.matches(_publicKey.value, pubky)) return@withInitializedLock
+                clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
+                _sessionRestorationFailed.update { true }
+                withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
+                    runSuspendCatching { pubkyService.revokeSession() }
+                        .onFailure { Logger.warn("Failed to revoke a removed session", it, context = TAG) }
+                }
+            }
         }
     }
 
@@ -1337,7 +1372,10 @@ class PubkyRepo @Inject constructor(
                 }
                 invalidateReadOnlyProfile()
                 cacheMetadata(loaded.profile, isCurrentLoad)
-                if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                if (loaded.revision != null) {
+                    endProfileSetup(isCurrentLoad)
+                    markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                }
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1363,6 +1401,16 @@ class PubkyRepo @Inject constructor(
         } finally {
             _isLoadingProfile.update { false }
         }
+    }
+
+    // A profile still to be set up here was created on pubky.app meanwhile, so its owner isn't asked for one any more
+    // and its public endpoints are shared.
+    private suspend fun endProfileSetup(isCurrentLoad: () -> Boolean) {
+        runSuspendCatching {
+            if (settingsStore.isPubkyProfileSetupPending.first() && isCurrentLoad()) {
+                settingsStore.setPubkyProfileSetupPending(false)
+            }
+        }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
     }
 
     private suspend fun loadReadOnlyProfile() = withContext(ioDispatcher) {
@@ -1800,7 +1848,7 @@ class PubkyRepo @Inject constructor(
         }
         // Checked again under the sign-out's lock, so a sign-in made just before it is left alone.
         whileSignedIn(signIn) {
-            signOut(signIn).getOrElse { throw SignOutFailure(it) }
+            signOut(signIn, isProfileDeleted = true).getOrElse { throw SignOutFailure(it) }
         }
     }
 
@@ -3512,15 +3560,21 @@ class PubkyRepo @Inject constructor(
      * once anyone signed in, as a profile deletion begun signed out must not sign out the identity signed in since.
      * It ends on this phone whatever the network does: what it doesn't take in time stays undone there. It fails only
      * when the key can't be deleted here: the identity then stays, and another call tries again.
+     * With [isProfileDeleted] its Paykit app leaves the identity for good; after any other sign-out it opens again.
      */
     suspend fun signOut(
         signIn: PubkySignIn? = null,
         whileSignedOut: Boolean = false,
+        isProfileDeleted: Boolean = false,
     ): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
-        identityChange { signOutAdmitted(signIn, whileSignedOut).getOrThrow() }
+        identityChange { signOutAdmitted(signIn, whileSignedOut, isProfileDeleted).getOrThrow() }
     }
 
-    private suspend fun signOutAdmitted(signIn: PubkySignIn?, whileSignedOut: Boolean): Result<Unit> =
+    private suspend fun signOutAdmitted(
+        signIn: PubkySignIn?,
+        whileSignedOut: Boolean,
+        isProfileDeleted: Boolean,
+    ): Result<Unit> =
         withInitializedLock {
             if ((signIn != null && !isCurrent(signIn)) || (whileSignedOut && _publicKey.value != null)) {
                 return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
@@ -3529,17 +3583,21 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching {
                 tearingDown {
                     var isRemovalOwed = publicKey != null
-                    withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
-                        // Before the session it writes through is revoked. A slow stop finishes by itself.
-                        stopPaykitWallet()
+                    if (isProfileDeleted) leavePaykit()
+                    // Both before the session they write through is revoked, and side by side, so that neither takes
+                    // the other's time.
+                    withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) {
+                        // A slow stop finishes by itself.
+                        if (!isProfileDeleted) launch { stopPaykitWallet() }
                         // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a
                         // rolled back adoption or creation never does, as the identity may still be live on another
                         // device.
                         if (publicKey != null) {
                             isRemovalOwed = !deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
                         }
-                        signOutRemotely()
-                    } ?: Logger.warn("Signed out before the network finished", context = TAG)
+                    } ?: Logger.warn("Signed out before what the identity shares was withdrawn", context = TAG)
+                    withTimeoutOrNull(SIGN_OUT_REVOKE_TIMEOUT) { signOutRemotely() }
+                        ?: Logger.warn("Signed out before the homeserver ended the session", context = TAG)
                     endRingRequests()
                     if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.
@@ -3820,6 +3878,18 @@ class PubkyRepo @Inject constructor(
     private suspend fun stopPaykitWallet() {
         runSuspendCatching { paykitWalletService.signOut() }
             .onFailure { Logger.error("Failed to stop the Paykit wallet", it, context = TAG) }
+    }
+
+    // Each of its steps has a limit of its own, and it goes on by itself past this one.
+    private suspend fun leavePaykit() {
+        runSuspendCatching {
+            withTimeoutOrNull(LEAVE_PAYKIT_TIMEOUT) { paykitWalletService.leave() }
+                ?: Logger.warn("Gave up waiting for Paykit to leave", context = TAG)
+        }.onFailure {
+            Logger.error("Failed to leave Paykit", it, context = TAG)
+            withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) { stopPaykitWallet() }
+                ?: Logger.warn("Gave up waiting for Paykit to stop", context = TAG)
+        }
     }
 
     private suspend fun clearLocalState(isPaykitWalletStopped: Boolean = false) = withContext(ioDispatcher) {

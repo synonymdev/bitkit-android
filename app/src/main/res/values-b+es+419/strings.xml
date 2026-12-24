@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contacto actualizado</string>
     <string name="contacts__edit_contact_title">Editar contacto</string>
     <string name="contacts__edit_save_error">No se pudo guardar el contacto</string>
+    <string name="contacts__error_loading">No se pudieron cargar los contactos</string>
+    <string name="contacts__error_unavailable">Los contactos no están disponibles en este momento. Inténtelo de nuevo más tarde.</string>
     <string name="contacts__import_all">Importar todo</string>
     <string name="contacts__import_from_pubky">Importar desde Pubky</string>
     <string name="contacts__import_overview_headline">Perfil y contactos\n&lt;accent&gt;encontrados&lt;/accent&gt;</string>
@@ -1131,6 +1133,8 @@
     <string name="subscriptions__expired">Vencida</string>
     <string name="subscriptions__expires">Vence</string>
     <string name="subscriptions__expires_date">Vence el %1$s</string>
+    <string name="subscriptions__first_payment_failed">Falló el primer pago</string>
+    <string name="subscriptions__first_payment_failed_description">Ya está suscrito, pero su primer pago no se envió.</string>
     <string name="subscriptions__frequency">Frecuencia</string>
     <string name="subscriptions__icon_error">No se pudo cargar esta imagen. Elija otra imagen y vuelva a intentarlo.</string>
     <string name="subscriptions__monthly">Mensual</string>
@@ -1159,6 +1163,7 @@
     <string name="subscriptions__propose_subscription">Proponer suscripción</string>
     <string name="subscriptions__renews">Se renueva</string>
     <string name="subscriptions__renews_date">Se renueva el %1$s</string>
+    <string name="subscriptions__retry_payment">Reintentar pago</string>
     <string name="subscriptions__status">Estatus</string>
     <string name="subscriptions__subscribed">Suscrito</string>
     <string name="subscriptions__subscribers">Suscriptores</string>
@@ -1909,6 +1914,7 @@
     <string name="profile__sign_out_description">Esto desconectará su perfil de Pubky de Bitkit. Puede volver a conectarlo en cualquier momento.</string>
     <string name="profile__sign_out_title">Desconectar perfil</string>
     <string name="profile__source_lost">Este pubky ya no está disponible en Pubky Ring. Su perfil se desconectó.</string>
+    <string name="profile__update_required">Este perfil necesita una versión más reciente de Bitkit. Actualice la app para usarlo.</string>
     <string name="profile__your_pubky">Su pubky</string>
     <string name="pubky_auth__already_signed_in">Ya inició sesión</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1959,6 +1965,9 @@
     <string name="subscriptions__ended_by_update">Esta actualización finalizó sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.</string>
     <string name="subscriptions__payment_due_description">Abra Bitkit para revisar el pago</string>
     <string name="subscriptions__payment_due_title">Pago de suscripción pendiente</string>
+    <string name="subscriptions__phone_paused_description">Esta billetera se restauró en otro teléfono, por eso las solicitudes, las suscripciones y los pagos automáticos están en pausa aquí. Si usa este teléfono, se pausarán en el otro.</string>
+    <string name="subscriptions__phone_paused_title">Pagos en pausa en este teléfono</string>
+    <string name="subscriptions__phone_paused_use">Usar este teléfono</string>
     <string name="subscriptions__review_and_subscribe">Revisar y suscribirse</string>
     <string name="subscriptions__subscription">Suscripción</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslice para suscribirse y pagar</string>

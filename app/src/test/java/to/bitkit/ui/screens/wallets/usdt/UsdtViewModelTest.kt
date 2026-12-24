@@ -64,6 +64,41 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class UsdtViewModelTest : BaseUnitTest() {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a subscription's first payment asks for the PIN by itself once it is quoted`() = test {
+        val viewModel = createViewModel()
+        val automatic = launch { payOnceQuoted(viewModel) }
+        runCurrent()
+        assertFalse(viewModel.state.value.authenticationRequired)
+
+        viewModel.quote(quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        automatic.join()
+        assertTrue(viewModel.state.value.authenticationRequired)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a subscription's first payment that couldn't be quoted never goes out by itself later`() = test {
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any()))
+            .thenReturn(Result.failure(UsdtException.QuoteExpired()), Result.success(quote))
+        val automatic = launch { payOnceQuoted(viewModel) }
+
+        viewModel.quote(quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+        automatic.join()
+        viewModel.quote(quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        assertEquals(quote, viewModel.state.value.quote)
+        assertFalse(viewModel.state.value.authenticationRequired)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
     @Test
     fun `settled payment rejects replacement quotes until explicitly edited`() = test {
         val viewModel = createViewModel(walletState = UsdtWalletState(address = "sender"))

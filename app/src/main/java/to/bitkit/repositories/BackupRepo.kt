@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -1218,8 +1219,11 @@ class BackupRepo @Inject constructor(
             vssClients.withWallet {
                 categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
                     val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
-                    val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
-                    if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+                    val change = paykitStoreBackups.changes.value
+                    if (change <= markedPaykitStoreChange && status?.isRequired != true) return@withLock
+                    paykitStoreBackups.upload()
+                    // The next wallet has nothing of this change to back up.
+                    markedPaykitStoreChange = maxOf(markedPaykitStoreChange, change)
                 }
             }
         }
@@ -1235,13 +1239,17 @@ class BackupRepo @Inject constructor(
 
     /**
      * Uploads the wallet backup before an address just recorded as a contact's goes out to them, so a restore still
-     * knows whose it is. Waits a short time: while the backup server can't be reached the address goes out all the
-     * same, and the backup stays due. Returns whether a backup with the address was uploaded in that time.
+     * knows whose it is. One [started] since it was recorded will do, unless that failed. Waits a short time: while the
+     * backup server can't be reached the address goes out all the same, and the backup stays due. Returns whether a
+     * backup with the address was uploaded in that time.
      */
-    suspend fun backUpWalletBeforeSending(): Boolean {
-        val upload = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
-        return withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.await() } ?: false
-    }
+    suspend fun backUpWalletBeforeSending(started: Deferred<Boolean>? = null): Boolean =
+        withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) {
+            started?.await() == true || startWalletBackup().await()
+        } ?: false
+
+    /** Uploads the wallet backup in the background, also once the caller is gone. Tells whether it was uploaded. */
+    fun startWalletBackup(): Deferred<Boolean> = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
 
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
         performExplicitBackup(BackupCategory.USDT_RECOVERY, snapshot)
@@ -1854,6 +1862,11 @@ class BackupRepo @Inject constructor(
         return true
     }
 
+    /** Takes over what another phone stored of the wallet, such as its Paykit signer, before this one goes on here. */
+    suspend fun mergeOtherPhonesWallet(): Result<Unit> = withBackupOperation {
+        if (applyStoredWallet()) Result.success(Unit) else Result.failure(UsdtException.BackupUnavailable())
+    }
+
     private suspend fun mergeStoredMetadata(owner: BackupOwner, dataBytes: ByteArray) {
         val migration = migrateCoreOwnedBackupFields(
             String(dataBytes),
@@ -1865,7 +1878,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
-        contactPhotos.checkAgain()
+        contactPhotos.checkAgain(dataBytes)
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
@@ -2434,6 +2447,8 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky session backup state", it, context = TAG)
             }
             .isSuccess
+        runSuspendCatching { contactPhotos.checkAgain(dataBytes) }
+            .onFailure { Logger.warn("Failed to have the stored contact photos checked", it, context = TAG) }
         val editsRestored = pubkyRepo.restoreContactEdits(parsed)
             .onFailure {
                 Logger.warn("Failed to restore pubky contact edits", it, context = TAG)
@@ -2936,8 +2951,8 @@ private fun isVssAuthSendFailure(details: String) =
         it == VSS_AUTH_TIMEOUT || it == VSS_AUTH_SEND_FAILURE || isVssRequestSendFailure(it)
     }
 
-/** The VSS requests a backup upload sends: the plain store, read and list calls. */
-private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions")
+/** The VSS requests a backup upload sends: the plain store, read, list and delete calls. */
+private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions", "/deleteObject")
 
 private fun isVssRequestSendFailure(details: String, pathSuffixes: Set<String>? = null): Boolean {
     val prefix = "error sending request for url ("

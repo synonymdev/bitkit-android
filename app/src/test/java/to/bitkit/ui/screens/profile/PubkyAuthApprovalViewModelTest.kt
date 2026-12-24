@@ -1285,6 +1285,32 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pending approval that is opened again shows what was shared, not what was chosen first`() = test {
+        var sent: PaykitShopAnswer? = null
+        whenever(connectShop.answerTo(any())).doSuspendableAnswer { sent }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            sent = PaykitShopAnswer("new", sharesUsdt = false, message = byteArrayOf())
+            Result.success(AppApprovalOutcome.PENDING)
+        }
+        stubUsdtAddress()
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
+        stubOtherLink()
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertTrue(sut.uiState.value.shareUsdt)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        sut.load("pubkyauth://other")
+        advanceUntilIdle()
+
+        sut.load(SHOP_LINK)
+
+        assertFinishing(sut)
+        assertFalse(sut.uiState.value.shareUsdt)
+    }
+
+    @Test
     fun `an approval that completes after its sheet was closed is told by a toast`() = test {
         whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
         val outcomes = List(3) { CompletableDeferred<Result<AppApprovalOutcome>>() }

@@ -7,6 +7,7 @@ import androidx.datastore.dataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -32,6 +33,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Clock
 
 private val Context.settingsDataStore: DataStore<SettingsData> by dataStore(
     fileName = "settings.json",
@@ -47,6 +49,7 @@ private val Context.localSettingsDataStore: DataStore<Preferences> by preference
 @Singleton
 class SettingsStore @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val clock: Clock = Clock.System,
 ) {
     private val store = context.settingsDataStore
     private val localStore = context.localSettingsDataStore
@@ -64,6 +67,9 @@ class SettingsStore @Inject constructor(
         store.data.map { it.isDevModeEnabled },
         localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
     ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
+
+    /** When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before. */
+    val allowancesEnabledAtMs: Flow<Long> = localStore.data.map { it[ALLOWANCES_ENABLED_AT_KEY] ?: 0L }
 
     /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
     val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
@@ -97,6 +103,7 @@ class SettingsStore @Inject constructor(
                 .withRequiredNativeSegwitMonitoring()
                 .withPublicSharingDisabledForRestore()
                 .withRetiredElectrumServerReplaced()
+            noteAllowancesSwitch()
             store.updateData { current ->
                 // The received-sheet hold is armed before the backup is read, so it has to survive the
                 // settings the backup brings with it - otherwise the replayed history raises sheets.
@@ -154,7 +161,14 @@ class SettingsStore @Inject constructor(
 
     internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
 
+    /** Goes before every change that can switch Allowances on, as dev mode does: only with it their switch counts. */
+    suspend fun noteAllowancesSwitch() {
+        if (areAllowancesEnabled.first()) return
+        localStore.edit { it[ALLOWANCES_ENABLED_AT_KEY] = clock.now().toEpochMilliseconds() }
+    }
+
     suspend fun setAreAllowancesEnabled(value: Boolean) {
+        noteAllowancesSwitch()
         localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
     }
 
@@ -190,10 +204,13 @@ class SettingsStore @Inject constructor(
     }
 
     suspend fun reset() {
+        noteAllowancesSwitch()
         store.updateData { SettingsData(hasIndependentPaykitSharing = true) }
         localStore.edit {
+            val allowancesEnabledAtMs = it[ALLOWANCES_ENABLED_AT_KEY]
             it.clear()
             it[PaykitUiResetMigration.MIGRATED_KEY] = true
+            if (allowancesEnabledAtMs != null) it[ALLOWANCES_ENABLED_AT_KEY] = allowancesEnabledAtMs
         }
         restoredMonitoredTypesFromBackup = false
         Logger.info("Deleted all user settings data.")
@@ -204,6 +221,7 @@ class SettingsStore @Inject constructor(
         private const val MAX_LAST_USED_TAGS = 10
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
         private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
+        private val ALLOWANCES_ENABLED_AT_KEY = longPreferencesKey("allowances_enabled_at_ms")
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
         private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")

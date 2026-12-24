@@ -592,7 +592,7 @@ private fun ColumnScope.ApprovalDetails(
                 }
                 if (uiState.permissions.isNotEmpty()) {
                     DescriptionText(
-                        clientId = uiState.clientId,
+                        requester = uiState.requester(),
                         serviceName = uiState.serviceName,
                         isShop = uiState.isShop,
                     )
@@ -655,7 +655,7 @@ private fun ColumnScope.SuccessContent(
                 )
             }
             SuccessDescriptionText(
-                clientId = uiState.clientId,
+                requester = uiState.requester(),
                 serviceName = uiState.serviceName,
                 truncatedKey = uiState.profile?.authDisplayPublicKey.orEmpty(),
                 isShop = uiState.isShop,
@@ -687,9 +687,15 @@ private fun ColumnScope.SuccessContent(
     VerticalSpacer(16.dp)
 }
 
+/** Who asks. A shop whose name shows nothing goes by its App ID, as in the list of authorized apps. */
 @Composable
-private fun DescriptionText(clientId: String, serviceName: String, isShop: Boolean) {
-    val requester = clientId.asLiteralRequestText()
+internal fun PubkyAuthApprovalUiState.requester(): String {
+    val name = clientId.asLiteralRequestText()
+    return if (shop != null && name.isBlank()) unnamedAppTitle(shop.appId) else name
+}
+
+@Composable
+private fun DescriptionText(requester: String, serviceName: String, isShop: Boolean) {
     val service = serviceName.asLiteralRequestText()
     val text = when {
         isShop -> stringResource(R.string.profile__auth_approval_service_description, requester)
@@ -701,14 +707,13 @@ private fun DescriptionText(clientId: String, serviceName: String, isShop: Boole
 
 @Composable
 private fun SuccessDescriptionText(
-    clientId: String,
+    requester: String,
     serviceName: String,
     truncatedKey: String,
     isShop: Boolean,
     modifier: Modifier = Modifier,
     sharedDetails: String? = null,
 ) {
-    val requester = clientId.asLiteralRequestText()
     val service = serviceName.asLiteralRequestText()
     val text = when {
         isShop -> stringResource(R.string.profile__auth_approval_service_success, truncatedKey, requester)

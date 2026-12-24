@@ -700,6 +700,23 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an invoice a spark payment completed for meanwhile is refused as paid already`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, null))
+        val answers = stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()), checks = 1)
+        var submissions = 0
+        var admissions = 0
+
+        val refused = assertFailsWith<PaykitRailNotSent> {
+            rails(repo).submit(HASH, "bolt11", null, "refused", onAdmitted = { admissions++ }) { submissions++ }
+        }
+
+        assertEquals(listOf(false), answers)
+        assertEquals(0 to 0, submissions to admissions, "the request neither claimed the invoice nor set its tags")
+        assertEquals(PaykitPaymentFailure.ALREADY_PAID, refused.failure)
+    }
+
+    @Test
     fun `an invoice without an amount is paid a fraction of a sat as the whole sats its review showed`() = runTest {
         val repo = mock<LightningRepo>()
         stubPayInvoice(repo)

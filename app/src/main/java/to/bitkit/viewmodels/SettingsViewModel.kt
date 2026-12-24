@@ -230,6 +230,7 @@ class SettingsViewModel @Inject constructor(
         .asStateFlow(initialValue = false)
 
     suspend fun setIsDevModeEnabled(value: Boolean) {
+        settingsStore.noteAllowancesSwitch()
         settingsStore.update { it.copy(isDevModeEnabled = value) }
     }
 

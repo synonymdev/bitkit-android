@@ -56,9 +56,9 @@ class PaykitWalletStarter @Inject constructor(
     private val addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
     private val ringSignInRepo: Lazy<RingSignInRepo>,
     private val appsRepo: Lazy<PaykitAppsRepo>,
+    private val wipeCoordinator: Lazy<WipeCoordinator>,
     private val settingsStore: Lazy<SettingsStore>,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
-    private val wipeCoordinator: Lazy<WipeCoordinator>,
     private val backupRepo: Lazy<BackupRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {

@@ -215,6 +215,11 @@ class PaymentRequestPresentationTest {
             usdtReceived = PaykitUsdtReceived("0xab:1", 1uL, ms(NOW)),
         )
         assertNull(PaymentRequestItem.from(paidInBitcoin, ms(NOW)).amountStatusRes)
+
+        // Paykit's receipt says that USDT paid it, though bitcoin arrived too.
+        val paidInBoth = PaymentRequestItem.from(paidInBitcoin.copy(receiptMsgId = "receipt"), ms(NOW))
+        assertEquals(R.string.wallet__payment_request_payment_verified, paidInBoth.amountStatusRes)
+        assertEquals(PaykitMethodAttempt.Rail.USDT, paidInBoth.paidWith)
     }
 
     @Test

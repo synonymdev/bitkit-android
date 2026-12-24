@@ -77,6 +77,18 @@ class PaykitStoreBackupTest {
     }
 
     @Test
+    fun `only the app that ended loses its store`() {
+        val backup = PaykitStoreBackup.decode(null).with(identity, copy(1uL, 1uL)).with(other, copy(2uL, 2uL))
+
+        val left = assertNotNull(backup.without(identity, appId))
+        assertNull(left.copyOf(identity))
+        assertNotNull(left.copyOf(other))
+        assertNull(backup.without(identity, ByteArray(16)), "Another phone's app")
+        assertNull(left.without(identity, appId), "Nothing is stored")
+        assertNull(decode(shared.replace(""""version":1""", """"version":2""")).without(identity, appId))
+    }
+
+    @Test
     fun `a backup that can't be read counts as none and is replaced`() {
         val unreadable = listOf("", "no json", "[]", "{}", """{"version":"x","stores":{}}""", """{"version":1}""")
         for (stored in unreadable) {

@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Η επαφή ενημερώθηκε</string>
     <string name="contacts__edit_contact_title">Επεξεργασία επαφής</string>
     <string name="contacts__edit_save_error">Αποτυχία αποθήκευσης επαφής</string>
+    <string name="contacts__error_loading">Αποτυχία φόρτωσης επαφών</string>
+    <string name="contacts__error_unavailable">Οι επαφές δεν είναι διαθέσιμες αυτή τη στιγμή. Δοκίμασε ξανά αργότερα.</string>
     <string name="contacts__import_all">Εισαγωγή όλων</string>
     <string name="contacts__import_from_pubky">Εισαγωγή από το Pubky</string>
     <string name="contacts__import_overview_headline">Βρέθηκαν\n&lt;accent&gt;προφίλ και επαφές&lt;/accent&gt;</string>
@@ -1115,6 +1117,8 @@
     <string name="subscriptions__expired">Έληξε</string>
     <string name="subscriptions__expires">Λήγει</string>
     <string name="subscriptions__expires_date">Λήγει %1$s</string>
+    <string name="subscriptions__first_payment_failed">Η πρώτη πληρωμή απέτυχε</string>
+    <string name="subscriptions__first_payment_failed_description">Έχεις εγγραφεί, αλλά η πρώτη σου πληρωμή δεν στάλθηκε.</string>
     <string name="subscriptions__frequency">Συχνότητα</string>
     <string name="subscriptions__icon_error">Δεν ήταν δυνατή η φόρτωση αυτής της εικόνας. Επίλεξε άλλη εικόνα και δοκίμασε ξανά.</string>
     <string name="subscriptions__monthly">Μηνιαία</string>
@@ -1143,6 +1147,7 @@
     <string name="subscriptions__propose_subscription">Πρόταση συνδρομής</string>
     <string name="subscriptions__renews">Ανανεώνεται</string>
     <string name="subscriptions__renews_date">Ανανεώνεται %1$s</string>
+    <string name="subscriptions__retry_payment">Επανάληψη πληρωμής</string>
     <string name="subscriptions__status">Κατάσταση</string>
     <string name="subscriptions__subscribed">Εγγεγραμμένος</string>
     <string name="subscriptions__subscribers">Συνδρομητές</string>
@@ -1900,6 +1905,7 @@
     <string name="profile__unlink_error_title">Αδυναμία αποσύνδεσης pubky</string>
     <string name="profile__unlink_pubky">Αποσύνδεση pubky</string>
     <string name="profile__unlink_success">Το pubky αποσυνδέθηκε</string>
+    <string name="profile__update_required">Αυτό το προφίλ χρειάζεται νεότερη έκδοση του Bitkit. Ενημέρωσε την εφαρμογή για να το χρησιμοποιήσεις.</string>
     <string name="profile__your_name">Το όνομά σου</string>
     <string name="profile__your_pubky">Το pubky σου</string>
     <string name="pubky_auth__already_signed_in">Είσαι ήδη συνδεδεμένος</string>
@@ -1951,6 +1957,9 @@
     <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.</string>
     <string name="subscriptions__payment_due_description">Άνοιξε το Bitkit για να ελέγξεις την πληρωμή</string>
     <string name="subscriptions__payment_due_title">Οφειλόμενη πληρωμή συνδρομής</string>
+    <string name="subscriptions__phone_paused_description">Αυτό το πορτοφόλι επαναφέρθηκε σε άλλο τηλέφωνο, γι\' αυτό τα αιτήματα, οι συνδρομές και οι αυτόματες πληρωμές έχουν παυθεί εδώ. Αν χρησιμοποιήσεις αυτό το τηλέφωνο, θα παυθούν στο άλλο.</string>
+    <string name="subscriptions__phone_paused_title">Οι πληρωμές έχουν παυθεί σε αυτό το τηλέφωνο</string>
+    <string name="subscriptions__phone_paused_use">Χρήση αυτού του τηλεφώνου</string>
     <string name="subscriptions__review_and_subscribe">Έλεγχος και εγγραφή</string>
     <string name="subscriptions__subscription">Συνδρομή</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Σύρε για εγγραφή και πληρωμή</string>

@@ -140,6 +140,7 @@ fun SendConfirmScreen(
     savedStateHandle: SavedStateHandle,
     uiState: SendUiState,
     isNodeRunning: Boolean,
+    canAutoStart: Boolean,
     canGoBack: Boolean,
     onBack: () -> Unit,
     onEvent: (SendEvent) -> Unit,
@@ -174,6 +175,9 @@ fun SendConfirmScreen(
             .collect { isSuccess ->
                 isLoading = isSuccess
                 savedStateHandle.remove<Boolean>(PIN_CHECK_RESULT_KEY)
+                if (!isSuccess && uiState.isInitialSubscriptionPayment) {
+                    currentOnEvent(SendEvent.CancelInitialSubscriptionPayment)
+                }
             }
     }
 
@@ -194,6 +198,12 @@ fun SendConfirmScreen(
         } else {
             currentOnEvent(SendEvent.PayConfirmed)
         }
+    }
+
+    LaunchedEffect(uiState.initialSubscriptionPaymentAutoStartPending, canAutoStart) {
+        if (!uiState.initialSubscriptionPaymentAutoStartPending || !canAutoStart) return@LaunchedEffect
+        isLoading = uiState.shouldAutomaticallyPay
+        currentOnEvent(SendEvent.StartInitialSubscriptionPayment)
     }
 
     LaunchedEffect(uiState.initialSubscriptionPaymentNeedsConfirmation) {
@@ -417,6 +427,7 @@ internal fun SendConfirmContent(
                     onEvent(SendEvent.DismissAmountWarning)
                     when {
                         dialog == SanityWarning.RETAINED_HARDWARE_SEND -> onDismissRetainedSendWarning()
+                        uiState.isInitialSubscriptionPayment -> onEvent(SendEvent.CancelInitialSubscriptionPayment)
                         else -> onBack()
                     }
                 },

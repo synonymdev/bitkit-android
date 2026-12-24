@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contact bijgewerkt</string>
     <string name="contacts__edit_contact_title">Contact Bewerken</string>
     <string name="contacts__edit_save_error">Contact opslaan mislukt</string>
+    <string name="contacts__error_loading">Contacten laden mislukt</string>
+    <string name="contacts__error_unavailable">Contacten zijn op dit moment niet beschikbaar. Probeer het later opnieuw.</string>
     <string name="contacts__import_all">Alles importeren</string>
     <string name="contacts__import_from_pubky">Importeren uit Pubky</string>
     <string name="contacts__import_overview_headline">Gevonden:\n&lt;accent&gt;profiel &amp; contacten&lt;/accent&gt;</string>
@@ -1127,6 +1129,8 @@
     <string name="subscriptions__expired">Verlopen</string>
     <string name="subscriptions__expires">Verloopt</string>
     <string name="subscriptions__expires_date">Verloopt op %1$s</string>
+    <string name="subscriptions__first_payment_failed">Eerste betaling mislukt</string>
+    <string name="subscriptions__first_payment_failed_description">U bent geabonneerd, maar uw eerste betaling is niet verzonden.</string>
     <string name="subscriptions__frequency">Frequentie</string>
     <string name="subscriptions__icon_error">Kon deze afbeelding niet laden. Kies een andere afbeelding en probeer het opnieuw.</string>
     <string name="subscriptions__monthly">Maandelijks</string>
@@ -1155,6 +1159,7 @@
     <string name="subscriptions__propose_subscription">Abonnement voorstellen</string>
     <string name="subscriptions__renews">Wordt verlengd</string>
     <string name="subscriptions__renews_date">Wordt verlengd op %1$s</string>
+    <string name="subscriptions__retry_payment">Betaling opnieuw proberen</string>
     <string name="subscriptions__status">Status</string>
     <string name="subscriptions__subscribed">Geabonneerd</string>
     <string name="subscriptions__subscribers">Abonnees</string>
@@ -1906,6 +1911,7 @@
     <string name="profile__sign_out_description">Hiermee wordt uw Pubky-profiel ontkoppeld van Bitkit. U kunt op elk moment opnieuw verbinden.</string>
     <string name="profile__sign_out_title">Profiel ontkoppelen</string>
     <string name="profile__source_lost">Deze pubky is niet meer beschikbaar in Pubky Ring. Uw profiel is ontkoppeld.</string>
+    <string name="profile__update_required">Dit profiel vereist een nieuwere versie van Bitkit. Werk de app bij om het te gebruiken.</string>
     <string name="profile__your_pubky">Uw pubky</string>
     <string name="pubky_auth__already_signed_in">Al ingelogd</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1956,6 +1962,9 @@
     <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit om de betaling te bekijken</string>
     <string name="subscriptions__payment_due_title">Abonnementsbetaling verschuldigd</string>
+    <string name="subscriptions__phone_paused_description">Deze wallet is hersteld op een andere telefoon, daarom zijn verzoeken, abonnementen en automatische betalingen hier gepauzeerd. Als u deze telefoon gebruikt, worden ze op de andere gepauzeerd.</string>
+    <string name="subscriptions__phone_paused_title">Betalingen gepauzeerd op deze telefoon</string>
+    <string name="subscriptions__phone_paused_use">Deze telefoon gebruiken</string>
     <string name="subscriptions__review_and_subscribe">Controleren &amp; abonneren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Veeg om te abonneren &amp; betalen</string>

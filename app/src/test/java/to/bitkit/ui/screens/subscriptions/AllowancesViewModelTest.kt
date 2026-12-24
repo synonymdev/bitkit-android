@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
 import androidx.lifecycle.viewModelScope
+import app.cash.turbine.test
 import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,7 +42,9 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import java.math.BigDecimal
 import kotlin.test.assertEquals
@@ -191,10 +194,16 @@ class AllowancesViewModelTest : BaseUnitTest() {
         runCurrent()
         assertFalse(sut.uiState.value.isLoaded)
 
-        entries.value = emptyList()
+        entries.value = listOf(entry(perPaymentSats = 5_000uL, monthlySats = 50_000uL, limits = null))
         runCurrent()
 
         assertTrue(sut.uiState.value.isLoaded)
+
+        entries.value = null
+        runCurrent()
+
+        assertFalse(sut.uiState.value.isLoaded, "The next wallet's allowances aren't there yet")
+        assertTrue(sut.uiState.value.allowances.isEmpty())
     }
 
     @Test
@@ -263,6 +272,20 @@ class AllowancesViewModelTest : BaseUnitTest() {
         assertEquals(false, saved)
         assertEquals(false, loadedState().isWorking)
         assertEquals(1, loadedState().failures)
+    }
+
+    @Test
+    fun `an answer refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        val paused = pausedWalletError()
+        whenever(walletAllowances.reject(any())).thenReturn(Result.failure(paused))
+
+        ToastEventBus.events.test {
+            sut.decline("id") {}
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
     }
 
     @Test
