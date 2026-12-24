@@ -1721,6 +1721,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nothing is left to open later once a wallet is open or its identity signed out`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        val answer = CompletableDeferred(Result.failure<Unit>(PubkyException.Transport("offline")))
+        var answers: CompletableDeferred<Result<Unit>> = answer
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answers.await() }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+
+        service.start(DISPATCH_ORIGIN)
+        assertTrue(service.mayOpenLater.value)
+        service.runIfCurrent(wallet, isCurrent = true)
+        assertFalse(service.mayOpenLater.value, "Open")
+
+        service.shutdown()
+        answers = CompletableDeferred()
+        val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        service.runIfCurrent(wallet, isCurrent = true)
+        answers.complete(answer.await())
+        overtaken.join()
+        assertSame(wallet, service.nativeWallet)
+        assertFalse(service.mayOpenLater.value, "Opened by another start")
+
+        service.shutdown()
+        service.start(DISPATCH_ORIGIN)
+        assertTrue(service.mayOpenLater.value)
+        service.signOut()
+        assertFalse(service.mayOpenLater.value, "Signed out")
+    }
+
+    @Test
     fun `an open the server asked to wait with is not tried again by itself before that`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val limited = mock<WalletFailure> {

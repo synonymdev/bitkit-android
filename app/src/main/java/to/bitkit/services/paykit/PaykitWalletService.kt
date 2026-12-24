@@ -628,8 +628,8 @@ class PaykitWalletService @Inject constructor(
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
-                // Last, as it has the wallet opened again after that wait.
-                _mayOpenLater.update { isUnreached }
+                // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
+                _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
             }
         } finally {
             startsUnderway.update { it - 1 }
@@ -1039,6 +1039,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        _mayOpenLater.update { false }
         val isBeforeSignIn = pubkyRepo.get().publicKey.value == null
         openSigningWallet?.app = wallet
         listingPauses.reset()
@@ -1354,6 +1355,7 @@ class PaykitWalletService @Inject constructor(
 
     private fun forgetWallet() {
         _isPaused.update { false }
+        _mayOpenLater.update { false }
         allowances.get().reset()
         automaticPayments.get().reset()
     }
