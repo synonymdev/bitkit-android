@@ -987,6 +987,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion ends the sign-in at once, as a sign-out does`() = test {
+        val signIn = sut.signInId.value
+
+        sut.leave(ALICE)
+
+        assertNotEquals(signIn, sut.signInId.value)
+    }
+
+    @Test
     fun `a profile deletion leaves what an identity signed in before keeps here for its next sign-in`() = test {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
 

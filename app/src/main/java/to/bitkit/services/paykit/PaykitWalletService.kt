@@ -1131,8 +1131,7 @@ class PaykitWalletService @Inject constructor(
      * Those of another identity, which signed out here before, stay for its next sign-in: this one's wallet never
      * opened then.
      */
-    suspend fun leave(identity: String?) = stop {
-        hasSignedOut = true
+    suspend fun leave(identity: String?) = endSignIn {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { PubkyPublicKeyFormat.matches(it.identity, identity) }
         if (state != null) {
@@ -1146,7 +1145,7 @@ class PaykitWalletService @Inject constructor(
         val keepsBackup = isPaused.value
         forgetWallet()
         allowSignerRestore()
-        if (state == null) return@stop
+        if (state == null) return@endSignIn
         runSuspendCatching { removeStore { store.delete() } }
             // No identity opens what is left, and the next one to sign in deletes it.
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
