@@ -34,6 +34,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyContactEdits
 import to.bitkit.models.Toast
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
@@ -112,6 +113,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             Unit
         }
         whenever(paykitWalletService.openToken).thenReturn(MutableStateFlow(0L))
+        whenever(paykitWalletService.isPaused).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
         whenever { paykitWalletService.contacts() }.thenAnswer { walletContacts[walletIdentity].orEmpty() }
         repo = PubkyRepo(
@@ -129,6 +131,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             clock = clock,
             vssBackupClient = mock<VssBackupClient>(),
             paykitLegacyImport = mock<PaykitLegacyImport>(),
+            backupRepo = { mock<BackupRepo>() },
         )
     }
 

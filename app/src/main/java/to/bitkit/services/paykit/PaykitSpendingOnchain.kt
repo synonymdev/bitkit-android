@@ -434,6 +434,20 @@ class PaykitSpendingOnchain(
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
 
+    /**
+     * Saves that the transaction of a hardware wallet's send never went out. Its txid goes, as the next payment can be
+     * the very same transaction. Throws [PaykitRailInDoubt] when it can't save, and the send stays open.
+     */
+    fun noteSignedNotSent(attemptId: String) {
+        runCatching {
+            sends.save(attemptId, checkNotNull(sends.send(attemptId)).copy(candidateTxid = null, notSent = true))
+        }.onFailure { throw PaykitRailInDoubt() }
+    }
+
+    /** Whether the transaction [txid] may have gone out for another attempt than [attemptId]. */
+    fun mayBeOutForAnother(attemptId: String, txid: String): Boolean =
+        runCatching { sends.mayHaveSent(txid, except = attemptId) }.getOrDefault(true)
+
     /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
     fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String) {
         val send = PaykitRailOnchainSend(
@@ -521,6 +535,12 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }
+
+    fun mayHaveSent(txid: String, except: String): Boolean = synchronized(lock) {
+        file.load().any { (attemptId, send) ->
+            attemptId != except && !send.notSent && send.candidateTxid.equals(txid, ignoreCase = true)
+        }
+    }
 
     fun save(attemptId: String, send: PaykitRailOnchainSend) = synchronized(lock) {
         file.save(file.load() + (attemptId to send))

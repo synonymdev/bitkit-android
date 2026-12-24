@@ -569,6 +569,30 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit wallet that goes out of use while a profile is still being deleted closes after that`() = test {
+        for (isDeleted in listOf(false, true)) {
+            val deletion = CompletableDeferred<Unit>()
+            whenever(pubkyRepo.awaitProfileDeletion()).doSuspendableAnswer { deletion.await() }
+            if (!isDeleted) started()
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            pubkySignIn.value = PubkySignIn("pubky-key", 1)
+            advanceUntilIdle()
+            clearInvocations(paykitWalletService)
+
+            nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+            advanceUntilIdle()
+            verifyBlocking(paykitWalletService, never()) { close() }
+            verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+            if (isDeleted) pubkySignIn.value = null
+            deletion.complete(Unit)
+            advanceUntilIdle()
+            verifyBlocking(paykitWalletService, times(if (isDeleted) 1 else 0)) { close() }
+            verifyBlocking(paykitWalletService, times(if (isDeleted) 0 else 1)) { shutdown() }
+        }
+    }
+
+    @Test
     fun `a failed paykit wallet open is retried when the network returns or the app comes back`() = test {
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)

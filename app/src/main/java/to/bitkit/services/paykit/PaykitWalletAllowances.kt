@@ -126,7 +126,7 @@ class PaykitWalletAllowances internal constructor(
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
-        wallet = { walletService.get().nativeWallet },
+        wallet = { walletService.get().listedWallet },
         journal = journal,
         walletBackup = walletBackup,
         ioDispatcher = ioDispatcher,

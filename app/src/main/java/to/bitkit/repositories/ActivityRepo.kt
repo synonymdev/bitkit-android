@@ -1298,7 +1298,8 @@ class ActivityRepo @Inject constructor(
     /**
      * Merges [stored], an activity backup another device on the same wallet stored, without replacing anything here:
      * activities missing here are added unless deleted here, a Lightning activity without a note takes the stored
-     * note, and the stored tags and closed channels are added to the ones here. Returns whether anything changed.
+     * note, a payment without a contact the stored one unless the user removed it here, and the stored tags and closed
+     * channels are added to the ones here. Returns whether anything changed.
      */
     suspend fun mergeStoredBackup(stored: ActivityBackupV1): Result<Boolean> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -1355,9 +1356,17 @@ class ActivityRepo @Inject constructor(
                         own == null && remote in missing && remote.v1.crossChain != null
                 }
                 .filter { coreService.activity.setStoredSettledUsdtDelivery(it.v1) }
-            if (noted.isNotEmpty() || settled.isNotEmpty()) notifyActivitiesChanged()
-            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty() ||
-                settled.isNotEmpty()
+            // Only the device that made a payment knows whom it paid. A payment sync can store a missing one first too.
+            val linked = stored.activities.filter { remote ->
+                val contact = remote.contact() ?: return@filter false
+                val id = localIdByStoredId[remote.scopedId()] ?: remote.rawId()
+                val own = local[scopedActivityId(remote.walletId(), id)]
+                (own != null || remote in missing) && own?.contact() == null &&
+                    !cache.isContactDetached(id, remote.walletId()) &&
+                    coreService.activity.setStoredContactIfNone(id, remote.walletId(), contact)
+            }
+            if (noted.isNotEmpty() || settled.isNotEmpty() || linked.isNotEmpty()) notifyActivitiesChanged()
+            listOf(missing, tags, channels, noted, settled, linked).any { it.isNotEmpty() }
         }
     }
 

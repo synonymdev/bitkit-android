@@ -1714,6 +1714,68 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup gives a payment without a contact here the other device's`() = test {
+        val own = createOnchainActivity(id = "payment-id", txId = "shared-tx")
+        stubActivities(listOf(own))
+        stubNothingElseToMerge()
+        whenever(coreService.activity.setStoredContactIfNone("payment-id", own.v1.walletId, PAYEE)).thenReturn(true)
+        // bitkit-ios keys it by its txid.
+        val remote = createOnchainActivity(id = "shared-tx", txId = "shared-tx", contact = PAYEE)
+
+        assertTrue(sut.mergeStoredBackup(storedBackup(remote)).getOrThrow())
+
+        verify(coreService.activity).setStoredContactIfNone("payment-id", own.v1.walletId, PAYEE)
+    }
+
+    @Test
+    fun `mergeStoredBackup offers the contact of a payment missing here, which a sync can store first`() = test {
+        stubActivities(emptyList())
+        stubNothingElseToMerge()
+        val remote = createOnchainActivity(id = "missing", txId = "missing-tx", contact = PAYEE)
+
+        sut.mergeStoredBackup(storedBackup(remote)).getOrThrow()
+
+        inOrder(coreService.activity) {
+            verify(coreService.activity).insertMissing(listOf(remote))
+            verify(coreService.activity).setStoredContactIfNone("missing", remote.v1.walletId, PAYEE)
+        }
+    }
+
+    @Test
+    fun `mergeStoredBackup keeps the contact a payment has here and leaves out one or a payment removed here`() = test {
+        val linked = createOnchainActivity(id = "linked", txId = "linked-tx", contact = "pubkyother")
+        val unlinked = createOnchainActivity(id = "unlinked", txId = "unlinked-tx")
+        val open = createOnchainActivity(id = "open", txId = "open-tx")
+        stubActivities(listOf(linked, unlinked, open))
+        stubNothingElseToMerge()
+        val deleted = createOnchainActivity(id = "deleted", txId = "deleted-tx")
+        val cache = AppCacheData(
+            detachedActivityContacts = setOf(scopedActivityId(unlinked.v1.walletId, "unlinked")),
+            deletedActivities = listOf(scopedActivityId(deleted.v1.walletId, "deleted")),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val remote = listOf(linked, unlinked, open, deleted).map { Activity.Onchain(it.v1.copy(contact = PAYEE)) }
+
+        sut.mergeStoredBackup(storedBackup(*remote.toTypedArray())).getOrThrow()
+
+        verify(coreService.activity, times(1)).setStoredContactIfNone(any(), any(), any())
+        verify(coreService.activity).setStoredContactIfNone("open", open.v1.walletId, PAYEE)
+    }
+
+    private fun storedBackup(vararg activities: Activity) = ActivityBackupV1(
+        createdAt = 1L,
+        activities = activities.toList(),
+        activityTags = emptyList(),
+        closedChannels = emptyList(),
+    )
+
+    private suspend fun stubNothingElseToMerge() {
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredContactIfNone(any(), any(), any())).thenReturn(false)
+    }
+
+    @Test
     fun `mergeStoredBackup offers a missing usdt send's settled delivery to the core queue`() = test {
         val storedV1 = mock<LightningActivity> {
             on { id } doReturn "usdt-send"

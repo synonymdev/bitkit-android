@@ -77,12 +77,24 @@ sealed interface PaykitContactPayment {
          * Asks for the details [publicKey] keeps for this wallet, and for its public ones only if [isPaidPublicly].
          * [ask] is told whether it reads the public ones.
          */
-        suspend fun privateFirst(
+        private suspend fun privateFirst(
             requests: PaykitWalletRequests,
             publicKey: String,
             ask: suspend (Boolean) -> List<PaykitDestination>,
         ): List<PaykitDestination> = runSuspendCatching { ask(false) }.getOrElse {
             if (!isPaidPublicly(requests, publicKey, refusal = it)) throw it
+            ask(true)
+        }
+
+        /**
+         * As [privateFirst] once the details were shown: the public ones only take the place of the contact's own when
+         * its apps send none any more.
+         */
+        suspend fun privateWhileSent(
+            requests: PaykitWalletRequests,
+            ask: suspend (Boolean) -> List<PaykitDestination>,
+        ): List<PaykitDestination> = runSuspendCatching { ask(false) }.getOrElse {
+            if (requests.refusalCode(it) != NO_PRIVATE_LISTS) throw it
             ask(true)
         }
 

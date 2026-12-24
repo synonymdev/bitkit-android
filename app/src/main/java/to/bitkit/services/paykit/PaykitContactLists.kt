@@ -627,9 +627,13 @@ class PaykitContactLists internal constructor(
     }
 
     // At once when Spark or a channel became ready since. The channels' inbound can move around the limit all the time.
+    // An invoice that stays on the channels also moves to one more that is ready, which it doesn't name.
     private fun isOnOtherRail(list: PaykitContactList, goesToSpark: Boolean?): Boolean {
         val invoice = list.invoice ?: return false
-        if (goesToSpark == null || goesToSpark == invoice.channelIds.isEmpty()) return false
+        if (goesToSpark == null) return false
+        if (goesToSpark == invoice.channelIds.isEmpty()) {
+            return !goesToSpark && !invoice.rails.containsAll(rails() - SPARK)
+        }
         return !invoice.rails.containsAll(rails()) ||
             clock.nowMs() - list.madeAtMs >= RAIL_PAUSE.inWholeMilliseconds
     }

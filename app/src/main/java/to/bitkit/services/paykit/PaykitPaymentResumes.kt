@@ -35,6 +35,10 @@ data class PaykitPaymentNews(
     fun notBegun() = copy(begun = begun - 1)
 }
 
+/** Whether Paykit doesn't know yet how the payment ended, or still has to tell the payee. */
+internal val PaymentEntry.isOpen: Boolean
+    get() = stage != PaymentStage.FINISHED && stage != PaymentStage.ABANDONED
+
 /**
  * Tells when Paykit is asked how its payments ended. It asks the payment method only when told to, and goes through
  * every payment the wallet keeps for that, which takes seconds. So that happens once for a wallet just opened and when
@@ -108,7 +112,8 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             val results = next.results.filter { seen.results[it.key] != it.value }
             val known = open.orEmpty()
             val entries = payments()
-            open = entries?.open()
+            // After a question that failed it stays unknown, or nothing would ask that again.
+            if (open != null) open = entries?.open()
             // A payment Paykit began without asking the payment method is open too, and refused until it is asked.
             return entries.orEmpty().any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
         }
@@ -117,9 +122,6 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
     }
 
     private fun List<PaymentEntry>.open(): Set<String> = filter { it.isOpen }.map { it.attemptId }.toSet()
-
-    private val PaymentEntry.isOpen: Boolean
-        get() = stage != PaymentStage.FINISHED && stage != PaymentStage.ABANDONED
 
     // Whether the payment method knows a result that Paykit doesn't: also of one paid after all that failed there.
     private fun PaymentEntry.isBehind(results: Map<String, PaykitMethodAttempt.State>): Boolean {
