@@ -88,6 +88,7 @@ import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.description
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -574,6 +575,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         publicKey.value = null
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
+        // What is sent has the lists read again too.
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
 
         service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
         service.markContactsRead(service.openToken.value)
@@ -2497,6 +2500,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(61.seconds)
         verifyBlocking(wallet) { flush() }
         assertFalse(service.isPaused.value)
+    }
+
+    @Test
+    fun `the lists are read again after a sending pass, which can bring news also when it fails`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        for (failure in listOf(null, AppError("offline"))) {
+            val sending = CompletableDeferred<Unit>()
+            whenever(wallet.flush()).doSuspendableAnswer {
+                sending.await()
+                failure?.let { throw it }
+            }
+            service.sendQueued()
+            runCurrent()
+            clearInvocations(requests)
+
+            sending.complete(Unit)
+            runCurrent()
+
+            verify(requests, description("$failure")).notifyChanged()
+        }
     }
 
     @Test

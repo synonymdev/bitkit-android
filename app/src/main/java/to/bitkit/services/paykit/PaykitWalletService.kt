@@ -1798,7 +1798,7 @@ class PaykitWalletService @Inject constructor(
         val beside = launch {
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
-                    besideFeed(wallet, "send what waits for contacts") { wallet.flush() }
+                    besideFeed(wallet, "send what waits for contacts") { sendWaiting(wallet) }
                 }
             }
             awaitSignIn()
@@ -1880,6 +1880,14 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
             .getOrNull()
             ?.let { requests.get().onAppRemoved(it, wallet) }
+    }
+
+    // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
+    // next read of the feed tells only of some of that.
+    private suspend fun sendWaiting(wallet: NativeWallet) = try {
+        wallet.flush()
+    } finally {
+        requests.get().notifyChanged()
     }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.
