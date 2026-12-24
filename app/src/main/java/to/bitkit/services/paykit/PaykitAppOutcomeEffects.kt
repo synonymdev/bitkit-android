@@ -44,7 +44,8 @@ class PaykitAppOutcomeEffects internal constructor(
     private val onchainSend: (attemptId: String) -> PaykitRailOnchainSend? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
-    private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
+    private val isToldByApp: suspend (attemptId: String, isPaid: Boolean, isShown: Boolean) -> Boolean =
+        { _, _, isShown -> isShown },
     private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
 ) : PaykitOutcomeEffects {
     companion object {
@@ -114,7 +115,7 @@ class PaykitAppOutcomeEffects internal constructor(
         onchainSend = { rails.get().onchainRecord(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
-        isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
+        isToldByApp = pendingPaymentRepo::tellsEnd,
         onPaidAutomatically = { publicKey, sats -> automaticPayments.get().onPaid(publicKey, sats) },
     )
 
@@ -132,14 +133,14 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
-                    !isShown && !isToldByApp(attemptId, true) -> notify(Notice.PAID, null)
+                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, null)
                 }
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
                 // Nobody waits for an automatic payment: its request asks the user now.
-                if (attempt?.allowance == null && !isShown && !isToldByApp(attemptId, false)) {
+                if (attempt?.allowance == null && !isToldByApp(attemptId, false, isShown)) {
                     notify(Notice.FAILED, attempt)
                 }
             }
