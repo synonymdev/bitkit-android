@@ -632,9 +632,15 @@ class PaykitWalletService @Inject constructor(
         startsUnderway.update { it + 1 }
         isOpenRefused = false
         var failure: Throwable? = null
+        var isOvertaken = false
         try {
-            // One that was cancelled, as when its caller goes away, tells nothing.
-            startLocked(dispatchOrigin) { failure = it }.also { signer ->
+            // One that was cancelled, as when its caller goes away, tells nothing. Nor does the failure of one that a
+            // stop, a sign-out or another start overtook.
+            startLocked(dispatchOrigin) { error, isCurrent ->
+                failure = error
+                isOvertaken = !isCurrent
+            }.also { signer ->
+                if (isOvertaken) return@also
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
@@ -654,7 +660,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun startLocked(
         dispatchOrigin: String,
         firstStartedAt: Long? = null,
-        onFailure: (Throwable) -> Unit,
+        onFailure: (error: Throwable, isCurrent: Boolean) -> Unit,
     ): OtherSigner? {
         val answered = ringManagedAnswers.get()
         closeOfAnotherKey()
@@ -680,7 +686,7 @@ class PaykitWalletService @Inject constructor(
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onFailure(it)
+                onFailure(it, isCurrent() && (nativeWallet == null || awaitsSessionCheck))
                 return null
             }
         }
@@ -692,7 +698,7 @@ class PaykitWalletService @Inject constructor(
             if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                onFailure(it)
+                onFailure(it, isCurrent())
                 val signer = when {
                     it is WalletException.UpdateRequired -> OtherSigner.NEWER
                     !isManagedElsewhere(it) -> null
@@ -748,14 +754,15 @@ class PaykitWalletService @Inject constructor(
 
     // Closes a wallet that opened before its session once that is known to be of no use to it. Without an answer, as
     // with no connection, it stays open, and the next start asks again.
-    private suspend fun checkSession(wallet: NativeWallet, onFailure: (Throwable) -> Unit) {
+    private suspend fun checkSession(wallet: NativeWallet, onFailure: (error: Throwable, isCurrent: Boolean) -> Unit) {
         if (uncheckedOpen?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
         val key = identityKey() ?: return
-        ensureSession(key) { nativeWallet === wallet && !isTearingDown }.onSuccess {
+        val isCurrent = { nativeWallet === wallet && !isTearingDown }
+        ensureSession(key, isCurrent).onSuccess {
             if (uncheckedOpen?.wallet === wallet) uncheckedOpen = null
         }.onFailure {
             Logger.warn("Failed to extend the Pubky session of the open Paykit wallet", it, context = TAG)
-            onFailure(it)
+            onFailure(it, isCurrent())
             if (!it.isPubkySessionRefused()) return
             stop { if (nativeWallet === wallet) shutdownLocked(opensAgain = true) }
         }

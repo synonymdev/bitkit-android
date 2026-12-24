@@ -1854,6 +1854,58 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that a sign-out overtook leaves nothing to open later when it fails`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        // The second one checks the session of a wallet that opened before it.
+        for (isOpen in listOf(false, true)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            if (isOpen) service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+            val answer = CompletableDeferred<Result<Unit>>()
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answer.await() }
+            val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+            runCurrent()
+
+            service.signOut()
+            answer.complete(Result.failure(PubkyException.Transport("offline")))
+            overtaken.join()
+
+            assertFalse(service.mayOpenLater.value, "Open: $isOpen")
+        }
+    }
+
+    @Test
+    fun `a start that fails after another one overtook it leaves what that one found out`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        for (isOpened in listOf(false, true)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val refusal = CompletableDeferred<Result<Unit>>()
+            var answer = refusal
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answer.await() }
+            val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+            runCurrent()
+
+            if (isOpened) {
+                service.runIfCurrent(wallet, isCurrent = true)
+            } else {
+                service.shutdown()
+                answer = CompletableDeferred(Result.failure(PubkyException.Transport("offline")))
+                service.start(DISPATCH_ORIGIN)
+            }
+            refusal.complete(Result.failure(AppError("refused")))
+            overtaken.join()
+
+            assertTrue(service.mayOpenAgain(ALICE), "Opened: $isOpened")
+            assertEquals(!isOpened, service.mayOpenLater.value, "Opened: $isOpened")
+        }
+    }
+
+    @Test
     fun `an open the server asked to wait with is not tried again by itself before that`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val limited = mock<WalletFailure> {
