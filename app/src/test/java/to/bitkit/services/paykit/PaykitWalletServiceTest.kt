@@ -1938,10 +1938,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.keepContacts(listOf(ALICE, BOB))
 
-        val order = inOrder(wallet)
+        val order = inOrder(wallet, contactLists)
+        // Before the first request, so the lists are ready when the save ends.
+        order.verify(contactLists).contactsSaving(wallet, listOf(ALICE, BOB))
         order.verify(wallet).keepPeer(ALICE_BYTES)
+        order.verify(contactLists).contactSaved(wallet, ALICE)
         order.verify(wallet).keepPeer(BOB_BYTES)
         order.verify(wallet).unblock(BOB_BYTES)
+        order.verify(contactLists).contactSaved(wallet, BOB)
         verify(wallet, never()).unblock(ALICE_BYTES)
         // Once for who the read says is blocked, and once for who no longer is.
         verify(requests, times(2)).notifyChanged()
@@ -1964,6 +1968,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE)) }
+        verify(contactLists, never()).contactSaved(any(), any())
         assertEquals(1, deny.size)
         assertEquals(emptyList(), sut.contacts())
         verify(contactLists).contactsSaved()

@@ -785,15 +785,20 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
+            val peers = distinctPeers(publicKeys)
             savingContacts {
+                contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
                 val denied = readAllowList(wallet).deny
-                distinctPeers(publicKeys).forEach { peer ->
+                peers.forEach { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
-                    if (denied.none { it.contentEquals(peer) }) return@forEach
-                    requireStillOpen(wallet)
-                    wallet.unblock(peer)
-                    keepBlocked(wallet) { it - setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
+                    val contact = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+                    if (denied.any { it.contentEquals(peer) }) {
+                        requireStillOpen(wallet)
+                        wallet.unblock(peer)
+                        keepBlocked(wallet) { it - contact }
+                    }
+                    contactLists.get().contactSaved(wallet, contact)
                 }
             }
         }
@@ -809,7 +814,7 @@ class PaykitWalletService @Inject constructor(
                 distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
-                    PubkyPublicKeyFormat.fromBytes(peer)
+                    PubkyPublicKeyFormat.fromBytes(peer)?.also { contactLists.get().contactSaved(wallet, it) }
                 }
             }
         }

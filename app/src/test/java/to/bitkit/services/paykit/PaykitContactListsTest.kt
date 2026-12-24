@@ -84,6 +84,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         private val CAROL_BYTES = ByteArray(32) { 3 }
         private val ALICE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ALICE_BYTES))
         private val BOB = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        private val CAROL = checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES))
     }
 
     @get:Rule
@@ -285,6 +286,14 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     /** The feed of the open wallet is read whole. */
     private fun TestScope.read(lists: PaykitContactLists = sut) {
         lists.afterReceive()
+        runCurrent()
+    }
+
+    /** The server keeps [contact], as the end of a save. */
+    private fun TestScope.save(wallet: NativeWallet, contact: ByteArray) {
+        peers += AllowedPeer(contact, kept = true, reply = null)
+        sut.contactSaved(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(contact)))
+        sut.contactsSaved()
         runCurrent()
     }
 
@@ -1141,6 +1150,119 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         assertEquals(listOf(BOB), seen().map { it.first })
+    }
+
+    @Test
+    fun `a contact's list is made beside their save and goes out once it ended, before contacts are read`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        whenever(wallet.allowList()).thenAnswer {
+            steps += "read"
+            AllowList(peers = peers.toList(), deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
+        }
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        assertEquals(listOf("invoice", "address", "backup"), steps)
+
+        save(wallet, BOB_BYTES)
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(listOf("invoice", "address", "backup", "send", "read"), steps)
+        read()
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a save that fails sends nothing and leaves its list for the next`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        sut.contactsSaved()
+        read()
+        assertEquals(emptyList(), seen())
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        save(wallet, BOB_BYTES)
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(2, addresses)
+    }
+
+    @Test
+    fun `a contact removed or blocked right after their save gets no list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        listOf({ peers.removeAll { it.pubky.contentEquals(BOB_BYTES) } }, { denied += BOB_BYTES }).forEach { end ->
+            val backup = CompletableDeferred<Unit>()
+            whenever(backupRepo.backUpWalletBeforeSending()).doSuspendableAnswer {
+                backup.await()
+                true
+            }
+            sut.contactsSaving(wallet, listOf(BOB))
+            save(wallet, BOB_BYTES)
+            sut.removing(wallet, BOB) { end() }
+            backup.complete(Unit)
+            read()
+            assertEquals(emptyList(), seen())
+        }
+        verify(wallet, times(2)).withdrawListFrom(BOB_BYTES)
+    }
+
+    @Test
+    fun `contacts saved one after the other each get their own list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        val backup = CompletableDeferred<Unit>()
+        whenever(backupRepo.backUpWalletBeforeSending()).doSuspendableAnswer {
+            backup.await()
+            true
+        }
+
+        listOf(BOB to BOB_BYTES, CAROL to CAROL_BYTES).forEach { (contact, bytes) ->
+            sut.contactsSaving(wallet, listOf(contact))
+            save(wallet, bytes)
+        }
+        backup.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(BOB to list(2), CAROL to list(3)), seen())
+    }
+
+    @Test
+    fun `a contact saved while the backup server can't be reached gets their list after one try`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        isBackupUploaded = false
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        save(wallet, BOB_BYTES)
+
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(1, steps.count { it == "backup" })
+    }
+
+    @Test
+    fun `a save that ends after its wallet closed gives nothing out in the next one`() = test {
+        val closed = wallet()
+        val following = open(wallet = closed)
+        seen()
+        sut.contactsSaving(closed, listOf(BOB))
+        close(following)
+        open(wallet = wallet())
+
+        sut.contactSaved(closed, BOB)
+        sut.contactsSaved()
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
     }
 
     @Test
