@@ -11001,6 +11001,7 @@ class AppViewModel @Inject constructor(
         walletId: String = WalletScope.default,
         isPendingOnly: Boolean = false,
     ) {
+        val openRequestId = activeIncomingPaymentRequest()?.id
         val contactContext = synchronized(contactPaymentContextLock) {
             val pendingContext = pendingContactPaymentContexts.remove(paymentHashOrTxId)
             val context = pendingContext ?: contactPaymentContext.takeUnless { isPendingOnly }
@@ -11010,8 +11011,10 @@ class AppViewModel @Inject constructor(
             if (preparedContactPaymentContext == context) preparedContactPaymentContext = null
             context
         }
-        // A pending send settling later leaves the send under way alone.
-        if (!isPendingOnly) isSubmittingPaymentRequest = false
+        // An earlier send that ends, like a pending one settling later, leaves the send under way alone.
+        if (!isPendingOnly && contactContext?.incomingPaymentRequest?.id == openRequestId) {
+            isSubmittingPaymentRequest = false
+        }
         contactContext ?: return
 
         viewModelScope.launch {

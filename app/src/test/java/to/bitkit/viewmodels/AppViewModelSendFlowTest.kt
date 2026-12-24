@@ -27771,6 +27771,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request being signed stays under way when the payment before it ends`() = test {
+        val request = paymentRequest()
+        val ended = CompletableDeferred<Unit>()
+        val link = reviewAndGetLink()
+        val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted("txid"))
+        stubOnchainSend("bcrt1qreviewed", 1_000u, sent, ended = ended)
+        confirmCurrentPayment()
+        openLink(link)
+        setActiveContactPaymentContext(testPublicKey, privatePaymentContext(7uL), request)
+        setSendState(
+            sut.sendUiState.value.copy(
+                isPaymentRequest = true,
+                incomingPaymentRequestId = request.id,
+                hardwareWalletId = "hardware-wallet",
+            )
+        )
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
+            ended.complete(Unit)
+            advanceUntilIdle()
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a payment that fails after a link opened leaves the review of the link open`() = test {
         val request = paymentRequest()
         val privateContext = privatePaymentContext(7uL)
