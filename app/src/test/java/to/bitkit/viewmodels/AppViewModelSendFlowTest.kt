@@ -14779,6 +14779,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PaykitIncomingRequest.Status.EXPIRED to "PaymentRequestExpiredToast",
             PaykitIncomingRequest.Status.CANCELLED to "PaymentRequestUnavailableToast",
             PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestUnavailableToast",
+            // As by another phone or app of the user.
+            PaykitIncomingRequest.Status.PAID to "AllowanceRequestPaidToast",
             // No longer listed at all.
             null to "PaymentRequestUnavailableToast",
         )

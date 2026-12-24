@@ -2926,6 +2926,7 @@ class AppViewModel @Inject constructor(
         if (current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null) return
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
+        if (toastPaidRequest(current)) return
         val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
         toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
     }
@@ -2963,7 +2964,7 @@ class AppViewModel @Inject constructor(
         return null
     }
 
-    /** Says that the opened request is already paid, or that an Allowance pays it now, and whether either is so. */
+    /** Says that [request] is already paid, or that an Allowance pays it now, and whether either is so. */
     private fun toastPaidRequest(request: PaykitIncomingRequest?): Boolean {
         val isPaid = request?.status == PaykitIncomingRequest.Status.PAID
         val isBeingPaid = request?.status == PaykitIncomingRequest.Status.BEING_PAID && request.awaitsAutomaticPayment
