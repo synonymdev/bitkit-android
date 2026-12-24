@@ -2133,9 +2133,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a restored app that was removed ends its requests before they are kept, and its session`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
         val restored = ringEnrollment().restored(byteArrayOf(1, 2), missingSignerId = null)
 
-        sut.dropRemoved(restored)
+        service.dropRemoved(restored)
+        runCurrent()
 
         inOrder(requests, backedUpRecords, store, pubkyService) {
             // No wallet is open then.
