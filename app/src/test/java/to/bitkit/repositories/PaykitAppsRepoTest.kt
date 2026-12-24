@@ -1368,6 +1368,19 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the review after the records are restored refuses a link that asks for the user's files too`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer {
+            signer.grantPaths = listOf(GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null))
+        }
+
+        assertEquals(PubkyAuthRequestError.InvalidBitkitClaimCapabilities, approve().exceptionOrNull())
+
+        assertEquals(1, signer.approved.size)
+        signer.reviews.forEach { verify(it).close() }
+    }
+
+    @Test
     fun `a signer that is busy when it is to be restored is waited for`() = test {
         signer.failures += WalletException.SignerRestoreRequired()
         val answers = ArrayDeque(listOf<WalletException?>(inUse(), null))

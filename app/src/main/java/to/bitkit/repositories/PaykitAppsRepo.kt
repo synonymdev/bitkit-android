@@ -330,7 +330,7 @@ class PaykitAppsRepo @Inject constructor(
             // restored records can name another app under the shop's label that the damaged ones didn't.
             callSigner(wallet, { it.approveApp(app) }) { signer ->
                 requireFreeLabel(signer.apps(), shop)
-                signer.reviewApp(authUrl).use { signer.approveApp(it) }
+                signer.review(authUrl).use { signer.approveApp(it) }
             }.also { outcome ->
                 updateApprovals(wallet.signInId) { it.counting(shop.appId, link, isOpen = !outcome.isOver) }
             }
