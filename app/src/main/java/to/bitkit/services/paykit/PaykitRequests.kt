@@ -85,7 +85,7 @@ data class PaykitIncomingRequest(
     val duePeriods: List<BillingPeriod> = emptyList(),
     /** The due periods an attempt may already have paid, never offered again. */
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
-    /** Those of [unclearPeriods] this wallet's own attempt is still open for. */
+    /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
@@ -202,7 +202,8 @@ data class PaykitIncomingRequest(
         /**
          * A recurring request. A proposal is payable for the Billing Period containing [nowMs], or its first before
          * that starts. Subscribing schedules nothing: each period since the acceptance that the user neither paid nor
-         * dismissed is due while it can be paid, and the user pays it. An attempt on one of [attempted] is still open.
+         * dismissed is due while it can be paid, and the user pays it. This wallet is paying those of [attempted] too,
+         * though Paykit may not know it yet.
          */
         fun from(
             request: RecurringRequest,
@@ -215,7 +216,8 @@ data class PaykitIncomingRequest(
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
-            val unclear = attempted + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaid = attempted + request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
+            val unclear = beingPaid + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
             val isCanceled = request.status == RecurringRequestStatus.CANCELLED
             val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
@@ -264,7 +266,7 @@ data class PaykitIncomingRequest(
                 acceptedAtMs = acceptedAtMs,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
-                attemptedPeriods = open.filterTo(mutableSetOf()) { it in attempted },
+                attemptedPeriods = open.filterTo(mutableSetOf()) { it in beingPaid },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,

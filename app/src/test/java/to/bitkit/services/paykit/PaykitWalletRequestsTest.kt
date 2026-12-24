@@ -780,6 +780,7 @@ class PaykitWalletRequestsTest {
             details = emptyList(),
             paid = true,
             mayBePaid = false,
+            beingPaidHere = false,
             credited = false,
             receipt = null,
             allowance = null,

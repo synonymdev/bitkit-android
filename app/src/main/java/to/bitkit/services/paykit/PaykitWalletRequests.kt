@@ -19,7 +19,6 @@ import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
-import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
@@ -200,9 +199,6 @@ class PaykitWalletRequests internal constructor(
 
         /** A subscription that is over: none of its Billing Periods is paid any more. */
         private val STOPPED = setOf(RecurringRequestStatus.CANCELLED, RecurringRequestStatus.REJECTED)
-
-        /** The stages of an attempt that is over: any other may still pay. */
-        private val ENDED_STAGES = setOf(PaymentStage.FINISHED, PaymentStage.ABANDONED)
 
         /** Refusals of a send that say the contact takes no request from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -529,24 +525,19 @@ class PaykitWalletRequests internal constructor(
         }
         val blocked = blockedRead.of(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
-        val payments = paymentsRead.of(wallet).filter { it.period != null }
-        val rails = paymentRails(payments)
+        val rails = paymentRails(paymentsRead.of(wallet).filter { it.period != null })
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val ended = synchronized(keptEndsLock) { keptEnds }
         val requests = listed.entries.mapNotNull { entry ->
             val payee = PubkyPublicKeyFormat.fromBytes(entry.id.payee) ?: return@mapNotNull null
             val key = PaykitIncomingRequest.key(entry.id)
             val request = if (key in ended) PaykitIncomingRequest.ended(entry) else entry
-            val own = payments.filter {
-                it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
-            }
-            val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,
                 nowMs = nowMs,
                 dismissedPeriods = dismissedPeriods[key].orEmpty(),
-                attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
+                attempted = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) },
                 paidWith = request.periods.mapNotNull { view ->
                     rails[PaykitIncomingRequest.key(request.id, view.billingPeriod)]?.let { view.billingPeriod to it }
                 }.toMap(),

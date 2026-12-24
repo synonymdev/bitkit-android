@@ -859,18 +859,25 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `a due period stays pending while an attempt on it is open`() = runTest {
+    fun `a due period is pending while Paykit says this wallet pays it, and in doubt while it may be paid`() = runTest {
         withDays {
             nowMs = DAY + 1
-            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
-            PaymentStage.entries.forEach { stage ->
-                val open = paymentEntry(day(1), stage)
-                val other = paymentEntry(day(1), PaymentStage.PAYING, requestHash = ByteArray(32))
-                whenever(wallet.payments()).thenReturn(listOf(open, other))
+            val subscription = subscription(paid = listOf(day(0)))
+            val running = beingPaid(day(1))
+            // One that failed, or that a restore brought back, can still be open.
+            val open = paymentEntry(day(1), PaymentStage.PAYING)
+            whenever(wallet.payments()).thenReturn(listOf(open))
+            val expected = mapOf(
+                running to PaykitIncomingRequest.Status.BEING_PAID,
+                running.copy(beingPaidHere = false) to PaykitIncomingRequest.Status.MAY_BE_PAID,
+                running.copy(beingPaidHere = false, mayBePaid = false) to PaykitIncomingRequest.Status.PAYABLE,
+            )
+            for ((period, status) in expected) {
+                whenever(wallet.recurringRequests())
+                    .thenReturn(recurringRequestList(subscription.copy(periods = subscription.periods + period)))
                 sut.notifyChanged()
 
-                val isOver = stage == PaymentStage.FINISHED || stage == PaymentStage.ABANDONED
-                assertEquals(isOver, sut.duePayments().single().isPayable, "$stage")
+                assertEquals(status, sut.duePayments().single().status)
             }
         }
     }
@@ -1488,18 +1495,17 @@ class PaykitWalletSubscriptionsTest {
         withDays {
             nowMs = 1
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
-            val payment = paymentEntry(day(0), PaymentStage.PAYING)
             // Paykit marks only a running one as blocked: one a restore holds keeps that status.
             for (status in listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.HELD)) {
-                val listed = recurringRequestList(subscription().copy(status = status))
-                whenever(wallet.recurringRequests()).thenReturn(listed)
-                whenever(wallet.payments()).thenReturn(emptyList())
+                val subscription = subscription().copy(status = status)
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
                 sut.notifyChanged()
 
                 assertTrue(sut.recurringRequests().isEmpty(), "$status")
                 assertTrue(sut.duePayments().isEmpty(), "$status")
 
-                whenever(wallet.payments()).thenReturn(listOf(payment))
+                whenever(wallet.recurringRequests())
+                    .thenReturn(recurringRequestList(subscription.copy(periods = listOf(beingPaid(day(0))))))
                 sut.notifyChanged()
                 assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
             }
@@ -1523,9 +1529,8 @@ class PaykitWalletSubscriptionsTest {
                     paysFor = PaykitIncomingRequest.key(subscription().id, day(0)),
                 )
             )
-            val payment = paymentEntry(day(0), PaymentStage.PAYING)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
-            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val subscription = subscription().copy(periods = listOf(beingPaid(day(0))))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
             assertEquals(listOf(true, true, true), retry.answers(send))
 
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
@@ -1534,13 +1539,13 @@ class PaykitWalletSubscriptionsTest {
                 listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.ENDED, RecurringRequestStatus.HELD)
             for (status in blocked) {
                 whenever(wallet.recurringRequests())
-                    .thenReturn(recurringRequestList(subscription().copy(status = status)))
+                    .thenReturn(recurringRequestList(subscription.copy(status = status)))
                 assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
                 assertEquals(listOf(false, false, false), retry.answers(send), "$status")
             }
 
             whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
-            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
             assertEquals(listOf(true, true, true), retry.answers(send))
         }
     }
@@ -1588,10 +1593,8 @@ class PaykitWalletSubscriptionsTest {
             nowMs = 3 * DAY + 1
             val unclear = periodView(day(1)).copy(paid = false, mayBePaid = true)
             val canceled = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.CANCELLED)
-                .let { it.copy(periods = it.periods + unclear) }
+                .let { it.copy(periods = it.periods + unclear + beingPaid(day(2))) }
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(canceled))
-            val payment = paymentEntry(day(2), PaymentStage.PAYING)
-            whenever(wallet.payments()).thenReturn(listOf(payment))
 
             val listed = sut.recurringRequests().single()
 
@@ -1874,21 +1877,24 @@ class PaykitWalletSubscriptionsTest {
             details = emptyList(),
             paid = true,
             mayBePaid = false,
+            beingPaidHere = false,
             credited = isCredited,
             receipt = null,
             allowance = null,
         )
 
+    private fun beingPaid(period: BillingPeriod) =
+        periodView(period).copy(paid = false, mayBePaid = true, beingPaidHere = true)
+
     private fun paymentEntry(
         period: BillingPeriod,
         stage: PaymentStage,
-        requestHash: ByteArray = HASH,
         endpoint: String = PaykitBitcoin.LIGHTNING_BOLT11,
         isPaid: Boolean = false,
     ) = mock<PaymentEntry> {
         on { attemptId } doReturn ATTEMPT_ID
         on { payee } doReturn PAYER_BYTES
-        on { this.requestHash } doReturn requestHash
+        on { requestHash } doReturn HASH
         on { this.period } doReturn period
         on { this.stage } doReturn stage
         on { this.endpoint } doReturn endpoint
