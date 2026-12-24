@@ -498,12 +498,12 @@ class PaykitAutomaticPayments internal constructor(
         return if (notReady.isEmpty()) PaykitAutomaticPayResult.LIMIT_REACHED else PaykitAutomaticPayResult.WAITING
     }
 
-    // Asked right before a payment goes out, which can be long after it was decided.
+    // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for last, as a
+    // read can bring its removal while the rest waits for the wallet.
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
-        if (wallet()?.admitsContactOf(allowance) != true) return false
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            isAppOnScreen.first()
+            isAppOnScreen.first() && wallet()?.admitsContactOf(allowance) == true
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
