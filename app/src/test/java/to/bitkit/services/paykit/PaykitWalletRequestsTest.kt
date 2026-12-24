@@ -1157,7 +1157,7 @@ class PaykitWalletRequestsTest {
         assertNull(options.expectedPayloadHash)
         assertNull(options.expectedAmount)
         assertFalse(options.publicEndpointsConfirmed)
-        assertEquals(PaykitPreview(), previewed)
+        assertEquals(PaykitPreview(paysFor = PaykitIncomingRequest.key(id)), previewed)
         assertNull(stage.preview)
         verify(wallet, never()).payRequest(any(), any())
 
@@ -1167,7 +1167,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `only the preview of a request with rates says that it has them`() = runTest {
+    fun `a preview says which request it is for, and only one with rates that it has them`() = runTest {
         val rated = request(2, OneTimeRequestStatus.OPEN)
         whenever(rated.conversion).thenReturn(RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))))
         val requests = listOf(request(1, OneTimeRequestStatus.OPEN), rated)
@@ -1186,7 +1186,13 @@ class PaykitWalletRequestsTest {
         requests.forEach { sut.destinations(it.id, held = null) }
         sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
 
-        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), PaykitPreview(hasRates = true), PaykitPreview()), previews)
+        val (plain, withRates) = requests.map { PaykitIncomingRequest.key(it.id) }
+        val expected = listOf<PaykitPreview?>(
+            PaykitPreview(paysFor = plain),
+            PaykitPreview(hasRates = true, paysFor = withRates),
+            PaykitPreview(),
+        )
+        assertEquals(expected, previews)
     }
 
     @Test

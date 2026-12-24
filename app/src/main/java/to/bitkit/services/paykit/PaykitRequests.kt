@@ -461,6 +461,8 @@ data class PaykitPreview(
     val judgesAmount: Boolean = true,
     /** Whether it is of a request that agreed rates, by which Paykit works out what another asset's endpoint gets. */
     val hasRates: Boolean = false,
+    /** The key of the request or Billing Period the payment is for, null for a contact paid without one. */
+    val paysFor: String? = null,
 )
 
 /** What paying a request came to. */

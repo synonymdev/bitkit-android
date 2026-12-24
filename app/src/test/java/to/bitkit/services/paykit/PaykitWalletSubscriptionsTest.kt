@@ -958,7 +958,7 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `only the preview of a period whose subscription has rates says that it has them`() = runTest {
+    fun `a period's preview says which one it is for, and only one with rates that it has them`() = runTest {
         val previews = mutableListOf<PaykitPreview?>()
         whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
             previews += stage.preview
@@ -970,8 +970,9 @@ class PaykitWalletSubscriptionsTest {
             sut.destinationsOf(duePeriod().copy(conversion = conversion))
         }
 
-        val rated = PaykitPreview(hasRates = true)
-        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), rated, rated), previews)
+        val plain = PaykitPreview(paysFor = duePeriod().key)
+        val rated = plain.copy(hasRates = true)
+        assertEquals(listOf<PaykitPreview?>(plain, rated, rated), previews)
     }
 
     @Test

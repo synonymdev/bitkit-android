@@ -722,8 +722,8 @@ class PaykitWalletRequests internal constructor(
             val wallet = openWallet()
             val key = PaykitIncomingRequest.key(id)
             val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-            val hasRates = request?.conversion != null
-            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(held)) {
+            val review = PaykitPreview(hasRates = request?.conversion != null, paysFor = key)
+            preview(review, isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
             }
         }
@@ -737,8 +737,8 @@ class PaykitWalletRequests internal constructor(
             val period = request.period ?: throw PaykitRequestsError.NoDestination()
             val wallet = openWallet()
             readFeedUnlessFresh(wallet)
-            val hasRates = request.conversion != null
-            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(request.held)) {
+            val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
+            preview(review, isPublic = false, confirmed = listOfNotNull(request.held)) {
                 wallet.periodDestinationPreview(request.id, period, it)
             }
         }

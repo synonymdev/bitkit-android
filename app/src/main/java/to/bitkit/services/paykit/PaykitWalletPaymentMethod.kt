@@ -470,7 +470,10 @@ class PaykitWalletPaymentMethod(
         // The review of a request with rates showed what it comes to in USDT.
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
         val supported = candidates.filter { isPayable(it, requestedAmount, hasRates) }
-        if (preview != null) return SelectedEndpoints(previewed(supported, requestedAmount), emptyList())
+        if (preview != null) {
+            val offered = supported.filterNot { isPaidByAnother(it, preview.paysFor) }
+            return SelectedEndpoints(previewed(offered, requestedAmount), emptyList())
+        }
         if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
         val plan = staged?.takeIf { isSelecting(it, requestedAmount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
@@ -479,6 +482,14 @@ class PaykitWalletPaymentMethod(
             payable = covered.sortedBy { rank(it.identifier) }.map { it.id },
             undecided = short.map { notNow(it, "balance too low") },
         )
+    }
+
+    // A contact can still list an invoice that another payment paid, as while its phone is off, and one is paid once.
+    private fun isPaidByAnother(candidate: EndpointCandidate, paysFor: String?): Boolean {
+        if (candidate.identifier != PaykitBitcoin.LIGHTNING_BOLT11) return false
+        val paymentHash = rails.paymentHash(candidate.payload) ?: return false
+        // With a journal that can't be read the payment itself says that it is paid.
+        return runCatching { journal.hasPaidInvoice(paymentHash, paysFor) }.getOrDefault(false)
     }
 
     private fun notNow(candidate: EndpointCandidate, reason: String) =
