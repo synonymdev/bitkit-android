@@ -1001,6 +1001,7 @@ class PaykitWalletService @Inject constructor(
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
                     contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
+                    requests.get().notifyChanged()
                 }
             }
         }
@@ -1741,14 +1742,23 @@ class PaykitWalletService @Inject constructor(
         if (isDue) resumePayments(wallet) else resumedWallet.value = wallet
     }
 
+    /**
+     * Runs a [call] that settles payments. It can change what is listed and leave messages to send, also when it fails
+     * or tells nothing.
+     */
+    private suspend fun <T> settling(call: suspend () -> T): T = try {
+        call()
+    } finally {
+        requests.get().expireReads()
+        sendQueued()
+    }
+
     /** Lets Paykit ask how its open payments ended and handles what it learned. */
     private suspend fun resumePayments(wallet: NativeWallet) {
         letListsBeRead(wallet)
         runSuspendCatching {
             val isNodeRunning = isNodeRunning()
-            val outcomes = wallet.resumePayments()
-            // It can leave messages to send, also without an outcome.
-            sendQueued()
+            val outcomes = settling { wallet.resumePayments() }
             resumedWallet.value = wallet
             // Nor does it tell anything once the node stopped under it.
             if (isNodeRunning && isNodeRunning()) lookedUpWallet = wallet
@@ -1768,10 +1778,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun finishReconciliation(wallet: NativeWallet) {
         if (isReconciled(wallet)) return
         runSuspendCatching {
-            val finish = wallet.finishReconciliation()
-            // Nor does this send what it leaves for contacts.
-            sendQueued()
-            when (finish) {
+            when (val finish = settling { wallet.finishReconciliation() }) {
                 is ReconciliationFinish.Done -> {
                     requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
                     reconciledWallet = wallet
@@ -1884,6 +1891,7 @@ class PaykitWalletService @Inject constructor(
 
     /** The app changed something in the wallet, or may have: what it queued goes out, and the store is backed up. */
     fun onStoreChanged() {
+        requests.get().expireReads()
         storeBackups.onChanged()
         sendQueued()
     }

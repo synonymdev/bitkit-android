@@ -1609,7 +1609,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun showRead(wallet: NativeWallet, hasEvents: Boolean) {
         // What the read left unsaid, such as a restore accounted for, only shows once a list is read again.
-        news.incrementAndGet()
+        expireReads()
         if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
     }
 
@@ -1656,7 +1656,7 @@ class PaykitWalletRequests internal constructor(
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
             // Also one without events can change what is listed.
-            news.incrementAndGet()
+            expireReads()
             behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
             lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
@@ -2029,9 +2029,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** What was read before may be out of date, so who asks next reads it anew. No list reloads for that. */
+    fun expireReads() {
+        news.incrementAndGet()
+    }
+
     /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */
     fun notifyChanged() {
-        news.incrementAndGet()
+        expireReads()
         _changes.tryEmit(Unit)
     }
 

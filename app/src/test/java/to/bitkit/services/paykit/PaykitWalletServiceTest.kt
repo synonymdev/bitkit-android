@@ -1917,7 +1917,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what a resume or a reconciliation leaves to send goes out, also without an outcome`() = feedTest {
+    fun `what a resume or a reconciliation leaves to send goes out, also when it fails or tells nothing`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
@@ -1927,7 +1927,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             if (reports.size == 1) next.await()
             reports.removeFirstOrNull() ?: awaitCancellation()
         }
-        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).doSuspendableAnswer { error("offline") }
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
@@ -1939,8 +1939,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, times(2)) { flush() }
 
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        clearInvocations(requests)
         advanceTimeBy(6.seconds)
         verifyBlocking(wallet, times(1)) { resumePayments() }
+        verify(requests, atLeastOnce()).expireReads()
         verifyBlocking(wallet, times(3)) { flush() }
     }
 
@@ -2689,6 +2691,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
+        clearInvocations(requests)
+
         sut.importBlocks(listOf(ALICE, BOB, CAROL, dave), takenOver = setOf(CAROL))
 
         verify(wallet, never()).block(ALICE_BYTES)
@@ -2700,6 +2704,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(contactLists).removing<Any?>(eq(wallet), eq(dave), any())
             verify(wallet).block(ByteArray(32) { 9 })
         }
+        verify(requests, times(2)).notifyChanged()
         verify(wallet, never()).unblock(any())
         verify(wallet, never()).removeKeptPeer(any())
     }

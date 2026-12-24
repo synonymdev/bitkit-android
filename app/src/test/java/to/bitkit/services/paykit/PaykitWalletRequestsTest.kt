@@ -2265,6 +2265,10 @@ class PaykitWalletRequestsTest {
         sut.requestsOf(PAYER)
         sut.receivedRequests(isShared = false)
         verify(wallet, times(5)).requests()
+
+        sut.expireReads()
+        sut.receivedRequests()
+        verify(wallet, times(6)).requests()
     }
 
     @Test
