@@ -61,7 +61,10 @@ class AllowanceSheetTest {
         on { hasLedgerAlarm } doReturn MutableStateFlow(false)
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
-    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { contacts } doReturn MutableStateFlow(emptyList())
+        on { namedContacts } doReturn MutableStateFlow(emptyList())
+    }
     private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
     private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn MutableStateFlow(CurrencyState()) }
     private val settingsStore = mock<SettingsStore> { on { data } doReturn MutableStateFlow(SettingsData()) }
