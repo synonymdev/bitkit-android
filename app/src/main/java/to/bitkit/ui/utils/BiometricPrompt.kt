@@ -47,11 +47,11 @@ fun BiometricPrompt(
             cancelButtonText = cancelButtonText,
             onAuthSucceeded = {
                 Logger.debug("Biometric auth succeeded")
-                onSuccess()
+                if (isActive) onSuccess()
             },
             onAuthFailed = {
                 Logger.debug("Biometric auth failed")
-                onFailed?.invoke()
+                if (isActive) onFailed?.invoke()
             },
             onAuthError = { errorCode, errorMessage ->
                 Logger.debug("Biometric auth error: code = '$errorCode', message = '$errorMessage'")
@@ -59,7 +59,7 @@ fun BiometricPrompt(
             },
             onUnsupported = {
                 Logger.debug("Biometric auth unsupported")
-                onUnsupported?.invoke()
+                if (isActive) onUnsupported?.invoke()
             },
         )
         try {
