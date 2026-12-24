@@ -123,6 +123,19 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `the PIN of a swipe that paid nothing returns to a review that takes a swipe`() {
+        setContent()
+        composeRule.runOnUiThread { navController.navigateTo(SendRoute.PinCheck) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.returnToSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
+        assertFalse(isLoading)
+    }
+
+    @Test
     fun `a review opened over the PIN or signing of another send is the only one`() {
         setContent()
         for (route in listOf(SendRoute.PinCheck, SendRoute.HardwareSign(0L))) {
