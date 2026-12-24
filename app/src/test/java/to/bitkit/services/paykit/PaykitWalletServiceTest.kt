@@ -147,6 +147,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -2039,6 +2040,69 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertSame(enrolled, service.nativeWallet)
             hosts().forEach { verifyBlocking(it, never()) { restore(any(), any()) } }
+        }
+    }
+
+    @Test
+    fun `the app after one that ring removed enrolls once the identity's own session is ensured`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(storeBackupStore.load(any())).thenReturn(PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)))
+
+        withRemovedRingApp {
+            var answer = Result.failure<Unit>(PubkyException.Transport("offline"))
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer { answer }
+            service.start(DISPATCH_ORIGIN)
+            assertNull(service.nativeWallet)
+            assertTrue(service.mayOpenLater.value)
+
+            answer = Result.success(Unit)
+            service.start(DISPATCH_ORIGIN)
+
+            assertSame(enrolled, service.nativeWallet)
+            hosts().forEach { verifyBlocking(it, never()) { restore(any(), any()) } }
+            inOrder(removed, pubkyRepo, hosts().last()) {
+                verifyBlocking(removed) { shutdown() }
+                verifyBlocking(pubkyRepo, times(2)) { ensureDispatchSession(eq(RING_KEY), any()) }
+                verifyBlocking(hosts().last()) { completeEnrollment(any()) }
+            }
+        }
+    }
+
+    @Test
+    fun `a stop or sign-out while the session of the app after a removed one is ensured wins`() = feedTest {
+        for (end in listOf<suspend (PaykitWalletService) -> Unit>({ it.shutdown() }, { it.signOut() })) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withRemovedRingApp {
+                // Needs the wallet's lock, while a sign-out holds the one this call takes.
+                whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                    end(service)
+                    Result.success(Unit)
+                }
+
+                assertNotNull(withTimeoutOrNull(1.minutes) { service.start(DISPATCH_ORIGIN) })
+
+                assertNull(service.nativeWallet)
+                hosts().forEach { verifyBlocking(it, never()) { completeEnrollment(any()) } }
+            }
+        }
+    }
+
+    @Test
+    fun `a start that finds a removed app twice ends, and leaves the rest to the next one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withRemovedRingApp {
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                save(restored)
+                Result.success(Unit)
+            }
+
+            assertNotNull(withTimeoutOrNull(1.minutes) { service.start(DISPATCH_ORIGIN) })
+
+            assertNull(service.nativeWallet)
+            verifyBlocking(removed, times(2)) { shutdown() }
+            verifyBlocking(pubkyRepo, times(1)) { ensureDispatchSession(any(), any()) }
         }
     }
 

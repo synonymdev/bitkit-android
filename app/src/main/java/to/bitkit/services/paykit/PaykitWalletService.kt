@@ -647,11 +647,16 @@ class PaykitWalletService @Inject constructor(
     // sign-in opens the wallet while the screen asks who manages it.
     private val ringManagedAnswers = AtomicLong(0L)
 
-    private suspend fun startLocked(dispatchOrigin: String, onFailure: (Throwable) -> Unit): OtherSigner? {
+    // [firstStartedAt] is the generation the first run began with, when this is the second.
+    private suspend fun startLocked(
+        dispatchOrigin: String,
+        firstStartedAt: Long? = null,
+        onFailure: (Throwable) -> Unit,
+    ): OtherSigner? {
         val answered = ringManagedAnswers.get()
         closeOfAnotherKey()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
-        val startedAt = generation.get()
+        val startedAt = firstStartedAt ?: generation.get()
         if (!isInUse || isTearingDown) return null
         // Under the lock, so a wallet that is being closed doesn't count as open: this start opens the next one.
         mutex.withLock { nativeWallet }?.let {
@@ -676,7 +681,8 @@ class PaykitWalletService @Inject constructor(
                 return null
             }
         }
-        return mutex.withLock {
+        var isAppDropped = false
+        val otherSigner = mutex.withLock {
             // A stop, sign-out or switch since this start began wins, as does leaving the app: the wallet stays closed.
             if (!isCurrent() || nativeWallet != null) return@withLock null
             if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
@@ -693,10 +699,15 @@ class PaykitWalletService @Inject constructor(
                 if (signer == OtherSigner.RING && isCurrent()) ringManagedAnswers.incrementAndGet()
                 return@withLock signer
             }
+            isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
-            runIfCurrent(wallet, isCurrent(), openedWith = key.secretKeyHex.takeIf { isBeforeSignIn })
+            wallet?.let { runIfCurrent(it, isCurrent(), openedWith = key.secretKeyHex.takeIf { isBeforeSignIn }) }
             null
         }
+        if (!isAppDropped || firstStartedAt != null) return otherSigner
+        // Once more, as the identity's own session can't be ensured under the lock. A stop or sign-out since the first
+        // run began still wins.
+        return startLocked(dispatchOrigin, startedAt, onFailure)
     }
 
     // At launch the wallet this device enrolled doesn't wait for the identity's session, which takes the homeserver a
@@ -1759,11 +1770,13 @@ class PaykitWalletService @Inject constructor(
         WalletConfig(publishesRecord = true),
     )
 
+    // Null when it only dropped an app Ring approved. The next one writes with the identity's own session, which this
+    // start didn't ensure.
     private suspend fun open(
         key: IdentityKey,
         dispatchOrigin: String,
         isCurrent: () -> Boolean,
-    ): NativeWallet {
+    ): NativeWallet? {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
@@ -1796,7 +1809,7 @@ class PaykitWalletService @Inject constructor(
         if (installed != null && state?.ringSession != null) {
             // As an enrollment does first, so no open takes the identity for new and restores that app from its backup.
             stateStore.save(PaykitEnrollmentState.fresh(identity))
-            return open(key, dispatchOrigin, isCurrent)
+            return null
         }
 
         val identitySecret = key.secretKeyHex.fromHex()
