@@ -16218,6 +16218,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request whose record kept changing is reviewed again and never pays itself`() = test {
+        val bolt11 = "lnbcrt1recordchanges"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("conflict"), null))
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+
+        stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests, times(2)) { payReviewedRequest() }
+    }
+
+    @Test
     fun `a dollar request whose rate now gives another amount is reviewed again with that amount`() = test {
         val request = incomingRequest(Amount("usd", "2.50"))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -16790,7 +16812,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a contact's payment that would go elsewhere is reviewed again without a message, and never pays itself`() =
         test {
-            for (code in listOf("destination_changed", "public_endpoint_changed", "no_destination")) {
+            for (code in listOf("destination_changed", "public_endpoint_changed", "conflict", "no_destination")) {
                 clearInvocations(paykitRequests, toastManager)
                 balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
                 openContact(private = { listOf(onchainDestination(1u)) })

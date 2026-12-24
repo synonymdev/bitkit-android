@@ -255,7 +255,8 @@ internal enum class PaykitRefusal(
             "already_paid", "blocked", "counterparty_blocked",
             -> UNAVAILABLE
 
-            "destination_changed", "public_endpoint_changed" -> CHANGED
+            // After a conflict too: Paykit paid nothing, as its record of the payment kept changing.
+            "destination_changed", "public_endpoint_changed", "conflict" -> CHANGED
             "paused" -> PAUSED
             else -> REFUSED
         }
