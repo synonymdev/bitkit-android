@@ -1,5 +1,7 @@
 package to.bitkit.ui.screens.wallets.send
 
+import android.hardware.biometrics.BiometricManager
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -9,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.SavedStateHandle
@@ -21,8 +23,12 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBiometricManager
+import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -33,7 +39,7 @@ import kotlin.test.assertEquals
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class SendConfirmApprovalTest {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private val reviewed = SendUiState(
         address = "bcrt1qreviewed",
@@ -47,6 +53,7 @@ class SendConfirmApprovalTest {
     private val released = mutableListOf<SendUiState>()
     private val approvals = mutableListOf<Boolean>()
     private val events = mutableListOf<SendEvent>()
+    private var isLocked = false
 
     @Test
     fun `a node stop during a released swipe ends its approval`() {
@@ -118,7 +125,7 @@ class SendConfirmApprovalTest {
             repeat(10) { moveBy(Offset(x = width * 0.5f, y = 0f)) }
             up()
         }
-        composeRule.waitUntil { SendEvent.SwipeToPay in events }
+        composeRule.waitUntil { events.any { it is SendEvent.SwipeToPay } }
         composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
     }
 
@@ -148,6 +155,39 @@ class SendConfirmApprovalTest {
         assertEquals(emptyList(), events)
     }
 
+    @Test
+    fun `a swipe pays the send it was made on when another opens right after it`() {
+        releaseSwipe()
+        composeRule.mainClock.advanceTimeUntil { isLocked }
+        assertEquals(emptyList(), events)
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+    }
+
+    @Test
+    fun `a send opened over the biometrics of another is not covered by them`() {
+        val biometrics = requireNotNull(composeRule.activity.getSystemService(BiometricManager::class.java))
+        Shadow.extract<ShadowBiometricManager>(biometrics).run {
+            setCanAuthenticate(true)
+            setAuthenticatorType(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }
+        shown = reviewed.copy(shouldConfirmPay = true)
+        renderSend(asksForBiometrics = true)
+        composeRule.onNodeWithTag("Biometrics").assertExists()
+        assertEquals(true, approvals.last())
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("Biometrics").assertDoesNotExist()
+        assertEquals(false, approvals.last())
+    }
+
     private fun releaseSwipe() {
         renderSend()
         composeRule.mainClock.autoAdvance = false
@@ -167,16 +207,20 @@ class SendConfirmApprovalTest {
         }
     }
 
-    private fun renderSend() {
+    private fun renderSend(asksForBiometrics: Boolean = false) {
         val settings = mock<SettingsViewModel> {
-            on { isPinEnabled } doReturn MutableStateFlow(false)
-            on { isPinForPaymentsEnabled } doReturn MutableStateFlow(false)
-            on { isBiometricEnabled } doReturn MutableStateFlow(false)
+            on { isPinEnabled } doReturn MutableStateFlow(asksForBiometrics)
+            on { isPinForPaymentsEnabled } doReturn MutableStateFlow(asksForBiometrics)
+            on { isBiometricEnabled } doReturn MutableStateFlow(asksForBiometrics)
+        }
+        val app = mock<AppViewModel> {
+            on { canUseBiometrics } doReturn MutableStateFlow(asksForBiometrics)
         }
         composeRule.setContent {
             CompositionLocalProvider(
                 LocalInspectionMode provides true,
                 LocalSettingsViewModel provides settings,
+                LocalAppViewModel provides app,
             ) {
                 AppThemeSurface {
                     SendConfirmScreen(
@@ -190,6 +234,7 @@ class SendConfirmApprovalTest {
                         onClickAddTag = {},
                         onClickTag = {},
                         onNavigateToPin = {},
+                        onLockChange = { isLocked = it },
                         onApprovalChange = { approvals += it },
                         onSwipeRelease = { released.add(it) },
                     )

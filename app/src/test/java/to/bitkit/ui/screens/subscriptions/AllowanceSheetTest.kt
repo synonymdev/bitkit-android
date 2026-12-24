@@ -31,6 +31,7 @@ import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
@@ -61,6 +62,7 @@ class AllowanceSheetTest {
         on { hasLedgerAlarm } doReturn MutableStateFlow(false)
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
+    private val paykitWalletService = mock<PaykitWalletService> { on { signInId } doReturn MutableStateFlow(0L) }
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn MutableStateFlow(emptyList())
         on { namedContacts } doReturn MutableStateFlow(emptyList())
@@ -132,6 +134,7 @@ class AllowanceSheetTest {
         val viewModel = AllowancesViewModel(
             context = mock<Context> { on { getString(any()) } doReturn "" },
             walletAllowances = walletAllowances,
+            paykitWalletService = paykitWalletService,
             pubkyRepo = pubkyRepo,
             targetsRepo = targetsRepo,
             currencyRepo = currencyRepo,

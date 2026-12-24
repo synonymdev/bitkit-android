@@ -21,6 +21,7 @@ import to.bitkit.models.PROFILE_NAME_MAX_LENGTH
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
 import to.bitkit.models.takeCodePoints
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
@@ -210,6 +211,10 @@ class CreateProfileViewModel @Inject constructor(
                         title = context.getString(R.string.profile__edit_tags_error),
                     )
                     completeCreate()
+                    return@onFailure
+                }
+                if (it == PubkyContactError.SignInChanged) {
+                    Logger.info("Stopped creating the profile after the Pubky sign-in ended", context = TAG)
                     return@onFailure
                 }
                 Logger.error("Failed to create identity", it, context = TAG)

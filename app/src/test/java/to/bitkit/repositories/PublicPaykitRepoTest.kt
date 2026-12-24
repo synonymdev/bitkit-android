@@ -106,6 +106,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     private var held = listOf<PublicEndpoint>()
     private val isSetupPending = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
+    private val isProfileUnread = MutableStateFlow(false)
     private val isWiping = MutableStateFlow(false)
 
     private val sut = PublicPaykitRepo(
@@ -130,6 +131,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         whenever(pubkyStore.data).thenReturn(pubkyData)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isSetupPending)
         whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
         whenever(backupRepo.isWiping).thenReturn(isWiping)
         whenever { settingsStore.update(any()) }.thenAnswer {
             settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
@@ -213,6 +215,19 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
 
         verify(wallet).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `nothing is shared before it is known whether there is a profile, and then at once`() = test {
+        isProfileUnread.value = true
+        val following = launch { sut.followSharing(wallet) }
+        sut.syncIfOwed(wallet)
+        assertEquals(emptyList(), held)
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+
+        isProfileUnread.value = false
+        assertTrue(held.isNotEmpty())
+        following.cancel()
     }
 
     @Test

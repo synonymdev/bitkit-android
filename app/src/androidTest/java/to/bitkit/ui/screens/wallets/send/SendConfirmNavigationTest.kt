@@ -118,7 +118,7 @@ class SendConfirmNavigationTest {
                                 canGoBack = false,
                                 onBack = {},
                                 onEvent = { event ->
-                                    if (event == SendEvent.SwipeToPay) {
+                                    if (event is SendEvent.SwipeToPay) {
                                         swipes++
                                         if (!holdConfirmation) navController.navigateToCoinSelection()
                                     } else if (event is SendEvent.PaymentMethodSelect) {

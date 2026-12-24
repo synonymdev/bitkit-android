@@ -436,6 +436,41 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save tried again sends the fields as pubky app took them, and what was typed since`() = test {
+        val long = List(6) { PubkyProfileLink("Link $it", "https://example.com/$it") }
+        val taken = createProfile(long.take(5)).copy(bio = "Fitted")
+        val created = ProfileEditBase(taken, "created", signIn = SIGN_IN)
+        // Without a photo it is the tags that failed.
+        listOf(true, false).forEach { hasPhoto ->
+            reset(pubkyRepo)
+            val sut = createSut(links = long, revision = null)
+            if (hasPhoto) selectAvatar(sut)
+            advanceUntilIdle()
+            whenever(pubkyRepo.profileEditBase()).thenReturn(created)
+            whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN)))
+                .thenReturn(Result.failure(TestAppError("Offline")), Result.success("pubky://avatar"))
+            val saves = mutableListOf<List<Any?>>()
+            whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+                saves.add(it.arguments.take(3))
+                if (saves.size == 1) sut.onNameChange("Alicia")
+                val hasFailed = saves.size == 1 && !hasPhoto
+                if (hasFailed) Result.failure<Unit>(PubkyProfileTagsNotSavedError(created)) else Result.success(Unit)
+            }
+
+            sut.save()
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.isSaving)
+            sut.save()
+            advanceUntilIdle()
+
+            assertEquals<List<List<Any?>>>(
+                listOf(listOf("Alice", "Hello", long), listOf("Alicia", "Fitted", long.take(5))),
+                saves,
+            )
+        }
+    }
+
+    @Test
     fun `a new profile that can't be saved uploads no photo`() = test {
         val steps = mutableListOf<String>()
         stubPhotoSaves(steps) { Result.failure(TestAppError("Offline")) }

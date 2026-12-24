@@ -160,9 +160,10 @@ fun SendConfirmScreen(
     var isLoading by rememberSaveable { mutableStateOf(false) }
     // A first payment goes out by itself once. Back on this review, it is the user's.
     var isSwipedByHand by rememberSaveable { mutableStateOf(false) }
-    var showBiometrics by remember { mutableStateOf(false) }
+    var showBiometrics by remember(uiState.session) { mutableStateOf(false) }
     var isSwipeReleased by remember { mutableStateOf(false) }
     val currentOnEvent by rememberUpdatedState(onEvent)
+    val isInitialSubscriptionPayment by rememberUpdatedState(uiState.isInitialSubscriptionPayment)
 
     val settings = settingsViewModel ?: return
     val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
@@ -178,7 +179,7 @@ fun SendConfirmScreen(
             .collect { isSuccess ->
                 isLoading = isSuccess
                 savedStateHandle.remove<Boolean>(PIN_CHECK_RESULT_KEY)
-                if (!isSuccess && uiState.isInitialSubscriptionPayment) {
+                if (!isSuccess && isInitialSubscriptionPayment) {
                     currentOnEvent(SendEvent.CancelInitialSubscriptionPayment)
                 }
             }
@@ -262,7 +263,7 @@ fun SendConfirmScreen(
             isSwipeReleased = false
             scope.launch {
                 delay(300.milliseconds)
-                onEvent(SendEvent.SwipeToPay)
+                onEvent(SendEvent.SwipeToPay(uiState.session))
             }
         },
         onBiometricsSuccess = {

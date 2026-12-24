@@ -29,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
@@ -47,6 +48,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
@@ -68,6 +70,7 @@ class AllowancesScreenTest {
 
     private val app: AppViewModel = mock()
     private val walletAllowances: PaykitWalletAllowances = mock()
+    private val paykitWalletService = mock<PaykitWalletService> { on { signInId } doReturn MutableStateFlow(0L) }
     private val pubkyRepo: PubkyRepo = mock()
     private val targetsRepo: PaykitRequestTargetsRepo = mock()
     private val currencyRepo: CurrencyRepo = mock()
@@ -102,6 +105,7 @@ class AllowancesScreenTest {
         viewModel = AllowancesViewModel(
             context = context,
             walletAllowances = walletAllowances,
+            paykitWalletService = paykitWalletService,
             pubkyRepo = pubkyRepo,
             targetsRepo = targetsRepo,
             currencyRepo = currencyRepo,
