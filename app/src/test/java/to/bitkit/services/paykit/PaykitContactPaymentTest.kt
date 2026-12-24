@@ -3,8 +3,10 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -12,6 +14,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -34,11 +37,13 @@ class PaykitContactPaymentTest : BaseUnitTest() {
 
     private var usesUsdt = false
     private var isSaved = false
+    private var hasSentList = false
     private val receivedLists = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val requests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { usesUsdt }
         on { receivedLists } doReturn receivedLists
         on { isContact(CONTACT) } doAnswer { isSaved }
+        on { hasSentList(CONTACT) } doAnswer { hasSentList }
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
 
@@ -55,7 +60,6 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     @Test
     fun `a saved contact without a list that can be used is never paid at its public details`() = test {
         isSaved = true
-        // Paykit answers the same for a list that never came and for one that is used up or expired.
         val messages = mapOf(
             "waiting_for_list" to R.string.contacts__pay_private_link_pending,
             "no_destination" to R.string.slashtags__error_pay_empty_msg,
@@ -66,12 +70,25 @@ class PaykitContactPaymentTest : BaseUnitTest() {
             assertEquals(PaykitContactPayment.Failure(message), resolve(), code)
         }
         verifyPublicNeverRead()
-        assertEquals(12.seconds.inWholeMilliseconds, currentTime, "Only a list that may still come is waited for")
+        assertEquals(0L, currentTime, "Who never sent a list isn't waited for")
     }
 
     @Test
-    fun `a saved contact opens as soon as its list arrives`() = test {
+    fun `a saved contact whose list is used up or expired is waited for as on 3_2`() = test {
         isSaved = true
+        hasSentList = true
+        stub(private = { throw Refusal("waiting_for_list") }, public = { listOf(destination(isPublic = true)) })
+
+        assertEquals(PaykitContactPayment.Failure(R.string.slashtags__error_pay_waiting_msg), resolve())
+
+        assertEquals(12.seconds.inWholeMilliseconds, currentTime)
+        verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `a saved contact opens as soon as its next list arrives`() = test {
+        isSaved = true
+        hasSentList = true
         val kept = destination(isPublic = false)
         var asks = 0
         var hasUsableList = false
@@ -100,8 +117,31 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a list that arrives just before the wait ends still opens the contact`() = test {
+        isSaved = true
+        hasSentList = true
+        val kept = destination(isPublic = false)
+        var hasUsableList = false
+        whenever { requests.contactDestinations(any(), any(), eq(false), any()) }.doSuspendableAnswer {
+            if (!hasUsableList) throw Refusal("waiting_for_list")
+            // Paykit reads the list it just got.
+            delay(1.seconds)
+            listOf(kept)
+        }
+        val opening = async { resolve() }
+        advanceTimeBy(11.5.seconds)
+        assertTrue(opening.isActive)
+
+        hasUsableList = true
+        receivedLists.update { it + (CONTACT to 1) }
+
+        assertEquals(PaykitContactPayment.Open(listOf(kept)), opening.await())
+    }
+
+    @Test
     fun `leaving ends the wait for a saved contact's list`() = test {
         isSaved = true
+        hasSentList = true
         var asks = 0
         stub(private = {
             asks++

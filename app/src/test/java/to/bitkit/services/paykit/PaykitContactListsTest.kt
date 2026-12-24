@@ -1220,6 +1220,35 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `who ever sent this app a list is remembered, also once removed, until another app takes over`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertFalse(sut.hasSentList(ALICE))
+
+        sut.listsReceived(wallet, setOf(ALICE))
+        sut.listsReceived(wallet, setOf(BOB))
+        sut.removing(wallet, BOB) {}
+        sut.withdrawAll(wallet)
+        sut.forgetAll()
+
+        val restarted = createSut()
+        assertEquals(listOf(true, true, false), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
+
+        appId = byteArrayOf(2)
+        restarted.listsReceived(wallet(), setOf(CAROL))
+        assertEquals(listOf(false, false, true), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
+    }
+
+    @Test
+    fun `a list that a wallet closed meanwhile received is not remembered for the open one`() = test {
+        openWallet = wallet()
+
+        sut.listsReceived(wallet(), setOf(ALICE))
+
+        assertFalse(sut.hasSentList(ALICE))
+    }
+
+    @Test
     fun `no list is made while spark connects, as it would lack lightning, but one is if spark can't start`() = test {
         canReceive = false
         sparkState.update { SparkState(isSupported = true) }

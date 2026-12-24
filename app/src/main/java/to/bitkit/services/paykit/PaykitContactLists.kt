@@ -296,13 +296,24 @@ class PaykitContactLists internal constructor(
     /** Reads the file again once the store it lives in was deleted. */
     fun reload() = synchronized(recordLock) { loaded = null }
 
+    /** Remembers that [senders] sent [wallet] a list: Paykit answers the same for a used-up list as for none at all. */
+    suspend fun listsReceived(wallet: NativeWallet, senders: Set<String>) {
+        val appId = wallet.appId().toHex()
+        if (!isOpen(wallet)) return
+        change { record -> record.of(appId).let { it.copy(senders = it.senders + senders) } }
+    }
+
+    /** Whether [contact] ever sent a list to this app of the identity. */
+    fun hasSentList(contact: String): Boolean = contact in record().senders
+
     /** Whom each invoice of a list was made for, by lowercase payment hash. */
     fun contactsByPaymentHash(): Map<String, String> = loaded().contactsByPaymentHash
 
     private suspend fun pass(open: OpenWallet) {
         lightningRepo.get().lightningState.first { it.hasSyncedSavings }
         if (isHalted()) return
-        forgetListsOfAnotherApp(open.native.appId().toHex())
+        val appId = open.native.appId().toHex()
+        change { it.of(appId) }
         sendFirstLists(open)
         val allowed = currentAllowList(open.native)
         val contacts = allowed.list.contacts()
@@ -374,9 +385,11 @@ class PaykitContactLists internal constructor(
         )
     }
 
-    // An app of the identity installed since, as after Pubky Ring removed the one before, has sent nobody a list.
-    private fun forgetListsOfAnotherApp(appId: String) = change {
-        if (it.appId == appId) it else it.copy(appId = appId, lists = emptyMap(), withdrawing = emptySet())
+    // An app of the identity installed since, as after Pubky Ring removed the one before, has sent and got no list.
+    private fun PaykitContactListsRecord.of(appId: String): PaykitContactListsRecord = if (this.appId == appId) {
+        this
+    } else {
+        copy(appId = appId, lists = emptyMap(), withdrawing = emptySet(), senders = emptySet())
     }
 
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
@@ -778,6 +791,8 @@ data class PaykitContactListsRecord(
     val paymentHashes: Map<String, List<String>> = emptyMap(),
     /** Those whose list Paykit still has to withdraw. */
     val withdrawing: Set<String> = emptySet(),
+    /** Those who ever sent the app a list, also after they were removed. */
+    val senders: Set<String> = emptySet(),
 )
 
 /** The one payment list a contact holds, made only for them. */

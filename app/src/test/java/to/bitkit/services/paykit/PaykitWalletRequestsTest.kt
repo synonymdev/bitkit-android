@@ -97,6 +97,7 @@ import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
+import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -134,6 +135,7 @@ class PaykitWalletRequestsTest {
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private var storeChanges = 0
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
+    private var onListsReceived: suspend (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
     @Before
@@ -230,6 +232,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
+        onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -3609,12 +3612,21 @@ class PaykitWalletRequestsTest {
                 ),
             ),
         )
+        val list = receiveReport(message("paykit.private_payment_list"))
+        val remembered = mutableListOf<Triple<NativeWallet, Set<String>, Int?>>()
+        onListsReceived = { of, senders -> remembered += Triple(of, senders, sut.receivedLists.value[PAYER]) }
         sut.onRead(wallet, receiveReport(message("paykit.payment_request")))
         assertEquals(emptyMap(), sut.receivedLists.value)
 
-        repeat(2) { sut.onRead(wallet, receiveReport(message("paykit.private_payment_list"))) }
+        repeat(2) { sut.onRead(wallet, list) }
 
         assertEquals(mapOf(PAYER to 2), sut.receivedLists.value)
+        // Before whoever waits for the list hears of it.
+        assertEquals(listOf(Triple(wallet, setOf(PAYER), null), Triple(wallet, setOf(PAYER), 1)), remembered)
+
+        onListsReceived = { _, _ -> throw AppError("disk full") }
+        assertEquals(PaykitFeedReadEnd.COMPLETE, sut.onRead(wallet, list))
+        assertEquals(mapOf(PAYER to 3), sut.receivedLists.value)
     }
 
     @Test

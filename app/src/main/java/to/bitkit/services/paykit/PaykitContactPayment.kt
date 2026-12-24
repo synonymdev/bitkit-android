@@ -2,11 +2,14 @@ package to.bitkit.services.paykit
 
 import androidx.annotation.StringRes
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.takeWhile
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.Logger
@@ -40,7 +43,7 @@ sealed interface PaykitContactPayment {
                 }
             }.fold(
                 onSuccess = { Open(it) },
-                onFailure = { failure(requests, it) },
+                onFailure = { failure(requests, publicKey, it) },
             )
 
         /** Paykit asks the contact for a list itself, so [ask] runs again only once one arrives. */
@@ -53,14 +56,18 @@ sealed interface PaykitContactPayment {
             // From before the first ask, so none arrives unseen.
             val known = requests.receivedLists.value[publicKey]
             val first = runSuspendCatching { ask() }
-            if (!first.isWaiting()) return first.getOrThrow()
-            val later = withTimeoutOrNull(LIST_WAIT) {
-                requests.receivedLists.map { it[publicKey] }
-                    .distinctUntilChanged()
-                    .filter { it != known }
-                    .map { runSuspendCatching { ask() } }
-                    .first { !it.isWaiting() }
+            // One who never sent a list may not have added this wallet back. A later tap finds the one asked for now.
+            if (!first.isWaiting() || !requests.hasSentList(publicKey)) return first.getOrThrow()
+            val arrivals = requests.receivedLists.map { it[publicKey] }.distinctUntilChanged().filter { it != known }
+            val end = flow {
+                delay(LIST_WAIT)
+                emit(null)
             }
+            // The end stops only the wait: an ask for a list that arrived in time still finishes.
+            val later = merge(arrivals, end)
+                .takeWhile { it != null }
+                .map { runSuspendCatching { ask() } }
+                .firstOrNull { !it.isWaiting() }
             return (later ?: first).getOrThrow()
         }
 
@@ -89,9 +96,13 @@ sealed interface PaykitContactPayment {
                 else -> false
             }
 
-        private fun failure(requests: PaykitWalletRequests, error: Throwable): Failure {
+        private suspend fun failure(
+            requests: PaykitWalletRequests,
+            publicKey: String,
+            error: Throwable,
+        ): Failure {
             Logger.warn("A contact can't be paid now: '${PaykitWalletService.describe(error)}'", context = TAG)
-            return Failure(requests.failureMessage(error))
+            return Failure(requests.failureMessage(publicKey, error))
         }
 
         /** Whether [publicKey] lists public details this wallet may pay. */
@@ -126,12 +137,13 @@ sealed interface PaykitContactPayment {
     }
 }
 
-/** Why a contact can't be paid now, as the user is told. */
+/** Why [publicKey] can't be paid now, as the user is told. */
 @StringRes
-fun PaykitWalletRequests.failureMessage(error: Throwable): Int {
+suspend fun PaykitWalletRequests.failureMessage(publicKey: String, error: Throwable): Int {
     val code = refusalCode(error)
     return when {
-        // It never sent a list, or the one it sent is used up or expired.
+        // The list it sent is used up or expired, or it never sent one.
+        code == WAITING_FOR_LIST && hasSentList(publicKey) -> R.string.slashtags__error_pay_waiting_msg
         code == WAITING_FOR_LIST -> R.string.contacts__pay_private_link_pending
         code in WITHOUT_DETAILS -> R.string.slashtags__error_pay_empty_msg
         code == "waiting_for_list_clock_behind" -> R.string.wallet__contact_pay_clock_behind

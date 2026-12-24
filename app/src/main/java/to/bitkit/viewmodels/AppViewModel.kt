@@ -2850,7 +2850,7 @@ class AppViewModel @Inject constructor(
         if (activeContactPayment !== payment) return null
         val ways = asked.getOrElse {
             Logger.warn("Failed to read where a contact is paid now", it, context = TAG)
-            toastContactFailure(paykitRequests.failureMessage(it))
+            toastContactFailure(paykitRequests.failureMessage(payment.publicKey, it))
             return null
         }
         if (_sendUiState.value.enteredAmount != amount) return null
