@@ -1703,6 +1703,24 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact whose list can't be withdrawn as the identity leaves keeps no other one from it`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        withdrawalRefusals += "transport"
+
+        sut.withdrawAll(wallet)
+
+        verify(wallet).withdrawListFrom(ALICE_BYTES)
+        verify(wallet).withdrawListFrom(BOB_BYTES)
+        assertTrue(sut.hasListsToWithdraw)
+        // Only the one that failed is still owed.
+        sut.withdrawAll(wallet)
+        verify(wallet, times(3)).withdrawListFrom(any())
+        assertFalse(sut.hasListsToWithdraw)
+    }
+
+    @Test
     fun `the last hundred invoices of a contact name them`() = test {
         open()
         repeat(100) {

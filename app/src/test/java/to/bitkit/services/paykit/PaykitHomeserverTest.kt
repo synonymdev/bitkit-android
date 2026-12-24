@@ -7,14 +7,19 @@ import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.paykit.HomeserverException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
@@ -83,13 +88,45 @@ class PaykitHomeserverTest {
                 .thenReturn(byteArrayOf(1))
             core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OTHER_KEY$PATH"), eq(MAX)) } }
                 .thenReturn(byteArrayOf(2))
-            val sut = PaykitHomeserver(appScope()) { key -> "secret".takeIf { key == "pubky$OWN_KEY" } }
+            val sut = PaykitHomeserver(
+                appScope(),
+                sessionSecret = { key -> "secret".takeIf { key == "pubky$OWN_KEY" } },
+            )
 
             assertContentEquals(byteArrayOf(1), sut.get(OWN, PATH))
             assertContentEquals(byteArrayOf(2), sut.get(OTHER, PATH))
             assertFailsWith<HomeserverException.Refused> { sut.get(OTHER, PRIVATE_PATH) }
             assertFailsWith<HomeserverException.Refused> { sut.put(OTHER, PATH, byteArrayOf(3)) }
             assertFailsWith<HomeserverException.Refused> { sut.delete(OTHER, PATH) }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `only what a session alone can do waits for one that is being restored`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+                .thenReturn(byteArrayOf(2))
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX)) } }
+                .thenReturn(byteArrayOf(1))
+            val restored = CompletableDeferred<String?>()
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { null }) { restored.await() }
+
+            assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH))
+            val calls = listOf(
+                async { sut.get(OWN, PRIVATE_PATH) },
+                async { sut.put(OWN, PATH, BYTES) },
+                async { sut.delete(OWN, PATH) },
+            )
+            runCurrent()
+            assertTrue(calls.none { it.isCompleted })
+
+            restored.complete("secret")
+            calls.awaitAll()
+            assertContentEquals(byteArrayOf(1), calls.first().await() as ByteArray?)
+            core.verify { runBlocking { pubkySessionPut(eq("secret"), eq(PATH), eq(BYTES)) } }
+            core.verify { runBlocking { pubkySessionDelete(eq("secret"), eq(PATH)) } }
         }
     }
 
@@ -102,7 +139,7 @@ class PaykitHomeserverTest {
                 .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
             core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
                 .thenReturn(byteArrayOf(2))
-            val sut = PaykitHomeserver(appScope()) { "secret" }
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
             assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH))
             assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH))
@@ -118,7 +155,7 @@ class PaykitHomeserverTest {
                 .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
             core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PRIVATE_PATH"), eq(MAX)) } }
                 .thenReturn(byteArrayOf(2))
-            val sut = PaykitHomeserver(appScope()) { "secret" }
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
             assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
             assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
@@ -134,7 +171,7 @@ class PaykitHomeserverTest {
                 .thenAnswer { throw PubkyException.FetchFailed("read Pubky file (HTTP 400)") }
             core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
                 .thenReturn(byteArrayOf(2))
-            val sut = PaykitHomeserver(appScope()) { "secret" }
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
             assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
             assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
@@ -157,7 +194,7 @@ class PaykitHomeserverTest {
                 .doSuspendableAnswer { hang() }
             core.`when`<Any> { runBlocking { pubkySessionDelete(eq("secret"), eq(PATH)) } }
                 .doSuspendableAnswer { hang() }
-            val sut = PaykitHomeserver(appScope()) { "secret" }
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
             val calls = listOf<suspend () -> Unit>(
                 { sut.get(OWN, PATH) },
                 { sut.put(OWN, PATH, BYTES) },

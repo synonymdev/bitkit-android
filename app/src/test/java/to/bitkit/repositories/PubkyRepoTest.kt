@@ -161,9 +161,11 @@ class PubkyRepoTest : BaseUnitTest() {
     private val pubkyService = mock<PubkyService>()
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
     private val ringShop = mock<PaykitRingShopApproval>()
+    private val isWalletPaused = MutableStateFlow(false)
     private val paykitWalletService = mock<PaykitWalletService> {
         on { ringSignIn } doReturn ringSignIn
         on { ringShop } doReturn ringShop
+        on { isPaused } doReturn isWalletPaused
     }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
@@ -172,6 +174,9 @@ class PubkyRepoTest : BaseUnitTest() {
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val vssBackupClient = mock<VssBackupClient>()
     private val paykitLegacyImport = mock<PaykitLegacyImport>()
+    private val backupRepo = mock<BackupRepo> {
+        onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
+    }
     private val pubkyStore = mock<PubkyStore>()
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
@@ -274,6 +279,7 @@ class PubkyRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         vssBackupClient = vssBackupClient,
         paykitLegacyImport = paykitLegacyImport,
+        backupRepo = { backupRepo },
     )
 
     private fun stubAdoptedRingSource() {
@@ -1553,6 +1559,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(hasEnded)
         assertTrue(deletion.await().isSuccess)
         assertNull(sut.signIn.value)
+        // Its backup goes with the store.
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
     }
 
     @Test
@@ -2104,6 +2112,61 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `signOut has the open Paykit store backed up before the wallet closes`() = test {
+        authenticateForTesting()
+        val signIn = assertNotNull(sut.signIn.value)
+        var backedUp: PubkySignIn? = null
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+            backedUp = sut.signIn.value
+            Result.success(Unit)
+        }
+
+        sut.signOut().getOrThrow()
+
+        // The wallet closes too once the sign-in has ended.
+        assertEquals(signIn, backedUp)
+        inOrder(backupRepo, paykitWalletService) {
+            // The requests don't stay on screen for as long as the backup takes.
+            verify(paykitWalletService).endLists()
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { signOut() }
+        }
+    }
+
+    @Test
+    fun `signOut makes no last backup of a paused wallet's store`() = test {
+        authenticateForTesting()
+        isWalletPaused.value = true
+
+        sut.signOut().getOrThrow()
+
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+        verifyBlocking(paykitWalletService) { signOut() }
+    }
+
+    @Test
+    fun `signOut goes on when the Paykit store's last backup fails, or after three seconds of it`() = test {
+        val cases = listOf<Triple<String, Long, suspend () -> Result<Unit>>>(
+            Triple("fails", 0L) { Result.failure(TestAppError("offline")) },
+            Triple("never ends", 3_000L) { awaitCancellation() },
+        )
+        cases.forEachCase({ it.first }) { (case, wait, backUp) ->
+            resetForCase()
+            clearInvocations(backupRepo, paykitWalletService)
+            authenticateForTesting()
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { backUp() }
+            val startedAt = currentTime
+
+            assertTrue(sut.signOut().isSuccess, case)
+
+            assertEquals(wait, currentTime - startedAt, case)
+            assertNull(sut.signIn.value, case)
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { signOut() }
+        }
+    }
+
+    @Test
     fun `signOut leaves public endpoint sharing for the next identity to choose`() = test {
         authenticateForTesting()
         settingsFlow.value = settingsFlow.value.copy(
@@ -2196,6 +2259,18 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { signOut() }
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
+
+    @Test
+    fun `forgetUnrestoredIdentity has the Paykit store backed up, whose wallet opens before the session is back`() =
+        test {
+            assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
+
+            inOrder(backupRepo, paykitWalletService) {
+                verify(paykitWalletService).endLists()
+                verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+                verifyBlocking(paykitWalletService) { signOut() }
+            }
+        }
 
     @Test
     fun `ensureDispatchSession backs up a replaced session only`() = test {
@@ -4075,6 +4150,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet opened before the sign-in reads its contacts once it is there, and nobody waits offline`() = test {
+        val restore = stubSavedSessionRestore()
+        val answer = CompletableDeferred<String>()
+        restore.answer = { answer.await() }
+        stubContacts(VALID_CONTACT_KEY_A)
+        val opened = MutableStateFlow(7L)
+        whenever(paykitWalletService.openToken).thenReturn(opened)
+        sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        runCurrent()
+        verify(paykitWalletService, never()).markContactsRead(any())
+
+        answer.completeExceptionally(PubkyException.ConcurrentUpdate("Locked"))
+        runCurrent()
+        verify(paykitWalletService).markContactsRead(7L)
+        verifyBlocking(paykitWalletService, never()) { contacts() }
+        val awaited = launch { sut.awaitContactsRead() }
+        runCurrent()
+        assertTrue(awaited.isCompleted)
+
+        restore.answer = { VALID_SELF_KEY }
+        assertTrue(sut.restoreSessionIfNeeded())
+        runCurrent()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
     fun `awaitContactsRead on an opened wallet waits while its contacts are read`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val read = CompletableDeferred<Unit>()
@@ -4356,6 +4457,80 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
         assertEquals(emptyMap(), store.data.contactNames)
+    }
+
+    @Test
+    fun `a contact shows its last seen picture while its profile can't be read`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice", image = "pubky://alice/picture")
+        stubProfileRead(VALID_CONTACT_KEY_B, "Bob")
+        sut.loadContacts()
+        advanceUntilIdle()
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "pubky://alice/picture"), store.data.contactImages)
+
+        sut = createSut()
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.thenAnswer { throw TestAppError("offline") }
+        sut.loadContacts()
+        advanceUntilIdle()
+
+        assertEquals(
+            mapOf("Alice" to "pubky://alice/picture", "Bob" to null),
+            sut.contacts.value.associate { it.name to it.imageUrl },
+        )
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+        assertEquals(emptyMap(), store.data.contactImages)
+    }
+
+    @Test
+    fun `a wallet opened at launch names the held identity's contacts as last seen until they are loaded`() = test {
+        val stored = PubkyStoreData(
+            ownerPublicKey = VALID_SELF_KEY,
+            contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice"),
+            contactImages = mapOf(VALID_CONTACT_KEY_A to "pubky://alice/picture"),
+        )
+        for (end in listOf("loaded", "signed out", "of another identity")) {
+            val isOwn = end != "of another identity"
+            val owner = if (isOwn) VALID_SELF_KEY else VALID_CONTACT_KEY_B
+            resetForCase()
+            whenever(pubkyStore.data).thenReturn(flowOf(stored.copy(ownerPublicKey = owner)))
+            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(true)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("saved-secret")
+            whenever(pubkyService.publicKeyFromSecret("saved-secret")).thenReturn(VALID_SELF_KEY)
+            val restore = stubSavedSessionRestore()
+            val answer = CompletableDeferred<String>()
+            restore.answer = { answer.await() }
+            stubContacts(VALID_CONTACT_KEY_B)
+            closeWallet()
+            sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            runCurrent()
+            assertTrue(sut.namedContacts.value.isEmpty())
+
+            openWallet()
+            runCurrent()
+            val seen = sut.namedContacts.value.map { it.name to it.imageUrl }
+            assertEquals(if (isOwn) listOf("Alice" to "pubky://alice/picture") else emptyList(), seen, end)
+            assertTrue(sut.contacts.value.isEmpty(), end)
+
+            when (end) {
+                "loaded" -> {
+                    answer.complete(VALID_SELF_KEY)
+                    runCurrent()
+                    assertEquals(listOf(VALID_CONTACT_KEY_B), sut.namedContacts.value.map { it.publicKey })
+                }
+
+                "signed out" -> {
+                    answer.completeExceptionally(PubkyException.ConcurrentUpdate("Locked"))
+                    runCurrent()
+                    assertEquals(listOf("Alice"), sut.namedContacts.value.map { it.name })
+                    sut.signOut().getOrThrow()
+                    runCurrent()
+                    assertTrue(sut.namedContacts.value.isEmpty())
+                }
+            }
+        }
     }
 
     @Test
@@ -9360,6 +9535,46 @@ class PubkyRepoTest : BaseUnitTest() {
             // An adoption needs no identity in the app, so it leaves the saved one as it was.
             assertEquals(action == "restore" || action == "adopt", ownsIdentity(), action)
         }
+    }
+
+    @Test
+    fun `a saved session is awaited until it is restored, refused or given up, not while there is no answer`() = test {
+        val offline = PubkyException.ConcurrentUpdate("Locked")
+        listOf("restored", "refused", "sign out", "wipe").forEachCase({ it }) { end ->
+            resetForCase()
+            val restore = stubSavedSessionRestore()
+            val first = CompletableDeferred<String>()
+            restore.answer = { first.await() }
+            sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            runCurrent()
+            assertTrue(sut.awaitsSession.value)
+            first.completeExceptionally(offline)
+            runCurrent()
+            assertTrue(sut.awaitsSession.value)
+            assertFalse(sut.isRestoringSession.value)
+
+            when (end) {
+                "restored" -> {
+                    restore.answer = { VALID_SELF_KEY }
+                    assertTrue(sut.restoreSessionIfNeeded())
+                }
+
+                "refused" -> {
+                    restore.answer = { throw TestAppError("Revoked") }
+                    assertFalse(sut.restoreSessionIfNeeded())
+                }
+
+                "sign out" -> sut.signOut().getOrThrow()
+                "wipe" -> sut.wipeLocalState()
+            }
+
+            assertFalse(sut.awaitsSession.value)
+        }
+    }
+
+    @Test
+    fun `without a saved session none is awaited`() = test {
+        assertFalse(sut.awaitsSession.value)
     }
 
     @Test
