@@ -8968,6 +8968,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `createIdentity fails once its sign-in ended while the photo went out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val uploading = Held()
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+            uploading.started.complete(Unit)
+            uploading.release.await()
+            "pubky://avatar"
+        }
+
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        uploading.started.await()
+        assertTrue(sut.signOut().isSuccess)
+        uploading.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, creation.await().exceptionOrNull())
+    }
+
+    @Test
     fun `createIdentity tells a tag error only while the save with the photo leaves it`() = test {
         listOf(true, false).forEachCase({ "Repaired: $it" }) { isRepaired ->
             resetForCase()

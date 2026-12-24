@@ -1589,6 +1589,8 @@ class PubkyRepo @Inject constructor(
         } else {
             saved.tagError
         }
+        // Its sign-in can end meanwhile, as while the photo goes out, and nothing more is set up for it then.
+        if (!isCurrent(signIn)) return Result.failure(PubkyContactError.SignInChanged)
         return tagError?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
