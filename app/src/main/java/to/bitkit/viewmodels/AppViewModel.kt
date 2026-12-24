@@ -3275,7 +3275,7 @@ class AppViewModel @Inject constructor(
                         PaykitRouteUi.SpendingOnchain(
                             feeSats = quoted.sats,
                             swapProvider = quoted.swapProvider,
-                            swapProviderName = pubkyRepo.contacts.value.firstOrNull { contact ->
+                            swapProviderName = pubkyRepo.namedContacts.value.firstOrNull { contact ->
                                 PubkyPublicKeyFormat.matches(contact.publicKey, quoted.swapProvider)
                             }?.name,
                         )
@@ -3943,7 +3943,7 @@ class AppViewModel @Inject constructor(
             ?: "$sats sats"
 
     private fun allowanceContactName(publicKey: String): String =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        pubkyRepo.namedContacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?.name
             ?.takeIf { it.isNotBlank() }
             ?: PubkyPublicKeyFormat.display(publicKey)
@@ -7403,7 +7403,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun contactProfile(publicKey: String): PubkyProfile =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        pubkyRepo.namedContacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?: PubkyProfile.placeholder(publicKey)
 
     /** Runs [prepare] to its end as the one preparation there is, so another payment taking Send over ends it. */
