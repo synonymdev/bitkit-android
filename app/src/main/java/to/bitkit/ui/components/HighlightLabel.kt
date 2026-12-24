@@ -108,7 +108,7 @@ fun HighlightLabel(
 // Usage example
 @Preview(showBackground = true)
 @Composable
-fun FlexibleLogoPreview() {
+private fun FlexibleLogoPreview() {
     AppThemeSurface {
         HighlightLabel(text = stringResource(R.string.onboarding__advanced))
     }
@@ -116,7 +116,7 @@ fun FlexibleLogoPreview() {
 
 @Preview(showBackground = true)
 @Composable
-fun LongTextLogoPreview() {
+private fun LongTextLogoPreview() {
     AppThemeSurface {
         HighlightLabel(text = "NOT YOUR KEYS, NOT YOUR COINS")
     }

@@ -124,7 +124,6 @@ class PaykitWalletAllowances internal constructor(
         requests: Lazy<PaykitWalletRequests>,
         walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
-        storeBackups: PaykitStoreBackups,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -134,7 +133,7 @@ class PaykitWalletAllowances internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
         requestsOf = { requests.get().requestsOf(it) },
-        onStoreChanged = storeBackups::onChanged,
+        onStoreChanged = { walletService.get().onStoreChanged() },
         isWalletExpected = { walletService.get().isWalletExpected() },
     )
 

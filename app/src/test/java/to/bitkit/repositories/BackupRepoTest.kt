@@ -8039,6 +8039,18 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a phone without allowance history keeps the one of another phone on v0 1 in every upload`() = test {
+        val history = """"allowances":{"alice":{"groups":[{"id":"g","allowanceIds":["a1"]}],""" +
+            """"journal":[{"attemptId":"j1","stage":"succeeded","isAutomatic":true,"amountSats":12}],""" +
+            """"autoPaidSatsByAllowance":{"c:a1":12},"autoPaidRequestIds":[{"paymentRequestId":"r1"}]}}"""
+        val theirs = json.decodeFromString<PaykitPaymentStateBackup>("{$history}")
+
+        val uploads = uploadsOver(theirs, PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup()))
+
+        assertEquals(listOf(theirs.allowances, theirs.allowances), uploads.map { it.paykitPaymentState?.allowances })
+    }
+
+    @Test
     fun `a proof another phone on v0 1 queues later stays in every upload`() = test {
         fun proof(id: String, vararg fields: Pair<String, JsonElement>) = JsonObject(
             goldenPaymentState().pendingProofs.single().jsonObject + fields +

@@ -22,7 +22,6 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
-import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
@@ -268,15 +267,18 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a failed cancel is a failure and says so`() = test {
+    fun `a failed cancel is a failure and shows a retry hint, never Paykit's own text`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(context.getString(R.string.common__error)).thenReturn("Oops")
         stubLoaded()
-        whenever(requests.cancelSubscription(sentSubscription.id)).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(requests.cancelSubscription(sentSubscription.id))
+            .thenAnswer { throw WalletException.InvalidInput("raw detail") }
         val sut = createSut()
         advanceUntilIdle()
 
         ToastEventBus.events.test {
             assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isFailure)
-            assertEquals(Toast.ToastType.ERROR, awaitItem().type)
+            assertEquals("Oops" to "Please try again.", awaitItem().let { it.title to it.description })
         }
     }
 }

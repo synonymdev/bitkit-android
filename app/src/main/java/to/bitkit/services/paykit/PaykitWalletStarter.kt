@@ -115,6 +115,13 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
+    // The sign-out of a profile deletion closes the wallet itself. Closed here before, its app couldn't leave the
+    // Dispatch any more.
+    private suspend fun awaitProfileDeletion() {
+        val pubkyRepo = pubkyRepo.get()
+        if (pubkyRepo.signIn.value == null) pubkyRepo.awaitProfileDeletion()
+    }
+
     // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
     // so the wipe's own last backup could find it closed.
     private suspend fun finishStoreBackup() {
@@ -146,6 +153,7 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
                     if (mayBeOpen) {
+                        awaitProfileDeletion()
                         if (isLeavingPaykit()) {
                             finishStoreBackup()
                             paykitWalletService.close()
@@ -165,13 +173,15 @@ class PaykitWalletStarter @Inject constructor(
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns, the app comes back or the node starts; a newer sign-in takes over.
                 // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
-                val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
+                val reconnects = connectivityRepo.get().isOnline.drop(1)
+                    .filter { it == ConnectivityState.CONNECTED }.map {}
                 // Also a start during the open, which failed without the node.
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 val merges = signerIdMerges.filter { it != merged }
                 coroutineScope {
                     launch { appsRepo.get().followPendingApprovals() }
-                    val triggers = merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
+                    launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
+                    val triggers = merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
                     openAgain(paykitWalletService, triggers.produceIn(this))
                 }
             }

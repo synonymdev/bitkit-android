@@ -7,10 +7,13 @@ import com.synonym.bitkitcore.LegacyPaykitReceipt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.models.PubkyPublicKeyFormat
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.UUID
 
 /** A payment made or received with Paykit v0.1 on Bitkit 3.2, as the requests' history shows it. */
 @Serializable
@@ -93,6 +96,28 @@ internal fun LegacyPaykitBackup.hadSubscription(now: Instant): Boolean {
         val endsAt = end?.let(::instant)
         startsAt != null && endsAt != null && endsAt + Duration.between(startsAt, endsAt) > now
     }
+}
+
+/**
+ * Those of [received], each a payment hash, transaction ID or USDT transfer ID, that one of these receipts is for. 3.2
+ * didn't keep the payment with a receipt it made, but made the receipt's ID from it.
+ */
+internal fun List<LegacyPaykitReceipt>.paymentsIn(received: Set<String>): List<String> =
+    received.filter { payment -> any { it.receiptId == it.idFor(payment) } }
+
+private fun LegacyPaykitReceipt.idFor(payment: String): String {
+    val seed = listOf(
+        "bitkit-receipt",
+        PubkyPublicKeyFormat.normalized(counterparty).orEmpty(),
+        paymentRequestId.orEmpty(),
+        periodStartsAt.orEmpty(),
+        payment.lowercase(),
+    )
+    val hash = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(seed.joinToString("|").toByteArray()))
+    // The version and variant bits of a random UUID.
+    val high = hash.long and 0xF000L.inv() or 0x4000L
+    val low = hash.long and (1L shl 62).inv() or Long.MIN_VALUE
+    return UUID(high, low).toString()
 }
 
 /** What one payment was for: a request, or one period of a subscription. */

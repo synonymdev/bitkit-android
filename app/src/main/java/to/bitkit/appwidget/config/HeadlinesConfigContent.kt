@@ -63,42 +63,39 @@ internal fun HeadlinesConfigContent(
             )
 
             ToggleRow(
-                content = {
-                    Title(
-                        text = previewArticle.title,
-                        modifier = Modifier.weight(1f)
-                    )
-                },
                 isEnabled = true,
                 onToggle = {},
                 toggleEnabled = false,
-            )
+            ) {
+                Title(
+                    text = previewArticle.title,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             HorizontalDivider()
 
             ToggleRow(
-                content = {
-                    BodySSB(
-                        text = previewArticle.publisher,
-                        color = Colors.Brand,
-                        modifier = Modifier.weight(1f)
-                    )
-                },
                 isEnabled = prefs.showSource,
                 onToggle = onToggleSource,
-            )
+            ) {
+                BodySSB(
+                    text = previewArticle.publisher,
+                    color = Colors.Brand,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             HorizontalDivider()
 
             ToggleRow(
-                content = {
-                    BodySSB(
-                        text = previewArticle.timeAgo,
-                        color = Colors.White64,
-                        modifier = Modifier.weight(1f)
-                    )
-                },
                 isEnabled = prefs.showTime,
                 onToggle = onToggleTime,
-            )
+            ) {
+                BodySSB(
+                    text = previewArticle.timeAgo,
+                    color = Colors.White64,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             HorizontalDivider()
         }
 
@@ -129,11 +126,11 @@ internal fun HeadlinesConfigContent(
 
 @Composable
 private fun ToggleRow(
-    content: @Composable RowScope.() -> Unit,
     isEnabled: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     toggleEnabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(16.dp),

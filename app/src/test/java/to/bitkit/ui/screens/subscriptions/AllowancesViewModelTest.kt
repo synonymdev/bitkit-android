@@ -239,6 +239,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a limit above two billion dollars is shown as it is`() = test {
+        entries.value = listOf(
+            entry(perPaymentSats = 3_000_000_000_000uL, monthlySats = 3_000_000_000_000uL, limits = null),
+        )
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Active · $3,000,000,000 a payment", allowance.subtitle)
+        assertEquals("3,000,000,000.00", allowance.monthlyAmount)
+    }
+
+    @Test
     fun `saving converts the chosen dollar stops to sats once`() = test {
         val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
         val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)

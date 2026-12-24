@@ -7,10 +7,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
@@ -73,15 +73,18 @@ class ProbingToolViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address-less request whose amount the invoice does not state is refused without decoding`() = test {
-        sut.updateInvoice("bitcoin:?amount=0.001&lightning=lnbcrt1example")
+    fun `an address-less request the decoder refuses is not probed`() = test {
+        // bitkit-core refuses an address-less request whose amount the invoice does not state.
+        val request = "bitcoin:?amount=0.001&lightning=lnbcrt1example"
+        whenever(coreService.decode(request)).thenThrow(RuntimeException("InvalidAmount"))
+        sut.updateInvoice(request)
         sut.updateAmountSats("42")
         advanceUntilIdle()
 
         sut.sendProbe()
         advanceUntilIdle()
 
-        verifyNoInteractions(coreService)
+        verifyBlocking(coreService, atLeastOnce()) { decode(request) }
         verifyBlocking(lightningRepo, never()) { sendProbeForInvoice(any(), any()) }
     }
 }

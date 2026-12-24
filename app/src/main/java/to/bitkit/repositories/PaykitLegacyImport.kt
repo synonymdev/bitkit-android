@@ -1,7 +1,10 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.bitkitcore.LegacyPaykitBackupException
+import com.synonym.bitkitcore.LegacyPaykitReceipt
+import com.synonym.bitkitcore.PaymentType
 import dagger.Lazy
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,12 +32,14 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.LegacyPaykitImportState
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
+import to.bitkit.services.paykit.PaykitReceipts
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.services.paykit.hadSubscription
 import to.bitkit.services.paykit.payments
+import to.bitkit.services.paykit.paymentsIn
 import to.bitkit.utils.Logger
 import java.time.Instant
 import javax.inject.Inject
@@ -44,12 +49,13 @@ import kotlin.time.Duration.Companion.days
 
 /**
  * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, the people deleted there, which it blocked,
- * and the payments for the requests' history. They come from the homeserver, or from the wallet backup when the
- * homeserver has or tells nothing. Whom the user added, deleted or blocked since stays so, and who is in is skipped, so
- * an import cut short just runs again. The backup's copy is older: while the homeserver may still answer, it blocks
- * nobody, as the user can have added someone back on 3.2 after it. What still can't be read [WAIT_LIMIT] after the
- * first try is left to the next start, and what is there counts, so nothing waits for it for ever. What the homeserver
- * held is kept until all is in, so the backup's older copy never counts once that was read.
+ * the payments for the requests' history, and which received ones a receipt was sent for. They come from the
+ * homeserver, or from the wallet backup when the homeserver has or tells nothing. Whom the user added, deleted or
+ * blocked since stays so, and who is in is skipped, so an import cut short just runs again. The backup's copy is older:
+ * while the homeserver may still answer, it blocks nobody, as the user can have added someone back on 3.2 after it.
+ * What still can't be read [WAIT_LIMIT] after the first try is left to the next start, and what is there counts, so
+ * nothing waits for it for ever. What the homeserver held is kept until all is in, so the backup's older copy never
+ * counts once that was read.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -57,6 +63,8 @@ class PaykitLegacyImport @Inject constructor(
     private val wallet: PaykitWalletService,
     private val walletBackup: PaykitWalletBackupStore,
     private val usdtContacts: PaykitUsdtContacts,
+    private val sentReceipts: PaykitReceipts,
+    private val activityRepo: Lazy<ActivityRepo>,
     private val requests: Lazy<PaykitWalletRequests>,
     private val backupRepo: Lazy<BackupRepo>,
     private val connectivityRepo: ConnectivityRepo,
@@ -100,6 +108,8 @@ class PaykitLegacyImport @Inject constructor(
         val state: LegacyPaykitImportState?,
         publicKey: String,
         val isComplete: Boolean,
+        /** None with the state the homeserver had when it was last read. */
+        val receipts: List<LegacyPaykitReceipt> = emptyList(),
         val isOutdated: Boolean = false,
         val isNew: Boolean = false,
     ) {
@@ -252,8 +262,11 @@ class PaykitLegacyImport @Inject constructor(
             val hadPlans = source.hadSubscription ||
                 hasAcceptedSubscription(kept.getOrNull(), contacts.publicKey) ||
                 hadAllowance(kept.getOrNull(), contacts.publicKey)
+            val transfers = usdtPayments(kept.getOrNull(), contacts.publicKey)
+            val receipted = receiptedPayments(source, kept.getOrNull(), contacts.publicKey, transfers.keys)
             whileOpen(open) {
-                kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
+                if (transfers.isNotEmpty()) usdtContacts.restore(mapOf(identity.toHex() to transfers))
+                if (receipted.isNotEmpty()) sentReceipts.restore(receipted)
                 // Read anew: the user can have closed the notice meanwhile.
                 if (hadPlans && savedParts()?.isLegacyNoticeShown(identity) == false) {
                     _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
@@ -284,19 +297,25 @@ class PaykitLegacyImport @Inject constructor(
         val current = contacts.secretKey()?.let {
             runSuspendCatching { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
-        current?.getOrNull()?.let { return Source(importState(it), publicKey, isComplete = true, isNew = true) }
+        current?.getOrNull()?.let {
+            return Source(importState(it), publicKey, isComplete = true, receipts = it.receipts, isNew = true)
+        }
         current?.onFailure {
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
         if (lastRead != null) return Source(lastRead, publicKey, isComplete = false)
-        val export = kept.mapCatching { readExport(it, publicKey)?.let(::importState) }
+        val export = kept.mapCatching { backup ->
+            readExport(backup, publicKey)?.let { importState(it) to it.receipts }
+        }
         if (!isOver && export.getOrThrow() == null) current?.getOrThrow()
-        val hasNothing = current?.isSuccess == true && export.getOrNull() == null && generation == null
+        val copy = export.getOrNull()
+        val hasNothing = current?.isSuccess == true && copy == null && generation == null
         return Source(
-            export.getOrNull(),
+            copy?.first,
             publicKey,
             isComplete = export.isSuccess && (current == null || hasNothing),
+            receipts = copy?.second.orEmpty(),
             isOutdated = !isOver && current?.exceptionOrNull()?.isFinal() == false,
         )
     }
@@ -371,17 +390,50 @@ class PaykitLegacyImport @Inject constructor(
             (after.contacts + after.blocked).containsAll(wanted.keys)
     }
 
-    private fun restoreUsdtContacts(kept: PaykitLegacyBackup, publicKey: String) {
-        val payments = kept.paymentState?.usdt ?: return
+    /**
+     * The payments [publicKey] received and sent a receipt for on 3.2, by payment hash, transaction ID or one of the
+     * [transfers]. An error when the payments can't be read, so the import is tried again.
+     */
+    private suspend fun receiptedPayments(
+        source: Source,
+        kept: PaykitLegacyBackup?,
+        publicKey: String,
+        transfers: Set<String>,
+    ): List<String> {
+        val sent = sentReceiptIds(kept, publicKey)
+        val receipts = source.receipts.filter { it.preparedLocally && it.receiptId in sent }
+        if (receipts.isEmpty()) return emptyList()
+        val received = activityRepo.get().getActivities(txType = PaymentType.RECEIVED).getOrThrow().map {
+            when (it) {
+                is Activity.Lightning -> it.v1.id
+                is Activity.Onchain -> it.v1.txId
+            }
+        }
+        return receipts.paymentsIn(transfers + received)
+    }
+
+    private fun sentReceiptIds(kept: PaykitLegacyBackup?, publicKey: String): Set<String> {
+        val sent = kept?.paymentState?.sentReceipts ?: return emptySet()
+        return try {
+            json.decodeFromJsonElement<Map<String, Set<String>>>(sent)
+                .filterKeys { PubkyPublicKeyFormat.matches(it, publicKey) }.values.flatten().toSet()
+        } catch (e: SerializationException) {
+            Logger.warn("Failed to decode the receipts sent on 3.2: '${describe(e)}'", context = TAG)
+            emptySet()
+        }
+    }
+
+    /** Whom each USDT payment of [publicKey] on 3.2 went to or came from, by transfer. */
+    private fun usdtPayments(kept: PaykitLegacyBackup?, publicKey: String): Map<String, String> {
+        val payments = kept?.paymentState?.usdt ?: return emptyMap()
         val received = payments.entries<LegacyUsdtReceipt>("receipts").map {
             Triple(it.identity, it.transferId.lowercase(), it.requestId.counterparty)
         }
         val sent = payments.entries<LegacyUsdtAttempt>("attempts").map { Triple(it.identity, it.quoteId, it.contact) }
-        val contacts = (received + sent).filter { PubkyPublicKeyFormat.matches(it.first, publicKey) }
+        return (received + sent).filter { PubkyPublicKeyFormat.matches(it.first, publicKey) }
             .mapNotNull { (_, transfer, contact) ->
                 PubkyPublicKeyFormat.canonicalized(contact)?.let { transfer to it }
-            }
-        PubkyPublicKeyFormat.toBytes(publicKey)?.let { usdtContacts.restore(mapOf(it.toHex() to contacts.toMap())) }
+            }.toMap()
     }
 
     // One that can't be decoded is left out.

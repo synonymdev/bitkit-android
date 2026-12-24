@@ -63,6 +63,44 @@ class ClipboardInspectionTest : BaseAndroidTest() {
     }
 
     @Test
+    fun addresslessLnurlIsOfferedOnlyWithFieldsTheDecoderAccepts() = test {
+        ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 1000
+            for (fields in listOf(
+                "req-pop=callback",
+                "REQ-other",
+                "label=a&label=b",
+                "message=a&MESSAGE=b",
+                "pop=a&pop=b",
+                "label&label=b",
+                "amount=0.00002&amount=0.00002",
+                "amount=&amount=1",
+                "amount=0",
+                "amount=1e3",
+                "amount=0.00002&message=bitcoin:?amount=1",
+                "label=bitcoin:$ADDRESS?amount=1",
+                "bitcoin:?amount=1",
+            )) {
+                for (input in listOf("bitcoin:?lightning=$LNURL&$fields", "bitcoin:?$fields&lightning=$LNURL")) {
+                    assertFalse(ClipboardPromptValidator.isSupported(input) { decode(it) }, input)
+                }
+            }
+            for (fields in listOf(
+                "amount=0.00002",
+                "amount=",
+                "amount",
+                "label=a&message=b&pop=c",
+                "message=bitcoin:coffee",
+                "other=a&other=b",
+            )) {
+                val input = "bitcoin:?$fields&lightning=$LNURL"
+                assertTrue(ClipboardPromptValidator.isSupported(input) { decode(it) }, input)
+            }
+            assertFailsWith<SocketTimeoutException> { server.accept() }
+        }
+    }
+
+    @Test
     fun httpWrapperTerminatorsDoNotReachNativeBeforeConfirmation() = test {
         ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 1000

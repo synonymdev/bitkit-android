@@ -39,7 +39,7 @@ import to.bitkit.services.paykit.PaykitSubscriptionDraft
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
-import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendDescribed
 import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionIcon
 import javax.inject.Inject
@@ -137,7 +137,7 @@ class CreateSubscriptionViewModel @Inject constructor(
                             is PaykitRequestsError.SubscriptionTooLong ->
                                 toastError(R.string.subscriptions__content_too_long)
 
-                            else -> if (!ToastEventBus.sendPaused(it, context)) ToastEventBus.send(it)
+                            else -> ToastEventBus.sendDescribed(it, context)
                         }
                     }
                 _uiState.update { it.copy(isCreating = false) }
