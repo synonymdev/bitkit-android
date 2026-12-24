@@ -300,6 +300,27 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
+        startPaying()
+        val request = receive(1)
+        var isLookedAtAgain = false
+        onRequests = { if (plans.current != null) isLookedAtAgain = true }
+        whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer {
+            if (isLookedAtAgain) isAppOnScreen.value = false
+            true
+        }
+
+        sut.afterReceive()
+        assertTrue(isLookedAtAgain)
+        assertEquals(emptyList(), paid)
+
+        whenever(nativeWallet.admits(PAYEE_BYTES)).thenReturn(true)
+        isAppOnScreen.value = true
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `an allowance starts to pay only once the feed was read to its end, and leaves what that read brings`() =
         runTest {
             entries.value = emptyList()
