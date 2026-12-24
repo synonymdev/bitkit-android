@@ -217,6 +217,7 @@ class PaykitWalletRequestsTest {
         isPaused: () -> Boolean = { false },
         onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
+        isOpen: (NativeWallet?) -> Boolean = { it === openWallet() },
         listedWallet: () -> NativeWallet? = openWallet,
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -245,6 +246,7 @@ class PaykitWalletRequestsTest {
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
+        isOpen = isOpen,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -3072,6 +3074,17 @@ class PaykitWalletRequestsTest {
             }
             assertEquals(0, told)
         }
+
+    @Test
+    fun `a request that a wallet opened for a withdrawal alone delivers counts as sent`() = runTest {
+        val sut = createSut(openWallet = { null }, isOpen = { it === wallet })
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, msgId = "msg")))
+        whenever(wallet.messageDelivery("msg")).thenReturn(MessageDelivery.Accepted(2uL))
+
+        sut.followDeliveries(wallet)
+
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+    }
 
     @Test
     fun `a receipt a later try delivers shows as sent without a read of the feed`() = runTest {

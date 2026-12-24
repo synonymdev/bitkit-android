@@ -1316,6 +1316,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet opened for a withdrawal alone counts as open while it sends what waits`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = installedWallet(service)
+        val seen = mutableListOf<Boolean>()
+        whenever(wallet.flush()).doSuspendableAnswer {
+            seen += service.isOpen(wallet)
+            // An order is written without a wallet only while none is open.
+            seen += service.isOpen(null)
+            false
+        }
+        assertFalse(service.isOpen(wallet))
+
+        service.signOut()
+
+        assertEquals(listOf(true, false), seen)
+        assertFalse(service.isOpen(wallet))
+        assertTrue(service.isOpen(null))
+    }
+
+    @Test
     fun `a sign-out gives a running approval and the withdrawals the same seconds, then takes the store`() = feedTest {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)

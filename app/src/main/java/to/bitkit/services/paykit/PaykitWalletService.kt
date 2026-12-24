@@ -510,6 +510,9 @@ class PaykitWalletService @Inject constructor(
     /** Whether the wallet the contacts' payment lists belong to is open, be it only to withdraw them. */
     internal val canWriteLists: Boolean get() = nativeWallet != null || withdrawingWallet != null
 
+    /** Whether [wallet] is the open one, be it only for a withdrawal, or null while none is. */
+    internal fun isOpen(wallet: NativeWallet?): Boolean = wallet === (nativeWallet ?: withdrawingWallet)
+
     private val takeBackMutex = Mutex()
 
     // The other phone's backup, which the open that [useThisPhone] starts restores over the store it finds.

@@ -142,6 +142,8 @@ class PaykitWalletRequests internal constructor(
     private val isListSender: (String) -> Boolean = { false },
     /** The open [wallet] while its lists are shown and the user can act on them. */
     private val listedWallet: () -> NativeWallet? = wallet,
+    /** Whether this is the open wallet, be it only for a withdrawal, or null while none is. */
+    private val isOpen: (NativeWallet?) -> Boolean = { it === wallet() },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -312,6 +314,7 @@ class PaykitWalletRequests internal constructor(
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
         isListSender = { contactLists.get().hasSentList(it) },
         listedWallet = { walletService.get().listedWallet },
+        isOpen = { walletService.get().isOpen(it) },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -2362,7 +2365,7 @@ class PaykitWalletRequests internal constructor(
         val changed = change(current)
         // Only while [wallet] is still the open one, or none is when it is null, checked under the lock the store's
         // deletion takes.
-        (changed != current).also { if (it) save(current, changed) { wallet() === wallet } }
+        (changed != current).also { if (it) save(current, changed) { isOpen(wallet) } }
     }
 
     private fun save(current: List<PaykitSentRequest>, changed: List<PaykitSentRequest>, canWrite: () -> Boolean) {
