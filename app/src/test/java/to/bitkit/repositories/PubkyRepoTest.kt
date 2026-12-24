@@ -161,9 +161,11 @@ class PubkyRepoTest : BaseUnitTest() {
     private val pubkyService = mock<PubkyService>()
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
     private val ringShop = mock<PaykitRingShopApproval>()
+    private val isWalletPaused = MutableStateFlow(false)
     private val paykitWalletService = mock<PaykitWalletService> {
         on { ringSignIn } doReturn ringSignIn
         on { ringShop } doReturn ringShop
+        on { isPaused } doReturn isWalletPaused
     }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
@@ -172,6 +174,9 @@ class PubkyRepoTest : BaseUnitTest() {
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val vssBackupClient = mock<VssBackupClient>()
     private val paykitLegacyImport = mock<PaykitLegacyImport>()
+    private val backupRepo = mock<BackupRepo> {
+        onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
+    }
     private val pubkyStore = mock<PubkyStore>()
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
@@ -274,6 +279,7 @@ class PubkyRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         vssBackupClient = vssBackupClient,
         paykitLegacyImport = paykitLegacyImport,
+        backupRepo = { backupRepo },
     )
 
     private fun stubAdoptedRingSource() {
@@ -1553,6 +1559,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(hasEnded)
         assertTrue(deletion.await().isSuccess)
         assertNull(sut.signIn.value)
+        // Its backup goes with the store.
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
     }
 
     @Test
@@ -2101,6 +2109,59 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         assertNull(sut.signIn.value)
+    }
+
+    @Test
+    fun `signOut has the open Paykit store backed up before the wallet closes`() = test {
+        authenticateForTesting()
+        val signIn = assertNotNull(sut.signIn.value)
+        var backedUp: PubkySignIn? = null
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+            backedUp = sut.signIn.value
+            Result.success(Unit)
+        }
+
+        sut.signOut().getOrThrow()
+
+        // The wallet closes too once the sign-in has ended.
+        assertEquals(signIn, backedUp)
+        inOrder(backupRepo, paykitWalletService) {
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { signOut() }
+        }
+    }
+
+    @Test
+    fun `signOut makes no last backup of a paused wallet's store`() = test {
+        authenticateForTesting()
+        isWalletPaused.value = true
+
+        sut.signOut().getOrThrow()
+
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+        verifyBlocking(paykitWalletService) { signOut() }
+    }
+
+    @Test
+    fun `signOut goes on when the Paykit store's last backup fails, or after three seconds of it`() = test {
+        val cases = listOf<Triple<String, Long, suspend () -> Result<Unit>>>(
+            Triple("fails", 0L) { Result.failure(TestAppError("offline")) },
+            Triple("never ends", 3_000L) { awaitCancellation() },
+        )
+        cases.forEachCase({ it.first }) { (case, wait, backUp) ->
+            resetForCase()
+            clearInvocations(backupRepo, paykitWalletService)
+            authenticateForTesting()
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { backUp() }
+            val startedAt = currentTime
+
+            assertTrue(sut.signOut().isSuccess, case)
+
+            assertEquals(wait, currentTime - startedAt, case)
+            assertNull(sut.signIn.value, case)
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { signOut() }
+        }
     }
 
     @Test
