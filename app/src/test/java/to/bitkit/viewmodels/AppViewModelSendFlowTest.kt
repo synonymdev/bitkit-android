@@ -16300,6 +16300,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request is the user's to pay while its sheet is prepared and open, however that ends`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        val endings = listOf<Pair<String, () -> Unit>>(
+            "closed" to { sut.hideSheet() },
+            "replaced" to { sut.showSheet(Sheet.Receive()) },
+        )
+        stubDestinations { emptyList() }
+        sut.setIsAuthenticated(true)
+        for ((case, end) in endings) {
+            val prepared = CompletableDeferred<List<PaykitDestination>>()
+            whenever { paykitRequests.destinations(any(), anyOrNull()) }.doSuspendableAnswer { prepared.await() }
+            clearInvocations(automaticPayments)
+            sut.openPaymentRequest(request)
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(request.key)
+
+            prepared.complete(listOf(onchainDestination(20_000u)))
+            advanceUntilIdle()
+            verify(automaticPayments, never().description(case)).setOpenRequest(null)
+
+            end()
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(null)
+        }
+    }
+
+    @Test
     fun `hardware funded request keeps its amount when the speed changes`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
 
@@ -16327,6 +16354,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             signedTransaction = PaykitSignedTransaction(txId, signedTx, 250u),
         )
         verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), any(), any()) }
+    }
+
+    @Test
+    fun `a request's hardware transaction an ordinary send holds, or may hold, may be out already`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        openRequestOnHardware(request, 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        val held = HwRetainedSend(HARDWARE_WALLET_ID, "address", 20_000u, signedTx.uppercase(), 250u, 3u, 20_250u)
+        val records = listOf(
+            Result.success(held) to true,
+            Result.failure<HwRetainedSend?>(AppError("unreadable")) to true,
+            Result.success(held.copy(serializedTx = "00")) to false,
+        )
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        for ((record, mayBeOut) in records) {
+            whenever { hwRetainedSendRepo.record(HARDWARE_WALLET_ID) }.thenReturn(record)
+            clearInvocations(paykitRequests)
+
+            sut.payRequestWithHardware(signed)
+
+            val plan = argumentCaptor<PaykitPaymentPlan>()
+            verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+            assertEquals(mayBeOut, plan.firstValue.signedTransaction?.mayBeOut, "$record")
+        }
+
+        // Without the wallet nothing tells.
+        setSendState(sut.sendUiState.value.copy(hardwareWalletId = null))
+        clearInvocations(paykitRequests)
+
+        sut.payRequestWithHardware(signed)
+
+        val plan = argumentCaptor<PaykitPaymentPlan>()
+        verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+        assertEquals(true, plan.firstValue.signedTransaction?.mayBeOut)
     }
 
     @Test
@@ -16861,6 +16922,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         confirmCurrentPayment()
         assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
         assertEquals(5_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a contact whose apps send no private lists any more is reviewed again at its public address`() = test {
+        val public = onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS, isPublic = true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever { paykitRequests.isContact(testPublicKey) }.thenReturn(true)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        clearInvocations(toastManager)
+        stubContactDestinations(private = { refuse("no_private_lists") }, public = { listOf(public) })
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("no_private_lists"), null))
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        verify(toastManager, never()).enqueue(any())
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), eq(public.copy(amount = PaykitBitcoin.amount(5_000u))), any())
+        }
     }
 
     @Test

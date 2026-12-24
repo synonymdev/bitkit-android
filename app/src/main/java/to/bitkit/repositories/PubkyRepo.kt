@@ -8,6 +8,7 @@ import coil3.ImageLoader
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
 import com.synonym.paykit.AppRequestView
+import dagger.Lazy
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.post
@@ -252,6 +253,7 @@ class PubkyRepo @Inject constructor(
     private val profileRemovalStore: ProfileRemovalStore,
     private val vssBackupClient: VssBackupClient,
     private val paykitLegacyImport: PaykitLegacyImport,
+    private val backupRepo: Lazy<BackupRepo>,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -286,6 +288,9 @@ class PubkyRepo @Inject constructor(
 
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
+
+        /** Longest a sign-out waits for the last backup of the Paykit store. */
+        private val LAST_STORE_BACKUP_TIMEOUT = 3.seconds
 
         /** How long a profile deletion waits for the Paykit app to leave and its store to go. */
         private val LEAVE_PAYKIT_TIMEOUT = 15.seconds
@@ -3625,6 +3630,8 @@ class PubkyRepo @Inject constructor(
                 return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
             }
             val publicKey = _publicKey.value
+            // First, as the wallet closes once the sign-in has ended. A deletion removes the backup.
+            if (publicKey != null && !isProfileDeleted) finishPaykitStoreBackup()
             runSuspendCatching {
                 tearingDown {
                     var isRemovalOwed = publicKey != null
@@ -3656,6 +3663,18 @@ class PubkyRepo @Inject constructor(
             }
         }
 
+    // The next identity to sign in deletes this one's store, which only the open wallet can back up. While the wallet
+    // is paused, the backup is the other phone's.
+    private suspend fun finishPaykitStoreBackup() {
+        if (paykitWalletService.isPaused.value) return
+        // The backup only needs the wallet, so the requests don't stay on screen for it.
+        paykitWalletService.endLists()
+        runSuspendCatching {
+            withTimeoutOrNull(LAST_STORE_BACKUP_TIMEOUT) { backupRepo.get().finishPaykitStoreBackup().getOrThrow() }
+                ?: Logger.warn("Gave up backing up the Paykit store before a sign-out", context = TAG)
+        }.onFailure { Logger.warn("Failed to back up the Paykit store before a sign-out", it, context = TAG) }
+    }
+
     // Left open or approved, it would sign the identity in again at a later start.
     private suspend fun endRingRequests() {
         runSuspendCatching { paykitWalletService.ringSignIn.cancel() }
@@ -3673,6 +3692,8 @@ class PubkyRepo @Inject constructor(
         identityChange {
             withInitializedLock {
                 if (_publicKey.value != null) return@withInitializedLock false
+                // The wallet can be open all the same, as at launch it doesn't wait for the session.
+                finishPaykitStoreBackup()
                 tearingDown {
                     stopPaykitWallet()
                     pubkyService.clearSessionAccess()

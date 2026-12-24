@@ -549,6 +549,48 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request isn't paid automatically while its payment sheet is open, and is after it closed`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        payingWallet.isReady = false
+        val request = receive(1)
+        sut.afterReceive()
+
+        sut.setOpenRequest(request)
+        payingWallet.isReady = true
+        payingWallet.becameReady.emit(Unit)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertAwaited(request)
+        val other = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(other), paid.map { it.first })
+
+        sut.setOpenRequest(null)
+        sut.afterReceive()
+        assertEquals(listOf(other, request), paid.map { it.first })
+    }
+
+    @Test
+    fun `a payment sheet that opens while an automatic payment gets ready stops it until that closes`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val request = receive(1)
+        // The payment reads the feed itself, which can take a while.
+        requests.onReset()
+        requests.onSynced()
+        onReceive = { report().also { sut.setOpenRequest(request) } }
+
+        sut.pay()
+        assertEquals(emptyList(), paid)
+        assertEquals(emptySet(), journal.load().manualRequests, "The user hasn't answered it")
+
+        onReceive = { report() }
+        sut.setOpenRequest(null)
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a payment by hand that fails while an automatic one gets ready is the only one made`() = runTest {
         startPaying()
         requests.onReset()

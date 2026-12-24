@@ -278,9 +278,17 @@ data class PaykitSavingsChoice(
     val tags: List<String> = emptyList(),
 )
 
-/** A transaction a hardware wallet signed, its consensus-encoded [bytes] in hex. */
+/**
+ * A transaction a hardware wallet signed, its consensus-encoded [bytes] in hex. It [mayBeOut] already when the wallet
+ * holds the same bytes from an ordinary send.
+ */
 @Serializable
-data class PaykitSignedTransaction(val txid: String, val bytes: String, val feeSats: ULong) {
+data class PaykitSignedTransaction(
+    val txid: String,
+    val bytes: String,
+    val feeSats: ULong,
+    val mayBeOut: Boolean = false,
+) {
     /** Whether [bytes] are the transaction of [txid] and pay [address] exactly [sats]. */
     fun pays(address: String, sats: ULong): Boolean {
         val script = PaykitBitcoin.script(address) ?: return false

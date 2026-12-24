@@ -1159,6 +1159,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the lists end before the sign-out closes the wallet, which its last backup needs`() = test {
+        val wallet = runningWallet()
+        clearInvocations(requests, allowances)
+
+        sut.endLists()
+
+        assertNull(sut.listedWallet)
+        verify(requests).onStoreReplaced()
+        verify(requests).notifyChanged()
+        verify(allowances).reload()
+        assertSame(wallet, sut.nativeWallet)
+        verify(wallet, never()).shutdown()
+    }
+
+    @Test
     fun `a sign-out empties the lists also while something else still holds the wallet`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

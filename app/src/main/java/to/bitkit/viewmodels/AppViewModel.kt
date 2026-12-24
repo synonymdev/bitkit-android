@@ -1012,6 +1012,7 @@ class AppViewModel @Inject constructor(
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observePayScreen()
+        observeOpenRequest()
         observeLdkNodeEvents()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
@@ -1106,6 +1107,18 @@ class AppViewModel @Inject constructor(
                     .collect { backupRepo.setPayScreenOpen(it) }
             } finally {
                 backupRepo.setPayScreenOpen(false)
+            }
+        }
+    }
+
+    private fun observeOpenRequest() {
+        viewModelScope.launch {
+            try {
+                _currentSheet.map { (it as? Sheet.Send)?.request?.key }
+                    .distinctUntilChanged()
+                    .collect { automaticPayments.setOpenRequest(it) }
+            } finally {
+                automaticPayments.setOpenRequest(null)
             }
         }
     }
@@ -2871,8 +2884,8 @@ class AppViewModel @Inject constructor(
         val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
             paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
         }
-        if (!payment.isPublic || !paykitRequests.isContact(key)) return ask(payment.isPublic)
-        return PaykitContactPayment.privateFirst(paykitRequests, key, ask)
+        if (payment.isPublic && !paykitRequests.isContact(key)) return ask(true)
+        return PaykitContactPayment.privateWhileSent(paykitRequests, ask)
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */
@@ -3682,6 +3695,12 @@ class AppViewModel @Inject constructor(
         return true
     }
 
+    // An ordinary send of the hardware wallet can have handed a server the same transaction before.
+    private suspend fun isRetained(signed: HwFundingSignedTx, walletId: String?): Boolean {
+        val record = hwRetainedSendRepo.record(walletId ?: return true).getOrElse { return true }
+        return record?.serializedTx.equals(signed.serializedTx, ignoreCase = true)
+    }
+
     private fun PaykitPayResult.refusal(payment: ContactPaymentContext): PaykitRefusal? = when (this) {
         is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> null
         is PaykitPayResult.Refused -> PaykitRefusal.of(code, isRequest = payment.request != null)
@@ -3709,7 +3728,12 @@ class AppViewModel @Inject constructor(
             rail = PaykitMethodAttempt.Rail.ONCHAIN,
             amountSats = state.amount,
             tags = state.selectedTags,
-            signedTransaction = PaykitSignedTransaction(txId, signed.serializedTx, signed.miningFeeSats),
+            signedTransaction = PaykitSignedTransaction(
+                txid = txId,
+                bytes = signed.serializedTx,
+                feeSats = signed.miningFeeSats,
+                mayBeOut = isRetained(signed, state.hardwareWalletId),
+            ),
         )
         val (result, attempt) = payContact(payment, plan, destination, session).getOrElse {
             Logger.error("Failed to pay a contact with a hardware wallet", it, context = TAG)
