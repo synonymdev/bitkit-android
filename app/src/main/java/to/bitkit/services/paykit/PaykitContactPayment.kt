@@ -152,7 +152,6 @@ sealed interface PaykitContactPayment {
 }
 
 /** Why [publicKey] can't be paid now, as the user is told. */
-@StringRes
 suspend fun PaykitWalletRequests.failureMessage(publicKey: String, error: Throwable): Int {
     val code = refusalCode(error)
     return when {
