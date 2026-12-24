@@ -460,6 +460,18 @@ class PaykitWalletService @Inject constructor(
     var mayOpenLater = false
         private set
 
+    // Whether the last start failed in a way that another one would too, which isn't known while one is under way.
+    @Volatile
+    private var isOpenRefused = false
+
+    /**
+     * Whether the closed wallet of [publicKey] was set up here and may open again, so nobody knows now what it holds. A
+     * key store that can't be read fails the caller.
+     */
+    fun mayOpenAgain(publicKey: String): Boolean = !isOpenRefused &&
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.isFor(publicKey) && !it.isRemoved }?.appId != null
+
     private val _isPaused = MutableStateFlow(false)
 
     /**
@@ -601,11 +613,14 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
+        isOpenRefused = false
         var failure: Throwable? = null
+        var signer: OtherSigner? = null
         try {
-            startLocked(dispatchOrigin) { failure = it }
+            startLocked(dispatchOrigin) { failure = it }.also { signer = it }
         } finally {
             mayOpenLater = failure?.let { couldNotReach(it) } == true
+            isOpenRefused = signer != null || failure != null && !mayOpenLater
             startsUnderway.update { it - 1 }
         }
     }

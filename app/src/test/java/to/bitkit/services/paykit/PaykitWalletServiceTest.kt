@@ -1663,6 +1663,43 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet set up here may open again until a start fails for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val enrolled = ringEnrollment()
+        val unfinished = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+        for (state in listOf(null, unfinished, ringEnrollment(identity = "other"), enrolled.removed())) {
+            stubEnrollment(state)
+            assertFalse(service.mayOpenAgain(ALICE), "Never set up here, or removed")
+        }
+        stubEnrollment(enrolled)
+        assertTrue(service.mayOpenAgain(ALICE), "Not started yet")
+
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var answer: suspend () -> String = { throw WalletException.UpdateRequired() }
+        whenever(pubkyService.publicKeyFromSecret(any())).doSuspendableAnswer { answer() }
+        val failures = listOf(
+            WalletException.RetryLater(failure("transport")) to true,
+            VssException.ConnectionException("offline") to true,
+            WalletException.UpdateRequired() to false,
+            WalletException.NotSigner() to false,
+            WalletException.Storage(StorageException.Corrupt()) to false,
+        )
+        for ((error, mayOpenAgain) in failures) {
+            answer = { throw error }
+            service.start(DISPATCH_ORIGIN)
+            assertEquals(mayOpenAgain, service.mayOpenAgain(ALICE), "$error")
+        }
+
+        answer = { awaitCancellation() }
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertTrue(service.mayOpenAgain(ALICE), "Another start is under way")
+        start.cancelAndJoin()
+        assertTrue(service.mayOpenAgain(ALICE), "It told nothing")
+    }
+
+    @Test
     fun `a wallet a newer version signed for asks for an update, whoever holds the key`() = test {
         whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
         whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.UpdateRequired() }
