@@ -3478,6 +3478,31 @@ class PaykitWalletRequestsTest {
         assertEquals(1, changes.size)
     }
 
+    // Nobody knows who sent one that came back from the wallet backup, and with the whole profile every app goes.
+    @Test
+    fun `an open request of an unknown app ends only once the whole profile goes`() = runTest {
+        val own = PaykitSentRequest("own", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+        val restored = checkNotNull(checkNotNull(PaykitBackedUpRequest.of(own)).toOrder("restored"))
+        assertNull(restored.appId)
+        val kept = listOf(
+            own.copy(id = "another app's", appId = "0304"),
+            restored.copy(id = "paid", status = PaykitSentRequest.Status.PAID),
+        )
+        for ((endsUnknown, ended) in listOf(false to setOf("own"), true to setOf("own", "restored"))) {
+            orders.save(listOf(own, restored) + kept)
+
+            sut.onAppRemoved("0102", wallet, endsUnknown)
+
+            val canceled = orders.load().filter { it.status == PaykitSentRequest.Status.CANCELLED }
+            assertEquals(ended, canceled.map { it.id }.toSet(), "The whole profile: $endsUnknown")
+            assertEquals(
+                ended,
+                sut.backup().filterValues { it.status == PaykitBackedUpRequest.Status.CANCELLED }.keys,
+                "Kept in the backup, the whole profile: $endsUnknown",
+            )
+        }
+    }
+
     // As when the open that restored its store finds it removed.
     @Test
     fun `the open requests of a removed app end while no wallet is open too`() = runTest {
