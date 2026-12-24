@@ -328,7 +328,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-in waiting for Ring ends while the keychain still holds it`() = test {
+    fun `a sign-in waiting for Ring and the session of its app end while the keychain still holds them`() = test {
         val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
         whenever(paykitWalletService.ringSignIn).thenReturn(ringSignIn)
 
@@ -337,6 +337,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder(paykitWalletService, ringSignIn, keychain) {
             verify(paykitWalletService).shutdown()
             verify(ringSignIn).cancel()
+            verify(ringSignIn).endSession()
             verify(keychain).wipe(retainedKeys)
         }
     }
