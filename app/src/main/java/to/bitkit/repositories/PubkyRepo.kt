@@ -402,8 +402,18 @@ class PubkyRepo @Inject constructor(
     /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
     val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
 
+    private val _awaitsSession = MutableStateFlow(true)
+
+    /**
+     * Whether the session saved here is still to be restored: from the launch until the homeserver answers, so for as
+     * long as there is no connection. False once an identity is signed in, or none can be without the user.
+     */
+    val awaitsSession: StateFlow<Boolean> = _awaitsSession.asStateFlow()
+
     private val _contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     val contacts: StateFlow<List<PubkyProfile>> = _contacts.asStateFlow()
+
+    private val _lastSeenContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
 
     // Counted up with each contact that comes to the list, so one removed and saved again gets another number.
     private var contactSaves = emptyMap<String, Long>()
@@ -411,6 +421,15 @@ class PubkyRepo @Inject constructor(
 
     private val _contactsLoadVersion = MutableStateFlow(0L)
     val contactsLoadVersion: StateFlow<Long> = _contactsLoadVersion.asStateFlow()
+
+    /**
+     * The [contacts], and until they are loaded those last seen of the identity whose wallet is open, also before its
+     * sign-in: for what only names them, as the payment requests do.
+     */
+    val namedContacts: StateFlow<List<PubkyProfile>> =
+        combine(_contacts, _contactsLoadVersion, _lastSeenContacts) { contacts, version, lastSeen ->
+            if (version == 0L && contacts.isEmpty()) lastSeen else contacts
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _contactsLoadCompletionVersion = MutableStateFlow(0L)
     val contactsLoadCompletionVersion: StateFlow<Long> = _contactsLoadCompletionVersion.asStateFlow()
@@ -571,8 +590,11 @@ class PubkyRepo @Inject constructor(
 
     init {
         scope.launch { initialize() }.invokeOnCompletion {
-            // A wipe can cancel startup before the restore clears this flag itself.
-            if (!initializationReady.isCompleted) _isRestoringSession.update { false }
+            // A wipe can cancel startup before the restore clears these itself.
+            if (!initializationReady.isCompleted) {
+                _isRestoringSession.update { false }
+                _awaitsSession.update { false }
+            }
             initializationReady.complete(Unit)
         }
         // Contacts live on the Paykit wallet's allow list, so they load, and those of Bitkit 3.2 and Shop sellers
@@ -581,7 +603,11 @@ class PubkyRepo @Inject constructor(
             paykitWalletService.openToken.collectLatest { open ->
                 if (open == 0L) return@collectLatest
                 try {
+                    showLastSeenContacts()
                     initializationReady.await()
+                    // Without a connection the wallet is open long before the sign-in, so its start ends without them.
+                    if (_awaitsSession.value) paykitWalletService.markContactsRead(open)
+                    _awaitsSession.first { !it }
                     moveRingContactsToWallet()
                     loadContactRecords()
                 } finally {
@@ -906,7 +932,9 @@ class PubkyRepo @Inject constructor(
                 ensureServiceInitialized(savedSession.getOrNull().takeUnless { isRemoved })
             }.onFailure {
                 Logger.error("Failed to initialize Pubky", it, context = TAG)
-                deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPubkyTemporarilyUnavailable() }
+                val isDeferred = it.isPubkyTemporarilyUnavailable()
+                deferredRestoreGeneration = signInGeneration.get().takeIf { isDeferred }
+                if (!isDeferred) _awaitsSession.update { false }
                 if (notifyFailure && it.isPubkyIdentityError() && hasSavedSession()) {
                     _sessionRestorationFailed.update { true }
                 }
@@ -942,6 +970,7 @@ class PubkyRepo @Inject constructor(
                         clearCachedProfile = false,
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
+                        awaitsSession = result == InitResult.RestorationDeferred,
                     )
                     // The user was told of a removal when Bitkit found it.
                     if (notifyFailure) {
@@ -1979,6 +2008,7 @@ class PubkyRepo @Inject constructor(
             data.copy(
                 contactEdits = data.withEdits(key, emptyMap()),
                 contactNames = emptyMap(),
+                contactImages = emptyMap(),
                 ringContacts = data.ringContacts - key,
                 deletedContacts = data.withDeleted(signIn, listed + unlisted),
             )
@@ -2667,12 +2697,14 @@ class PubkyRepo @Inject constructor(
     /**
      * Readies the wallet as [awaitContactsAvailable] does, then waits while the open wallet still moves Ring contacts
      * onto its allow list and reads its contacts, so [contacts] holds them once it returns. Ring contacts still left,
-     * as after a failed move or a restore while the wallet was open, move here.
+     * as after a failed move or a restore while the wallet was open, move here. Nothing is waited for while the session
+     * still is, as without a connection.
      */
     suspend fun awaitContactsRead() {
         awaitContactsAvailable()
-        combine(paykitWalletService.openToken, contactsReadOpen) { open, read -> open == 0L || open == read }
-            .first { it }
+        combine(paykitWalletService.openToken, contactsReadOpen, _awaitsSession) { open, read, isAwaited ->
+            open == 0L || open == read || isAwaited
+        }.first { it }
         if (isWalletOpen()) moveRingContactsToWallet()
     }
 
@@ -2706,7 +2738,15 @@ class PubkyRepo @Inject constructor(
                             val legacyNames = paykitLegacyImport.names(pk)
                             val contacts = paykitWalletService.contacts().map { it.ensurePubkyPrefix() }
                             val data = withKnownEdits(signIn, contacts)
-                            contacts.map { savedContact(it, data.editsOf(pk), data.contactNames, legacyNames[it]) }
+                            contacts.map {
+                                savedContact(
+                                    publicKey = it,
+                                    edits = data.editsOf(pk),
+                                    names = data.contactNames,
+                                    legacyName = legacyNames[it],
+                                    images = data.contactImages,
+                                )
+                            }
                         }
                     }
                 }.onSuccess { savedContacts ->
@@ -3808,11 +3848,12 @@ class PubkyRepo @Inject constructor(
     }
 
     // Every sign-in starts and ends here, so [signIn] shows each change of the generation.
-    private fun moveSignIn(next: String?, publishesKey: Boolean) {
+    private fun moveSignIn(next: String?, publishesKey: Boolean, awaitsSession: Boolean = false) {
         // The sign-in first: [currentSignIn] and [isCurrent] read only it, so the one it replaces has ended before
         // anything of the next one shows, even for the same identity.
         val generation = signInGeneration.incrementAndGet()
         _signIn.update { next?.let { PubkySignIn(it, generation) } }
+        _awaitsSession.update { awaitsSession }
         // A lookup of the ended sign-in would drop its result, so the next one looks the contact up again.
         cancelContactScreenLookups()
         cancelContactProfileRefresh()
@@ -3833,9 +3874,10 @@ class PubkyRepo @Inject constructor(
         clearCachedProfile: Boolean = true,
         clearRestorationFailure: Boolean = true,
         preserveStoredIdentity: Boolean = false,
+        awaitsSession: Boolean = false,
     ) = withContext(ioDispatcher) {
         // First, so work of the ending sign-in stops before the store reset below, and cannot write after it.
-        moveSignIn(null, publishesKey = false)
+        moveSignIn(null, publishesKey = false, awaitsSession = awaitsSession)
         if (!preserveStoredIdentity) storedIdentityRevision.incrementAndGet()
         if (clearCachedProfile) {
             invalidateReadOnlyProfile()
@@ -3845,15 +3887,16 @@ class PubkyRepo @Inject constructor(
         }
         _publicKey.update { null }
         setProfile(null)
-        clearContactState()
+        clearContactState(keepsLastSeen = awaitsSession)
         if (clearRestorationFailure) _sessionRestorationFailed.update { false }
     }
 
-    private suspend fun clearContactState() {
+    private suspend fun clearContactState(keepsLastSeen: Boolean = false) {
         synchronized(contactsLock) {
             contactRefresh?.second?.cancel()
             contactRefresh = null
             updateContacts { emptyList() }
+            if (!keepsLastSeen) _lastSeenContacts.update { emptyList() }
             clearSessionContactProfiles()
             _contactsLoadVersion.update { 0L }
             clearPendingImportState()
@@ -3953,12 +3996,14 @@ class PubkyRepo @Inject constructor(
             .isSuccess
     }.all { it }
 
-    // The wallet keeps only a contact's key, so its last seen name shows until its profile is read, as when offline.
+    // The wallet keeps only a contact's key, so its last seen name and picture show until its profile is read, as when
+    // offline.
     private fun savedContact(
         publicKey: String,
         edits: Map<String, PubkyContactEdit>,
         names: Map<String, String>,
         legacyName: String? = null,
+        images: Map<String, String> = emptyMap(),
     ): SavedContact {
         edits[publicKey]?.let {
             val profile = it.profile.toPubkyProfile(publicKey).withNameFallback()
@@ -3966,7 +4011,7 @@ class PubkyRepo @Inject constructor(
         }
         val name = names[publicKey]?.takeIf { it.isNotBlank() } ?: legacyName
         return SavedContact(
-            profile = PubkyProfile.forDisplay(publicKey = publicKey, name = name, imageUrl = null),
+            profile = PubkyProfile.forDisplay(publicKey = publicKey, name = name, imageUrl = images[publicKey]),
             label = null,
             needsRefresh = true,
             showsLabelOnly = true,
@@ -3995,7 +4040,8 @@ class PubkyRepo @Inject constructor(
                     val isNamed = it.name != PubkyProfile.placeholder(it.publicKey).name
                     it.publicKey to if (isNamed) it.name else data.contactNames[it.publicKey].orEmpty()
                 }
-                data.copy(ownerPublicKey = signIn.publicKey, contactNames = names)
+                val images = listed.mapNotNull { contact -> contact.imageUrl?.let { contact.publicKey to it } }.toMap()
+                data.copy(ownerPublicKey = signIn.publicKey, contactNames = names, contactImages = images)
             }
         }.onFailure { Logger.warn("Failed to remember contacts", it, context = TAG) }
     }
@@ -4005,12 +4051,36 @@ class PubkyRepo @Inject constructor(
         if (_contactsLoadVersion.value != 0L || keepsRingContacts()) return
         val data = pubkyStore.data.first()
         if (data.ownerPublicKey != signIn.publicKey) return
-        val edits = data.editsOf(signIn.publicKey)
-        val remembered = data.contactNames.keys.map { savedContact(it, edits, data.contactNames).profile }
+        val remembered = data.rememberedContacts(signIn.publicKey)
         synchronized(contactsLock) {
             if (!isCurrent(signIn) || _contactsLoadVersion.value != 0L) return
-            showContacts { current -> current.ifEmpty { remembered.sortedBy { it.name.lowercase() } } }
+            showContacts { current -> current.ifEmpty { remembered } }
         }
+    }
+
+    // At launch the wallet can open before the sign-in. What it shows then names the contacts as last seen.
+    private suspend fun showLastSeenContacts() {
+        if (!_awaitsSession.value) return
+        runSuspendCatching {
+            val publicKey = storedIdentityPublicKey()
+            val data = pubkyStore.data.first()
+            if (publicKey == null || !PubkyPublicKeyFormat.matches(data.ownerPublicKey, publicKey)) {
+                return@runSuspendCatching
+            }
+            val remembered = data.rememberedContacts(publicKey)
+            synchronized(contactsLock) {
+                // Checked under the lock a sign-out clears them under.
+                val isStillHeld = _awaitsSession.value ||
+                    PubkyPublicKeyFormat.matches(_signIn.value?.publicKey, publicKey)
+                if (isStillHeld) _lastSeenContacts.update { remembered }
+            }
+        }.onFailure { Logger.warn("Failed to read the contacts last seen", it, context = TAG) }
+    }
+
+    private fun PubkyStoreData.rememberedContacts(owner: String): List<PubkyProfile> {
+        val edits = editsOf(owner)
+        return contactNames.keys.map { savedContact(it, edits, contactNames, images = contactImages).profile }
+            .sortedBy { it.name.lowercase() }
     }
 
     private fun PubkyProfile.namedAs(contact: SavedContact): PubkyProfile =
@@ -4324,6 +4394,7 @@ class PubkyRepo @Inject constructor(
                 ringContacts = data.withRingContacts(identity, ringContacts),
                 contactEdits = data.withEdits(identity, data.contactEdits[identity].orEmpty() - prefixedKey),
                 contactNames = data.contactNames - prefixedKey,
+                contactImages = data.contactImages - prefixedKey,
                 deletedContacts = data.withDeleted(signIn, listOf(prefixedKey)),
             )
         }

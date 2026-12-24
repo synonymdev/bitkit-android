@@ -26,6 +26,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
 class PaykitHomeserver(
     private val scope: CoroutineScope,
     private val sessionSecret: (publicKey: String) -> String?,
+    /** As [sessionSecret], for what only a session can do: it may wait for one that is being restored. */
+    private val restoredSessionSecret: suspend (publicKey: String) -> String? = { sessionSecret(it) },
 ) : WalletHomeserver {
     companion object {
         /** Largest file Paykit reads from a homeserver. */
@@ -83,6 +85,8 @@ class PaykitHomeserver(
 
         private fun PubkyException.InvalidInput.isOverReadLimit() = " exceeds " in reason && reason.endsWith(" bytes")
 
+        private fun isPublic(path: String) = path.startsWith("/pub/")
+
         private fun publicKey(identity: ByteArray): String =
             runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Refused() }
     }
@@ -90,7 +94,8 @@ class PaykitHomeserver(
     override suspend fun get(identity: ByteArray, path: String): ByteArray? = runPaykitCall(scope) {
         val publicKey = publicKey(identity)
         runSuspendCatching {
-            val secret = sessionSecret(publicKey) ?: return@runSuspendCatching getPublic(publicKey, path)
+            val secret = (if (isPublic(path)) sessionSecret(publicKey) else restoredSessionSecret(publicKey))
+                ?: return@runSuspendCatching getPublic(publicKey, path)
             runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES) }
                 .getOrElse { if (isRefusedSession(it)) getPublic(publicKey, path) else throw it }
         }.getOrElse { throw readError(it) }
@@ -109,12 +114,12 @@ class PaykitHomeserver(
     }
 
     private suspend fun getPublic(publicKey: String, path: String): ByteArray? {
-        if (!path.startsWith("/pub/")) throw HomeserverException.Refused()
+        if (!isPublic(path)) throw HomeserverException.Refused()
         val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
             ?: throw HomeserverException.Refused()
         return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES)
     }
 
-    private fun ownSessionSecret(identity: ByteArray): String =
-        sessionSecret(publicKey(identity)) ?: throw HomeserverException.Refused()
+    private suspend fun ownSessionSecret(identity: ByteArray): String =
+        restoredSessionSecret(publicKey(identity)) ?: throw HomeserverException.Refused()
 }

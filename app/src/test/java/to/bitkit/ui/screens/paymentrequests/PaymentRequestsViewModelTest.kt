@@ -86,6 +86,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn publicKey
         on { contactsLoadVersion } doReturn contactsLoadVersion
+        on { namedContacts } doReturn MutableStateFlow(emptyList())
         on { legacyPayments() } doReturn emptyMap()
     }
     private var nowMs = 0L
@@ -681,6 +682,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn MutableStateFlow(null)
         on { contactsLoadVersion } doReturn MutableStateFlow(0L)
+        on { namedContacts } doReturn MutableStateFlow(emptyList())
         on { legacyPayments() } doReturn emptyMap()
     }
     private val clock = Clock.System

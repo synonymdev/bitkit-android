@@ -94,6 +94,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
 import java.io.File
@@ -1362,7 +1363,7 @@ class PaykitWalletRequestsTest {
         pubkyService = mock(),
         keychain = mock(),
         json = Json,
-        pubkyRepo = Lazy { mock() },
+        pubkyRepo = Lazy { mock<PubkyRepo> { on { publicKey } doReturn MutableStateFlow("pubkyself") } },
         lightningRepo = Lazy { mock { on { lightningState } doReturn MutableStateFlow(LightningState()) } },
         requests = Lazy { mock { onBlocking { activeSubscriptions() } doReturn emptySet() } },
         rails = Lazy { mock() },

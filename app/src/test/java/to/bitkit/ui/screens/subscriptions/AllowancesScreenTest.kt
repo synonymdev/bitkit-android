@@ -91,6 +91,7 @@ class AllowancesScreenTest {
         whenever { walletAllowances.refresh() }.thenReturn(Result.success(Unit))
         whenever { walletAllowances.resumeAutomaticPayments(any()) }.thenReturn(Result.success(Unit))
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.namedContacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(targetsRepo.targets).thenReturn(emptyFlow())
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(settingsStore.data).thenReturn(

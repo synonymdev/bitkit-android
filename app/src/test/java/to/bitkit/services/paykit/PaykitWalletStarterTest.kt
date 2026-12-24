@@ -4,6 +4,7 @@ import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.plus
@@ -60,7 +61,11 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         on { monitoredTypesVersion } doReturn monitoredTypes
     }
     private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
-    private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
+    private val awaitsSession = MutableStateFlow(false)
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { signIn } doReturn pubkySignIn
+        on { awaitsSession } doReturn awaitsSession
+    }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val ringSignInRepo = mock<RingSignInRepo>()
     private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
@@ -158,6 +163,107 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService) { start() }
+    }
+
+    @Test
+    fun `at launch the paykit wallet starts before the session is back, and the sign-in goes on with that start`() =
+        test {
+            awaitsSession.value = true
+            val firstStart = Job()
+            whenever(paykitWalletService.launchStart()).thenReturn(firstStart)
+            started()
+            sut.onForeground()
+            advanceUntilIdle()
+            verify(paykitWalletService).launchStart()
+            verify(paykitWalletService).allowSignerRestore()
+            verifyBlocking(paykitWalletService, never()) { start() }
+            verifyBlocking(appsRepo, never()) { resume() }
+            verifyBlocking(appsRepo, never()) { followPendingApprovals() }
+
+            pubkySignIn.value = PubkySignIn("pubky-key", 1)
+            awaitsSession.value = false
+            advanceUntilIdle()
+            assertTrue(firstStart.isActive)
+            verifyBlocking(paykitWalletService, never()) { start() }
+
+            firstStart.complete()
+            advanceUntilIdle()
+            verifyBlocking(paykitWalletService) { start() }
+            verifyBlocking(appsRepo) { resume() }
+            verifyBlocking(appsRepo) { followPendingApprovals() }
+            verifyBlocking(paykitWalletService, never()) { shutdown() }
+            verifyBlocking(paykitWalletService, never()) { close() }
+        }
+
+    @Test
+    fun `a wallet opened for a session that can't be restored shuts down and takes nothing back`() = test {
+        awaitsSession.value = true
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        started()
+        sut.onForeground()
+        advanceUntilIdle()
+
+        awaitsSession.value = false
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService) { shutdown() }
+        verifyBlocking(paykitWalletService, never()) { close() }
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+    }
+
+    @Test
+    fun `turning Paykit off while the session is awaited takes back what the open wallet shares`() = test {
+        awaitsSession.value = true
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        started()
+        sut.onForeground()
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `an open wallet whose session is still to be checked starts again when the network returns`() = test {
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(true)
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        online.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        online.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(false)
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `an open wallet whose session can't be checked starts again by itself on screen until it is`() = test {
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(true)
+        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        runCurrent()
+        verifyBlocking(paykitWalletService) { start() }
+
+        advanceTimeBy(2.seconds)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(false)
+        advanceTimeBy(1.minutes)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test

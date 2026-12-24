@@ -48,7 +48,7 @@ class SubscriptionsViewModel @Inject constructor(
         private const val TAG = "SubscriptionsViewModel"
     }
 
-    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.namedContacts
 
     private val _uiState = MutableStateFlow(SubscriptionsUiState())
     val uiState: StateFlow<SubscriptionsUiState> = _uiState.asStateFlow()
