@@ -2808,9 +2808,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `closing takes no longer while contacts are looked up, nor does a pause`() = feedTest {
+    fun `a contact being looked up holds a sign-out up only shortly, and no shutdown or pause`() = feedTest {
         val shutdown: suspend (PaykitWalletService) -> Unit = { it.shutdown() }
-        for ((name, end) in teardowns().drop(2) + ("shutdown" to shutdown)) {
+        val ends = teardowns().drop(2).map { it to 3.seconds } + (("shutdown" to shutdown) to Duration.ZERO)
+        for ((teardown, longest) in ends) {
+            val (name, end) = teardown
             val service = createSut(StandardTestDispatcher(testScheduler))
             val wallet = mock<NativeWallet>()
             stubReads(wallet, ArrayDeque(listOf(report())))
@@ -2822,7 +2824,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             end(service)
 
-            assertEquals(start, testScheduler.currentTime, name)
+            assertEquals(longest.inWholeMilliseconds, testScheduler.currentTime - start, name)
         }
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
