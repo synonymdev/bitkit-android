@@ -468,6 +468,41 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an invoice of the channels is replaced once when another channel became ready, not when spark did`() = test {
+        sparkState.update { SparkState(isReady = false) }
+        makeOnChannel()
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        sparkState.update { SparkState(isReady = true) }
+        read()
+        assertEquals(emptyList(), seen(), "The channels still take it")
+
+        channels = listOf("channel", "second")
+        read()
+        assertEquals(listOf(ALICE to list(2)), seen())
+        read()
+        assertEquals(emptyList(), seen())
+
+        channels = listOf("channel")
+        read()
+        assertEquals(emptyList(), seen(), "Its other channel is still there")
+    }
+
+    @Test
+    fun `an invoice spark made stays when a channel became ready that can't take it`() = test {
+        channels = emptyList()
+        makeOnSpark()
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        channels = listOf("channel")
+        read()
+
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
     fun `an inbound that moves around the limit replaces a list at most once a day`() = test {
         open()
         assertEquals(listOf(ALICE to list(1)), seen())
