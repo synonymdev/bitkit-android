@@ -33,9 +33,16 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
         private const val ALIAS = "paykit-store"
     }
 
-    private val keyStore by lazy { AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false) }
+    private val keyStore by lazy {
+        AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
+    }
 
-    override fun seal(data: ByteArray): ByteArray = keyStore.encrypt(data)
+    // Only here, for a store that has no key of its own yet. A lookup that fails can read as a missing key, and a new
+    // one made to open a store would replace the one it needs.
+    override fun seal(data: ByteArray): ByteArray {
+        keyStore.createKeyIfMissing()
+        return keyStore.encrypt(data)
+    }
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 

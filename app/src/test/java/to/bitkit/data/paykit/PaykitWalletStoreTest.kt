@@ -194,7 +194,8 @@ class PaykitWalletStoreTest {
         assertRefused(PaykitWalletStore(directory, FakeCipher(mask = 0x5A)))
         assertEquals(before, entries(directory))
         assertEquals(dataKey, dataKeys(directory).single())
-        assertContentEquals(key("x"), newStore(directory).get(NAMESPACE, key("a")))
+        val values = newStore(directory).scan(NAMESPACE, key(""), null, 10u).map { it.value.decodeToString() }
+        assertEquals(listOf("x", "y"), values)
 
         database(directory).use { it.execSQL("DELETE FROM data_key") }
         assertRefused(newStore(directory))
