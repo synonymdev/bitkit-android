@@ -1872,9 +1872,7 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { followOrders(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit sent requests: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        runSuspendCatching { receipts.refresh(wallet) }.onFailure {
-            Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
+        refreshReceipts(wallet)
     }
 
     /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
@@ -2291,8 +2289,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * After a flush: a request it delivered no longer shows as being sent. The feed says nothing of a delivery, so its
-     * next read can be long after. The caller tells the lists.
+     * After a flush: a request or receipt it delivered no longer shows as being sent. The feed says nothing of a
+     * delivery, so its next read can be long after. The caller tells the lists of the requests.
      */
     suspend fun followDeliveries(wallet: NativeWallet) {
         runSuspendCatching {
@@ -2309,6 +2307,13 @@ class PaykitWalletRequests internal constructor(
                 "Failed to refresh Paykit requests just sent: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
+        }
+        refreshReceipts(wallet)
+    }
+
+    private suspend fun refreshReceipts(wallet: NativeWallet) {
+        runSuspendCatching { receipts.refresh(wallet) }.onFailure {
+            Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
     }
 

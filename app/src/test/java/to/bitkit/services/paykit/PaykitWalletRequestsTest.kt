@@ -3045,6 +3045,21 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a receipt a later try delivers shows as sent without a read of the feed`() = runTest {
+        receipts.add("receipt", listOf("txid"))
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Queued(1uL, null))
+        sut.followDeliveries(wallet)
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENDING), receipts.statuses.first())
+
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(2uL))
+        sut.followDeliveries(wallet)
+
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+        verify(wallet, never()).receive()
+        verify(wallet, never()).payeeActivity()
+    }
+
+    @Test
     fun `a request that couldn't be delivered stays failed until the payer answers it`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
         whenever(wallet.sendRequest(any(), any())).thenReturn(
