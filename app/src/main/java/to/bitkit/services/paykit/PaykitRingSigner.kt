@@ -29,7 +29,7 @@ class PaykitRingSigner @Inject constructor(
         val pubky = SharedPubkyContract.ringPubky(reference) ?: return null
         val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return null
         // An app Ring approved has another signer, and so may one that isn't installed yet.
-        if (!enrollment.isFor(pubky) || enrollment.appId == null || enrollment.ringSession != null) return null
+        if (!enrollment.isFor(pubky) || enrollment.appId == null || enrollment.isRingApproved) return null
         val signerId = PubkyPublicKeyFormat.toBytes(pubky)
             ?.let { walletBackup.load().signerId(it) }
             ?.takeIf { it.size == SIGNER_ID_BYTES }
