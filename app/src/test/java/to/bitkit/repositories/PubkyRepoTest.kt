@@ -181,6 +181,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
     private val profileSetupPending = MutableStateFlow(false)
+    private val isProfileUnread = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
     private var adoptedSource: String? = null
     private val walletOpenToken = MutableStateFlow(0L)
@@ -209,8 +210,10 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever { settingsStore.setPubkyProfileSetupPending(any()) }.thenAnswer {
             profileSetupPending.value = it.getArgument(0)
-            Unit
+            isProfileUnread.value = false
         }
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
+        whenever { settingsStore.setPubkyProfileUnread() }.thenAnswer { isProfileUnread.value = true }
         whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)
         whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
             val update = it.getArgument<PubkyProfileUpdate>(0)
@@ -1304,6 +1307,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private fun resetForCase() {
         reset(pubkyService, keychain, sharedPubkyClient, imageLoader, pubkyStore, settingsStore)
         profileSetupPending.value = false
+        isProfileUnread.value = false
         setUp()
     }
 
@@ -2608,6 +2612,52 @@ class PubkyRepoTest : BaseUnitTest() {
         awaited.await()
         assertTrue(adoption.await().isFailure)
         assertNull(sut.publicKey.value)
+        assertFalse(isProfileUnread.value)
+    }
+
+    @Test
+    fun `an adoption notes that the profile isn't known before its session is saved, until it is`() = test {
+        val known = createSnapshot(VALID_SELF_KEY, createPubkyProfile())
+        listOf(null, known).forEachCase({ "Profile: ${it != null}" }) { stored ->
+            resetForCase()
+            val ringPubky = stubRingCredential()
+            val noted = mutableListOf<Boolean>()
+            whenever(pubkyService.signIn("ring_secret")).thenAnswer { noted += isProfileUnread.value }
+            whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+                noted += isProfileUnread.value
+                stored
+            }
+
+            assertEquals(stored != null, sut.adoptRingIdentity(ringPubky).getOrThrow())
+
+            assertEquals(setOf(true), noted.toSet())
+            assertFalse(isProfileUnread.value)
+            assertEquals(stored == null, profileSetupPending.value)
+        }
+    }
+
+    @Test
+    fun `a profile that wasn't known when the app was closed is known once a load ends`() = test {
+        isProfileUnread.value = true
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertFalse(isProfileUnread.value)
+
+        isProfileUnread.value = true
+        var isOffline = true
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+            .thenAnswer { if (isOffline) throw PubkyException.Transport("offline") else null }
+        sut.loadProfile()
+        assertTrue(isProfileUnread.value)
+
+        // Bitkit's copy tells as well, until the profile is moved to pubky.app.
+        isOffline = false
+        whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }
+            .thenReturn(PubkyProfileData(name = "Copy", bio = ""))
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        assertFalse(isProfileUnread.value)
+        assertFalse(profileSetupPending.value)
     }
 
     @Test

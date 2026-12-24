@@ -1230,6 +1230,8 @@ class PubkyRepo @Inject constructor(
                 "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
             )
             storedIdentityRevision.incrementAndGet()
+            // Before the session is saved: the app can end before it is known whether there is a profile to share for.
+            settingsStore.setPubkyProfileUnread()
             signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
 
             clearProfileIfIdentityChanged(publicKey)
@@ -1411,10 +1413,8 @@ class PubkyRepo @Inject constructor(
                 }
                 invalidateReadOnlyProfile()
                 cacheMetadata(loaded.profile, isCurrentLoad)
-                if (loaded.revision != null) {
-                    endProfileSetup(isCurrentLoad)
-                    markDeletion(DeletionMark.Live(signIn, deletionAtStart))
-                }
+                endProfileSetup(isOnPubkyApp = loaded.revision != null, isCurrentLoad)
+                if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1443,12 +1443,12 @@ class PubkyRepo @Inject constructor(
     }
 
     // A profile still to be set up here was created on pubky.app meanwhile, so its owner isn't asked for one any more
-    // and its public endpoints are shared.
-    private suspend fun endProfileSetup(isCurrentLoad: () -> Boolean) {
+    // and its public endpoints are shared. So are those of one that wasn't known before, wherever it is.
+    private suspend fun endProfileSetup(isOnPubkyApp: Boolean, isCurrentLoad: () -> Boolean) {
         runSuspendCatching {
-            if (settingsStore.isPubkyProfileSetupPending.first() && isCurrentLoad()) {
-                settingsStore.setPubkyProfileSetupPending(false)
-            }
+            val isEnded = settingsStore.isPubkyProfileUnread.first() ||
+                isOnPubkyApp && settingsStore.isPubkyProfileSetupPending.first()
+            if (isEnded && isCurrentLoad()) settingsStore.setPubkyProfileSetupPending(false)
         }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
     }
 
