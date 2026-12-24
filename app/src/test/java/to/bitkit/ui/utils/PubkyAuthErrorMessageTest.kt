@@ -12,7 +12,6 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
-import to.bitkit.repositories.AppLabelTakenError
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
@@ -39,7 +38,9 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
 
     @Test
     fun `wrapped known errors retain their localized descriptions`() {
-        val stopped = mock<WalletFailure> { on { code() } doReturn "stopped" }
+        val (stopped, labelTaken) = listOf("stopped", "label_taken").map { code ->
+            mock<WalletFailure> { on { code() } doReturn code }
+        }
         val cases = listOf(
             PubkyRingAuthTimeoutError() to R.string.profile__auth_error_timeout,
             PubkyAuthRequestError.InvalidUrl(AppError("Untrusted URL")) to R.string.profile__auth_error_invalid_url,
@@ -53,7 +54,8 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
             WalletException.UpdateRequired() to R.string.profile__update_required,
             PaykitSignerRestoreUsed() to R.string.pubky_auth__identity_unavailable_desc,
-            AppLabelTakenError() to R.string.pubky_auth__service_label_taken,
+            WalletException.Permanent(labelTaken) to R.string.pubky_auth__service_label_taken,
+            WalletException.Permanent(stopped) to R.string.pubky_auth__identity_unavailable_desc,
             PaykitRingShopTimedOutError() to R.string.profile__auth_approval_service_sign_in_again,
             PaykitRingLinkError() to R.string.profile__auth_approval_service_sign_in_again,
             RingUnavailableError() to R.string.authorized_apps__try_again,

@@ -180,20 +180,26 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
-    fun `a period that may already be paid needs a check, and one an attempt here is open for is pending`() = withDays {
-        val now = (START + DAY + DAY / 2uL).toLong()
+    fun `a period that may already be paid needs a check, and one this wallet is paying is pending`() = withDays {
+        val now = (START + 2uL * DAY + DAY / 2uL).toLong()
 
         val payments = incoming(
             RecurringRequestStatus.SUBSCRIBED,
             emptyList(),
             now,
             acceptedAtMs = 0L,
-            attempted = setOf(day(1uL)),
-            mayBePaid = listOf(day(0uL), day(1uL)),
+            // Paykit doesn't know yet that this one is being paid.
+            attempted = setOf(day(2uL)),
+            mayBePaid = listOf(day(0uL)),
+            beingPaid = listOf(day(1uL)),
         ).duePayments()
 
         assertEquals(
-            listOf(PaykitIncomingRequest.Status.MAY_BE_PAID, PaykitIncomingRequest.Status.BEING_PAID),
+            listOf(
+                PaykitIncomingRequest.Status.MAY_BE_PAID,
+                PaykitIncomingRequest.Status.BEING_PAID,
+                PaykitIncomingRequest.Status.BEING_PAID,
+            ),
             payments.map { it.status },
         )
         assertFalse(payments.any { it.isPayable || it.isOver })
@@ -566,6 +572,7 @@ class PaykitSubscriptionsTest {
         acceptedAtMs: Long = nowMs,
         attempted: Set<BillingPeriod> = emptySet(),
         mayBePaid: List<BillingPeriod> = emptyList(),
+        beingPaid: List<BillingPeriod> = emptyList(),
         isDivergent: Boolean = false,
     ) =
         PaykitIncomingRequest.from(
@@ -592,7 +599,9 @@ class PaykitSubscriptionsTest {
                 recurrence = recurrence,
                 destination = RequestDestination.Any,
                 perPeriodEndpoints = false,
-                periods = paid.map { periodView(it, isPaid = true) } + mayBePaid.map { periodView(it, isPaid = false) },
+                periods = paid.map { periodView(it, isPaid = true) } +
+                    mayBePaid.map { periodView(it, isPaid = false) } +
+                    beingPaid.map { periodView(it, isPaid = false).copy(beingPaidHere = true) },
             ),
             payee = "payee",
             nowMs = nowMs,
@@ -605,6 +614,7 @@ class PaykitSubscriptionsTest {
         details = emptyList(),
         paid = isPaid,
         mayBePaid = !isPaid,
+        beingPaidHere = false,
         credited = false,
         receipt = null,
         allowance = null,

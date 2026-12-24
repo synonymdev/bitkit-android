@@ -181,6 +181,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
     private val profileSetupPending = MutableStateFlow(false)
+    private val isProfileUnread = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
     private var adoptedSource: String? = null
     private val walletOpenToken = MutableStateFlow(0L)
@@ -209,8 +210,10 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever { settingsStore.setPubkyProfileSetupPending(any()) }.thenAnswer {
             profileSetupPending.value = it.getArgument(0)
-            Unit
+            isProfileUnread.value = false
         }
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
+        whenever { settingsStore.setPubkyProfileUnread() }.thenAnswer { isProfileUnread.value = true }
         whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)
         whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
             val update = it.getArgument<PubkyProfileUpdate>(0)
@@ -1304,6 +1307,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private fun resetForCase() {
         reset(pubkyService, keychain, sharedPubkyClient, imageLoader, pubkyStore, settingsStore)
         profileSetupPending.value = false
+        isProfileUnread.value = false
         setUp()
     }
 
@@ -2595,11 +2599,65 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `an adoption that fails is awaited until it is undone`() = test {
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Offline") }
+        val undone = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.signOut() }.doSuspendableAnswer { undone.await() }
 
-        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+        val adoption = async { sut.adoptRingIdentity(ringPubky) }
+        val awaited = async { sut.awaitRingAdoption() }
+        advanceTimeBy(1.seconds)
+        verifyBlocking(paykitWalletService) { signOut() }
+        assertFalse(awaited.isCompleted)
 
-        sut.awaitRingAdoption()
+        undone.complete(Unit)
+        awaited.await()
+        assertTrue(adoption.await().isFailure)
         assertNull(sut.publicKey.value)
+        assertFalse(isProfileUnread.value)
+    }
+
+    @Test
+    fun `an adoption notes that the profile isn't known before its session is saved, until it is`() = test {
+        val known = createSnapshot(VALID_SELF_KEY, createPubkyProfile())
+        listOf(null, known).forEachCase({ "Profile: ${it != null}" }) { stored ->
+            resetForCase()
+            val ringPubky = stubRingCredential()
+            val noted = mutableListOf<Boolean>()
+            whenever(pubkyService.signIn("ring_secret")).thenAnswer { noted += isProfileUnread.value }
+            whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+                noted += isProfileUnread.value
+                stored
+            }
+
+            assertEquals(stored != null, sut.adoptRingIdentity(ringPubky).getOrThrow())
+
+            assertEquals(setOf(true), noted.toSet())
+            assertFalse(isProfileUnread.value)
+            assertEquals(stored == null, profileSetupPending.value)
+        }
+    }
+
+    @Test
+    fun `a profile that wasn't known when the app was closed is known once a load ends`() = test {
+        isProfileUnread.value = true
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertFalse(isProfileUnread.value)
+
+        isProfileUnread.value = true
+        var isOffline = true
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+            .thenAnswer { if (isOffline) throw PubkyException.Transport("offline") else null }
+        sut.loadProfile()
+        assertTrue(isProfileUnread.value)
+
+        // Bitkit's copy tells as well, until the profile is moved to pubky.app.
+        isOffline = false
+        whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }
+            .thenReturn(PubkyProfileData(name = "Copy", bio = ""))
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        assertFalse(isProfileUnread.value)
+        assertFalse(profileSetupPending.value)
     }
 
     @Test
@@ -2834,6 +2892,31 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(ringSignIn) { cancel() }
         verifyBlocking(ringShop) { cancel() }
     }
+
+    @Test
+    fun `checkAdoptedSource has the Paykit store backed up before the wallet closes, also when its caller stops`() =
+        test {
+            stubAdoptedRingSource()
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf()))
+            val backup = CompletableDeferred<Unit>()
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+                backup.await()
+                Result.success(Unit)
+            }
+
+            val check = launch { sut.checkAdoptedSource() }
+            verifyBlocking(paykitWalletService, never()) { signOut() }
+            check.cancel()
+            backup.complete(Unit)
+            check.join()
+
+            inOrder(backupRepo, paykitWalletService) {
+                verify(paykitWalletService).endLists()
+                verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+                verifyBlocking(paykitWalletService) { signOut() }
+            }
+            assertTrue(sut.adoptedSourceLost.value)
+        }
 
     @Test
     fun `stale adopted source check does not clear a newly adopted identity`() = test {
@@ -8962,9 +9045,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `createIdentity keeps a new profile whose photo fails`() = test {
-        listOf("upload" to listOf("save null"), "save" to listOf("save null", "upload")).forEachCase({ it.first }) {
+        listOf("upload", "save").forEachCase({ it }) { failing ->
             resetForCase()
-            val (failing, expected) = it
             val httpClient = identityHttpClient()
             sut = createSut(httpClient)
             stubSignupKeys()
@@ -8978,13 +9060,33 @@ class PubkyRepoTest : BaseUnitTest() {
             httpClient.close()
 
             assertTrue(result.isSuccess)
-            assertEquals(expected, steps)
+            assertEquals(listOf("save null", "upload"), steps)
             assertEquals(VALID_SELF_KEY, sut.publicKey.value)
             assertEquals("Test", sut.profile.value?.name)
             assertNull(sut.profile.value?.imageUrl)
             assertFalse(profileSetupPending.value)
             verifyBlocking(pubkyService, never()) { signOut() }
         }
+    }
+
+    @Test
+    fun `createIdentity fails once its sign-in ended while the photo went out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val uploading = Held()
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+            uploading.started.complete(Unit)
+            uploading.release.await()
+            "pubky://avatar"
+        }
+
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        uploading.started.await()
+        assertTrue(sut.signOut().isSuccess)
+        uploading.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, creation.await().exceptionOrNull())
     }
 
     @Test
@@ -10074,9 +10176,9 @@ class PubkyRepoTest : BaseUnitTest() {
             ).also { saved -> current = saved }
         }
         whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.thenAnswer {
+            steps += "upload"
             if (current == null) throw PubkyException.InvalidInput("publish the Pubky app profile before its avatar")
             if (failing == "upload") throw TestAppError("offline")
-            steps += "upload"
             "pubky://avatar"
         }
     }

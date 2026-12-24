@@ -129,7 +129,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         assertEquals(AppApprovalOutcome.COMPLETED, connect(request(), ShopChoice("paykit server")).getOrThrow())
 
         inOrder(paykitAppsRepo, accountRepo, pubkyService) {
-            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, null) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, null) }
             verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, null) }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(accountRepo) { shareWith(eq(ACCOUNT_SHOP), eq("account"), any()) }
@@ -144,8 +144,8 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `the pubky the seller saw is the one that is asked and approves`() = test {
         val seen = "pubky$SELLER"
-        whenever(paykitAppsRepo.open(LINK, SHOP, seen)).thenReturn(Result.success(wallet))
-        whenever(paykitAppsRepo.open(LINK, SHOP, null))
+        whenever(paykitAppsRepo.open(LINK, seen)).thenReturn(Result.success(wallet))
+        whenever(paykitAppsRepo.open(LINK, null))
             .thenReturn(Result.failure(PubkyAuthRequestError.RequesterChanged))
 
         connect(request(), ShopChoice("paykit server", seller = seen)).getOrThrow()
@@ -164,7 +164,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky prepares nothing`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK, SHOP, null)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, null)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, connect(request(), ShopChoice("paykit server")).exceptionOrNull())
 
@@ -562,7 +562,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private fun openIn(wallet: PaykitSigningWallet) {
         openWallet = wallet
-        whenever { paykitAppsRepo.open(LINK, SHOP, null) }.thenReturn(Result.success(wallet))
+        whenever { paykitAppsRepo.open(LINK, null) }.thenReturn(Result.success(wallet))
         whenever { paykitAppsRepo.approve(LINK, SHOP, CLIENT_ID, wallet) }
             .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
     }

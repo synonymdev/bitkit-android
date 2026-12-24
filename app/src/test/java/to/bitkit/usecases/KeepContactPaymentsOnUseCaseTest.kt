@@ -25,6 +25,7 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     private val settings = MutableStateFlow(SettingsData())
     private val isProfileSetupPending = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
+    private val isProfileUnread = MutableStateFlow(false)
 
     private val readyState = ContactPaymentsState(
         walletExists = true,
@@ -49,6 +50,7 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
         whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
         whenever(walletRepo.walletExists()).thenReturn(true)
         whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
         whenever { publicPaykitRepo.setPublicEnabled(any()) }.thenReturn(Result.success(Unit))
@@ -88,6 +90,15 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     @Test
     fun `waits while the profile is being set up`() = test {
         isProfileSetupPending.value = true
+
+        sut()
+
+        verify(publicPaykitRepo, never()).setPublicEnabled(any())
+    }
+
+    @Test
+    fun `waits until it is known whether there is a profile`() = test {
+        isProfileUnread.value = true
 
         sut()
 

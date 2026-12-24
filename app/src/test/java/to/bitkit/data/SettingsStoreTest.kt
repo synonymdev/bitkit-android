@@ -59,6 +59,19 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile stays unread until it is known whether it is to be set up`() = test {
+        listOf(true, false).forEach { isPending ->
+            sut.setPubkyProfileUnread()
+            assertTrue(SettingsStore(context).isPubkyProfileUnread.first())
+
+            sut.setPubkyProfileSetupPending(isPending)
+
+            assertFalse(sut.isPubkyProfileUnread.first())
+            assertEquals(isPending, sut.isPubkyProfileSetupPending.first())
+        }
+    }
+
+    @Test
     fun `swipe reports only the first visible to hidden transition`() = test {
         sut.update { it.copy(hideBalance = true) }
 

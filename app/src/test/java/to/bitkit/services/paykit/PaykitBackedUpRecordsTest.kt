@@ -480,6 +480,26 @@ class PaykitBackedUpRecordsTest {
         assertEquals(sampleOrders(), orders.load())
     }
 
+    // As once a deleted profile's app left: its enrollment went before.
+    @Test
+    fun `what became of the records after the enrollment went is kept for whose they were`() = runTest {
+        enroll(IDENTITY)
+        val open = sampleOrders().last().copy(status = PaykitSentRequest.Status.REQUESTED)
+        orders.save(listOf(open))
+        sut.keep()
+        keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        orders.save(listOf(open.copy(status = PaykitSentRequest.Status.CANCELLED)))
+
+        sut.keep()
+        assertEquals(PaykitBackedUpRequest.Status.REQUESTED, keptStatus(open.id))
+
+        sut.keep(IDENTITY)
+        assertEquals(PaykitBackedUpRequest.Status.CANCELLED, keptStatus(open.id))
+    }
+
+    private fun keptStatus(id: String) =
+        Json.decodeFromJsonElement<PaykitBackedUpRequest>(saved.load().sentRequests(IDENTITY).getValue(id)).status
+
     @Test
     fun `another phone's backup is kept only for what this phone lacks`() = runTest {
         enroll(IDENTITY)

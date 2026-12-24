@@ -498,6 +498,8 @@ class AppViewModel @Inject constructor(
     private var amountResets = 0L
     private var fundingSourceSwitchPending = false
     private var onchainSendRefreshJob: Job? = null
+
+    @Volatile
     private var sendStateGeneration = 0L
     private var paykitAmountConversion = PaykitAmountConversion()
 
@@ -523,8 +525,8 @@ class AppViewModel @Inject constructor(
     /** The way a contact was to be paid at the last swipe, with its [sendSession]: the only one the payer approved. */
     private var swipedContactWay: Pair<Long, PaykitReviewedWay>? = null
 
-    /** The [sendSession] of the last swipe released, whose event comes only once its animation ended. */
-    private var releasedSession: Long? = null
+    /** Whether the last swipe hasn't passed its checks, or was cancelled at its warning or PIN: it confirms nothing. */
+    private var isSwipeUnchecked = false
 
     /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
@@ -563,7 +565,7 @@ class AppViewModel @Inject constructor(
             SendEvent.AmountReset -> amountResets++
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
-            SendEvent.SwipeToPay -> keepSwipedContactWay()
+            is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -1951,7 +1953,7 @@ class AppViewModel @Inject constructor(
                                 setSendEffect(SendEffect.NavigateToFee)
                             }
                         }
-                        SendEvent.SwipeToPay -> onSwipeToPay(releasedSession ?: sendSession)
+                        is SendEvent.SwipeToPay -> onSwipeToPay(it.session)
                         SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
                         SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
                         is SendEvent.ConfirmAmountWarning -> onConfirmAmountWarning(it.warning)
@@ -1960,6 +1962,7 @@ class AppViewModel @Inject constructor(
 
                         SendEvent.PayConfirmed -> onConfirmPay()
                         SendEvent.ClearPayConfirmation -> _sendUiState.update { s -> s.copy(shouldConfirmPay = false) }
+                        SendEvent.CancelPayConfirmation -> isSwipeUnchecked = true
                         SendEvent.BackToAmount -> setSendEffect(SendEffect.PopBack(SendRoute.Amount))
                         SendEvent.NavToAddress -> setSendEffect(SendEffect.NavigateToAddress)
                         SendEvent.Contacts -> {
@@ -4681,7 +4684,7 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    private suspend fun prepareCoinSelection(): Boolean {
+    private suspend fun prepareCoinSelection(session: Long = sendSession): Boolean {
         val state = _sendUiState.value
         val generation = sendStateGeneration
         val sheet = currentSheet.value
@@ -4698,7 +4701,8 @@ class AppViewModel @Inject constructor(
         val paymentChanged = current.selectedFundingSource() != state.selectedFundingSource() ||
             current.address != state.address || current.amount != state.amount
         val manualCoinsChanged = !coinSelectAuto && current.selectedUtxos != state.selectedUtxos
-        val sendInvalidated = generation != sendStateGeneration || currentSheet.value !== sheet
+        val sendInvalidated = session != sendSession || generation != sendStateGeneration ||
+            currentSheet.value !== sheet
         if (sendInvalidated || paymentChanged || manualCoinsChanged) return false
         if (coinSelectAuto) return true
 
@@ -5948,10 +5952,11 @@ class AppViewModel @Inject constructor(
         if (session != sendSession) return
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
         swipedOnchainFee = session to _sendUiState.value.onchainFeeUi
+        isSwipeUnchecked = true
         viewModelScope.launch {
-            whileSendSwipeRuns {
+            whileSendSwipeRuns(session) {
                 val review = preparedFeeReview
-                if (review == null && !prepareCoinSelection()) return@whileSendSwipeRuns
+                if (review == null && !prepareCoinSelection(session)) return@whileSendSwipeRuns
                 val amount = _sendUiState.value.amount
 
                 handleSanityChecks(session, amount, preparedFeeSats = review?.feeSats)
@@ -5961,6 +5966,7 @@ class AppViewModel @Inject constructor(
 
                 if (preparedFeeReview !== review) return@whileSendSwipeRuns
                 review?.isSwiped = true
+                isSwipeUnchecked = false
                 _sendUiState.update { it.copy(shouldConfirmPay = true) }
             }
         }
@@ -5968,8 +5974,7 @@ class AppViewModel @Inject constructor(
 
     private fun isSwipeOfEarlierSend() = swipedOnchainFee?.let { it.first != sendSession } == true
 
-    private suspend fun whileSendSwipeRuns(block: suspend () -> Unit) {
-        val session = sendSession
+    private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
         synchronized(sendSwipeRuns) { sendSwipeRuns[session] = (sendSwipeRuns[session] ?: 0) + 1 }
         refreshSendSwipeRunning()
         try {
@@ -6039,7 +6044,7 @@ class AppViewModel @Inject constructor(
         if (_sendUiState.value.showSanityWarningDialog != null) return
 
         if (_sendUiState.value.needsRetainedSendWarning) {
-            _sendUiState.update { it.copy(showSanityWarningDialog = SanityWarning.RETAINED_HARDWARE_SEND) }
+            showSanityWarning(session, SanityWarning.RETAINED_HARDWARE_SEND)
             return
         }
 
@@ -6177,9 +6182,7 @@ class AppViewModel @Inject constructor(
             ).also {
                 if (session != sendSession) return
             }.onSuccess { invoice ->
-                _sendUiState.update {
-                    it.copy(decodedInvoice = invoice)
-                }
+                keepLnurlInvoice(invoice, session)
             }.onFailure {
                 val message = getLnurlInvoiceFetchErrorMessage(it)
                 handlePaymentPreparationFailure(AppError(message, it))
@@ -6187,31 +6190,38 @@ class AppViewModel @Inject constructor(
             }
         }
 
-        when (_sendUiState.value.payMethod) {
+        // Read before the session is checked, as a link opened meanwhile replaces the state.
+        val send = _sendUiState.value
+        if (session != sendSession) return
+        when (send.payMethod) {
             SendMethod.ONCHAIN -> proceedWithOnchainPayment(
+                send,
                 amount,
                 reviewedOnchainFeeSats,
                 session,
             )
 
             SendMethod.LIGHTNING -> proceedWithLightningPayment(
+                send,
                 amount,
             )
         }
     }
 
+    private fun keepLnurlInvoice(invoice: LightningInvoice, session: Long) = _sendUiState.update {
+        if (it.session == session) it.copy(decodedInvoice = invoice) else it
+    }
+
     private suspend fun proceedWithOnchainPayment(
+        send: SendUiState,
         amount: ULong,
         reviewedFeeSats: ULong,
         session: Long,
     ) {
-        val address = _sendUiState.value.address
-        val tags = _sendUiState.value.selectedTags
         var sendAttempted = false
         sendOnchain(
-            address = address,
+            send = send,
             amount = amount,
-            tags = tags,
             beforeSendAttempt = { sendAttempted = true },
             approvedMiningFeeSats = reviewedFeeSats,
             reviewHigherFee = { reviewPreparedFee(it, reviewedFeeSats, session) },
@@ -6287,7 +6297,7 @@ class AppViewModel @Inject constructor(
                 title = context.getString(R.string.wallet__error_sending_title),
                 description = context.getString(R.string.wallet__send_pending__blocked_new_send),
             )
-            hideSheet()
+            if (isSendShown(session)) hideSheet()
             return
         }
         previous?.refusalReason?.let {
@@ -6308,6 +6318,8 @@ class AppViewModel @Inject constructor(
         )
     }
 
+    private fun isSendShown(session: Long) = session == sendSession && currentSheet.value is Sheet.Send
+
     private fun showOnchainPaymentFailure(
         error: Throwable,
         session: Long,
@@ -6319,8 +6331,7 @@ class AppViewModel @Inject constructor(
             if (cancelled?.isNotified == false) return
             toastFeeChangedNotSent()
             // The cleanup before this can outlast the send, so only the sheet of that same send is closed.
-            val isSameSend = session == sendSession && currentSheet.value is Sheet.Send
-            if (isSameSend && (cancelled?.closesSend == true || isInterrupted)) hideSheet()
+            if (isSendShown(session) && (cancelled?.closesSend == true || isInterrupted)) hideSheet()
             return
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
@@ -6329,7 +6340,7 @@ class AppViewModel @Inject constructor(
             title = context.getString(R.string.wallet__error_sending_title),
             description = error.message ?: context.getString(R.string.common__error_body),
         )
-        hideSheet()
+        if (isSendShown(session)) hideSheet()
     }
 
     /**
@@ -6535,10 +6546,9 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun proceedWithLightningPayment(
+        send: SendUiState,
         amount: ULong,
     ) {
-        // Read before anything waits, as a link opened meanwhile replaces the state.
-        val send = _sendUiState.value
         val decodedInvoice = requireNotNull(send.decodedInvoice)
         val paymentAmount = if (decodedInvoice.amountSatoshis > 0uL) null else amount
         val displayAmountSats = decodedInvoice.amountSatoshis.takeIf { it > 0uL } ?: amount
@@ -6835,9 +6845,8 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun sendOnchain(
-        address: String,
+        send: SendUiState,
         amount: ULong,
-        tags: List<String> = emptyList(),
         requestId: PaykitPaymentRequestId? = null,
         payerIdentity: String? = null,
         contactPublicKey: String? = null,
@@ -6848,13 +6857,13 @@ class AppViewModel @Inject constructor(
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
     ): Result<OnchainSendOutcome> = lightningRepo.sendOnChain(
-        address = address,
+        address = send.address,
         sats = amount,
-        speed = _sendUiState.value.speed,
-        utxosToSpend = _sendUiState.value.selectedUtxos,
-        feeRates = _sendUiState.value.feeRates,
-        isMaxAmount = _sendUiState.value.payMethod == SendMethod.ONCHAIN && _sendUiState.value.isMaxAmount,
-        tags = tags,
+        speed = send.speed,
+        utxosToSpend = send.selectedUtxos,
+        feeRates = send.feeRates,
+        isMaxAmount = send.payMethod == SendMethod.ONCHAIN && send.isMaxAmount,
+        tags = send.selectedTags,
         requestId = requestId,
         payerIdentity = payerIdentity,
         contactPublicKey = contactPublicKey,
@@ -7000,10 +7009,9 @@ class AppViewModel @Inject constructor(
      */
     fun onSendSwipeRelease(shown: SendUiState): Boolean {
         val state = _sendUiState.value
-        if (state.session != shown.session || !state.canSwipeToPay()) return false
+        if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         if (state.hasOtherOnchainCostThan(shown)) return false
         onSendApprovalChange(true)
-        releasedSession = sendSession
         return true
     }
 
@@ -7451,6 +7459,8 @@ class AppViewModel @Inject constructor(
         sendStateGeneration++
         endSendSession()
         cancelPreparedFeeReview()
+        // A payment still running for the send this replaces must not block the next, as in hideSheet.
+        if (confirmedPaymentSubmission != null) releaseConfirmedPaymentSubmission()
         addressValidationJob?.cancel()
         paykitAmountConversion = PaykitAmountConversion()
         activeContactPayment = null
@@ -7999,15 +8009,17 @@ class AppViewModel @Inject constructor(
 
     private fun onConfirmAmountWarning(warning: SanityWarning) {
         if (!_isAuthenticated.value || isSwipeOfEarlierSend()) return
+        val session = swipedOnchainFee?.first ?: sendSession
         viewModelScope.launch {
             _sendUiState.update {
+                if (it.session != session) return@update it
                 it.copy(
                     showSanityWarningDialog = null,
                     confirmedWarnings = (it.confirmedWarnings + warning).toImmutableList()
                 )
             }
         }
-        onSwipeToPay()
+        onSwipeToPay(session)
     }
 
     private fun onDismissAmountWarning() {
@@ -8018,8 +8030,9 @@ class AppViewModel @Inject constructor(
 
     private fun onConfirmPay() {
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
-        // The PIN or biometrics were for the send that was swiped.
-        if (isSwipeOfEarlierSend()) {
+        val session = swipedOnchainFee?.first ?: sendSession
+        // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
+        if (isSwipeUnchecked || isSwipeOfEarlierSend()) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
             setSendEffect(SendEffect.ReviewAgain)
             return
@@ -8032,23 +8045,25 @@ class AppViewModel @Inject constructor(
         }
         if (isSoftwarePaymentSubmissionActive || !_sendUiState.value.isHardwareReviewReady) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
+            // The payment of an earlier send still goes out, so this one can be swiped again.
+            if (isSoftwarePaymentSubmissionActive && !isSendSwipeRunning.value) setSendEffect(SendEffect.ReviewAgain)
             return
         }
 
         if (_sendUiState.value.hardwareWalletId != null) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
-            setSendEffect(SendEffect.NavigateToHardwareSign)
+            setSendEffect(SendEffect.NavigateToHardwareSign(session))
             return
         }
         isSoftwarePaymentSubmissionActive = true
         // Only an on-chain send: a failed Lightning one can be retried from Savings in the same session
-        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) confirmedSendSession = sendSession
+        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) confirmedSendSession = session
         val submission = Any().also { confirmedPaymentSubmission = it }
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val finishSubmission = beginPaymentSubmission()
             try {
                 _sendUiState.update { it.copy(shouldConfirmPay = false) }
-                whileSendSwipeRuns { proceedWithPayment() }
+                whileSendSwipeRuns(session) { proceedWithPayment() }
             } finally {
                 finishSubmission()
                 if (confirmedPaymentSubmission === submission) releaseConfirmedPaymentSubmission()
@@ -8967,7 +8982,9 @@ sealed class SendEffect {
     data object NavigateToAmount : SendEffect()
     data object NavigateToScan : SendEffect()
     data object NavigateToConfirm : SendEffect()
-    data object NavigateToHardwareSign : SendEffect()
+
+    /** Signs the send of [session], see [SendUiState.session]. */
+    data class NavigateToHardwareSign(val session: Long) : SendEffect()
     data object NavigateToWithdrawConfirm : SendEffect()
     data object NavigateToWithdrawError : SendEffect()
     data object NavigateToCoinSelection : SendEffect()
@@ -9032,7 +9049,8 @@ sealed interface SendEvent {
 
     data class CommentChange(val value: String) : SendEvent
 
-    data object SwipeToPay : SendEvent
+    /** A swipe on the review of the send of [session], see [SendUiState.session]. */
+    data class SwipeToPay(val session: Long) : SendEvent
     data object StartInitialSubscriptionPayment : SendEvent
     data object CancelInitialSubscriptionPayment : SendEvent
     data object SpeedAndFee : SendEvent
@@ -9043,6 +9061,7 @@ sealed interface SendEvent {
     data object DismissAmountWarning : SendEvent
     data object PayConfirmed : SendEvent
     data object ClearPayConfirmation : SendEvent
+    data object CancelPayConfirmation : SendEvent
     data object BackToAmount : SendEvent
     data object NavToAddress : SendEvent
     data object Contacts : SendEvent
