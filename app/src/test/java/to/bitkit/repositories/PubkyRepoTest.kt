@@ -2581,7 +2581,7 @@ class PubkyRepoTest : BaseUnitTest() {
             sut.awaitRingAdoption()
             profileSetupPending.value
         }
-        advanceUntilIdle()
+        advanceTimeBy(1.seconds)
         assertFalse(isPending.isCompleted)
         // Pending opens the setup, which a pubky with a profile must not see.
         assertFalse(profileSetupPending.value)

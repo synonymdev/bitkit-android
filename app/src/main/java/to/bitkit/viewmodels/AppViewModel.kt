@@ -2955,7 +2955,8 @@ class AppViewModel @Inject constructor(
                 if (currentSheet.value === sheet) {
                     hideSheet()
                     if (!toastPaidRequest(current)) {
-                        toastPaykitRefusal(if (isWaiting) PaykitRefusal.UNAVAILABLE else refusal)
+                        // It is still open, and its details may come later.
+                        toastPaykitRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal)
                     }
                 }
                 // The lists may still show it as one to pay.
