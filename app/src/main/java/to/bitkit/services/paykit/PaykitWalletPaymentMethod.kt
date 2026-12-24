@@ -617,6 +617,7 @@ class PaykitWalletPaymentMethod(
             sendMax = plan?.sendMax == true,
             tags = plan?.tags.orEmpty(),
             signedTransaction = plan?.signedTransaction,
+            isUnsent = rail == PaykitMethodAttempt.Rail.ONCHAIN,
             allowance = payment.allowanceRecordKey?.toHex(),
         )
         if (plan != null) rails.began(payment.attemptId)
@@ -738,6 +739,8 @@ class PaykitWalletPaymentMethod(
                 .getOrElse { return markFailed(attempt, "payment history unavailable") }
             if (isPaid) return markFailed(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
         }
+        val saved = saveBeforeSend(attempt.attemptId) { it.copy(isUnsent = false) }
+        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         val txid = runSuspendCatching {
             if (signed != null) {
                 return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId) {
@@ -926,6 +929,8 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
+        // Saved as sent right before the rail is asked, so once `pay` stopped without that nothing went out.
+        if (attempt.isUnsent) return endUnpaid(lookup, "never sent")
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
         // has it, or says the send ended unsent.
