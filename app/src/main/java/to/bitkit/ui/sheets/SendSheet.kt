@@ -326,7 +326,14 @@ internal fun NavController.navigateOverSendApproval(route: SendRoute) {
 }
 
 private fun NavController.leaveSendApproval() {
-    if (currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true) popBackStack()
+    val approval = currentDestination?.takeIf { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } ?: return
+    if (approval.hasRoute<SendRoute.RecoveryPinCheck>()) cancelRecoveryPinCheck() else popBackStack()
+}
+
+/** Leaves the PIN of a pending payment, whose retry waits for an answer and ends with this one. */
+private fun NavController.cancelRecoveryPinCheck() {
+    previousBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+    popBackStack()
 }
 
 internal fun NavController.navigateToSendPending(route: SendRoute.Pending) {
@@ -987,14 +994,9 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.RecoveryPinCheck> {
-                    val cancel = {
-                        navController.previousBackStackEntry?.savedStateHandle
-                            ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
-                        navController.popBackStack()
-                    }
-                    BackHandler(onBack = { cancel() })
+                    BackHandler { navController.cancelRecoveryPinCheck() }
                     SendPinCheckScreen(
-                        onBack = { cancel() },
+                        onBack = { navController.cancelRecoveryPinCheck() },
                         onSuccess = {
                             navController.previousBackStackEntry?.savedStateHandle
                                 ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, true)

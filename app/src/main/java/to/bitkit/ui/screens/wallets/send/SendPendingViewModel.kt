@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.wallets.send
 
 import androidx.compose.runtime.Stable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.ActivityFilter
@@ -9,10 +10,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +56,7 @@ class SendPendingViewModel @Inject constructor(
 
     private var recoveryApproval: CompletableDeferred<Boolean>? = null
     private var recoveryPinOpened = false
+    private var recoveryPinJob: Job? = null
     private var isInitialized = false
 
     fun init(paymentHash: String, amount: Long) {
@@ -285,6 +289,18 @@ class SendPendingViewModel @Inject constructor(
 
     fun answerRecoveryApproval(approved: Boolean) {
         recoveryApproval?.complete(approved)
+    }
+
+    /** Takes the answers of the PIN screen from [results], also while another payment covers this one. */
+    fun followRecoveryPin(results: SavedStateHandle) {
+        if (recoveryPinJob != null) return
+        recoveryPinJob = viewModelScope.launch {
+            results.getStateFlow<Boolean?>(RECOVERY_PIN_CHECK_RESULT_KEY, null).filterNotNull().collect {
+                // Removing the key would end this flow.
+                results[RECOVERY_PIN_CHECK_RESULT_KEY] = null
+                answerRecoveryPin(it)
+            }
+        }
     }
 
     fun answerRecoveryPin(approved: Boolean) {
