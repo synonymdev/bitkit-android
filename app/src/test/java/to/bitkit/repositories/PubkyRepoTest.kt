@@ -2595,10 +2595,18 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `an adoption that fails is awaited until it is undone`() = test {
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Offline") }
+        val undone = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.signOut() }.doSuspendableAnswer { undone.await() }
 
-        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+        val adoption = async { sut.adoptRingIdentity(ringPubky) }
+        val awaited = async { sut.awaitRingAdoption() }
+        advanceTimeBy(1.seconds)
+        verifyBlocking(paykitWalletService) { signOut() }
+        assertFalse(awaited.isCompleted)
 
-        sut.awaitRingAdoption()
+        undone.complete(Unit)
+        awaited.await()
+        assertTrue(adoption.await().isFailure)
         assertNull(sut.publicKey.value)
     }
 
@@ -8942,9 +8950,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `createIdentity keeps a new profile whose photo fails`() = test {
-        listOf("upload" to listOf("save null"), "save" to listOf("save null", "upload")).forEachCase({ it.first }) {
+        listOf("upload", "save").forEachCase({ it }) { failing ->
             resetForCase()
-            val (failing, expected) = it
             val httpClient = identityHttpClient()
             sut = createSut(httpClient)
             stubSignupKeys()
@@ -8958,7 +8965,7 @@ class PubkyRepoTest : BaseUnitTest() {
             httpClient.close()
 
             assertTrue(result.isSuccess)
-            assertEquals(expected, steps)
+            assertEquals(listOf("save null", "upload"), steps)
             assertEquals(VALID_SELF_KEY, sut.publicKey.value)
             assertEquals("Test", sut.profile.value?.name)
             assertNull(sut.profile.value?.imageUrl)
@@ -10074,9 +10081,9 @@ class PubkyRepoTest : BaseUnitTest() {
             ).also { saved -> current = saved }
         }
         whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.thenAnswer {
+            steps += "upload"
             if (current == null) throw PubkyException.InvalidInput("publish the Pubky app profile before its avatar")
             if (failing == "upload") throw TestAppError("offline")
-            steps += "upload"
             "pubky://avatar"
         }
     }
