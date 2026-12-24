@@ -3349,20 +3349,20 @@ class PaykitWalletRequestsTest {
             appId = "0102",
         )
         val sending = open.copy(id = "sending", status = PaykitSentRequest.Status.SENDING, expiresAtMs = null)
+        val unclear = sending.copy(id = "unclear", requestHash = null)
         val others = PaykitSentRequest.Status.entries - listOf(open.status, sending.status)
         val kept = others.map { open.copy(id = it.name, status = it) } + listOf(
             open.copy(id = "another app's", appId = "0304"),
             open.copy(id = "from before", appId = null),
             open.copy(id = "expired", expiresAtMs = 5_000),
-            sending.copy(id = "unclear", requestHash = null),
         )
-        orders.save(listOf(open, sending) + kept)
+        orders.save(listOf(open, sending, unclear) + kept)
         sut = createSut(clock = clock)
         val changes = changesSeen()
 
         sut.onAppRemoved("0102", wallet)
 
-        val ended = listOf(open, sending).map { it.copy(status = PaykitSentRequest.Status.CANCELLED) }
+        val ended = listOf(open, sending, unclear).map { it.copy(status = PaykitSentRequest.Status.CANCELLED) }
         assertEquals(ended + kept, orders.load())
         assertEquals(1, changes.size)
         sut.onAppRemoved("0102", wallet)
@@ -3397,6 +3397,27 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status, "Proven: $isProven")
         }
     }
+
+    // The identity's next app decides it by its whole feed. Nobody can pay the request, also when it did go out.
+    @Test
+    fun `a request whose send was unclear as its app was removed is canceled, or failed when it never went out`() =
+        runTest {
+            val order = PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc", appId = "0102")
+            val outcomes = listOf(
+                listOf(sold()) to PaykitSentRequest.Status.CANCELLED,
+                emptyList<PayeeRequest>() to PaykitSentRequest.Status.FAILED,
+            )
+            for ((records, status) in outcomes) {
+                orders.save(listOf(order))
+                whenever(wallet.payeeActivity()).thenReturn(activityList(*records.toTypedArray()))
+
+                sut.onAppRemoved("0102", wallet)
+                repeat(2) { sut.afterReceive(wallet) }
+
+                assertEquals(status, orders.load().single().status)
+                assertEquals(records.singleOrNull()?.let { HASH.toHex() }, orders.load().single().requestHash)
+            }
+        }
 
     @Test
     fun `requests that can't be read or written don't stop the removal of their app`() = runTest {
