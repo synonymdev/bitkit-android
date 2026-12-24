@@ -1777,7 +1777,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         answer = { awaitCancellation() }
-        val start = launch { service.start(DISPATCH_ORIGIN) }
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { service.start(DISPATCH_ORIGIN) }
         runCurrent()
         assertTrue(service.mayOpenAgain(ALICE), "Another start is under way")
         start.cancelAndJoin()
