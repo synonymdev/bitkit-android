@@ -1351,6 +1351,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact's list goes out right after their save, whatever else the lists wait for`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        whenever(wallet.listsWaitingForEndpoints()).doSuspendableAnswer { awaitCancellation() }
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        save(wallet, BOB_BYTES)
+
+        assertEquals(listOf(BOB to list(2)), seen())
+    }
+
+    @Test
     fun `a save that fails sends nothing and leaves its list for the next`() = test {
         val wallet = wallet()
         open(wallet = wallet)

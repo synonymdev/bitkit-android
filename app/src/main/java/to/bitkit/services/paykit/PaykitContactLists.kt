@@ -313,6 +313,8 @@ class PaykitContactLists internal constructor(
         val appId = open.native.appId().toHex()
         change { it.of(appId) }
         sendFirstLists(open)
+        // The end of the save starts the next pass, which sends the list just made.
+        if (isAdding(open)) return
         val allowed = currentAllowList(open.native)
         val contacts = allowed.list.contacts()
         val activities = activityRepo.get().activitiesChanged.value
