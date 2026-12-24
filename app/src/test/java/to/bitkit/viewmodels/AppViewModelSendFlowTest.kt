@@ -15220,6 +15220,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
     }
 
+    @Test
+    fun `a usdt payment goes on when a link takes the place of its review`() = test {
+        val answer = CompletableDeferred<PaykitPayment>()
+        var isPaid = false
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await().also { isPaid = true } }
+        val review = launch { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+        advanceUntilIdle()
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+        review.cancelAndJoin()
+        answer.complete(PaykitPayment(PaykitPayResult.Pending, paykitAttempt(PaykitMethodAttempt.Rail.USDT)))
+        advanceUntilIdle()
+
+        assertTrue(isPaid)
+        assertLinkOwnsSend()
+    }
+
     private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: suspend () -> Unit) {
         val link = stubOnchainAmountScan(amountSats = 10_000u)
         val decoded = CompletableDeferred<Unit>()

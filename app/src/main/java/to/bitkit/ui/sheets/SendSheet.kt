@@ -279,6 +279,8 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
 
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
+    // A contact's USDT payment has its own review, whose place this one takes.
+    if (currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return replaceSendConfirmation(SendRoute.Confirm)
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }

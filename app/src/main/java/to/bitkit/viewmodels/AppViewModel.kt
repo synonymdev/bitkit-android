@@ -3932,6 +3932,11 @@ class AppViewModel @Inject constructor(
 
     /** Sends the reviewed [quote] to the payee; returns once the transfer is out and throws when nothing went out. */
     suspend fun sendPaykitUsdt(quote: UsdtQuote) {
+        // The payment goes on when another send takes the place of the review that waits for it.
+        viewModelScope.async { submitPaykitUsdt(quote) }.await()
+    }
+
+    private suspend fun submitPaykitUsdt(quote: UsdtQuote) {
         val session = sendSession
         val payment = activeContactPayment?.takeUnless { isSoftwarePaymentSubmissionActive }
         val destination = payment?.destination(_sendUiState.value)

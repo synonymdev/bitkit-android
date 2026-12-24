@@ -283,6 +283,30 @@ class SendSheetNavigationTest {
     }
 
     @Test
+    fun `the review of a link takes the place of a contact's USDT review`() {
+        for (start in listOf(SendRoute.UsdtReview, SendRoute.Amount)) {
+            val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
+                setViewModelStore(ViewModelStore())
+                navigatorProvider.addNavigator(ComposeNavigator())
+                graph = createGraph(startDestination = start) {
+                    composable<SendRoute.Amount> {}
+                    composable<SendRoute.Confirm> {}
+                    composable<SendRoute.UsdtReview> {}
+                }
+            }
+            navController.navigateTo(SendRoute.UsdtReview)
+
+            navController.navigateToSendConfirm()
+
+            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true, "$start")
+            navController.popBackStack()
+            val below = navController.currentDestination
+            assertEquals(start == SendRoute.Amount, below?.hasRoute<SendRoute.Amount>() == true, "$start")
+            assertFalse(below?.hasRoute<SendRoute.UsdtReview>() == true, "$start")
+        }
+    }
+
+    @Test
     fun `pending clears earlier send screens after prepared amount review`() {
         for (start in listOf(SendRoute.Confirm, SendRoute.ContactSelect, SendRoute.Amount)) {
             val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
