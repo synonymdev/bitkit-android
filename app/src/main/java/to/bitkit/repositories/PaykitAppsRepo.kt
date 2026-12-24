@@ -2,7 +2,6 @@ package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AppApprovalOutcome
-import com.synonym.paykit.AppScope
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.ResumedAppApproval
@@ -53,7 +52,6 @@ import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
-import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -263,15 +261,11 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     /**
-     * Checks that [shop] can be approved here by its link [authUrl], does everything slow that has to be ready first,
+     * Checks that a shop can be approved here by its link [authUrl], does everything slow that has to be ready first,
      * and returns the wallet that approves it. Its pubky is [shownPublicKey], for which the user accepted the link, and
      * no other.
      */
-    suspend fun open(
-        authUrl: String,
-        shop: PubkyAuthShop,
-        shownPublicKey: String?,
-    ): Result<PaykitSigningWallet> = runSuspendCatching {
+    suspend fun open(authUrl: String, shownPublicKey: String?): Result<PaykitSigningWallet> = runSuspendCatching {
         withContext(ioDispatcher) {
             val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
             requireShown(publicKey, shownPublicKey)
@@ -280,7 +274,6 @@ class PaykitAppsRepo @Inject constructor(
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.review(authUrl) }.close()
-            requireFreeLabel(withSigner(wallet) { it.apps() }, shop)
             pubkyService.republishIdentityIfNeeded()
             wallet
         }
@@ -326,10 +319,8 @@ class PaykitAppsRepo @Inject constructor(
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
         saveName(wallet, shop.appId, clientId)
         try {
-            // A signer that found its records damaged has used up the review, so the yes goes on with a new one. The
-            // restored records can name another app under the shop's label that the damaged ones didn't.
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one.
             callSigner(wallet, { it.approveApp(app) }) { signer ->
-                requireFreeLabel(signer.apps(), shop)
                 signer.review(authUrl).use { signer.approveApp(it) }
             }.also { outcome ->
                 updateApprovals(wallet.signInId) { it.counting(shop.appId, link, isOpen = !outcome.isOver) }
@@ -616,17 +607,6 @@ class PaykitAppsRepo @Inject constructor(
             .getOrNull()
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 
-    // Nothing would tell the payment requests of two shops with one label apart.
-    private fun requireFreeLabel(apps: List<AppSummaryView>, shop: PubkyAuthShop) {
-        val label = AppScope.RequestLabel(shop.label)
-        val isTaken = apps
-            .filter { it.standing is AppStandingView.Listed && it.appId.toHex() != shop.appId }
-            .any { label in it.scopes.orEmpty() }
-        if (!isTaken) return
-        Logger.warn("Refused an app under the label of a connected one", context = TAG)
-        throw AppLabelTakenError()
-    }
-
     // Without it the app is listed by its App ID alone, so failing to keep it stops nothing. It is kept in the open
     // wallet, as saveDisconnected does.
     private suspend fun saveName(wallet: PaykitSigningWallet, appId: String, clientId: String) {
@@ -773,5 +753,3 @@ class PaykitAppsRepo @Inject constructor(
 
 private val AppApprovalOutcome.isOver
     get() = this == AppApprovalOutcome.COMPLETED || this == AppApprovalOutcome.DROPPED
-
-class AppLabelTakenError : AppError("Another app is connected under the same label")
