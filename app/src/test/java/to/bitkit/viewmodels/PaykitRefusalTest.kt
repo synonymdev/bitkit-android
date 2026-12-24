@@ -36,4 +36,13 @@ class PaykitRefusalTest {
             assertEquals(R.string.subscriptions__phone_paused_description, refusal.description(isRequest))
         }
     }
+
+    @Test
+    fun `a request paid meanwhile says that it is paid, and a contact paid without one names no request`() {
+        val request = PaykitRefusal.of("already_paid")
+        val contact = PaykitRefusal.of("already_paid", isRequest = false)
+
+        assertEquals(R.string.subscriptions__allowance_request_already_paid, request.description(isRequest = true))
+        assertEquals(R.string.wallet__contact_pay_refused, contact.description(isRequest = false))
+    }
 }

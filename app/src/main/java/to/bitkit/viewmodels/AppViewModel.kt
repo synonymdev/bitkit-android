@@ -2955,6 +2955,8 @@ class AppViewModel @Inject constructor(
                         toastPaykitRefusal(if (isWaiting) PaykitRefusal.UNAVAILABLE else refusal)
                     }
                 }
+                // The lists may still show it as one to pay.
+                if (refusal == PaykitRefusal.ALREADY_PAID) paykitRequests.notifyChanged()
                 return null
             }
             if (attempt == 0) toastWaitingForDetails()
@@ -2968,18 +2970,17 @@ class AppViewModel @Inject constructor(
     private fun toastPaidRequest(request: PaykitIncomingRequest?): Boolean {
         val isPaid = request?.status == PaykitIncomingRequest.Status.PAID
         val isBeingPaid = request?.status == PaykitIncomingRequest.Status.BEING_PAID && request.awaitsAutomaticPayment
-        if (!isPaid && !isBeingPaid) return false
-        toast(
-            type = Toast.ToastType.INFO,
-            title = context.getString(
-                if (isPaid) {
-                    R.string.subscriptions__allowance_request_already_paid
-                } else {
-                    R.string.subscriptions__allowance_payment_in_progress
-                }
-            ),
-            testTag = if (isPaid) "AllowanceRequestPaidToast" else "AllowancePaymentInProgressToast",
-        )
+        when {
+            isPaid -> toastPaykitRefusal(PaykitRefusal.ALREADY_PAID)
+
+            isBeingPaid -> toast(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.subscriptions__allowance_payment_in_progress),
+                testTag = "AllowancePaymentInProgressToast",
+            )
+
+            else -> return false
+        }
         return true
     }
 
@@ -2989,12 +2990,19 @@ class AppViewModel @Inject constructor(
         description = context.getString(R.string.wallet__payment_request_waiting_for_details),
     )
 
-    private fun toastPaykitRefusal(refusal: PaykitRefusal, isRequest: Boolean = true) = toast(
-        type = Toast.ToastType.ERROR,
-        title = context.getString(refusal.title(isRequest)),
-        description = context.getString(refusal.description(isRequest)),
-        testTag = refusal.testTag,
-    )
+    private fun toastPaykitRefusal(refusal: PaykitRefusal, isRequest: Boolean = true) {
+        val description = context.getString(refusal.description(isRequest))
+        if (refusal == PaykitRefusal.ALREADY_PAID) {
+            toast(type = Toast.ToastType.INFO, title = description, testTag = refusal.testTag)
+            return
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(refusal.title(isRequest)),
+            description = description,
+            testTag = refusal.testTag,
+        )
+    }
 
     /** Fills the review with the ways of the active request's payment and opens it on the balance that pays best. */
     private suspend fun reviewPaymentRequest(sheet: Sheet.Send, walletGeneration: Long?) {

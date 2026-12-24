@@ -210,6 +210,7 @@ internal enum class PaykitRefusal(
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
+    ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
 
     /** The payee changed where or what it is paid since the review, which shows it now for a new approval. */
     CHANGED(
@@ -251,6 +252,7 @@ internal enum class PaykitRefusal(
             // A contact is asked again where it is paid now, which says why it can't be when it is nowhere.
             "no_destination" if !isRequest -> CHANGED
             "no_private_lists" if !isRequest -> CHANGED
+            "already_paid" if isRequest -> ALREADY_PAID
             "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found",
             "already_paid", "blocked", "counterparty_blocked",
             -> UNAVAILABLE

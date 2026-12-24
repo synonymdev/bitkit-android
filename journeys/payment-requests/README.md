@@ -132,7 +132,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - Outcome: `SendSuccess`, `SendFailure` with `Retry`
 - Toasts of a request that can't be paid: `PaymentRequestUnavailableToast`, `PaymentRequestExpiredToast`,
   `PaymentRequestAmountTooLowToast`, `PaymentRequestWaitingForDetailsToast`, `PaymentRequestContactToast`,
-  `PaymentRequestPendingToast`, `PaymentRequestRefusedToast`
+  `PaymentRequestPendingToast`, `PaymentRequestRefusedToast`, `AllowanceRequestPaidToast` when it is paid already
 - A payment that ended after its sheet was closed: `PaymentRequestPaidToast`, `PaymentRequestFailedToast`,
   `PaymentRequestNeedsCheckToast`
 - Receipt line of a received payment: `PaykitReceiptStatus`

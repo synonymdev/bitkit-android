@@ -14828,7 +14828,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             paid to ("AllowanceRequestPaidToast" to "Paid"),
             beingPaid.copy(awaitsAutomaticPayment = true) to ("AllowancePaymentInProgressToast" to "Being paid"),
             // Paid by hand, so the Allowance has no part in it.
-            beingPaid to ("PaymentRequestUnavailableToast" to null),
+            beingPaid to ("AllowanceRequestPaidToast" to "Paid"),
         )
         stubDestinations { refuse("already_paid") }
         sut.setIsAuthenticated(true)
@@ -14841,10 +14841,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertNull(sut.currentSheet.value)
             verify(toastManager).enqueue(
-                check {
-                    assertEquals(answer.first, it.testTag)
-                    if (answer.second != null) assertEquals(answer.second, it.title)
-                }
+                check { assertEquals(answer, it.testTag to it.title) }
             )
         }
     }
@@ -16239,6 +16236,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
         confirmCurrentPayment()
         verifyBlocking(paykitRequests, times(2)) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `a request that Paykit finds paid when it is opened or paid says so`() = test {
+        whenever(context.getString(R.string.subscriptions__allowance_request_already_paid)).thenReturn("Paid")
+        val bolt11 = "lnbcrt1paidelsewhere"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("already_paid"), null))
+        val attempts = listOf(
+            suspend { confirmCurrentPayment() },
+            suspend {
+                stubDestinations { refuse("already_paid") }
+                sut.openPaymentRequest(incomingRequest())
+            },
+        )
+        for (attempt in attempts) {
+            clearInvocations(toastManager)
+
+            attempt()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+            verify(toastManager).enqueue(
+                check { assertEquals("AllowanceRequestPaidToast" to "Paid", it.testTag to it.title) }
+            )
+        }
+        // The lists showed it as one to pay.
+        verify(paykitRequests).notifyChanged()
     }
 
     @Test
