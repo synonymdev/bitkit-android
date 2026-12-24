@@ -19,7 +19,13 @@ object SharedPubkyContract {
     /** Provider path of Bitkit's signer for the pubky it adopted from Pubky Ring, as one [COLUMN_SIGNER_ID] row. */
     const val PATH_SIGNERS = "signers"
 
-    /** Public key column of the identities, credential and signers rows. */
+    /**
+     * Provider path of Bitkit's app for the pubky it adopted from Pubky Ring, whoever manages the pubky, as one
+     * [COLUMN_APP_ID] and [COLUMN_CLIENT_ID] row.
+     */
+    const val PATH_APPS = "paykit-apps"
+
+    /** Public key column of every row. */
     const val COLUMN_PUBKY = "pubky"
 
     /** Secret key column of the credential row, as 64 lowercase hex characters. */
@@ -27,6 +33,12 @@ object SharedPubkyContract {
 
     /** Signer ID column of a signers row, as 32 lowercase hex characters. */
     const val COLUMN_SIGNER_ID = "signer_id"
+
+    /** App ID column of an apps row, as 32 lowercase hex characters. */
+    const val COLUMN_APP_ID = "app_id"
+
+    /** Column of an apps row with the client ID Bitkit signs in with. */
+    const val COLUMN_CLIENT_ID = "client_id"
 
     /** Pubky Ring's Android applicationId. */
     const val RING_PACKAGE = "to.pubky.ring"

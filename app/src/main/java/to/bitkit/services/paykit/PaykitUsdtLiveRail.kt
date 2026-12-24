@@ -67,10 +67,7 @@ class PaykitUsdtLiveRail @Inject constructor(
         }
     }
 
-    override suspend fun transfer(id: String): PaykitUsdtTransfer? = usdtRepo.operation {
-        val wallet = wallet()
-        wallet.checkRecentExecution(id) ?: wallet.history().firstOrNull { it.id == id }
-    }.getOrThrow()?.let { transfer ->
+    override suspend fun transfer(id: String): PaykitUsdtTransfer? = usdtRepo.transfer(id)?.let { transfer ->
         val status = when (transfer.status) {
             UsdtTransferStatus.CONFIRMED -> PaykitUsdtTransfer.Status.CONFIRMED
             UsdtTransferStatus.FAILED, UsdtTransferStatus.REPLACED, UsdtTransferStatus.BRIDGE_REFUNDED ->

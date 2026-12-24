@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
+import com.synonym.bitkitcore.PubkyException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -280,6 +281,47 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         }
         verify(pubkyRepo).uploadAvatar(any(), anyOrNull(), eq(begunIn))
         verify(requests, never()).sendSubscription(any(), any(), any())
+    }
+
+    @Test
+    fun `an icon that can't be uploaded shows a retry hint, never the server's own text`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(context.getString(R.string.common__error)).thenReturn("Oops")
+        whenever(context.contentResolver).thenReturn(mock())
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.failure(PubkyException.WriteFailed("error sending request for url")))
+        val sut = createSut()
+        withIcon { sut.loadIcon(mock()) }
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            assertEquals("Oops" to "Please try again.", awaitItem().let { it.title to it.description })
+        }
+        verify(requests, never()).sendSubscription(any(), any(), any())
+    }
+
+    @Test
+    fun `a paused phone's proposal is refused before its icon is uploaded`() = test {
+        whenever(context.contentResolver).thenReturn(mock())
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(requests.isWalletPaused).thenReturn(true)
+        val paused = pausedWalletError()
+        whenever(requests.sendSubscription(any(), any(), any())).thenAnswer { throw paused }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), anyOrNull())).thenReturn(Result.success("pubky://icon"))
+        val sut = createSut()
+        withIcon { sut.loadIcon(mock()) }
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
+        verify(pubkyRepo, never()).uploadAvatar(any(), anyOrNull(), anyOrNull())
+        assertFalse(sut.uiState.value.isCreating)
     }
 
     @Test

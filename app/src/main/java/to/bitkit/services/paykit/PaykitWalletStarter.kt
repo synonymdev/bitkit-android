@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -64,7 +65,10 @@ class PaykitWalletStarter @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PaykitWalletStarter"
-        private const val START_RETRIES = 5
+
+        // The pauses between tries on screen double from the first to the longest.
+        private val FIRST_RETRY_PAUSE = 1.seconds
+        private val LONGEST_RETRY_PAUSE = 30.seconds
 
         /** How long the last backup of the store may keep the wallet open behind the wipe gate. */
         private val LAST_BACKUP_TIMEOUT = 5.seconds
@@ -111,6 +115,13 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
+    // The sign-out of a profile deletion closes the wallet itself. Closed here before, its app couldn't leave the
+    // Dispatch any more.
+    private suspend fun awaitProfileDeletion() {
+        val pubkyRepo = pubkyRepo.get()
+        if (pubkyRepo.signIn.value == null) pubkyRepo.awaitProfileDeletion()
+    }
+
     // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
     // so the wipe's own last backup could find it closed.
     private suspend fun finishStoreBackup() {
@@ -142,6 +153,7 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
                     if (mayBeOpen) {
+                        awaitProfileDeletion()
                         if (isLeavingPaykit()) {
                             finishStoreBackup()
                             paykitWalletService.close()
@@ -159,20 +171,39 @@ class PaykitWalletStarter @Inject constructor(
                 val merged = signerIdMerges.value
                 open(paykitWalletService)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
-                // network returns, the app comes back or the node starts, a few times; a newer sign-in takes over.
+                // network returns, the app comes back or the node starts; a newer sign-in takes over.
                 // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
-                val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
+                val reconnects = connectivityRepo.get().isOnline.drop(1)
+                    .filter { it == ConnectivityState.CONNECTED }.map {}
                 // Also a start during the open, which failed without the node.
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 val merges = signerIdMerges.filter { it != merged }
                 coroutineScope {
                     launch { appsRepo.get().followPendingApprovals() }
-                    merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
-                        .filter { paykitWalletService.nativeWallet == null }
-                        .take(START_RETRIES)
-                        .collect { open(paykitWalletService) }
+                    launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
+                    val triggers = merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
+                    openAgain(paykitWalletService, triggers.produceIn(this))
                 }
             }
+    }
+
+    /**
+     * Opens a wallet that stayed closed at each of the [triggers], and on screen also by itself after longer and longer
+     * pauses while something can't be reached: Dispatch or the homeserver may come back without any trigger.
+     */
+    private suspend fun openAgain(paykitWalletService: PaykitWalletService, triggers: ReceiveChannel<Unit>) {
+        var pause = FIRST_RETRY_PAUSE
+        while (true) {
+            val isTriggered = if (paykitWalletService.mayOpenLater && isOnScreen.value) {
+                withTimeoutOrNull(pause) { triggers.receive() } != null
+            } else {
+                triggers.receive()
+                true
+            }
+            pause = if (isTriggered) FIRST_RETRY_PAUSE else minOf(pause * 2, LONGEST_RETRY_PAUSE)
+            // The app may have been left during the pause.
+            if (paykitWalletService.nativeWallet == null && (isTriggered || isOnScreen.value)) open(paykitWalletService)
+        }
     }
 
     // Only the app's launch by the user may restore the signer.

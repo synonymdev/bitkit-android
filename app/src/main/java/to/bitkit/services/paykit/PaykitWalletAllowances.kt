@@ -124,7 +124,6 @@ class PaykitWalletAllowances internal constructor(
         requests: Lazy<PaykitWalletRequests>,
         walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
-        storeBackups: PaykitStoreBackups,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -134,7 +133,7 @@ class PaykitWalletAllowances internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
         requestsOf = { requests.get().requestsOf(it) },
-        onStoreChanged = storeBackups::onChanged,
+        onStoreChanged = { walletService.get().onStoreChanged() },
         isWalletExpected = { walletService.get().isWalletExpected() },
     )
 
@@ -211,9 +210,11 @@ class PaykitWalletAllowances internal constructor(
         }
         // A read that fails leaves what the wallet gave.
         val isExpected = it !is PaykitWalletClosedError || isWalletExpected()
+        // They are still to come only while the wallet opens or reads its records; any other failure ends the loading.
+        val isLoading = if (it is PaykitWalletClosedError) isExpected else it.isRecordsNotListed()
         synchronized(lock) {
             isKept = isKept && isExpected
-            if (readFrom == null && !isKept) _entries.update { if (isExpected) null else emptyList() }
+            if (readFrom == null && !isKept) _entries.update { if (isLoading) null else emptyList() }
         }
     }
 

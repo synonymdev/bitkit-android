@@ -82,6 +82,8 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
             sut.disconnect()
             assertEquals("update", awaitItem().description)
         }
+        assertEquals(AuthorizedAppsLoadState.UPDATE_REQUIRED, sut.uiState.value.loadState)
+        assertNull(sut.uiState.value.selectedApp)
     }
 
     @Test

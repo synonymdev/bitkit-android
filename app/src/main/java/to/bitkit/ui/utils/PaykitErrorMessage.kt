@@ -18,15 +18,20 @@ import to.bitkit.utils.Logger
 
 private const val TAG = "PaykitErrorMessage"
 
+/** Marks the [pausedToast]. */
+const val PAUSED_TOAST = "WalletPausedToast"
+
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
-    if (generateSequence(this) { it.cause }.none(PaykitWalletService::isPaused)) return null
+    val isPaused = generateSequence(this) { it.cause }
+        .any { it is PaykitRequestsError.WalletPaused || PaykitWalletService.isPaused(it) }
+    if (!isPaused) return null
     return Toast(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.subscriptions__phone_paused_title),
         description = context.getString(R.string.subscriptions__phone_paused_description),
         autoHide = true,
-        testTag = "WalletPausedToast",
+        testTag = PAUSED_TOAST,
     )
 }
 
@@ -34,6 +39,17 @@ fun Throwable.pausedToast(context: Context): Toast? {
 suspend fun ToastEventBus.sendPaused(error: Throwable, context: Context): Boolean {
     send(error.pausedToast(context) ?: return false)
     return true
+}
+
+/** Shows the [pausedToast] of [error], or else an error toast with its [toastDescription]. */
+suspend fun ToastEventBus.sendDescribed(error: Throwable, context: Context) {
+    if (sendPaused(error, context)) return
+    send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = error.toastDescription(context)?.takeIf(String::isNotBlank)
+            ?: context.getString(R.string.common__error_body),
+    )
 }
 
 /** What a toast says about this error: a retry hint for one of Paykit or Pubky, whose own text is a raw SDK detail. */

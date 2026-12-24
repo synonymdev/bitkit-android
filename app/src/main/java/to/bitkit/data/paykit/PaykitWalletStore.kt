@@ -1,6 +1,7 @@
 package to.bitkit.data.paykit
 
 import android.content.Context
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteFullException
@@ -21,8 +22,10 @@ import javax.crypto.AEADBadTagException
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Seals each stored value to this device, so a copied store can't be read anywhere else. */
+/** Seals the store's own key to this device, so a copied store can't be read anywhere else. */
 interface PaykitStoreCipher {
+    /** Only where nothing needs the key: a lookup that fails can read as a missing one, and a new key replaces it. */
+    fun createKeyIfMissing()
     fun seal(data: ByteArray): ByteArray
     fun open(data: ByteArray): ByteArray
     fun forget()
@@ -33,23 +36,24 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
         private const val ALIAS = "paykit-store"
     }
 
-    private val keyStore by lazy { AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false) }
+    private val keyStore by lazy {
+        AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
+    }
+
+    override fun createKeyIfMissing() = keyStore.createKeyIfMissing()
 
     override fun seal(data: ByteArray): ByteArray = keyStore.encrypt(data)
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 
-    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept. Without a key
-    // there is nothing to forget, and none is made.
-    override fun forget() {
-        if (AndroidKeyStore.containsAlias(ALIAS)) keyStore.resetEncryptionKey()
-    }
+    override fun forget() = keyStore.deleteKey()
 }
 
 /**
  * Paykit's device store: SQLite under `noBackupFilesDir`, so system backups never carry it, with every value sealed by
- * a Keystore key that never leaves the device. Each namespace has one writer across threads and processes: the owner
- * holds a file lock, which the system drops when its process ends.
+ * the store's own key, which is kept beside them, sealed by a Keystore key that never leaves the device. Each namespace
+ * has one writer across threads and processes: the owner holds a file lock, which the system drops when its process
+ * ends.
  */
 @Singleton
 class PaykitWalletStore internal constructor(
@@ -62,8 +66,38 @@ class PaykitWalletStore internal constructor(
         private const val SCHEMA = "CREATE TABLE IF NOT EXISTS $ENTRIES " +
             "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
 
+        /** One row: the key of every value in [ENTRIES], sealed by the Keystore. */
+        private const val DATA_KEY = "data_key"
+        private const val DATA_KEY_SCHEMA = "CREATE TABLE IF NOT EXISTS $DATA_KEY " +
+            "(id INTEGER PRIMARY KEY CHECK (id = 1), sealed BLOB NOT NULL)"
+
         /** How long a write waits for another namespace's or process's commit before it fails as busy. */
         private const val BUSY_TIMEOUT_MS = 5000
+
+        internal fun scanSql(prefix: ByteArray, after: ByteArray?): String =
+            "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND ${keyRange(prefix, after)} ORDER BY key LIMIT ?"
+
+        internal fun deletePrefixSql(prefix: ByteArray): String =
+            "DELETE FROM $ENTRIES WHERE namespace = ? AND ${keyRange(prefix)}"
+
+        /**
+         * The keys that start with [prefix], only those after [after] when it is given. SQLite finds these bounds in
+         * the primary key, while a condition on a function of the key makes it read every key of the namespace.
+         */
+        private fun keyRange(prefix: ByteArray, after: ByteArray? = null): String {
+            // Only one lower bound: beside a second one SQLite would start at the prefix again for every page. Hex
+            // compares as the unsigned bytes do.
+            val lower = if (after != null && after.toHexKey() >= prefix.toHexKey()) {
+                "key > ${after.toBlobLiteral()}"
+            } else {
+                "key >= ${prefix.toBlobLiteral()}"
+            }
+            // The first key behind them. Without one, every later key starts with the prefix.
+            val next = prefix.dropLastWhile { it == 0xFF.toByte() }.toByteArray()
+            if (next.isEmpty()) return lower
+            next[next.lastIndex]++
+            return "$lower AND key < ${next.toBlobLiteral()}"
+        }
     }
 
     @Inject
@@ -74,8 +108,11 @@ class PaykitWalletStore internal constructor(
 
     private class Writer(val owner: ByteArray, val lock: FileLock)
 
+    /** The store's own key is in memory only while its database is open. */
+    private class OpenStore(val database: SQLiteDatabase, val cipher: PaykitDataCipher)
+
     private val writers = mutableMapOf<String, Writer>()
-    private var openDatabase: SQLiteDatabase? = null
+    private var openStore: OpenStore? = null
 
     /** The stores of apps that ended, each under its App ID. */
     private val asideDirectory = File("${directory.path}-removed")
@@ -103,14 +140,9 @@ class PaykitWalletStore internal constructor(
     @Synchronized
     override fun scan(namespace: String, prefix: ByteArray, after: ByteArray?, limit: UInt): List<StoreEntry> =
         storageCall {
-            val prefixHex = prefix.toHexKey()
-            // Without a start key every key counts, the empty key too.
-            val afterClause = if (after == null) "" else "AND hex(key) > ? "
-            val args = listOfNotNull(namespace, prefixHex.length.toString(), prefixHex, after?.toHexKey(), "$limit")
             database().rawQuery(
-                "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ? " +
-                    "${afterClause}ORDER BY key LIMIT ?",
-                args.toTypedArray(),
+                scanSql(prefix, after),
+                arrayOf(namespace, "$limit"),
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
@@ -212,8 +244,8 @@ class PaykitWalletStore internal constructor(
     private fun close() {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
-        openDatabase?.close()
-        openDatabase = null
+        openStore?.database?.close()
+        openStore = null
     }
 
     /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */
@@ -222,27 +254,71 @@ class PaykitWalletStore internal constructor(
         block()
     }
 
+    private fun database(): SQLiteDatabase = store().database
+
     @Synchronized
-    private fun database(): SQLiteDatabase = openDatabase ?: run {
+    private fun store(): OpenStore = openStore ?: run {
         directory.mkdirs()
-        val db = SQLiteDatabase.openOrCreateDatabase(File(directory, DATABASE), null)
+        // With a write-ahead log a commit syncs one file instead of two or three, and is as durable.
+        val params = SQLiteDatabase.OpenParams.Builder()
+            .addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY)
+            .setJournalMode("WAL")
+            .setSynchronousMode("FULL")
+            // Android's own handler deletes a damaged database, and an empty one in its place forgets what was paid.
+            .setErrorHandler {}
+            .build()
+        val db = SQLiteDatabase.openDatabase(File(directory, DATABASE), params)
         runCatching {
             // Every namespace and process shares this file. A PRAGMA that returns a row runs as a query.
             db.rawQuery("PRAGMA busy_timeout = $BUSY_TIMEOUT_MS", null).use { it.moveToFirst() }
             db.execSQL(SCHEMA)
-            db.execSQL("PRAGMA synchronous = FULL")
-        }.onFailure {
-            db.close()
-            throw it
-        }
-        db.also { openDatabase = it }
+            db.execSQL(DATA_KEY_SCHEMA)
+            OpenStore(db, savedCipher(db) ?: newCipher(db))
+        }.onFailure { db.close() }.getOrThrow().also { openStore = it }
     }
+
+    private fun savedCipher(db: SQLiteDatabase): PaykitDataCipher? =
+        db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getBlob(0) else null }
+            ?.let {
+                val key = opened { cipher.open(it) }
+                if (key.size != PaykitDataCipher.KEY_LENGTH) throw StorageException.Corrupt()
+                PaykitDataCipher(key)
+            }
+
+    /** Makes the store's own key and saves it before the first value sealed with it. No other key ever replaces it. */
+    private fun newCipher(db: SQLiteDatabase): PaykitDataCipher {
+        db.beginTransaction()
+        return try {
+            // Another process may have made it by now.
+            val new = savedCipher(db) ?: run {
+                // Values without the store's own key, and a store set aside, still need the Keystore key they have.
+                val isKeyNeeded = DatabaseUtils.queryNumEntries(db, ENTRIES) > 0 || asideDirectory.exists()
+                if (!isKeyNeeded) cipher.createKeyIfMissing()
+                val key = PaykitDataCipher.newKey()
+                db.execSQL("INSERT INTO $DATA_KEY (id, sealed) VALUES (1, ?)", arrayOf(cipher.seal(key)))
+                PaykitDataCipher(key).also { sealAgain(db, it) }
+            }
+            db.setTransactionSuccessful()
+            new
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** In a store that had no key of its own, the Keystore sealed each value. */
+    private fun sealAgain(db: SQLiteDatabase, new: PaykitDataCipher) =
+        db.rawQuery("SELECT rowid, value FROM $ENTRIES ORDER BY rowid", null).use {
+            while (it.moveToNext()) {
+                val value = opened { cipher.open(it.getBlob(1)) }
+                db.execSQL("UPDATE $ENTRIES SET value = ? WHERE rowid = ?", arrayOf(new.seal(value), it.getLong(0)))
+            }
+        }
 
     private fun apply(db: SQLiteDatabase, namespace: String, write: StoreWrite) {
         when (write) {
             is StoreWrite.Put -> db.execSQL(
                 "INSERT OR REPLACE INTO $ENTRIES (namespace, key, value) VALUES (?, ?, ?)",
-                arrayOf(namespace, write.key, cipher.seal(header(namespace, write.key) + write.value)),
+                arrayOf(namespace, write.key, store().cipher.seal(header(namespace, write.key) + write.value)),
             )
 
             is StoreWrite.Delete -> db.execSQL(
@@ -250,10 +326,7 @@ class PaykitWalletStore internal constructor(
                 arrayOf(namespace),
             )
 
-            is StoreWrite.DeletePrefix -> db.execSQL(
-                "DELETE FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ?",
-                arrayOf<Any>(namespace, write.prefix.size * 2, write.prefix.toHexKey()),
-            )
+            is StoreWrite.DeletePrefix -> db.execSQL(deletePrefixSql(write.prefix), arrayOf(namespace))
         }
     }
 
@@ -264,17 +337,19 @@ class PaykitWalletStore internal constructor(
     }
 
     private fun unseal(namespace: String, key: ByteArray, sealed: ByteArray): ByteArray {
-        val opened = runCatching { cipher.open(sealed) }.getOrElse {
-            // Only a value that fails authentication, or is too short to hold one, is corrupt; a Keystore that
-            // fails now may work later.
-            if (it is AEADBadTagException || it is IndexOutOfBoundsException) throw StorageException.Corrupt()
-            throw StorageException.Unavailable()
-        }
+        val opened = opened { store().cipher.open(sealed) }
         val header = header(namespace, key)
         if (opened.size < header.size || !opened.copyOfRange(0, header.size).contentEquals(header)) {
             throw StorageException.Corrupt()
         }
         return opened.copyOfRange(header.size, opened.size)
+    }
+
+    private inline fun opened(open: () -> ByteArray): ByteArray = runCatching(open).getOrElse {
+        // Only what fails authentication, or is too short to hold one, is corrupt; a Keystore that fails now may work
+        // later.
+        if (it is AEADBadTagException || it is IndexOutOfBoundsException) throw StorageException.Corrupt()
+        throw StorageException.Unavailable()
     }
 
     private inline fun <T> storageCall(block: () -> T): T = runCatching(block).getOrElse {
@@ -284,7 +359,7 @@ class PaykitWalletStore internal constructor(
     }
 }
 
-private fun ByteArray.toHexKey(): String = joinToString("") { "%02X".format(it) }
+private fun ByteArray.toHexKey(): String = toHexString(HexFormat.UpperCase)
 
 private fun ByteArray.toBlobLiteral(): String = "X'${toHexKey()}'"
 

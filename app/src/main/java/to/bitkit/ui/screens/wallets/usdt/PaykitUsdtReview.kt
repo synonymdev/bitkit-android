@@ -97,7 +97,12 @@ fun PaykitUsdtReview(
             followSubmittedPayment(viewModel)
         }
     }
-    BackHandler { if (state.authenticationRequired) viewModel.cancelAuthentication() else back() }
+    // A payment that went out by itself is the user's from the first question they turn down.
+    val cancelAuthentication = {
+        isAutomatic = false
+        viewModel.cancelAuthentication()
+    }
+    BackHandler { if (state.authenticationRequired) cancelAuthentication() else back() }
     state.warning?.let { warning ->
         AppAlertDialog(
             title = stringResource(R.string.common__are_you_sure),
@@ -105,7 +110,10 @@ fun PaykitUsdtReview(
             confirmText = stringResource(R.string.wallet__send_yes),
             dismissText = stringResource(R.string.common__cancel),
             onConfirm = viewModel::acceptWarning,
-            onDismiss = viewModel::dismissWarning
+            onDismiss = {
+                isAutomatic = false
+                viewModel.dismissWarning()
+            }
         )
     }
     val transfer = wallet.transfers.firstOrNull { it.id == state.quote?.id }
@@ -125,7 +133,7 @@ fun PaykitUsdtReview(
                 if (state.authenticationRequired) {
                     PaymentAuthentication(
                         settings.isBiometricEnabled,
-                        viewModel::cancelAuthentication,
+                        cancelAuthentication,
                         viewModel::authenticationVerified,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )

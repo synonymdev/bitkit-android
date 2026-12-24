@@ -119,12 +119,18 @@ private fun AllowancesContent(
 ) {
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
+    // While another phone goes on with the wallet nothing can be resumed here.
+    val pausedCard: (@Composable () -> Unit)? = walletPausedCard ?: uiState.automaticPaymentPause?.let { pause ->
+        @Composable {
+            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isWorking, onClickResume = onClickResume)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
             !uiState.isLoaded -> WalletPausedOnly(card = walletPausedCard, topPadding = topPadding)
             uiState.allowances.isEmpty() -> AllowancesEmptyState(
-                walletPausedCard = walletPausedCard,
+                pausedCard = pausedCard,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topPadding, bottom = footerHeight)
@@ -139,17 +145,7 @@ private fun AllowancesContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // While another phone goes on with the wallet nothing can be resumed here.
-                walletPausedCard?.let { card -> item(key = "paused") { card() } }
-                    ?: uiState.automaticPaymentPause?.let { pause ->
-                        item(key = "paused") {
-                            AutomaticPaymentsPaused(
-                                pause = pause,
-                                isWorking = uiState.isWorking,
-                                onClickResume = onClickResume,
-                            )
-                        }
-                    }
+                pausedCard?.let { card -> item(key = "paused") { card() } }
                 items(uiState.allowances, key = { it.id }) { allowance ->
                     AllowanceRow(
                         allowance = allowance,
@@ -182,7 +178,7 @@ private fun AllowancesContent(
 @Composable
 private fun AllowancesEmptyState(
     modifier: Modifier = Modifier,
-    walletPausedCard: (@Composable () -> Unit)? = null,
+    pausedCard: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -190,7 +186,7 @@ private fun AllowancesEmptyState(
             .padding(horizontal = 16.dp, vertical = 32.dp)
             .testTag("AllowancesEmpty")
     ) {
-        walletPausedCard?.invoke()
+        pausedCard?.invoke()
         FillHeight()
         Image(
             painter = painterResource(R.drawable.group),

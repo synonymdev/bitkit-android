@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">MON PROFIL</string>
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">Ce contact n\'est plus enregistré</string>
+    <string name="contacts__pay_private_link_pending">Bitkit configure encore une connexion privée avec ce contact. Assurez-vous qu\'il vous a aussi ajouté comme contact, ou demandez-lui de vous envoyer une demande de paiement.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__instant__duration">±2 secondes</string>
     <string name="fee__instant__shortDescription">Instantané</string>

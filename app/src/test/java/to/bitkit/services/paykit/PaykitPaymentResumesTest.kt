@@ -1,0 +1,203 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentStage
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
+import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaykitPaymentResumesTest {
+    private val news = MutableStateFlow(PaykitPaymentNews())
+    private val sut = PaykitPaymentResumes(news)
+    private var payments = emptyList<PaymentEntry>()
+    private var reads = 0
+    private val resumedAt = mutableListOf<Long>()
+
+    @Test
+    fun `with no payment open it asks once, and a return asks nothing more`() = runTest {
+        follow()
+        news.update { it.copy(returns = 1) }
+        advanceTimeBy(1.hours)
+
+        assertEquals(listOf(0L), resumed())
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun `a return asks again once a payment was made or the method learned of one since`() = runTest {
+        follow()
+        news.update { it.begun().ended(isDecided = true) }
+        runCurrent()
+        assertEquals(listOf(0L), resumed())
+
+        news.update { it.copy(returns = 1) }
+        runCurrent()
+        assertEquals(listOf(0L), resumed())
+
+        payments = listOf(payment("first", PaymentStage.FINISHED, isPaid = true))
+        news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+        runCurrent()
+        assertEquals(emptyList(), resumed())
+        news.update { it.copy(returns = 2) }
+        runCurrent()
+        assertEquals(listOf(0L), resumed())
+    }
+
+    @Test
+    fun `a payment left undecided asks at once, then after growing pauses until none is open`() = runTest {
+        follow()
+        advanceTimeBy(1.minutes)
+        assertEquals(listOf(0L), resumed())
+
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        news.update { it.begun() }
+        advanceTimeBy(1.minutes)
+        assertEquals(emptyList(), resumed(), "None while Paykit pays")
+        news.update { it.ended(isDecided = false) }
+        advanceTimeBy(18.minutes)
+        assertEquals(minutes(2, 3, 5, 9, 14, 19), resumed())
+
+        payments = listOf(payment("first", PaymentStage.FINISHED))
+        advanceTimeBy(1.hours)
+        assertEquals(minutes(24), resumed())
+    }
+
+    @Test
+    fun `every stage but the last two counts as open`() = runTest {
+        val open = PaymentStage.entries - PaymentStage.FINISHED - PaymentStage.ABANDONED
+        for (stage in PaymentStage.entries) {
+            payments = listOf(payment("first", stage))
+            resumedAt.clear()
+            val following = launch { sut.run(stage, { payments }, ::resume) }
+            advanceTimeBy(90.seconds)
+            following.cancel()
+
+            assertEquals(if (stage in open) 2 else 1, resumedAt.size, "$stage")
+        }
+    }
+
+    @Test
+    fun `what the method learned asks at once, only when paykit doesn't have it`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        follow()
+        advanceTimeBy(10.seconds)
+        resumed()
+
+        news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.FAILED)) }
+        runCurrent()
+        assertEquals(listOf(10L), resumed())
+
+        payments = listOf(payment("first", PaymentStage.FINISHED))
+        advanceTimeBy(1.hours)
+        resumed()
+        // Paid after all, which Paykit shows as failed.
+        news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+        runCurrent()
+        assertEquals(1, resumed().size)
+
+        payments = listOf(payment("first", PaymentStage.FINISHED, isPaid = true), payment("second", isPaid = true))
+        val results = mapOf("first" to PaykitMethodAttempt.State.PAID, "second" to PaykitMethodAttempt.State.PAID)
+        news.update { it.begun().copy(results = results).ended(isDecided = true) }
+        advanceTimeBy(1.hours)
+        assertEquals(emptyList(), resumed())
+    }
+
+    @Test
+    fun `a payment paykit began and gave up on asks at once`() = runTest {
+        follow()
+        advanceTimeBy(10.seconds)
+        resumed()
+
+        payments = listOf(payment("first", PaymentStage.ATTEMPTED))
+        news.update { it.begun().ended(isDecided = true) }
+        runCurrent()
+
+        assertEquals(listOf(10L), resumed())
+    }
+
+    @Test
+    fun `a resume that failed is tried again after the pauses, and one asked for meanwhile follows it`() = runTest {
+        var isAnswered = false
+        follow {
+            delay(10.seconds)
+            isAnswered
+        }
+        advanceTimeBy(5.seconds)
+        assertEquals(listOf(0L), resumed())
+
+        news.update { it.begun().ended(isDecided = false) }
+        advanceTimeBy(16.seconds)
+        assertEquals(listOf(10L), resumed())
+
+        isAnswered = true
+        advanceTimeBy(1.hours)
+        assertEquals(listOf(80L), resumed())
+    }
+
+    @Test
+    fun `the same wallet opened again asks only when something was open, or after it was forgotten`() = runTest {
+        suspend fun open(wallet: String): Int {
+            resumedAt.clear()
+            val following = launch { sut.run(wallet, { payments }, ::resume) }
+            advanceTimeBy(1.seconds)
+            following.cancel()
+            return resumedAt.size
+        }
+        assertEquals(1, open("first"))
+        assertEquals(0, open("first"))
+        assertEquals(1, open("second"))
+        assertEquals(1, open("first"))
+
+        sut.forget()
+        payments = listOf(payment("first", PaymentStage.OTHER))
+        assertEquals(1, open("first"))
+        assertEquals(1, open("first"))
+    }
+
+    private fun TestScope.follow(resume: suspend () -> Boolean = { true }) {
+        backgroundScope.launch {
+            sut.run(
+                wallet = "wallet",
+                payments = {
+                    reads++
+                    payments
+                },
+            ) {
+                resumedAt += currentTime / 1_000
+                resume()
+            }
+        }
+        runCurrent()
+    }
+
+    private fun resume(): Boolean {
+        resumedAt += 0
+        return true
+    }
+
+    private fun resumed() = resumedAt.toList().also { resumedAt.clear() }
+
+    private fun minutes(vararg minutes: Long) = minutes.map { it * 60 }
+
+    private fun payment(id: String, stage: PaymentStage = PaymentStage.FINISHED, isPaid: Boolean = false) =
+        mock<PaymentEntry> {
+            on { attemptId } doReturn id
+            on { this.stage } doReturn stage
+            on { paidByMethod } doReturn isPaid
+        }
+}

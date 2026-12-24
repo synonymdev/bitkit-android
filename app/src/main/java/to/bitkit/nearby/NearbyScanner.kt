@@ -16,6 +16,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import androidx.annotation.RequiresPermission
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import to.bitkit.ext.bluetoothManager
 import to.bitkit.ext.connectGattDirect
 import to.bitkit.ext.nowMillis
@@ -33,12 +36,13 @@ import kotlin.time.Duration.Companion.seconds
  * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request. While no phone qualifies yet
  * and some phone has fewer than [NearbyProtocol.MIN_READINGS], the window goes on in [CANDIDATE_WINDOW]
  * steps, up to [MAX_CANDIDATE_WINDOW].
- * Only payment requests ([nearbyPaymentRequest]) reach [onRequest], on the main thread. A device is then
+ * Only payment requests ([payableNearbyRequest]) reach [onRequest], on the main thread. A device is then
  * skipped for [RETRY_AFTER], so the scanner keeps listening for others, and reads the device again if the
  * screen stayed open after rejecting its request.
  */
 class NearbyScanner(
     private val context: Context,
+    private val checkRequest: suspend (String) -> String? = { payableNearbyRequest(it) },
     private val onRequest: (String) -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -48,6 +52,8 @@ class NearbyScanner(
     private var windowStartedAt = 0L
     private var isStarted = false
     private var session: ReadSession? = null
+    private val scope = MainScope()
+    private var checkJob: Job? = null
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -74,6 +80,7 @@ class NearbyScanner(
         isStarted = false
         stopScan()
         handler.removeCallbacksAndMessages(null)
+        checkJob?.cancel()
         session?.close()
         session = null
         devices.clear()
@@ -131,16 +138,20 @@ class NearbyScanner(
     @SuppressLint("MissingPermission") // Called from a session that a started scanner opened.
     private fun finish(finished: ReadSession, device: BluetoothDevice, request: String?) {
         if (session !== finished) return
-        session?.close()
-        session = null
-        val payment = request?.let(::nearbyPaymentRequest)
-        if (request != null && payment == null) {
-            Logger.warn("Ignored nearby request that is not a payment", context = TAG)
+        finished.close()
+        // The session stays set during the check, so no other device is read meanwhile. stop() cancels it.
+        checkJob = scope.launch {
+            val payment = request?.let { checkRequest(it) }
+            // A check can still return after stop(), and a restarted scanner may own the session by then.
+            if (session !== finished) return@launch
+            if (request != null && payment == null) {
+                Logger.warn("Ignored nearby request that is not a payment", context = TAG)
+            }
+            session = null
+            NearbySkips.skip(device.address, nowMillis() + RETRY_AFTER.inWholeMilliseconds)
+            if (payment != null) onRequest(payment)
+            startScan()
         }
-        NearbySkips.skip(device.address, nowMillis() + RETRY_AFTER.inWholeMilliseconds)
-        if (!isStarted) return
-        if (payment != null) onRequest(payment)
-        startScan()
     }
 
     @SuppressLint("MissingPermission") // Opened only by a started scanner, which holds BLUETOOTH_CONNECT.

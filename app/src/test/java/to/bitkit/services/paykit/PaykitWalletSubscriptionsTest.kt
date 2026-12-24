@@ -277,6 +277,7 @@ class PaykitWalletSubscriptionsTest {
                     proposal.copy(destination = destination, perPeriodEndpoints = perPeriodEndpoints),
                 ),
             )
+            sut.notifyChanged()
             return sut.recurringRequests().single().toSubscription(isUsdtEnabled = true)?.isAmountSupported
         }
 
@@ -471,6 +472,7 @@ class PaykitWalletSubscriptionsTest {
                 ended.copy(divergent = true) to false,
             ).forEach { (request, isActive) ->
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(request))
+                sut.notifyChanged()
 
                 assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$request")
             }
@@ -630,6 +632,7 @@ class PaykitWalletSubscriptionsTest {
                 assertTrue(sut.duePayments().single().isPayable)
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+                sut.notifyChanged()
                 val unread = sut.duePayments().single()
                 assertEquals(day(1), unread.period)
                 assertTrue(unread.isOpen)
@@ -639,6 +642,7 @@ class PaykitWalletSubscriptionsTest {
                 assertEquals(PaykitSubscription.State.ACTIVE, listed.toSubscription()?.state)
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+                sut.notifyChanged()
                 assertTrue(sut.duePayments().single().isPayable)
             }
         }
@@ -670,6 +674,7 @@ class PaykitWalletSubscriptionsTest {
                 nowMs = 6 * DAY + 1
                 whenever(wallet.recurringRequests())
                     .thenReturn(recurringRequestList(subscription(paid = listOf(day(3)), acceptedAtMs = null)))
+                sut.notifyChanged()
                 assertEquals(listOf(day(4), day(5), day(6)), sut.duePayments().map { it.period })
             }
         }
@@ -756,6 +761,7 @@ class PaykitWalletSubscriptionsTest {
                 val open = paymentEntry(day(1), stage)
                 val other = paymentEntry(day(1), PaymentStage.PAYING, requestHash = ByteArray(32))
                 whenever(wallet.payments()).thenReturn(listOf(open, other))
+                sut.notifyChanged()
 
                 val isOver = stage == PaymentStage.FINISHED || stage == PaymentStage.ABANDONED
                 assertEquals(isOver, sut.duePayments().single().isPayable, "$stage")
@@ -882,6 +888,7 @@ class PaykitWalletSubscriptionsTest {
             for (status in listOf(RecurringRequestStatus.SUBSCRIBED, RecurringRequestStatus.ENDED)) {
                 whenever(wallet.recurringRequests())
                     .thenReturn(recurringRequestList(subscription().copy(status = status)))
+                sut.notifyChanged()
                 val period = PaykitReviewedRequest(duePeriod().key, null)
                 sut.journal.running.start("attempt", period)
                 sut.afterReceive(wallet)
@@ -889,6 +896,7 @@ class PaykitWalletSubscriptionsTest {
 
                 whenever(wallet.recurringRequests())
                     .thenReturn(recurringRequestList(subscription().copy(status = status, divergent = true)))
+                sut.notifyChanged()
                 sut.afterReceive(wallet)
 
                 assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, period.refusal, "$status")
@@ -1147,6 +1155,7 @@ class PaykitWalletSubscriptionsTest {
             assertTrue(sut.duePayments().isEmpty())
 
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+            sut.expireReads()
             assertTrue(sut.duePayments().isEmpty())
             nowMs = DAY
             advanceTimeBy((DAY / 2 + 1).milliseconds)
@@ -1166,6 +1175,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
             sut.duePayments()
             whenever(wallet.payments()).thenAnswer { throw WalletException.Closed() }
+            sut.expireReads()
             assertFailsWith<WalletException.Closed> { sut.duePayments() }
 
             nowMs = DAY
@@ -1221,6 +1231,7 @@ class PaykitWalletSubscriptionsTest {
             sut.duePayments()
             nowMs = DAY
             whenever(wallet.payments()).thenAnswer { throw WalletException.Closed() }
+            sut.expireReads()
             assertFailsWith<WalletException.Closed> { sut.duePayments() }
 
             sut.onReset()
@@ -1321,11 +1332,13 @@ class PaykitWalletSubscriptionsTest {
                 val listed = recurringRequestList(subscription().copy(status = status))
                 whenever(wallet.recurringRequests()).thenReturn(listed)
                 whenever(wallet.payments()).thenReturn(emptyList())
+                sut.notifyChanged()
 
                 assertTrue(sut.recurringRequests().isEmpty(), "$status")
                 assertTrue(sut.duePayments().isEmpty(), "$status")
 
                 whenever(wallet.payments()).thenReturn(listOf(payment))
+                sut.notifyChanged()
                 assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
             }
         }
@@ -1382,10 +1395,12 @@ class PaykitWalletSubscriptionsTest {
             // Paykit marks only a running one as blocked.
             whenever(wallet.recurringRequests())
                 .thenReturn(recurringRequestList(subscription.copy(status = RecurringRequestStatus.BLOCKED)))
+            sut.notifyChanged()
             assertEquals(setOf(key), sut.listedKeys())
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
             whenever(wallet.recurringRequests())
                 .thenReturn(recurringRequestList(subscription.copy(status = RecurringRequestStatus.HELD)))
+            sut.notifyChanged()
             assertEquals(setOf(key), sut.listedKeys())
         }
     }
@@ -1399,6 +1414,7 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(1, sut.recurringRequests().single().paidPayments().size)
 
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            sut.notifyChanged()
 
             assertTrue(sut.recurringRequests().isEmpty())
         }

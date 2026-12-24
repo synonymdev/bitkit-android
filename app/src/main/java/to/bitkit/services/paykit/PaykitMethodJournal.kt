@@ -135,6 +135,13 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     /** The IDs of the attempts neither known paid nor unpaid, as of the last read or write. */
     val open: StateFlow<Set<String>> = _open.asStateFlow()
 
+    private val _news = MutableStateFlow(PaykitPaymentNews())
+
+    /** What happened around the payments since the app started. */
+    val news: StateFlow<PaykitPaymentNews> = _news.asStateFlow()
+
+    fun note(change: (PaykitPaymentNews) -> PaykitPaymentNews) = _news.update(change)
+
     fun attempt(attemptId: String): PaykitMethodAttempt? =
         synchronized(lock) { load().firstOrNull { it.attemptId == attemptId } }
 
@@ -205,6 +212,9 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             if (index < 0) return null
             val changed = change(attempts[index])
             save(attempts.toMutableList().also { it[index] = changed })
+            if (changed.state != attempts[index].state) {
+                note { it.copy(results = it.results + (attemptId to changed.state)) }
+            }
             changed
         }
 }
