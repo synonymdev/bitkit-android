@@ -738,17 +738,24 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
-    fun `a request that ended another way meanwhile reads as its record though Paykit kept its decline`() = runTest {
-        val (open, canceled) = listOf(OneTimeRequestStatus.OPEN, OneTimeRequestStatus.CANCELLED).map { request(1, it) }
+    fun `a request that ended or may be paid meanwhile reads as its record though Paykit kept its decline`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(requestList(open))
         val kept = WalletException.OutcomeUnknown(keptFailure())
         whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
         sut.decline(sut.incomingRequests().single().id)
 
-        whenever(wallet.requests()).thenReturn(requestList(canceled))
-        sut.notifyChanged()
+        for ((status, shown) in listOf(
+            OneTimeRequestStatus.CANCELLED to PaykitIncomingRequest.Status.CANCELLED,
+            OneTimeRequestStatus.BEING_PAID_HERE to PaykitIncomingRequest.Status.BEING_PAID,
+            OneTimeRequestStatus.MAY_BE_PAID to PaykitIncomingRequest.Status.MAY_BE_PAID,
+        )) {
+            val current = request(1, status)
+            whenever(wallet.requests()).thenReturn(requestList(current))
+            sut.notifyChanged()
 
-        assertEquals(PaykitIncomingRequest.Status.CANCELLED, sut.incomingRequests().single().status)
+            assertEquals(shown, sut.incomingRequests().single().status)
+        }
     }
 
     @Test

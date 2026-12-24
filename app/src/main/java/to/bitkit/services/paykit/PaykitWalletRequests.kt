@@ -119,6 +119,8 @@ class PaykitWalletRequests internal constructor(
     /** Which of the requests an Allowance pays, given the ones a payment was already begun for. */
     private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
         { _, _ -> PaykitCoveredRequests() },
+    /** No Allowance pays the request with this key any more, also after a restart. */
+    private val leaveToUser: (String) -> Unit = {},
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -299,6 +301,7 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
+        leaveToUser = { automaticPayments.get().leaveToUser(it) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
@@ -1381,6 +1384,7 @@ class PaykitWalletRequests internal constructor(
                 onKept = {
                     answeredByHand += key
                     synchronized(keptEndsLock) { keptEnds += key }
+                    leaveToUser(key)
                 },
             ) { answer(wallet) }
             notifyChanged()

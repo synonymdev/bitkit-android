@@ -67,6 +67,8 @@ data class PaykitIncomingRequest(
     val isAutoPaid: Boolean = false,
     /** An Allowance pays it by itself, now or once it can, so it never opens on its own. */
     val awaitsAutomaticPayment: Boolean = false,
+    /** The user declined it, which Paykit kept to send it later: it is open again if that is refused for good. */
+    val isEndKept: Boolean = false,
     /** A recurring request's periods; null for a one-time request. */
     val recurrence: Recurrence? = null,
     /** The Billing Period a payment now pays: a proposal's first, or the due one a [duePayments] entry is for. */
@@ -359,8 +361,9 @@ data class PaykitIncomingRequest(
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
 
-    /** A one-time request as it is once the user declined it, unless it is over already. */
-    fun declined(): PaykitIncomingRequest = if (isOver) this else copy(status = Status.DECLINED)
+    /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
+    fun declined(): PaykitIncomingRequest =
+        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean
