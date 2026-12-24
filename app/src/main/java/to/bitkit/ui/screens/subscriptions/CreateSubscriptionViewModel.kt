@@ -150,7 +150,11 @@ class CreateSubscriptionViewModel @Inject constructor(
         payer: String,
         signIn: PubkySignIn?,
     ): PaykitSubscription {
-        val iconUri = iconBytes?.let { pubkyRepo.uploadAvatar(it, signIn = signIn).getOrThrow() }
+        val iconUri = iconBytes?.let {
+            // The wallet itself refuses only the proposal, when the icon is public already.
+            if (requests.isWalletPaused) throw PaykitRequestsError.WalletPaused()
+            pubkyRepo.uploadAvatar(it, signIn = signIn).getOrThrow()
+        }
         val sent = requests.sendSubscription(
             payer = payer,
             draft = draft.copy(

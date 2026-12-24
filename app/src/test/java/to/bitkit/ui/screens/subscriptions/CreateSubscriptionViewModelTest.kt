@@ -283,6 +283,28 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paused phone's proposal is refused before its icon is uploaded`() = test {
+        whenever(context.contentResolver).thenReturn(mock())
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(requests.isWalletPaused).thenReturn(true)
+        val paused = pausedWalletError()
+        whenever(requests.sendSubscription(any(), any(), any())).thenAnswer { throw paused }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), anyOrNull())).thenReturn(Result.success("pubky://icon"))
+        val sut = createSut()
+        withIcon { sut.loadIcon(mock()) }
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
+        verify(pubkyRepo, never()).uploadAvatar(any(), anyOrNull(), anyOrNull())
+        assertFalse(sut.uiState.value.isCreating)
+    }
+
+    @Test
     fun `a proposal that fails says so and can be tried again`() = test {
         whenever(requests.sendSubscription(any(), any(), any())).thenAnswer { throw PaykitWalletClosedError() }
         val sut = createSut()

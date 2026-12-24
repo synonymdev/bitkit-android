@@ -2059,6 +2059,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
+    class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 
