@@ -503,6 +503,9 @@ class AppViewModel @Inject constructor(
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
     private val isSendApprovalPending = MutableStateFlow(false)
 
+    /** Whether the Send sheet shows how its payment went; see [onPaymentResultShown]. */
+    private val isPaymentResultShown = MutableStateFlow(false)
+
     /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
     private var swipedOnchainFee: Pair<Long, OnchainFeeUi>? = null
 
@@ -1085,7 +1088,9 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // The PIN lock and a reset cover the sheet and leave it set.
-                combine(_currentSheet, _isAuthenticated) { sheet, isUnlocked -> sheet is Sheet.Send && isUnlocked }
+                combine(_currentSheet, _isAuthenticated, isPaymentResultShown) { sheet, isUnlocked, isEnded ->
+                    sheet is Sheet.Send && isUnlocked && !isEnded
+                }
                     .distinctUntilChanged()
                     .collect { backupRepo.setPayScreenOpen(it) }
             } finally {
@@ -6833,6 +6838,9 @@ class AppViewModel @Inject constructor(
      * until the payment starts or Confirm can be swiped again.
      */
     fun onSendApprovalChange(isPending: Boolean) = isSendApprovalPending.update { isPending }
+
+    /** Records whether the Send sheet shows its payment as sent, pending or failed: no backup waits for it then. */
+    fun onPaymentResultShown(isShown: Boolean) = isPaymentResultShown.update { isShown }
 
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does

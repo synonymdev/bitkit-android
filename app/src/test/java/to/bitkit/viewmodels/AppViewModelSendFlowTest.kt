@@ -5772,6 +5772,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `backups of the paykit store wait for a payment only until its result shows`() = test {
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.QuickPay))
+        advanceUntilIdle()
+        val order = inOrder(backupRepo)
+        order.verify(backupRepo).setPayScreenOpen(true)
+
+        sut.onPaymentResultShown(true)
+        advanceUntilIdle()
+        order.verify(backupRepo).setPayScreenOpen(false)
+
+        // The failed page leads back to the review, where the user can swipe again.
+        sut.onPaymentResultShown(false)
+        advanceUntilIdle()
+        order.verify(backupRepo).setPayScreenOpen(true)
+    }
+
+    @Test
     fun `backups of the paykit store don't wait for a send sheet the lock covers`() = test {
         sut.setIsAuthenticated(true)
         sut.showSheet(Sheet.Send())

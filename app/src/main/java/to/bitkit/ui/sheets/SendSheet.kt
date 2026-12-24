@@ -186,12 +186,7 @@ internal fun waitsForNode(
     destination: NavDestination? = null,
     isPaykitPayment: Boolean = false,
 ): Boolean {
-    if (destination?.hasRoute<SendRoute.Pending>() == true ||
-        destination?.hasRoute<SendRoute.Success>() == true ||
-        destination?.hasRoute<SendRoute.Error>() == true
-    ) {
-        return false
-    }
+    if (destination?.isPaymentResult() == true) return false
     if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
@@ -249,10 +244,13 @@ internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
 internal fun forwardsAmountEvent(event: SendEvent, isAmountActive: Boolean): Boolean =
     event !is SendEvent.EstimateMaxRoutingFee || isAmountActive
 
+/** Whether [this] shows a payment as sent, pending or failed. A USDT payment shows it on its review. */
+internal fun NavDestination.isPaymentResult(): Boolean =
+    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>()
+
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
-    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
-        hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
+    isPaymentResult() || hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
 /** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
 internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
@@ -398,6 +396,11 @@ fun SendSheet(
     }
     DisposableEffect(Unit) {
         onDispose { appViewModel.onSendApprovalChange(false) }
+    }
+    val isResultShown = entry?.destination?.isPaymentResult() == true
+    DisposableEffect(isResultShown) {
+        if (isResultShown) appViewModel.onPaymentResultShown(true)
+        onDispose { if (isResultShown) appViewModel.onPaymentResultShown(false) }
     }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true

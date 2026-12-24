@@ -57,6 +57,11 @@ fun PaykitUsdtReview(
         onLockChange(paymentActive)
         onDispose { onLockChange(false) }
     }
+    val isResultShown = state.submitted
+    DisposableEffect(isResultShown) {
+        if (isResultShown) app.onPaymentResultShown(true)
+        onDispose { if (isResultShown) app.onPaymentResultShown(false) }
+    }
     var details by remember { mutableStateOf(false) }
     var isAutomatic by remember { mutableStateOf(false) }
     val back = {

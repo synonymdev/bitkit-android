@@ -9178,6 +9178,58 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change of the watched address types is announced also when its screen closes meanwhile`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        var nodeAnswers = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { nodeAnswers.await() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).doSuspendableAnswer { nodeAnswers.await() }
+        val changes = listOf<suspend () -> Any>(
+            { sut.updateAddressType("taproot", listOf("taproot")) },
+            { sut.setMonitoring(AddressType.P2PKH, enabled = true) },
+        )
+        for ((index, start) in changes.withIndex()) {
+            nodeAnswers = CompletableDeferred()
+            val change = CoroutineScope(testDispatcher).async { start() }
+            testScheduler.advanceUntilIdle()
+            change.cancel()
+            nodeAnswers.complete(Unit)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(index + 1L, sut.monitoredTypesVersion.value)
+        }
+    }
+
+    @Test
+    fun `a type a merge brings back while the node lets go of it is watched again`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = mutableListOf(AddressType.P2WPKH, AddressType.P2TR, AddressType.P2PKH)
+        whenever(lightningService.getBalanceForAddressType(any()))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            watched += it.getArgument<AddressType>(0)
+            Unit
+        }
+        whenever(lightningService.removeAddressTypeFromMonitor(AddressType.P2TR)).doSuspendableAnswer {
+            // The node waits for a sync, and still watches the type when the merge asks for it.
+            settings.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor + "taproot") }
+            sut.watchMonitoredTypes().getOrThrow()
+            watched -= AddressType.P2TR
+        }
+        whenever(lightningService.removeAddressTypeFromMonitor(AddressType.P2PKH)).thenAnswer {
+            watched -= AddressType.P2PKH
+        }
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = false).isSuccess)
+        assertTrue(sut.setMonitoring(AddressType.P2PKH, enabled = false).isSuccess)
+
+        assertEquals(listOf(AddressType.P2WPKH, AddressType.P2TR), watched)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
     fun `a type switched off between two tries is not switched on again`() = test {
         startNodeForTesting()
         val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
