@@ -16370,6 +16370,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             "deadline_passed" to "PaymentRequestExpiredToast",
             "message_too_large" to "PaymentRequestRefusedToast",
             "endpoint_reused" to "PaymentRequestRefusedToast",
+            // As by its payee or by another phone of the user meanwhile.
+            "cancelled" to "PaymentRequestUnavailableToast",
+            "rejected" to "PaymentRequestUnavailableToast",
         )
         for ((code, testTag) in toasts) {
             clearInvocations(toastManager)
@@ -16377,10 +16380,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
 
             confirmCurrentPayment()
+            advanceUntilIdle()
 
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag, code) })
-            sut.hideSheet()
-            advanceUntilIdle()
+            assertNull(sut.currentSheet.value, code)
         }
     }
 
