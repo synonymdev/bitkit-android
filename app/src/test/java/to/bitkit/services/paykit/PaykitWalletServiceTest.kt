@@ -1506,15 +1506,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verifyBlocking(contactLists) { withdrawAll(wallet) }
                 verifyBlocking(wallet) { leaveDispatch(5_000uL) }
                 if (!isTakenOver) {
-                    // The backup doesn't say which app sent one, and the same pubky can sign in again.
-                    verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true)
+                    // The backup doesn't say which app sent one, and the same pubky can sign in again. A payer can
+                    // still pay what went out while the app may not have left.
+                    verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true, endsSent = hasLeft)
                     verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
                 }
                 // While this phone still knows how far it has read.
                 if (hasLeft) verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
                 verify(store).delete()
             }
-            if (isTakenOver) verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
+            if (isTakenOver) verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
             // Another phone may need it while the app didn't leave.
             if (!hasLeft) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
             assertFalse(sut.isPaused.value)
@@ -1573,10 +1574,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             verifyBlocking(backedUpRecords) { keep() }
             if (outcome == LeaveOutcome.PENDING) {
-                verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true)
+                verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true, endsSent = false)
                 verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
             } else {
-                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
+                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
                 verifyBlocking(backedUpRecords, never()) { keep(ALICE_BYTES) }
             }
         }
@@ -2365,7 +2366,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
-        verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
+        verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -2403,7 +2404,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             runCurrent()
 
             if (removedAppId == null) {
-                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
+                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
             } else {
                 verify(requests).onAppRemoved(removedAppId, wallet)
             }

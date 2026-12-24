@@ -1801,16 +1801,23 @@ class PaykitWalletRequests internal constructor(
      * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
      * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
      * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
+     * Without [endsSent] only those end that never went out: the app may still be there, so the payer can pay the rest.
      */
-    fun onAppRemoved(appId: String, wallet: NativeWallet?, endsUnknown: Boolean = false) {
+    fun onAppRemoved(
+        appId: String,
+        wallet: NativeWallet?,
+        endsUnknown: Boolean = false,
+        endsSent: Boolean = true,
+    ) {
         val nowMs = clock.nowMs()
-        fun isOpen(order: PaykitSentRequest) =
-            order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
+        fun isEnding(order: PaykitSentRequest) =
+            (order.status == PaykitSentRequest.Status.SENDING || endsSent && order.isUnanswered) &&
+                order.expiresAtMs?.let { it <= nowMs } != true
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
                     val isOfApp = it.appId == appId || endsUnknown && it.appId == null
-                    if (isOfApp && isOpen(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
+                    if (isOfApp && isEnding(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
         }.onFailure {
