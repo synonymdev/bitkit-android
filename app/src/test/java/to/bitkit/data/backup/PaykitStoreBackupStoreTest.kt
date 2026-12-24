@@ -178,12 +178,12 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
         sut.save(identity, copy(1uL))
         sut.save(other, copy(2uL))
 
-        sut.remove(identity, appId)
+        sut.remove(identity, appId, 1uL, 1uL)
 
         assertNull(sut.load(identity))
         assertEquals(2uL, sut.load(other)?.sequence)
         assertEquals(3, writes)
-        sut.remove(identity, appId)
+        sut.remove(identity, appId, 1uL, 1uL)
         assertEquals(3, writes, "There is nothing left to remove")
     }
 
@@ -196,9 +196,23 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
             store(PaykitStoreBackup.decode(stored?.value).with(identity, theirs).encode(1))
         }
 
-        repeat(2) { sut.remove(identity, appId) }
+        repeat(2) { sut.remove(identity, appId, 1uL, 9uL) }
 
         assertEquals(5uL, sut.load(identity)?.sequence)
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun `the copy another phone stored of the same app stays, also when it comes right before the removal`() = test {
+        sut.save(identity, copy(1uL))
+        beforeWrite = {
+            beforeWrite = {}
+            store(PaykitStoreBackup.decode(stored?.value).with(identity, copy(2uL)).encode(1))
+        }
+
+        repeat(2) { sut.remove(identity, appId, 1uL, 1uL) }
+
+        assertEquals(2uL, sut.load(identity)?.sequence)
         assertEquals(1, writes)
     }
 

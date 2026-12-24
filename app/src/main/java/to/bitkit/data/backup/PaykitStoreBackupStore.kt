@@ -43,14 +43,18 @@ class PaykitStoreBackupStore @Inject constructor(
         replace(fetch()) { build(it, identity, copy) }
     }
 
-    /** Removes [identity]'s copy when it is of the app [appId], which ended. Another phone's app keeps its own. */
-    suspend fun remove(identity: ByteArray, appId: ByteArray) {
+    /**
+     * Removes [identity]'s copy when it is of the app [appId], which ended. Another phone's app keeps its own, and one
+     * from later in the app's feed than [generation] and [sequence] stays, as another phone made it.
+     */
+    suspend fun remove(identity: ByteArray, appId: ByteArray, generation: ULong, sequence: ULong) {
         client.ensureSetupForUpload()
         val item = fetch()
-        if (PaykitStoreBackup.decode(item?.value).without(identity, appId) == null) return
+        if (PaykitStoreBackup.decode(item?.value).without(identity, appId, generation, sequence) == null) return
         replace(item) {
-            PaykitStoreBackup.decode(it).without(identity, appId)?.encode(clock.now().toEpochMilliseconds())
-                ?: throw PaykitStoreNotReplaced("It holds another app's store")
+            PaykitStoreBackup.decode(it).without(identity, appId, generation, sequence)
+                ?.encode(clock.now().toEpochMilliseconds())
+                ?: throw PaykitStoreNotReplaced("It holds another phone's store")
         }
     }
 

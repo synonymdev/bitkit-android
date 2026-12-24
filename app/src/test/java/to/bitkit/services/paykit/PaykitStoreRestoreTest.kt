@@ -387,6 +387,28 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         assertEquals(2, markersAtDeletion.size)
     }
 
+    // What a deleted profile leaves in the wallet backup when its copy there isn't removed.
+    @Test
+    fun `a restore from the backup of an app that left drops it, so the identity enrolls`() = test {
+        val wallet = mock<NativeWallet>()
+        val host = mock<WalletHost>()
+        whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+        whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
+        val restore = PaykitStoreRestore(
+            steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+            stateStore = stateStore,
+            deleteStore = { markersAtDeletion += stateStore.state },
+            load = { COPY },
+            signerId = { null },
+        )
+
+        assertFalse(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))))
+
+        verifyBlocking(wallet) { shutdown() }
+        assertEquals(APP_ID.toHex(), markersAtDeletion.single()?.appId)
+        assertNull(stateStore.state)
+    }
+
     @Test
     fun `the first read after a restore goes on while there is more, over a few pages at most`() = test {
         val more = mock<WalletReceiveReport> {

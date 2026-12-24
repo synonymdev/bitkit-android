@@ -976,14 +976,64 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
                 verifyBlocking(contactLists) { withdrawAll(wallet) }
                 verifyBlocking(wallet) { leaveDispatch(5_000uL) }
-                verify(store).delete()
+                // While this phone still knows how far it has read.
                 verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                verify(store).delete()
             }
             // A leave closes the wallet itself.
             verifyBlocking(wallet, never()) { shutdown() }
             verify(allowances).reset()
             assertNull(sut.nativeWallet)
         }
+    }
+
+    @Test
+    fun `with no wallet open a profile deletion leaves the dispatch, also with nothing to withdraw`() = test {
+        whenever(publicEndpoints.isTakenDown).thenReturn(true)
+        // Without a homeserver session there is nothing to withdraw with either.
+        for (session in listOf("own", null)) {
+            clearInvocations(store, storeBackups)
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service, ownSession = session)
+
+            service.leave(ALICE)
+
+            inOrder(wallet, store, storeBackups) {
+                verifyBlocking(wallet, atLeastOnce()) { paused() }
+                verifyBlocking(wallet) { leaveDispatch(5_000uL) }
+                verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                verify(store).delete()
+            }
+            assertNull(service.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a profile deletion leaves the backup of a wallet that can't say whether it is paused`() = test {
+        for (isOpen in listOf(true, false)) {
+            val service = createSut(testDispatcher)
+            val installed = installedWallet(service)
+            val wallet = if (isOpen) runningWallet(service) else installed
+            whenever(wallet.paused()).thenAnswer { throw WalletException.Storage(StorageException.Unavailable()) }
+
+            service.leave(ALICE)
+
+            verifyBlocking(wallet, times(1).description("open: $isOpen")) { leaveDispatch(any()) }
+        }
+        verifyBlocking(storeBackups, never()) { remove(any(), any()) }
+        verify(store, times(2)).delete()
+    }
+
+    @Test
+    fun `a profile deletion whose wallet can't open leaves it to the backup's own place in the feed`() = test {
+        val service = createSut(testDispatcher)
+        installedWallet(service)
+        service.loadInstalled = { throw StorageException.InUse() }
+
+        service.leave(ALICE)
+
+        verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+        verify(store).delete()
     }
 
     @Test
@@ -3292,6 +3342,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             teardown(service)
 
             verifyBlocking(wallet, atLeastOnce().description(name)) { shutdown() }
+            verifyBlocking(wallet, never().description(name)) { leaveDispatch(any()) }
         }
         verifyBlocking(publicEndpoints, never()) { withdraw(any()) }
         verifyBlocking(storeBackups, never()) { remove(any(), any()) }
@@ -3312,7 +3363,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.leave(ALICE)
 
-        verifyBlocking(wallet) { leaveDispatch(any()) }
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(wallet, never()) { leaveDispatch(any()) }
         verifyBlocking(storeBackups, never()) { remove(any(), any()) }
     }
 
@@ -3741,7 +3793,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             identity = ALICE,
             ringSession = ringSession,
         )
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        var saved: String? = Json.encodeToString(state)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).doSuspendableAnswer { saved = null }
         whenever(store.exists).thenReturn(true)
         whenever(pubkyService.sessionSecret(ALICE)).thenReturn(ownSession)
         val wallet = mock<NativeWallet>()
