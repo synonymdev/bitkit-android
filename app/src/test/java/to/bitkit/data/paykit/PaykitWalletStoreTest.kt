@@ -256,6 +256,41 @@ class PaykitWalletStoreTest {
         assertFalse(sut.hasFiles)
     }
 
+    // An empty store in its place forgets what was paid, and may be paid again.
+    @Test
+    fun `a damaged database stays and reads as corrupt every time it is opened`() {
+        val damages = listOf<(ByteArray) -> Unit>(
+            { it.fill(0x55, toIndex = 100) },
+            { it.fill(0x55, fromIndex = 4096) },
+        )
+        for ((index, damage) in damages.withIndex()) {
+            val directory = tempFolder.newFolder()
+            newStore(directory).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, (1..300).map { put("a/$it", "value $it") })
+                release(NAMESPACE, owner)
+            }
+            // Moves what the log holds into the database's own file.
+            texts(directory, "PRAGMA wal_checkpoint(TRUNCATE)")
+            val file = File(directory, "paykit.sqlite")
+            file.writeBytes(file.readBytes().also(damage))
+
+            repeat(2) {
+                val sut = newStore(directory)
+                assertTrue(sut.acquire(NAMESPACE, owner))
+                assertFailsWith<StorageException.Corrupt>("damage $index") {
+                    sut.scan(NAMESPACE, key("a/"), null, 1_000u)
+                }
+                assertFailsWith<StorageException.Corrupt>("damage $index") {
+                    sut.commitIf(NAMESPACE, owner, listOf(put("a/1", "new")))
+                }
+                sut.release(NAMESPACE, owner)
+                assertTrue(sut.exists, "damage $index")
+            }
+            assertTrue(file.length() > 4096)
+        }
+    }
+
     @Test
     fun `a namespace too long for a file name still gets one writer`() {
         val sut = newStore()

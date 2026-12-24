@@ -208,6 +208,8 @@ class PaykitWalletStore internal constructor(
             .addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY)
             .setJournalMode("WAL")
             .setSynchronousMode("FULL")
+            // Android's own handler deletes a damaged database, and an empty one in its place forgets what was paid.
+            .setErrorHandler {}
             .build()
         val db = SQLiteDatabase.openDatabase(File(directory, DATABASE), params)
         runCatching {
