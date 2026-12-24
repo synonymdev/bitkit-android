@@ -109,12 +109,15 @@ fun AllowanceSheet(
         modifier = Modifier.sheetHeight()
     ) {
         when (route) {
-            AllowanceRoute.Set -> AllowanceSetFlow(
-                uiState = uiState,
-                onSave = { contact, perPaymentUsd, monthlyUsd ->
-                    viewModel.propose(contact, perPaymentUsd, monthlyUsd, onSuccess = onClose)
-                },
-            )
+            AllowanceRoute.Set -> {
+                LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
+                AllowanceSetFlow(
+                    uiState = uiState,
+                    onSave = { contact, perPaymentUsd, monthlyUsd ->
+                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, onSuccess = onClose)
+                    },
+                )
+            }
 
             is AllowanceRoute.Review -> {
                 val allowance = uiState.allowances.firstOrNull { it.id == route.entryId }

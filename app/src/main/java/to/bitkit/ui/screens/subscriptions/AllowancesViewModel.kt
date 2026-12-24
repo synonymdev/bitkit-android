@@ -140,6 +140,11 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { walletAllowances.refresh() }
     }
 
+    /** Reads the contacts again for a new Allowance when they weren't loaded yet. */
+    fun loadContactsIfNeeded() {
+        viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
+    }
+
     fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
         val terms = terms(perPaymentUsd, monthlyUsd)
         if (terms == null) {

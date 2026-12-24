@@ -18,6 +18,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verifyBlocking
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
@@ -106,6 +107,13 @@ class AllowanceSheetTest {
         composeRule.waitForIdle()
 
         assertEquals(1, closed)
+    }
+
+    @Test
+    fun `a new allowance reads the contacts that weren't loaded yet`() {
+        show(AllowanceRoute.Set)
+
+        verifyBlocking(targetsRepo) { loadContactsIfNeeded() }
     }
 
     private fun string(id: Int) = composeRule.activity.getString(id)
