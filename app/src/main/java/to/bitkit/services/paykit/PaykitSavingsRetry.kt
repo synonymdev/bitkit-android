@@ -25,10 +25,19 @@ class PaykitSavingsRetry @Inject constructor(
 
     /** Whether to offer it: a transaction that may be out is only waited for. */
     suspend fun isOffered(attempt: OnchainSendAttempt): Boolean = when {
-        !attempt.isUnresolved || !isOpen(attempt) -> false
+        !attempt.isUnresolved || !mayGoOutAgain(attempt) -> false
         attempt.evidence == OnchainSendEvidence.Rejected -> true
         else -> runSuspendCatching { lightningRepo.onchainCandidatesNeverReachedNetwork(attempt) }.getOrDefault(false)
     }
+
+    /**
+     * Whether to offer to cancel it: only once it can't go out again, as on Bitkit 3.2, where its request had to be
+     * over. The approval of a cancel already ends the retry. A request that can't be read isn't over, unless no wallet
+     * opens to read it.
+     */
+    suspend fun isCancelOffered(attempt: OnchainSendAttempt): Boolean =
+        runSuspendCatching { !isOpen(attempt) }
+            .getOrElse { it is PaykitWalletClosedError && !requests.isWalletExpected() }
 
     /**
      * Runs right before [attempt] goes out again, and throws when it no longer may. Keeps the new transaction with the
@@ -36,7 +45,7 @@ class PaykitSavingsRetry @Inject constructor(
      */
     suspend fun authorize(attempt: OnchainSendAttempt) {
         val attemptId = attempt.paykitAttemptId ?: return
-        if (!isOpen(attempt)) throw OnchainSendBlockedError(attempt)
+        if (!mayGoOutAgain(attempt)) throw OnchainSendBlockedError(attempt)
         rails.noteSavingsRetried(attemptId, attempt.candidateTxids)
     }
 
@@ -49,7 +58,8 @@ class PaykitSavingsRetry @Inject constructor(
         val attemptId = attempt.paykitAttemptId ?: return {}
         val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
         val reviewed = payment.paysFor?.let {
-            requests.review(request(it) ?: throw OnchainSendBlockedError(attempt))
+            val request = runSuspendCatching { request(it) }.getOrNull() ?: throw OnchainSendBlockedError(attempt)
+            requests.review(request)
         }
         return { if (requests.isWalletPaused || reviewed?.refusal != null) throw OnchainSendBlockedError(attempt) }
     }
@@ -60,9 +70,13 @@ class PaykitSavingsRetry @Inject constructor(
         rails.noteSavingsReleased(attemptId, attempt.releaseTxid, attempt.originalInputs.orEmpty())
     }
 
+    private suspend fun mayGoOutAgain(attempt: OnchainSendAttempt): Boolean =
+        runSuspendCatching { isOpen(attempt) }.getOrDefault(false)
+
     /**
      * Whether the payment is undecided, not being released, and its request can still be paid. Never while the wallet
      * is paused: the node sends a retry without asking Paykit, and the phone that goes on with the wallet may pay too.
+     * Throws when its request can't be read.
      */
     private suspend fun isOpen(attempt: OnchainSendAttempt): Boolean {
         if (attempt.releaseApproved || requests.isWalletPaused) return false
@@ -77,9 +91,10 @@ class PaykitSavingsRetry @Inject constructor(
      * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: its record
      * contradicts itself or its payee is blocked. The lists keep those a payment may have gone out for.
      */
-    private suspend fun request(paysFor: String): PaykitIncomingRequest? = runSuspendCatching {
+    private suspend fun request(paysFor: String): PaykitIncomingRequest? {
         val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
         val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
-        listed.firstOrNull { it.key == paysFor && !it.isContradictory }?.takeUnless { requests.isPayeeBlocked(it) }
-    }.getOrNull()
+        return listed.firstOrNull { it.key == paysFor && !it.isContradictory }
+            ?.takeUnless { requests.isPayeeBlocked(it) }
+    }
 }

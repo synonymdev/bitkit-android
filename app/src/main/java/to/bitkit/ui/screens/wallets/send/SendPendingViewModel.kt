@@ -215,7 +215,7 @@ class SendPendingViewModel @Inject constructor(
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
         if (!attempt.canBeAbandoned) return
-        // Only a Spark exit's funding is released among ordinary sends; a Paykit payment may be canceled at any time.
+        // Only a Spark exit's funding is released among ordinary sends.
         val isPaykitSend = _uiState.value.isPaykitSend
         if (attempt.mayFundSparkExit && !isPaykitSend && !_uiState.value.isSparkExitFunding) return
         viewModelScope.launch {
@@ -232,10 +232,11 @@ class SendPendingViewModel @Inject constructor(
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
-                val hasEnded = current.canBeAbandoned && (
-                    isPaykitSend ||
-                        runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
-                    )
+                val hasEnded = when {
+                    !current.canBeAbandoned -> false
+                    isPaykitSend -> paykitRetry.isCancelOffered(current)
+                    else -> runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
+                }
                 if (hasEnded) {
                     _uiState.update { it.copy(abandonableAttempt = current) }
                     return@launch

@@ -74,6 +74,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever { lightningRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever { paykitRetry.isOffered(any()) }.thenReturn(false)
+        whenever { paykitRetry.isCancelOffered(any()) }.thenReturn(true)
         whenever { lightningRepo.onchainSendHasEnded(any()) }.thenReturn(false)
         sut = createViewModel()
     }
@@ -765,22 +766,24 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Paykit payment offers its retry once it may go out again, and can be canceled at any time`() = test {
+    fun `a Paykit payment offers its retry once it may go out again, and its cancel once it no longer may`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
         var isOffered = false
         whenever { paykitRetry.isOffered(original) }.thenAnswer { isOffered }
+        var isCancelOffered = false
+        whenever { paykitRetry.isCancelOffered(original) }.thenAnswer { isCancelOffered }
 
         sut.initOnchain(original.txid, amount)
         runCurrent()
         assertFalse(sut.uiState.value.canRetry)
-        assertEquals(original, sut.uiState.value.abandonableAttempt)
 
         isOffered = true
         advanceTimeBy(31.seconds)
         runCurrent()
         assertTrue(sut.uiState.value.canRetry)
+        val abandonableWhileOpen = sut.uiState.value.abandonableAttempt
 
         // Its transaction may be out after a retry, so the next one waits for a new check.
         isOffered = false
@@ -789,7 +792,15 @@ class SendPendingViewModelTest : BaseUnitTest() {
         }
         runCurrent()
         assertFalse(sut.uiState.value.canRetry)
+
+        isCancelOffered = true
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        val abandonableOnceOver = sut.uiState.value.abandonableAttempt
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
         sut.viewModelScope.cancel()
+        assertNull(abandonableWhileOpen)
+        assertEquals(original, abandonableOnceOver)
     }
 
     @Test

@@ -244,6 +244,27 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment can be canceled only once it can't go out again`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        var read = { listOf(request()) }
+        whenever { requests.incomingRequests() }.thenAnswer { read() }
+        assertFalse(sut.isCancelOffered(sent))
+        assertTrue(sut.isCancelOffered(sent.copy(releaseApproved = true)), "an approved cancel can be finished")
+        assertTrue(sut.isCancelOffered(sent.copy(paykitAttemptId = "restored")), "a restore brings no payment to send")
+
+        read = { listOf(request(expiresAtMs = NOW_MS)) }
+        assertTrue(sut.isCancelOffered(sent), "its request expired")
+
+        read = { error("no answer") }
+        assertFalse(sut.isCancelOffered(sent), "its request can't be read")
+        read = { throw PaykitWalletClosedError() }
+        whenever { requests.isWalletExpected() }.thenReturn(true)
+        assertFalse(sut.isCancelOffered(sent), "the wallet still opens")
+        whenever { requests.isWalletExpected() }.thenReturn(false)
+        assertTrue(sut.isCancelOffered(sent), "no wallet opens any more")
+    }
+
+    @Test
     fun `a canceled payment keeps which coins it was to spend`() = test {
         val canceled = send(OnchainSendEvidence.Rejected)
 
