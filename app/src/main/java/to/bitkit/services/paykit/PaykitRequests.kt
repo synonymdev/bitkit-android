@@ -100,6 +100,8 @@ data class PaykitIncomingRequest(
     val isUnread: Boolean = false,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
+    /** The user subscribed, but Paykit pays nothing of it, as its record contradicts itself. */
+    val isContradictory: Boolean = false,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -267,6 +269,7 @@ data class PaykitIncomingRequest(
                 conversion = request.conversion,
                 sharedEndpoints = (request.destination as? RequestDestination.Endpoints)
                     ?.takeUnless { request.perPeriodEndpoints }?.endpoints?.map { it.identifier },
+                isContradictory = isContradictory(request),
             )
         }
 

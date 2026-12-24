@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -49,11 +50,12 @@ class SubscriptionSheetTest {
     )
     private val running = proposal.copy(isSubscribed = true)
 
-    private var received = proposal
+    private var received: PaykitIncomingRequest? = proposal
+    private val requestChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val requests = mock<PaykitWalletRequests> {
-        on { changes } doReturn MutableSharedFlow()
+        on { changes } doReturn requestChanges
         on { storeVersion } doReturn MutableStateFlow(0L)
-        onBlocking { recurringRequests() } doSuspendableAnswer { listOf(received) }
+        onBlocking { recurringRequests() } doSuspendableAnswer { listOfNotNull(received) }
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
@@ -92,6 +94,22 @@ class SubscriptionSheetTest {
         composeRule.waitForIdle()
         assertFalse(isLocked)
         assertEquals(1, closed)
+    }
+
+    @Test
+    fun `its sheet can be closed once the subscription being canceled is gone`() {
+        received = running
+        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { awaitCancellation() } }
+        show(SubscriptionRoute.Cancel(running.key))
+        swipe()
+        assertTrue(isLocked)
+
+        received = null
+        requestChanges.tryEmit(Unit)
+        composeRule.waitForIdle()
+
+        assertFalse(isLocked)
+        assertEquals(0, closed)
     }
 
     private fun swipe() {

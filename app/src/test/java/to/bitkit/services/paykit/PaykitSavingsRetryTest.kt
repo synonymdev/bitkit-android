@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.RequestId
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
@@ -102,6 +103,24 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
             assertFalse(sut.isOffered(sent))
             assertFailsWith<OnchainSendBlockedError> { sut.authorize(sent) }
         }
+    }
+
+    @Test
+    fun `a subscription's payment never goes out again once Paykit pays nothing of it`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "period")
+        whenever { requests.duePayments() }.thenReturn(listOf(due))
+        assertTrue(sut.isOffered(sent))
+        sut.authorize(sent)
+        sut.submissionCheck(sent).invoke()
+
+        whenever { requests.duePayments() }.thenReturn(listOf(due.copy(isContradictory = true)))
+
+        assertFalse(sut.isOffered(sent))
+        assertFailsWith<OnchainSendBlockedError> { sut.authorize(sent) }
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(sent) }
     }
 
     @Test
