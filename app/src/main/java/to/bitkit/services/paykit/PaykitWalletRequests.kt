@@ -1866,6 +1866,7 @@ class PaykitWalletRequests internal constructor(
         val report = receive(wallet)
         val end = onRead(wallet, report)
         onStoreRead(wallet, report)
+        stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
