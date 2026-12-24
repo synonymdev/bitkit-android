@@ -6019,7 +6019,7 @@ class AppViewModel @Inject constructor(
                 if (preparedFeeReview !== review) return@whileSendSwipeRuns
                 review?.isSwiped = true
                 isSwipeUnchecked = false
-                _sendUiState.update { it.copy(shouldConfirmPay = true) }
+                _sendUiState.update { if (it.session == session) it.copy(shouldConfirmPay = true) else it }
             }
         }
     }
@@ -6089,7 +6089,8 @@ class AppViewModel @Inject constructor(
     }
 
     private fun showSanityWarning(session: Long, warning: SanityWarning?) {
-        if (session == sendSession) _sendUiState.update { it.copy(showSanityWarningDialog = warning) }
+        if (session != sendSession) return
+        _sendUiState.update { if (it.session == session) it.copy(showSanityWarningDialog = warning) else it }
     }
 
     private suspend fun handleSanityChecks(session: Long, amountSats: ULong, preparedFeeSats: ULong? = null) {
