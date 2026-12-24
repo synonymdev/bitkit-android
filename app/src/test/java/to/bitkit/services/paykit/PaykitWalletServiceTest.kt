@@ -3027,9 +3027,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a sign-out lets nothing more be signed, though its wallet still waits to close`() = test {
         val shutdown = CompletableDeferred<Unit>()
-        runningWallet { whenever(it.shutdown()).doSuspendableAnswer { shutdown.await() } }
+        val isClosing = CompletableDeferred<Unit>()
+        runningWallet {
+            whenever(it.shutdown()).doSuspendableAnswer {
+                isClosing.complete(Unit)
+                shutdown.await()
+            }
+        }
         val closing = launch { sut.shutdown() }
-        runCurrent()
+        isClosing.await()
         val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
         sut.openSigningWallet = wallet
 
