@@ -5126,6 +5126,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             activityRepo = Lazy { mock() },
             backupRepo = Lazy { mock() },
             requests = Lazy { requests },
+            keychain = keychain,
+            json = Json,
         )
     }
 
