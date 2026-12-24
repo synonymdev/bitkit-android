@@ -3690,6 +3690,8 @@ class PubkyRepo @Inject constructor(
         identityChange {
             withInitializedLock {
                 if (_publicKey.value != null) return@withInitializedLock false
+                // The wallet can be open all the same, as at launch it doesn't wait for the session.
+                finishPaykitStoreBackup()
                 tearingDown {
                     stopPaykitWallet()
                     pubkyService.clearSessionAccess()

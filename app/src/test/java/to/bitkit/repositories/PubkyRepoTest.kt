@@ -2259,6 +2259,17 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `forgetUnrestoredIdentity has the Paykit store backed up, whose wallet opens before the session is back`() =
+        test {
+            assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
+
+            inOrder(backupRepo, paykitWalletService) {
+                verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+                verifyBlocking(paykitWalletService) { signOut() }
+            }
+        }
+
+    @Test
     fun `ensureDispatchSession backs up a replaced session only`() = test {
         val version = sut.backupStateVersion.value
         whenever(pubkyService.ensureDispatchSession("secret")).thenReturn(false, true)
