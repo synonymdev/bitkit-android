@@ -237,10 +237,29 @@ class PaykitAutomaticPaymentsTest {
 
         sut.afterReceive()
         assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
 
         sut.afterReceive()
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
+    }
+
+    @Test
+    fun `no limit is told for a request whose contact is removed by the read of the payment before it`() = runTest {
+        val events = events()
+        startPaying()
+        nowMs += MINUTE
+        val asked = listOf(receive(1), receive(2, sats = PER_PAYMENT + 1uL))
+        onReceive = {
+            isAdmitted = false
+            report()
+        }
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertEquals(emptyList(), events)
+        asked.forEach { assertLeftToUser(it) }
     }
 
     @Test
