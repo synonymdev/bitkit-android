@@ -75,6 +75,8 @@ class ContactPhotos @Inject constructor(
         if (used == pubkyStore.data.first().contactPhotosInBackup) return@withContext
 
         vssBackupClient.ensureSetupForUpload()
+        // A backup that fails after this may have stored a photo already.
+        pubkyStore.update { it.copy(contactPhotosInBackup = UNKNOWN) }
         val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.filter { it.startsWith(PREFIX) }.toSet()
         (used - stored).forEach { reference ->
             file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() }
@@ -91,11 +93,15 @@ class ContactPhotos @Inject constructor(
     }
 
     /**
-     * Has the next backup look at the stored photos again, once another phone's edits were merged: before it saw a
-     * later edit here, that phone may have deleted the photo the edit uses.
+     * Has the next backup look at the stored photos again, once the edits of the [stored] copy were restored or merged:
+     * a photo of theirs may be unused here by then, and before it saw a later edit here, the other phone may have
+     * deleted the photo the edit uses. Without a photo there and here, there is nothing to look for.
      */
-    suspend fun checkAgain() = pubkyStore.update {
-        if (it.contactPhotosInBackup.isEmpty()) it else it.copy(contactPhotosInBackup = setOf(""))
+    suspend fun checkAgain(stored: ByteArray) {
+        val hasPhotos = referencesIn(stored.decodeToString()).isNotEmpty()
+        pubkyStore.update {
+            if (hasPhotos || it.contactPhotosInBackup.isNotEmpty()) it.copy(contactPhotosInBackup = UNKNOWN) else it
+        }
     }
 
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */
@@ -127,6 +133,9 @@ class ContactPhotos @Inject constructor(
         private const val TAG = "ContactPhotos"
         private const val PREFIX = "contact-photo:"
         private val REFERENCE = Regex("$PREFIX[0-9a-f]{64}")
+
+        /** Equals no edits' photos, so the next backup looks at the stored ones. */
+        private val UNKNOWN = setOf("")
 
         /** Well above the photos the iPhone app makes. */
         const val MAX_BYTES = 262_144
