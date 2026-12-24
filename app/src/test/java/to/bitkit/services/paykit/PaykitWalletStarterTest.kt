@@ -51,7 +51,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val nodeState = MutableStateFlow(LightningState())
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val online = MutableStateFlow(ConnectivityState.CONNECTED)
-    private val paykitWalletService = mock<PaykitWalletService>()
+    private val mayOpenLater = MutableStateFlow(false)
+    private val paykitWalletService = mock<PaykitWalletService> { on { mayOpenLater } doReturn mayOpenLater }
     private val appsRepo = mock<PaykitAppsRepo>()
     private val recoveryMode = MutableStateFlow(false)
     private val monitoredTypes = MutableStateFlow(0L)
@@ -251,7 +252,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     fun `an open wallet whose session can't be checked starts again by itself on screen until it is`() = test {
         whenever(paykitWalletService.nativeWallet).thenReturn(mock())
         whenever(paykitWalletService.awaitsSessionCheck).thenReturn(true)
-        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        mayOpenLater.value = true
         started()
         sut.onForeground()
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -668,7 +669,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
     @Test
     fun `on screen a failed paykit wallet open is retried by itself after longer and longer pauses`() = test {
-        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        mayOpenLater.value = true
         started()
         sut.onForeground()
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -689,7 +690,6 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
     @Test
     fun `a paykit wallet open that was refused is retried only when something changes`() = test {
-        whenever(paykitWalletService.mayOpenLater).thenReturn(false)
         started()
         sut.onForeground()
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -702,8 +702,36 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `on screen a paykit wallet that a start elsewhere left closed is opened again by itself`() = test {
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService) { start() }
+
+        // As after a restore, whose own start reached nothing.
+        whenever(paykitWalletService.nativeWallet).thenReturn(null)
+        mayOpenLater.value = true
+        runCurrent()
+        verifyBlocking(paykitWalletService) { start() }
+        advanceTimeBy(2.seconds)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        // That one opened it, and much later another one elsewhere fails.
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        mayOpenLater.value = false
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+        whenever(paykitWalletService.nativeWallet).thenReturn(null)
+        mayOpenLater.value = true
+        advanceTimeBy(2.seconds)
+        verifyBlocking(paykitWalletService, times(3)) { start() }
+    }
+
+    @Test
     fun `a failed paykit wallet open is retried by itself only while the app is on screen`() = test {
-        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        mayOpenLater.value = true
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)

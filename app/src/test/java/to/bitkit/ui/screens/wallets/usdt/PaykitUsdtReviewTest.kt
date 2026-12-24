@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import com.synonym.bitkitcore.UsdtDestination
+import com.synonym.bitkitcore.UsdtQuote
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -21,12 +23,15 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.R
 import to.bitkit.data.SettingsData
+import to.bitkit.ext.nowTimestamp
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
@@ -165,4 +170,62 @@ class PaykitUsdtReviewTest {
             composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
         }
     }
+
+    @Test
+    fun `a first payment that didn't go out by itself is the user's, and no other quote of it looks automatic`() {
+        val state = MutableStateFlow(UsdtSendState(busy = true))
+        val viewModel = mock<UsdtViewModel>()
+        whenever(viewModel.wallet).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever(viewModel.settings).thenReturn(MutableStateFlow(SettingsData()))
+        whenever(viewModel.state).thenReturn(state)
+        val app = mock<AppViewModel>()
+        whenever(app.takeInitialSubscriptionPaymentStart()).thenReturn(true)
+        var review by mutableIntStateOf(0)
+        composeRule.setContent {
+            AppThemeSurface {
+                key(review) {
+                    PaykitUsdtReview(
+                        uiState = SendUiState(paykitUsesUsdt = true, paykitAmount = "5", usdtRecipient = "0xabc"),
+                        app = app,
+                        onBack = {},
+                        onDone = {},
+                        onLockChange = {},
+                        viewModel = viewModel,
+                        autoPayContent = { Box(Modifier.testTag("AutoPay")) },
+                    )
+                }
+            }
+        }
+        // The quote ran out, or the payee is paid elsewhere now.
+        val unpaid = listOf(UsdtSendState(error = R.string.usdt__error_expired), UsdtSendState())
+        for (failed in unpaid) {
+            composeRule.runOnUiThread {
+                review++
+                state.value = UsdtSendState(busy = true)
+            }
+            composeRule.onNodeWithTag("AutoPay").assertExists()
+
+            // The quote itself, which needs Bitkit Core to show, stays behind the PIN.
+            composeRule.runOnUiThread { state.value = UsdtSendState(quote = quote, authenticationRequired = true) }
+            composeRule.waitForIdle()
+            composeRule.runOnUiThread { state.value = failed }
+            composeRule.waitForIdle()
+            // Another quote.
+            composeRule.runOnUiThread { state.value = UsdtSendState(busy = true) }
+
+            composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+        }
+        verify(viewModel, times(2)).confirm()
+    }
+
+    private val quote = UsdtQuote(
+        id = "payment",
+        recipient = "0xabc",
+        destination = UsdtDestination.ARBITRUM,
+        bridgeProvider = null,
+        amount = 5_000_000u,
+        receivedAmount = 5_000_000u,
+        maximumFee = 20u,
+        expiresAt = nowTimestamp().epochSecond.toULong() + 120u,
+    )
 }
