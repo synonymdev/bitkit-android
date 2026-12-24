@@ -1163,6 +1163,7 @@ class PaykitWalletService @Inject constructor(
             savingContacts {
                 contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
                 val denied = allowList(wallet).deny
+                automaticPayments.get().noteRemovedContacts()
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)

@@ -399,6 +399,36 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact saved again before the next review starts over`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+
+        isAdmitted = false
+        sut.noteRemovedContacts()
+        isAdmitted = true
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `an allowance goes on when its contact is saved without having been gone`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+
+        sut.noteRemovedContacts()
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
         startPaying()
         val request = receive(1)

@@ -4019,9 +4019,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.keepContacts(listOf(ALICE, BOB))
 
-        val order = inOrder(wallet, contactLists)
+        val order = inOrder(wallet, contactLists, automaticPayments)
         // Before the first request, so the lists are ready when the save ends.
         order.verify(contactLists).contactsSaving(wallet, listOf(ALICE, BOB))
+        // While the wallet doesn't admit them yet.
+        order.verify(automaticPayments).noteRemovedContacts()
         order.verify(wallet).keepPeer(ALICE_BYTES)
         order.verify(contactLists).contactSaved(wallet, ALICE)
         order.verify(wallet).keepPeer(BOB_BYTES)

@@ -481,9 +481,9 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Notes which Allowances stopped with their contact's removal, as [review] does: once the contact is back, nothing
-     * tells that they were gone.
+     * tells that they were gone. So this runs before a contact is saved as well.
      */
-    private suspend fun noteRemovedContacts() = withContext(ioDispatcher) {
+    suspend fun noteRemovedContacts() = withContext(ioDispatcher) {
         runSuspendCatching {
             reviewMutex.withLock {
                 // One that closed meanwhile stopped nothing.
