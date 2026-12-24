@@ -15884,6 +15884,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an end is told once when another sheet took the place of the one that would show it`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for (isEndFirst in listOf(true, false)) {
+                val end = PaymentOutcome.Failed("attempt", "no route")
+                openPending(way)
+                told.clear()
+
+                if (isEndFirst) outcomeEffects(pending, told).apply(end, payment = null, attempt = null)
+                sut.showSheet(Sheet.ConnectionClosed)
+                advanceUntilIdle()
+                if (!isEndFirst) outcomeEffects(pending, told).apply(end, payment = null, attempt = null)
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                val notice = if (isEndFirst) endToasts.getValue(end) else "FAILED"
+                assertEquals(listOf(notice), told, "$way, end first: $isEndFirst")
+            }
+        }
+    }
+
     /** How a payment can end, with the message that tells it once its screen is gone. */
     private val endToasts: Map<PaymentOutcome, String> = mapOf(
         PaymentOutcome.Paid("attempt", null) to "PendingPaymentSucceededToast",

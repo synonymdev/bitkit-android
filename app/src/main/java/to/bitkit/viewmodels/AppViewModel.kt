@@ -7639,6 +7639,8 @@ class AppViewModel @Inject constructor(
             receiveSheetContext = null
             if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
+                // A send that starts anew has ended the one before it already.
+                if (_currentSheet.value is Sheet.Send && sheetType !is Sheet.Send) endSendSession()
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
                 delay(SCREEN_TRANSITION_DELAY)
