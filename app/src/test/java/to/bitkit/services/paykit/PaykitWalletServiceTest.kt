@@ -546,7 +546,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(isExpected())
         assertFalse(sut.isWalletExpected(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
 
-        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave() }, { sut.wipe() })) {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave(ALICE) }, { sut.wipe() })) {
             var wasExpected = true
             whenever(requests.onReset()).doAnswer {
                 launch(start = CoroutineStart.UNDISPATCHED) { wasExpected = isExpected() }
@@ -978,7 +978,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
             val wallet = runningWallet { whenever(it.leaveDispatch(any())).thenAnswer { answer() } }
 
-            sut.leave()
+            sut.leave(ALICE)
 
             inOrder(backedUpRecords, keychain, contactLists, wallet, store, storeBackups) {
                 verifyBlocking(backedUpRecords) { keep() }
@@ -996,6 +996,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion leaves what an identity signed in before keeps here for its next sign-in`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+
+        // The wallet of the deleted one never opened, so nothing here is its own.
+        for (deleted in listOf(BOB, null)) sut.leave(deleted)
+
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+        verify(store, never()).delete()
+        verifyBlocking(storeBackups, never()) { remove(any(), any()) }
+        verifyBlocking(backedUpRecords, never()) { keep() }
+        // The rest is as after any sign-out.
+        verify(allowances, times(2)).reset()
+        assertTrue(sut.mayRestoreSigner { true })
+    }
+
+    @Test
+    fun `a profile deletion leaves the store while the enrollment can't be read`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+
+        assertFailsWith<KeychainError> { sut.leave(ALICE) }
+
+        verifyBlocking(keychain, never()) { delete(any()) }
+        verify(store, never()).delete()
+        verifyBlocking(storeBackups, never()) { remove(any(), any()) }
+    }
+
+    @Test
     fun `a profile deletion ends also when the store's backup can't be removed`() = test {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -1003,7 +1031,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(storeBackups.remove(any(), any())).doSuspendableAnswer { answer() }
             val startedAt = testScheduler.currentTime
 
-            service.leave()
+            service.leave(ALICE)
 
             assertTrue(testScheduler.currentTime - startedAt <= 5.seconds.inWholeMilliseconds)
         }
@@ -1015,7 +1043,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         whenever(store.delete()).thenThrow(IllegalStateException("disk"))
 
-        sut.leave()
+        sut.leave(ALICE)
 
         verify(requests).forgetPayments()
         verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
@@ -1035,7 +1063,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `an identity signed in after a sign-out, a profile deletion or a wipe can restore its signer`() = test {
-        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave() }, { sut.wipe() })) {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave(ALICE) }, { sut.wipe() })) {
             sut.allowSignerRestore()
             assertTrue(sut.mayRestoreSigner { true })
 
@@ -3632,7 +3660,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             throw refusal("paused")
         }
 
-        service.leave()
+        service.leave(ALICE)
 
         verifyBlocking(wallet) { leaveDispatch(any()) }
         verifyBlocking(storeBackups, never()) { remove(any(), any()) }
@@ -3640,7 +3668,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `the pause stays while the wallet is closed and ends with the sign-in`() = feedTest {
-        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave() })
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave(ALICE) })
         for (end in ends) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             service.runIfCurrent(pausedWallet(), isCurrent = true)
@@ -3759,7 +3787,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         "close" to { it.close() },
         "signOut" to { it.signOut() },
         "wipe" to { it.wipe() },
-        "leave" to { it.leave() },
+        "leave" to { it.leave(ALICE) },
     )
 
     private fun takenOver() = WalletEventData.Account(AccountEvent.RegisteredElsewhere(1uL, 2uL))

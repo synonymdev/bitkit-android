@@ -1509,14 +1509,14 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.deleteProfileWithSessionRetry().isSuccess)
 
         inOrder(paykitWalletService, pubkyService) {
-            verifyBlocking(paykitWalletService) { leave() }
+            verifyBlocking(paykitWalletService) { leave(VALID_SELF_KEY) }
             verifyBlocking(pubkyService) { signOut() }
         }
         verifyBlocking(paykitWalletService, never()) { signOut() }
 
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         assertTrue(sut.signOut().isSuccess)
-        verifyBlocking(paykitWalletService, times(1)) { leave() }
+        verifyBlocking(paykitWalletService, times(1)) { leave(any()) }
         verifyBlocking(paykitWalletService) { signOut() }
     }
 
@@ -1524,7 +1524,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `a profile deletion ends whatever becomes of the Paykit app`() = test {
         val answers = listOf<suspend () -> Unit>({ throw TestAppError("storage") }, { awaitCancellation() })
         var index = 0
-        whenever(paykitWalletService.leave()).doSuspendableAnswer { answers[index]() }
+        whenever(paykitWalletService.leave(any())).doSuspendableAnswer { answers[index]() }
         repeat(answers.size) {
             index = it
             authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -1540,7 +1540,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a profile deletion waits no longer than a sign-out for a wallet that couldn't leave`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(paykitWalletService.leave()).doSuspendableAnswer { throw TestAppError("storage") }
+        whenever(paykitWalletService.leave(any())).doSuspendableAnswer { throw TestAppError("storage") }
         val stopped = CompletableDeferred<Unit>()
         whenever(paykitWalletService.signOut()).doSuspendableAnswer { stopped.await() }
 
@@ -1586,7 +1586,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.withdrawPublicEndpoints()).doSuspendableAnswer {
             seen += sut.isDeletingProfile()
         }
-        whenever(paykitWalletService.leave()).doSuspendableAnswer { seen += sut.isDeletingProfile() }
+        whenever(paykitWalletService.leave(any())).doSuspendableAnswer { seen += sut.isDeletingProfile() }
         assertFalse(sut.isDeletingProfile())
 
         assertTrue(sut.deleteProfile().isSuccess)

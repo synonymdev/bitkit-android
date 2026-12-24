@@ -349,11 +349,7 @@ class PaykitWalletRequests internal constructor(
     private val oneTimeRead = PaykitSharedRead(news::get) { it.requests() }
     private val recurringRead = PaykitSharedRead(news::get) { it.recurringRequests() }
     private val paymentsRead = PaykitSharedRead(news::get) { it.payments() }
-
-    // Whom the user blocked, from the wallet's own copy: nothing asks the server.
-    private val blockedRead = PaykitSharedRead(news::get) { wallet ->
-        wallet.blockedCounterparties().map { it.toHex() }.toSet()
-    }
+    private val blockedRead = PaykitSharedRead(news::get) { blockedPeers(it) }
 
     private val listedRequests = PaykitLastListed<OneTimeRequest> { PaykitIncomingRequest.key(it.id) }
     private val listedRecurring = PaykitLastListed<RecurringRequest> { PaykitIncomingRequest.key(it.id) }
@@ -1277,6 +1273,17 @@ class PaykitWalletRequests internal constructor(
         }.toSet()
         closeRequests { key -> key in paid || stopped.any { PaykitIncomingRequest.isOf(key, it) } }
     }
+
+    /**
+     * Whether the user blocked the payee of [request], which can stay listed all the same. It decides on a payment, so
+     * it asks the wallet itself.
+     */
+    suspend fun isPayeeBlocked(request: PaykitIncomingRequest): Boolean =
+        withContext(ioDispatcher) { request.id.payee.toHex() in blockedPeers(openWallet()) }
+
+    // Whom the user blocked, from the wallet's own copy: nothing asks the server.
+    private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
+        wallet.blockedCounterparties().map { it.toHex() }.toSet()
 
     // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
     private suspend fun isBlockListChanged(wallet: NativeWallet): Boolean {

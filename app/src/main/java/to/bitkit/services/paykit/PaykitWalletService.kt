@@ -1125,22 +1125,27 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The identity's profile is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good, and
-     * its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app.
+     * The profile of [identity] is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good,
+     * and its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app.
+     * Those of another identity, which signed out here before, stay for its next sign-in: this one's wallet never
+     * opened then.
      */
-    suspend fun leave() = stop {
+    suspend fun leave(identity: String?) = stop {
         hasSignedOut = true
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()
-        // While the marker still says whose the records are.
-        keepRecords()
-        // Before the rest, so a leave cut short leaves only a store that no identity opens.
-        stateStore.delete()
-        closeLocked(leaves = true)
+        val state = stateStore.load()?.takeIf { PubkyPublicKeyFormat.matches(it.identity, identity) }
+        if (state != null) {
+            // While the marker still says whose the records are.
+            keepRecords()
+            // Before the rest, so a leave cut short leaves only a store that no identity opens.
+            stateStore.delete()
+        }
+        closeLocked(leaves = state != null)
         // The other phone goes on with this app and its backup.
         val keepsBackup = isPaused.value
         forgetWallet()
         allowSignerRestore()
+        if (state == null) return@stop
         runSuspendCatching { removeStore { store.delete() } }
             // No identity opens what is left, and the next one to sign in deletes it.
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
@@ -1148,8 +1153,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     // One that stays, as while its server can't be reached, does no harm: a restore from it finds that the app left.
-    private suspend fun removeStoreBackup(state: PaykitEnrollmentState?) {
-        val identity = state?.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
+    private suspend fun removeStoreBackup(state: PaykitEnrollmentState) {
+        val identity = state.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
         val appId = state.appId?.fromHex() ?: return
         runSuspendCatching { withTimeoutOrNull(REMOVE_BACKUP_TIMEOUT) { storeBackups.remove(identity, appId) } }
             .onSuccess { if (it == null) Logger.warn("Gave up removing the Paykit store's backup", context = TAG) }
