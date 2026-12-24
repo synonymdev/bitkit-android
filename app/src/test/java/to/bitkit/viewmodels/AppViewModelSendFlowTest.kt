@@ -17145,6 +17145,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(toastManager, never()).enqueue(any())
     }
 
+    @Test
+    fun `a hardware payment for a request paid before closes Send and says so`() = test {
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        for ((code, testTag) in paidBefore) {
+            openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed), code)
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
+        }
+    }
+
     // endregion
 
     @Test

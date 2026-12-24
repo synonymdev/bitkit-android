@@ -2180,6 +2180,44 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request another wallet may have paid offers no payment right after its refusal`() = runTest {
+        val doubt = refusal(RefusalKind.MayBePaid(mock<PriorPaymentDoubt>()))
+        val handled = "being_handled_by_other_wallet"
+        val mayBePaid = OneTimeRequestStatus.MAY_BE_PAID to PaykitIncomingRequest.Status.MAY_BE_PAID
+        val isHandled =
+            OneTimeRequestStatus.BEING_HANDLED_BY_OTHER_WALLET to PaykitIncomingRequest.Status.HANDLED_ELSEWHERE
+        val answers = listOf(
+            Triple(WalletException.NeedsUser(failure("may_be_paid", doubt)), PaykitPayResult.MayBePaid, mayBePaid),
+            Triple(
+                WalletException.NeedsUser(failure("may_be_paid_reconcile", doubt)),
+                PaykitPayResult.MayBePaid,
+                mayBePaid,
+            ),
+            Triple(WalletException.RetryLater(failure(handled)), PaykitPayResult.Refused(handled), isHandled),
+        )
+        var recorded = OneTimeRequestStatus.OPEN
+        whenever(wallet.requests()).thenAnswer { requestList(request(1, recorded)) }
+        for ((refusal, expected, states) in answers) {
+            val (state, shown) = states
+            recorded = OneTimeRequestStatus.OPEN
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                recorded = state
+                PaymentResult(PaymentDecision.Error(refusal), emptyList())
+            }
+            sut = createSut()
+            val request = sut.incomingRequests().single()
+            assertTrue(request.isPayable)
+
+            val result = sut.pay(request.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+            assertEquals(expected, result)
+            val after = sut.incomingRequests().single()
+            assertEquals(shown, after.status)
+            assertFalse(after.isPayable)
+        }
+    }
+
+    @Test
     fun `an unknown outcome Paykit answers keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(WalletException.OutcomeUnknown(failure("timeout")), isThrown = false)
 

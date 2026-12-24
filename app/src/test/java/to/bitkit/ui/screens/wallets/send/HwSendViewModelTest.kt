@@ -2076,6 +2076,28 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request's payment that was refused keeps no transaction, and drops none of an earlier try`() = test {
+        val fixture = stubSuccessfulPayment()
+        for (refused in listOf(HwRequestPayment.NotSent, HwRequestPayment.Changed)) {
+            retainedEntries.clear()
+            sut.signAndBroadcast(shopRequest(), payRequest = { refused })
+            advanceUntilIdle()
+            assertNull(retainedRecord(), "$refused")
+            assertEquals(
+                HwRetainedSendStatus.None,
+                sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, hasIncomingRequest = false),
+            )
+
+            // An ordinary send had the same transaction, which may have gone out then.
+            hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
+            sut.signAndBroadcast(shopRequest(), payRequest = { refused })
+            advanceUntilIdle()
+            assertEquals(fixture.signedTx, retainedRecord()?.signedTx, "$refused")
+        }
+        verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
+    }
+
+    @Test
     fun `does not offer retry for another payment or wallet`() = test {
         val fixture = stubSuccessfulPayment()
         hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
