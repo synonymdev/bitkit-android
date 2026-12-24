@@ -1784,18 +1784,21 @@ class PaykitWalletRequests internal constructor(
         if (order(id)?.record == null && follow(ownActivity(wallet), wallet)) notifyChanged()
         val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()
         var isKept = false
-        ending(
-            onKept = {
-                isKept = true
-                synchronized(keptEndsLock) { keptCancels += id }
-            },
-        ) { wallet.cancelSentRequest(record.fromHex(), null) }
-        onStoreChanged()
-        mutateOrders(wallet) { orders ->
+        fun markCancelled() = mutateOrders(wallet) { orders ->
             orders.map {
                 if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED, isCancelKept = isKept) else it
             }
         }
+        ending(
+            onKept = {
+                isKept = true
+                synchronized(keptEndsLock) { keptCancels += id }
+                // Before the read that follows, which can already find it refused.
+                markCancelled()
+            },
+        ) { wallet.cancelSentRequest(record.fromHex(), null) }
+        onStoreChanged()
+        if (!isKept) markCancelled()
         notifyChanged()
     }
 
