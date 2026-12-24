@@ -31,6 +31,7 @@ import org.lightningdevkit.ldknode.OutPoint
 import org.mockito.Mockito.mockConstruction
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doCallRealMethod
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
@@ -981,12 +982,27 @@ class PaykitWalletPaymentMethodTest {
     fun `a journal failing after an on-chain send leaves the payment pending`() = runTest {
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
         val spied = spy(journal)
-        doThrow(IllegalStateException("disk full")).whenever(spied).update(eq("attempt"), any())
+        doCallRealMethod().doThrow(IllegalStateException("disk full")).whenever(spied).update(eq("attempt"), any())
         journal = spied
         sut = method()
 
         assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
         assertEquals(1, rails.onchainSends)
+    }
+
+    @Test
+    fun `a journal failing before an on-chain send sends nothing`() = runTest {
+        for (plan in listOf(savingsPlan(), signedPlan(signedTransaction(SCRIPT to 1_000uL)))) {
+            rails.plan = plan
+            val spied = spy(journal())
+            doThrow(IllegalStateException("disk full")).whenever(spied).update(any(), any())
+            journal = spied
+
+            assertFailsWith<MethodException.NotSubmitted> {
+                method().pay(payment(onchain, ADDRESS, attemptId = "$plan"))
+            }
+        }
+        assertEquals(0, rails.onchainSends + rails.signedSends.size)
     }
 
     @Test
@@ -1350,6 +1366,36 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an on-chain payment the app died in before its rail was asked ends unpaid at the next start`() = runTest {
+        rails.onHasPaid = { awaitCancellation() }
+        dieSendingOnchain()
+
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+        assertEquals(0, rails.onchainSends)
+        assertEquals(emptySet(), journal.open.value)
+    }
+
+    @Test
+    fun `an on-chain payment the app died in once its rail was asked stays open until the rail knows`() = runTest {
+        rails.beforeCheck = { awaitCancellation() }
+        dieSendingOnchain()
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+    }
+
+    @Test
+    fun `an on-chain payment looked up before its rail is asked goes on`() = runTest {
+        var whilePaying: MethodOutcome? = null
+        rails.onHasPaid = { whilePaying = sut.payment("attempt") }
+
+        assertIs<MethodOutcome.Paid>(payAddress("attempt", paysFor = "request"))
+
+        assertEquals(MethodOutcome.Pending, whilePaying)
+    }
+
+    @Test
     fun `a payment the app died in that ended while the app was closed ends at the next start`() = runTest {
         for (rail in LightningRail.entries) {
             dieSending(rail)
@@ -1397,6 +1443,16 @@ class PaykitWalletPaymentMethodTest {
             method().pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
         }.cancelAndJoin()
         rails.onPay = {}
+        journal = journal()
+        sut = method()
+    }
+
+    // Pays an address until the rails stop it, where the app dies.
+    private suspend fun CoroutineScope.dieSendingOnchain() {
+        rails.plan = savingsPlan(paysFor = "request")
+        launch(start = CoroutineStart.UNDISPATCHED) { sut.pay(payment(onchain, ADDRESS)) }.cancelAndJoin()
+        rails.onHasPaid = {}
+        rails.beforeCheck = {}
         journal = journal()
         sut = method()
     }
@@ -2434,6 +2490,7 @@ class PaykitWalletPaymentMethodTest {
         var receivedError: Throwable? = null
         val paidAddresses = mutableSetOf<String>()
         var historyError: Throwable? = null
+        var onHasPaid: suspend () -> Unit = {}
         var onRead: suspend () -> Unit = {}
         override val paymentChanges = MutableSharedFlow<Unit>()
 
@@ -2526,6 +2583,7 @@ class PaykitWalletPaymentMethodTest {
         }
 
         override suspend fun hasPaid(address: String): Boolean {
+            onHasPaid()
             historyError?.let { throw it }
             return address in paidAddresses
         }

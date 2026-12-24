@@ -278,12 +278,13 @@ class PaykitAutomaticPayments internal constructor(
      * before could still turn up otherwise. A request the user began to pay stays theirs as well, also after a restart.
      * While the Allowances can't be read nothing is noted, or the ones that paid before would count as stopped. For the
      * same reason one that is missing hasn't stopped, and a missing request is still whose it was: Paykit may only be
-     * unable to open its record right now.
+     * unable to open its record right now. One stops while the wallet doesn't admit its contact, as when another app of
+     * the identity removed them.
      */
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
         // One that closed meanwhile stopped nothing.
-        if (wallet() == null) return emptyList()
-        val active = activeWhileEnabled()
+        val wallet = wallet() ?: return emptyList()
+        val active = activeWhileEnabled()?.filter { wallet.admitsContactOf(it) }
         val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
         journal.update { kept ->
             // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
@@ -312,8 +313,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun findUnstarted(): Set<String> {
+        val wallet = wallet() ?: return emptySet()
         val kept = journal.read()
-        return activeAllowances().filterNot { kept.isPaying(it) }.ids
+        return activeAllowances().filter { !kept.isPaying(it) && wallet.admitsContactOf(it) }.ids
     }
 
     private suspend fun payingAllowances(): List<PaykitAllowance> {
@@ -342,6 +344,9 @@ class PaykitAutomaticPayments internal constructor(
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
         }
     }
+
+    private suspend fun NativeWallet.admitsContactOf(allowance: PaykitAllowance): Boolean =
+        PubkyPublicKeyFormat.toBytes(allowance.counterparty)?.let { admits(it) } == true
 
     private fun PaykitAllowance.isFrom(request: PaykitIncomingRequest): Boolean =
         PubkyPublicKeyFormat.matches(counterparty, request.payee)
@@ -491,6 +496,7 @@ class PaykitAutomaticPayments internal constructor(
 
     // Asked right before a payment goes out, which can be long after it was decided.
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
+        if (wallet()?.admitsContactOf(allowance) != true) return false
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
             isAppOnScreen.first()
