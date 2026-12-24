@@ -11577,8 +11577,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private suspend fun TestScope.confirmCurrentPayment() {
         swipeToPay()
         advanceUntilIdle()
+        acceptWarnings()
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
+    }
+
+    private fun TestScope.acceptWarnings() {
+        while (true) {
+            val warning = sut.sendUiState.value.showSanityWarningDialog ?: return
+            sut.setIsAuthenticated(true)
+            sut.setSendEvent(SendEvent.ConfirmAmountWarning(warning))
+            advanceUntilIdle()
+        }
     }
 
     /**
@@ -17291,6 +17301,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val changed = onchainDestination(89_000u).copy(payload = OTHER_REGTEST_ADDRESS)
         asked.complete(listOf(changed))
         advanceUntilIdle()
+        acceptWarnings()
 
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PayConfirmed)
