@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">ملفي الشخصي</string>
     <string name="contacts__nav_title">جهات الاتصال</string>
     <string name="contacts__not_saved">لم تعد جهة الاتصال هذه محفوظة</string>
+    <string name="contacts__pay_private_link_pending">لا يزال Bitkit يُعدّ اتصالًا خاصًا مع جهة الاتصال هذه. تأكد من أنها أضافتك أيضًا كجهة اتصال، أو اطلب منها أن ترسل إليك طلب دفع.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">يعتمد على الرسوم</string>
     <string name="fee__custom__duration">يعتمد على الرسوم</string>

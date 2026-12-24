@@ -6,6 +6,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
@@ -100,6 +101,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -197,6 +199,7 @@ class PaykitWalletRequestsTest {
 
     private fun createSut(
         canPayWithoutRequest: Boolean = false,
+        savedContacts: List<String> = emptyList(),
         effects: PaykitOutcomeEffects? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         clock: Clock = Clock.System,
@@ -225,6 +228,7 @@ class PaykitWalletRequestsTest {
         isPaused = isPaused,
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
+        savedContacts = { savedContacts },
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -3367,6 +3371,55 @@ class PaykitWalletRequestsTest {
             sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
         }
         verifyNoInteractions(wallet)
+    }
+
+    @Test
+    fun `a contact saved since the review isn't paid at its public details`() = runTest {
+        val sut = createSut(canPayWithoutRequest = true, savedContacts = listOf(PAYER))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val public = reviewed.copy(isPublic = true)
+        whenever(wallet.payWithoutRequest(any(), any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList()))
+        whenever(wallet.payments()).thenReturn(emptyList())
+
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenReturn(listOf(shown(reviewed)))
+        val payment = sut.payContact(PAYER, plan, public) { true }
+        assertEquals(PaykitPayResult.Refused("destination_changed"), payment.result)
+        for (code in listOf("waiting_for_list", "no_destination", "transport")) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer { throw refusal }
+            val refused = sut.payContact(PAYER, plan, public) { true }
+            assertEquals(PaykitPayResult.Refused("destination_changed"), refused.result, code)
+        }
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+
+        // Its apps send no private lists, so the public details are the only ones it has.
+        val noLists = WalletException.Permanent(failure("no_private_lists"))
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer { throw noLists }
+        assertIs<PaykitPayResult.Outcome>(sut.payContact(PAYER, plan, public) { true }.result)
+    }
+
+    @Test
+    fun `a read tells whose private payment lists it brought`() = runTest {
+        fun message(kind: String) = WalletEvent(
+            id = byteArrayOf(1),
+            owners = emptyList(),
+            data = WalletEventData.Inbox(
+                InboxEvent.MessageReceived(
+                    receipt = EntryReceipt(byteArrayOf(1), null, byteArrayOf(2), 1uL),
+                    seq = 1uL,
+                    kind = kind,
+                    msgId = "m1",
+                    sender = PAYER_BYTES,
+                ),
+            ),
+        )
+        sut.onRead(wallet, receiveReport(message("paykit.payment_request")))
+        assertEquals(emptyMap(), sut.receivedLists.value)
+
+        repeat(2) { sut.onRead(wallet, receiveReport(message("paykit.private_payment_list"))) }
+
+        assertEquals(mapOf(PAYER to 2), sut.receivedLists.value)
     }
 
     @Test

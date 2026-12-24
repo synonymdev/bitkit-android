@@ -219,6 +219,9 @@ class PaykitContactLists internal constructor(
     /** Reads the allow list of [wallet] from the server, for whatever reason: the next pass takes its contacts too. */
     suspend fun allowList(wallet: NativeWallet): AllowList = readAllowList(wallet).list
 
+    /** The keys of the contacts of [wallet], as last read for the lists. */
+    suspend fun contacts(wallet: NativeWallet): List<String> = currentAllowList(wallet).list.contacts()
+
     /** Contacts were saved, who hold no list yet. */
     fun contactsSaved() {
         contactsVersion.incrementAndGet()

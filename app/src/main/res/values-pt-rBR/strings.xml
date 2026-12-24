@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">MEU PERFIL</string>
     <string name="contacts__nav_title">Contatos</string>
     <string name="contacts__not_saved">Este contato não está mais salvo</string>
+    <string name="contacts__pay_private_link_pending">O Bitkit ainda está configurando uma conexão privada com este contato. Verifique se ele também adicionou você como contato ou peça que ele envie uma solicitação de pagamento para você.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">Depende da taxa</string>
     <string name="fee__custom__duration">Depende da taxa</string>
