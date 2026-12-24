@@ -4218,6 +4218,38 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact endpoint goes by the inbound the channels have now, not at the last sync`() = test {
+        startNodeForTesting()
+        readyChannelWithInbound(999_999uL)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(lightningService.receive(null, "test", 86_400u)).thenReturn("node")
+        assertEquals(true, sut.contactEndpointGoesToSpark())
+
+        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 1_000_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+
+        assertEquals("node", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
+        assertEquals(false, sut.contactEndpointGoesToSpark())
+    }
+
+    @Test
+    fun `where a contact endpoint goes can't be told before the node runs or spark is ready`() = test {
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        assertNull(sut.contactEndpointGoesToSpark())
+
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(emptyList())
+        assertEquals(true, sut.contactEndpointGoesToSpark())
+
+        whenever(sparkRepo.canReceive()).thenReturn(false)
+        readyChannelWithInbound(50_000uL)
+        assertNull(sut.contactEndpointGoesToSpark())
+
+        readyChannelWithInbound(1_000_000uL)
+        assertEquals(false, sut.contactEndpointGoesToSpark())
+    }
+
+    @Test
     fun `plain amountless invoice stays on the node when a channel has inbound`() = test {
         startNodeForTesting()
         readyChannelWithInbound(50_000uL)

@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,8 +20,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
@@ -32,25 +30,18 @@ fun BiometricsView(
     onSuccess: (() -> Unit)? = null,
     onFailure: (() -> Unit)? = null,
 ) {
-    var shouldShowPrompt by remember { mutableStateOf(true) }
-    val scope = rememberCoroutineScope()
+    var promptRequest by remember { mutableIntStateOf(0) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxSize()
-            .clickableAlpha {
-                // trick to show biometric prompt again on UI click
-                scope.launch {
-                    shouldShowPrompt = false
-                    delay(5)
-                    shouldShowPrompt = true
-                }
-            }
+            .clickableAlpha { promptRequest++ }
             .testTag("Biometrics")
     ) {
-        if (shouldShowPrompt) {
+        // A new key restarts the prompt, so each tap shows it again.
+        key(promptRequest) {
             BiometricPrompt(
                 onSuccess = { onSuccess?.invoke() },
                 onError = { onFailure?.invoke() },

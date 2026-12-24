@@ -14,8 +14,14 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -185,10 +191,12 @@ class PaykitLivePaymentRails @Inject constructor(
     // Why the node gave up on a payment, by payment hash: only its event says so, its payment list doesn't.
     private val nodeFailures = ConcurrentHashMap<String, PaykitPaymentFailure>()
     private val failureWatch = scope.launch(start = CoroutineStart.LAZY) {
-        lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentFailed>().collect {
-            val hash = it.paymentHash?.lowercase() ?: return@collect
-            nodeFailures[hash] = PaykitPaymentFailure.of(it.reason) ?: return@collect
-        }
+        lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentFailed>().collect(::noteFailure)
+    }
+
+    private fun noteFailure(event: Event.PaymentFailed) {
+        val hash = event.paymentHash?.lowercase() ?: return
+        nodeFailures[hash] = PaykitPaymentFailure.of(event.reason) ?: return
     }
 
     // The comment sent for each LNURL invoice, by payment hash, until the invoice is paid.
@@ -231,6 +239,26 @@ class PaykitLivePaymentRails @Inject constructor(
     ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
 
     override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
+
+    override val paymentChanges: Flow<Unit>
+        get() {
+            val repo = lightningRepo.get()
+            val starts = repo.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
+                .drop(1).filter { it }.map {}
+            val changes = repo.nodeEvents.filter {
+                when (it) {
+                    // Its reason is needed before the payment is looked up.
+                    is Event.PaymentFailed -> noteFailure(it).let { true }
+                    is Event.PaymentSuccessful, is Event.OnchainTransactionConfirmed,
+                    is Event.OnchainTransactionEvicted, is Event.OnchainTransactionReceived,
+                    is Event.OnchainTransactionReplaced, is Event.OnchainTransactionReorged,
+                    -> true
+
+                    else -> false
+                }
+            }.map {}
+            return merge(starts, changes)
+        }
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }

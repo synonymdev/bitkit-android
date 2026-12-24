@@ -3,13 +3,12 @@ package to.bitkit.utils
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import kotlin.test.assertEquals
-import kotlin.test.fail
 
 class ClipboardPromptValidatorTest {
     private val lnurl = "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3e"
 
     @Test
-    fun `an address-less request with an lnurl is offered without decoding`() = runTest {
+    fun `an address-less request with an lnurl is offered without resolving it`() = runTest {
         for (input in listOf(
             "bitcoin:?lightning=$lnurl",
             "BITCOIN:?lightning=$lnurl",
@@ -20,11 +19,46 @@ class ClipboardPromptValidatorTest {
             "lightning:lightning:bitcoin:?lightning=$lnurl",
             "lightning: bitkit://bitcoin:?lightning=$lnurl",
         )) {
-            val supported = ClipboardPromptValidator.isSupported(input) {
-                fail("An address-less LNURL request must not be resolved before consent: $input")
-            }
-            assertEquals(true, supported, input)
+            assertEquals(true, isOfferedWithoutResolving(input), input)
         }
+    }
+
+    @Test
+    fun `an address-less lnurl request is offered when the decoder accepts its fields with an address`() = runTest {
+        val query = "label=a&label=b&lightning=$lnurl"
+        for (accepts in listOf(true, false)) {
+            val decoded = mutableListOf<String>()
+            val supported = ClipboardPromptValidator.isSupported("bitcoin:?$query") {
+                decoded += it
+                check(accepts)
+            }
+            assertEquals(accepts, supported)
+            assertEquals(listOf("bitcoin:$PLACEHOLDER_ADDRESS?$query"), decoded)
+        }
+    }
+
+    @Test
+    fun `an address-less lnurl request with an amount the decoder refuses is not offered`() = runTest {
+        for (amount in listOf("0", "0.000", ".", "1e3", "-1", "0,5", "0.000000000001")) {
+            for (input in listOf(
+                "bitcoin:?lightning=$lnurl&amount=$amount",
+                "bitcoin:?AMOUNT=$amount&lightning=$lnurl",
+            )) {
+                assertEquals(false, isOfferedWithoutResolving(input), input)
+            }
+        }
+        for (amount in listOf("", "0.00002", ".5", "5.", "0000000001.5", "0.000020000000000", "0.00000000001")) {
+            val input = "bitcoin:?amount=$amount&lightning=$lnurl"
+            assertEquals(true, isOfferedWithoutResolving(input), input)
+        }
+    }
+
+    /** Validates [input] with a decoder that accepts everything, and checks it only gets a URI with an address. */
+    private suspend fun isOfferedWithoutResolving(input: String): Boolean {
+        val decoded = mutableListOf<String>()
+        val supported = ClipboardPromptValidator.isSupported(input) { decoded += it }
+        assertEquals(emptyList(), decoded.filterNot { it.startsWith("bitcoin:$PLACEHOLDER_ADDRESS?") }, input)
+        return supported
     }
 
     @Test
@@ -51,9 +85,8 @@ class ClipboardPromptValidatorTest {
         assertEquals(true, fallback)
         assertEquals(1, decoded)
 
-        val refused = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") { decoded++ }
-        assertEquals(false, refused)
-        assertEquals(1, decoded, "A refused request must not be decoded")
+        // bitkit-core reads the first of two Lightning values, so the request is left to it.
+        assertEquals(true, isOfferedWithoutResolving("bitcoin:?lightning=$lnurl&lightning=$lnurl"))
     }
 
     @Test
@@ -64,10 +97,14 @@ class ClipboardPromptValidatorTest {
             "bitkit://LIGHTNING:alice@example.com",
             "LIGHTNING:bitkit://$lnurl",
         )) {
-            val supported = ClipboardPromptValidator.isSupported(input) {
-                fail("A remote request must not be resolved before consent: $input")
-            }
+            var decoded = 0
+            val supported = ClipboardPromptValidator.isSupported(input) { decoded++ }
             assertEquals(true, supported, input)
+            assertEquals(0, decoded, "A remote request must not be resolved before consent: $input")
         }
+    }
+
+    private companion object {
+        const val PLACEHOLDER_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
     }
 }

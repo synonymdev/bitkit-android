@@ -48,7 +48,7 @@ fun SplashScreen(isVisible: Boolean = true) {
 
 @Preview
 @Composable
-fun SplashScreenPreview() {
+private fun SplashScreenPreview() {
     AppThemeSurface {
         SplashScreen()
     }

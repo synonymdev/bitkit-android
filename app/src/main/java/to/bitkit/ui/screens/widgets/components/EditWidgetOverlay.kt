@@ -51,7 +51,7 @@ fun EditWidgetOverlay(
     onDelete: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    dragHandleModifier: Modifier,
+    dragHandleModifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val name = stringResource(type.title)
@@ -99,7 +99,7 @@ private fun EditActions(
     onDelete: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    dragHandleModifier: Modifier,
+    dragHandleModifier: Modifier = Modifier,
 ) {
     Box(
         contentAlignment = Alignment.Center,
