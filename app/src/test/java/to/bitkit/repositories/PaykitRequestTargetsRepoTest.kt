@@ -447,6 +447,47 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         runCurrent()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a slow check of a removed contact doesn't undo the check of it saved again`() = test {
+        save(BEN)
+        val answer = CompletableDeferred<ByteArray>()
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+        val sut = createSut()
+        val check = async { sut.canRequest("pubky$BEN") }
+        runCurrent()
+        save()
+        contactSave++
+        save(BEN)
+        apps(BEN, CONNECTED)
+        assertTrue(sut.canRequest("pubky$BEN"))
+
+        answer.complete(CONNECTED.encodeToByteArray())
+        check.await()
+
+        assertEquals(loaded(BEN), sut.targets.first())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a check begun before a sign-out doesn't count after the next sign-in`() = test {
+        save(BEN)
+        remember(BEN)
+        val answer = CompletableDeferred<ByteArray>()
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+        val sut = createSut()
+        assertTrue(sut.canRequest("pubky$BEN"))
+        runCurrent()
+
+        signIn = PubkySignIn("pubky$ANNA", generation = 2L)
+        answer.complete(CONNECTED.encodeToByteArray())
+        runCurrent()
+        assertTrue(sut.canRequest("pubky$BEN"))
+        runCurrent()
+
+        verifyLookUps(BEN, 2)
+    }
+
     @Test
     fun `loads the contacts again only while they were never loaded`() = test {
         val sut = createSut()

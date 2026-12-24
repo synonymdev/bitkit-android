@@ -190,7 +190,9 @@ class PaykitRequestTargetsRepo internal constructor(
                     }
                 }
             }
-            begun.forEach { key -> saves[key]?.let { lookedUp[key] = it } }
+            // Not after a sign-out, or of a contact removed meanwhile: saved again, it may have been looked up since.
+            val current = begun.filter { pubkyRepo.isCurrent(signIn) && pubkyRepo.contactSave(it) == saves[it] }
+            current.forEach { key -> saves[key]?.let { lookedUp[key] = it } }
         } finally {
             withContext(NonCancellable) { remember(signIn, saves, hasApp) }
         }
