@@ -91,7 +91,7 @@ class PaykitWalletAllowances internal constructor(
         /** Bitkit's monthly limits count per UTC calendar month, from this anchor. */
         const val MONTH_ANCHOR = "2025-01-01T00:00:00Z"
         private const val MONTH = "month"
-        private val NOT_RESUMED = setOf("allowance_not_resumed", "allowance_not_resumed_after_restore")
+        private const val NOT_RESUMED = "allowance_not_resumed_after_restore"
 
         /** Refusals of a proposal that say the contact takes no message from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -119,7 +119,7 @@ class PaykitWalletAllowances internal constructor(
 
         /** Whether no wait lets this wallet pay under an Allowance whose executor answered [error]. */
         fun isNotResumed(error: Throwable): Boolean =
-            error is WalletException.Permanent || error.walletFailure()?.code() in NOT_RESUMED
+            error is WalletException.Permanent || error.walletFailure()?.code() == NOT_RESUMED
     }
 
     @Inject

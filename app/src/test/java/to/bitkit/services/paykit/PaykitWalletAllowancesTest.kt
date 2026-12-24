@@ -801,8 +801,8 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `an executor that isn't resumed is left until a reset`() = runTest {
-        val notResumed = WalletException.Permanent(
-            mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" },
+        val notResumed = WalletException.NeedsUser(
+            mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" },
         )
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(notResumed)
@@ -824,7 +824,7 @@ class PaykitWalletAllowancesTest {
         sut.afterReceive(wallet)
         assertEquals(true, sut.entries.value?.single()?.canPayHere, "A later read may still let it")
 
-        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" }
+        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" }
         val setUpBeforeLoss = mock<WalletFailure> { on { code() } doReturn "not_automatic" }
         listOf(WalletException.NeedsUser(notResumed), WalletException.Permanent(setUpBeforeLoss)).forEach {
             sut.reset()
