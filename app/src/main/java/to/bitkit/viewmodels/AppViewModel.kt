@@ -100,6 +100,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
@@ -169,6 +170,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -2054,9 +2056,15 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            showHardwareOnchainOnlyValidationError()
+            return@withContext
+        }
+
         val scanResult = runSuspendCatching {
             val request = input.removeLightningSchemes()
-            check(!isRefusedScan(request)) { "Refused address-less request" }
+            check(!isRefusedScan(request)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(request)
         }
 
@@ -4816,8 +4824,14 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            rejectHardwarePaymentTarget()
+            return@withContext
+        }
+
         val scan = runSuspendCatching {
-            check(!isRefusedScan(input)) { "Refused address-less request" }
+            check(!isRefusedScan(input)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(input)
         }
             .onFailure {
@@ -7978,7 +7992,7 @@ class AppViewModel @Inject constructor(
                 return
             }
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
-            // A tapped tag goes through the same rewrite and refusal as a scanner read.
+            // A tapped tag goes through the same refusal as a scanner read.
             val value = if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
                 nfcPaymentRequest(uri.toString()) ?: return showNfcReadError()
             } else {
@@ -8412,7 +8426,8 @@ class AppViewModel @Inject constructor(
         runSuspendCatching {
             appUpdaterService.getReleaseInfo().platforms.android
         }.onSuccess {
-            if (it.isCritical && it.buildNumber > BuildConfig.VERSION_CODE) {
+            currentCoroutineContext().ensureActive()
+            if (it.updateFor(BuildConfig.VERSION_CODE) == AppUpdate.REQUIRED) {
                 _isCriticalUpdateRequired.update { true }
                 hideNewTransactionSheet()
             }

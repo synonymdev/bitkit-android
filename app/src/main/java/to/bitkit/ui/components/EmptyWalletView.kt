@@ -90,7 +90,7 @@ fun EmptyStateView(
 
 @Preview(showBackground = true)
 @Composable
-fun EmptyStateViewPreview() {
+private fun EmptyStateViewPreview() {
     AppThemeSurface {
         EmptyStateView(
             text = stringResource(R.string.onboarding__empty_wallet).withAccent(),
