@@ -185,6 +185,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList())
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.admits(any())).thenReturn(true)
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.allowances()).thenReturn(allowanceList(activeAllowance()))
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))

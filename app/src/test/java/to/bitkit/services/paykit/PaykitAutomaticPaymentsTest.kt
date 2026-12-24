@@ -105,6 +105,7 @@ class PaykitAutomaticPaymentsTest {
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
+    private var isAdmitted = true
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private val passing by lazy {
@@ -142,6 +143,8 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer { isAdmitted }
+        whenever(nativeWallet.admits(OTHER_PAYEE_BYTES)).thenReturn(true)
         whenever(nativeWallet.receive()).doSuspendableAnswer { onReceive() }
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
@@ -201,6 +204,43 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(emptyList(), paid)
         assertLeftToUser(earlier)
+    }
+
+    @Test
+    fun `an allowance pays only while the wallet admits its contact, and goes on with what comes after`() = runTest {
+        startPaying()
+        isAdmitted = false
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        isAdmitted = true
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a payment whose contact is removed by its own read of the feed doesn't go out`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+        onReceive = {
+            isAdmitted = false
+            report()
+        }
+
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
     }
 
     @Test
@@ -1757,6 +1797,7 @@ class PaykitAutomaticPaymentsTest {
         receipts = mock(),
         rails = { mock() },
         ioDispatcher = Dispatchers.Unconfined,
+        clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
     )
 
