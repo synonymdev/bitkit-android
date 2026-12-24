@@ -1874,7 +1874,7 @@ class PaykitWalletService @Inject constructor(
         wasRead: suspend (FeedRead) -> Unit,
     ): Boolean {
         val number = readsBegun.incrementAndGet()
-        val report = wallet.receive()
+        val report = requests.get().receive(wallet)
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         val end = requests.get().onRead(wallet, report)

@@ -21,6 +21,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -38,6 +39,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -170,6 +172,24 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList(request(3), request(4)))
         readOnce(service)
 
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `nothing is paid automatically while the feed is read on`() = test {
+        stubWallet()
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(mock()) }
+        val requests = requests()
+        val allowances = allowances()
+        val service = service(requests, allowances, automaticPayments(requests, allowances))
+        readOnce(service)
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        backgroundScope.launch { readOnce(service) }
+
+        val result = requests.payUnderAllowance(request(3).id, "0303", 1_000uL) { true }
+
+        assertEquals(PaykitAutomaticPayResult.WAITING, result)
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
     }
 

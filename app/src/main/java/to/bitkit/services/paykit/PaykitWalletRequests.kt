@@ -79,6 +79,7 @@ import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -327,6 +328,7 @@ class PaykitWalletRequests internal constructor(
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
+    private val readsUnderWay = AtomicInteger()
 
     @Volatile
     private var blockedAtRead: BlockList? = null
@@ -849,15 +851,15 @@ class PaykitWalletRequests internal constructor(
             )
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, isShown = { false }) {
                 // Or further on in the feed: it is paid once that is read.
-                if (behind === wallet) throw NotBegun(PaykitAutomaticPayResult.WAITING)
+                if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 val isCovered = runSuspendCatching { isStillCovered() }.getOrElse {
                     val description = PaykitWalletService.describe(it)
                     Logger.warn("Failed to tell whether to pay under an allowance: '$description'", context = TAG)
                     false
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
-                // Again as the last thing, as a read can end while that asks the wallet.
-                if (behind === wallet) throw NotBegun(PaykitAutomaticPayResult.WAITING)
+                // Again as the last thing, as a read can begin or end while that asks the wallet.
+                if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
             keepIfSentOut(key, payment)
@@ -870,6 +872,9 @@ class PaykitWalletRequests internal constructor(
             release(key)
         }
     }
+
+    // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings.
+    private fun mayBringMore(wallet: NativeWallet) = behind === wallet || readsUnderWay.get() > 0
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
@@ -1771,6 +1776,16 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile. */
+    suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
+        readsUnderWay.incrementAndGet()
+        return try {
+            wallet.receive()
+        } finally {
+            readsUnderWay.decrementAndGet()
+        }
+    }
+
     /**
      * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
      * right after it a read of its own, unless a later one found more.
@@ -1811,7 +1826,7 @@ class PaykitWalletRequests internal constructor(
     // A read made here goes through the feed as the service's does, so what it brings is handled and reaches the lists.
     // As a payment or a look-up waits for it, it leaves the orders to the next pass.
     internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
-        val report = wallet.receive()
+        val report = receive(wallet)
         val end = onRead(wallet, report)
         onStoreRead(wallet, report)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {

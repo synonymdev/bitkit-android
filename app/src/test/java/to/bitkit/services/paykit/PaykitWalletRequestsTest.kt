@@ -41,6 +41,7 @@ import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -487,6 +488,28 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitAutomaticPayResult.WAITING, result)
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
         assertEquals(emptySet(), sut.paying.value)
+    }
+
+    @Test
+    fun `nothing is paid under an allowance while the feed is still being read`() = runTest {
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val id = RequestId(PAYER_BYTES, HASH)
+        val report = CompletableDeferred<WalletReceiveReport>()
+        whenever(wallet.receive()).doSuspendableAnswer { report.await() }
+        sut.onRead(wallet, receiveReport())
+
+        val result = sut.payUnderAllowance(id, "0303", 5uL) {
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
+            true
+        }
+        assertEquals(PaykitAutomaticPayResult.WAITING, result)
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+        report.complete(receiveReport())
+        runCurrent()
+        assertEquals(PaykitAutomaticPayResult.REFUSED, sut.payUnderAllowance(id, "0303", 5uL) { true })
+        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
     }
 
     @Test
