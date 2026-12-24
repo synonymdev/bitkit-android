@@ -1230,6 +1230,25 @@ class ActivityService(
         }
 
     /**
+     * Links the payment [activityId] to [contact], whom another device on the same wallet backed up for it, unless it
+     * has a contact, read and written in one Core-queue step as in [setStoredNoteIfEmpty]. Returns whether it did.
+     */
+    suspend fun setStoredContactIfNone(activityId: String, walletId: String, contact: String): Boolean =
+        ServiceQueue.CORE.background {
+            val updated = when (val existing = getActivityById(walletId = walletId, activityId = activityId)) {
+                is Activity.Lightning -> Activity.Lightning(existing.v1.copy(contact = contact))
+                    .takeIf { existing.v1.contact == null }
+
+                is Activity.Onchain -> Activity.Onchain(existing.v1.copy(contact = contact))
+                    .takeIf { existing.v1.contact == null }
+
+                null -> null
+            } ?: return@background false
+            update(activityId, updated)
+            true
+        }
+
+    /**
      * Stores on the Lightning activity [stored] names the settled USDT delivery another device backed up, as
      * [withSettledUsdtDelivery] allows, read and written in one Core-queue step as in [setStoredNoteIfEmpty]. Returns
      * whether the delivery was stored.
