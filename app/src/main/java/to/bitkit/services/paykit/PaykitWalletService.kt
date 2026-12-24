@@ -1115,9 +1115,10 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The profile of [identity] is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good, and
-     * its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app. Those of
-     * another identity, which signed out here before, stay for its next sign-in: this one's wallet never opened then.
+     * The profile of [identity] is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good,
+     * and its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app.
+     * Those of another identity, which signed out here before, stay for its next sign-in: this one's wallet never
+     * opened then.
      */
     suspend fun leave(identity: String?) = stop {
         hasSignedOut = true
