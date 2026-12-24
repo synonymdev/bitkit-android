@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import org.junit.Before
 import org.junit.Rule
@@ -78,7 +79,7 @@ class SheetHostLockTest {
 
     @Test
     fun `a locked sheet stays, also when one before it closed`() {
-        clickScrim()
+        swipeSheetDown()
         composeRule.waitForIdle()
         assertEquals(1, dismissCount)
 
@@ -86,7 +87,7 @@ class SheetHostLockTest {
         composeRule.waitForIdle()
         composeRule.runOnUiThread { isLocked = true }
         composeRule.waitForIdle()
-        clickScrim()
+        swipeSheetDown()
         composeRule.waitForIdle()
 
         assertEquals(1, dismissCount)
@@ -94,6 +95,11 @@ class SheetHostLockTest {
     }
 
     private fun sheetTop() = composeRule.onNodeWithTag("Sheet").getUnclippedBoundsInRoot().top
+
+    // The scrim takes no tap while the sheet is locked, but the sheet can still be dragged
+    private fun swipeSheetDown() {
+        composeRule.onNodeWithTag("Sheet").performTouchInput { swipeDown() }
+    }
 
     private fun clickScrim() {
         // Past the click debounce, which reads the system clock

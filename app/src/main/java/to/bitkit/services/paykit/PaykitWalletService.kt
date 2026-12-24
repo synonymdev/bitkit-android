@@ -461,13 +461,13 @@ class PaykitWalletService @Inject constructor(
     var nativeWallet: NativeWallet? = null
         private set
 
+    private val _mayOpenLater = MutableStateFlow(false)
+
     /**
      * Whether the last start left the wallet closed, or its session unchecked, only because something couldn't be
      * reached.
      */
-    @Volatile
-    var mayOpenLater = false
-        private set
+    val mayOpenLater: StateFlow<Boolean> = _mayOpenLater.asStateFlow()
 
     /** How long the server that refused the last start asked to wait before another one. */
     @Volatile
@@ -632,9 +632,11 @@ class PaykitWalletService @Inject constructor(
         try {
             // One that was cancelled, as when its caller goes away, tells nothing.
             startLocked(dispatchOrigin) { failure = it }.also { signer ->
-                mayOpenLater = failure?.let { couldNotReach(it) } == true
+                val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
-                isOpenRefused = signer != null || failure != null && !mayOpenLater
+                isOpenRefused = signer != null || failure != null && !isUnreached
+                // Last, as it has the wallet opened again after that wait.
+                _mayOpenLater.update { isUnreached }
             }
         } finally {
             startsUnderway.update { it - 1 }
