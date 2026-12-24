@@ -157,6 +157,8 @@ fun SendConfirmScreen(
 ) {
     val scope = rememberCoroutineScope()
     var isLoading by rememberSaveable { mutableStateOf(false) }
+    // A first payment goes out by itself once. Back on this review, it is the user's.
+    var isSwipedByHand by rememberSaveable { mutableStateOf(false) }
     var showBiometrics by remember { mutableStateOf(false) }
     var isSwipeReleased by remember { mutableStateOf(false) }
     val currentOnEvent by rememberUpdatedState(onEvent)
@@ -239,6 +241,7 @@ fun SendConfirmScreen(
         uiState = uiState,
         isNodeRunning = isNodeRunning,
         isLoading = isLoading,
+        isSwipedByHand = isSwipedByHand,
         showBiometrics = showBiometrics,
         canGoBack = canGoBack,
         isLocked = isLocked,
@@ -254,6 +257,7 @@ fun SendConfirmScreen(
         onSwipeRelease = { onSwipeRelease(uiState).also { isSwipeReleased = it } },
         onSwipeToConfirm = {
             isLoading = true
+            isSwipedByHand = true
             isSwipeReleased = false
             scope.launch {
                 delay(300.milliseconds)
@@ -326,6 +330,7 @@ internal fun SendConfirmContent(
     preparingContact: PubkyProfile? = null,
     canGoBack: Boolean = true,
     isLocked: Boolean = false,
+    isSwipedByHand: Boolean = false,
     initialShowDetails: Boolean = false,
     isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
@@ -341,7 +346,7 @@ internal fun SendConfirmContent(
     onBiometricsFailure: () -> Unit = {},
 ) {
     val isPreparing = preparingRequest != null
-    val isAutomaticPaymentLoading = uiState.shouldAutomaticallyPay &&
+    val isAutomaticPaymentLoading = uiState.shouldAutomaticallyPay && !isSwipedByHand &&
         (uiState.initialSubscriptionPaymentAutoStartPending || isLoading)
     Box(
         modifier = modifier.testTag(
