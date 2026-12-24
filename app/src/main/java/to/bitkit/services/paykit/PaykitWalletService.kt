@@ -615,15 +615,18 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // An app Ring approved has the session Ring granted it. Any other is approved with the identity's key, which writes
-    // through the identity's own session.
+    // An app Ring approved has the session Ring granted it until its identity signs out. From then on it writes through
+    // the identity's own session, as one approved with the identity's key does.
     private suspend fun ensureSession(key: IdentityKey, isCurrent: () -> Boolean): Result<Unit> = runSuspendCatching {
-        if (key.ringPubky != null && isApprovedByRing(key.ringPubky)) return@runSuspendCatching
+        if (key.ringPubky != null && hasRingSession(key.ringPubky)) return@runSuspendCatching
         pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
     }
 
-    private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
+    private fun hasRingSession(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
         KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky) != null
+
+    private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { it.isFor(pubky) && it.isRingApproved } == true
 
     /**
      * Whether a wipe has to be finished first, or a wallet restore: until that ends, the signer its backup names may be
@@ -1126,12 +1129,14 @@ class PaykitWalletService @Inject constructor(
     /**
      * Sign-out or an identity switch: the contacts' payment lists and the public endpoints are withdrawn, then the
      * wallet stops, and its enrollment and store stay on this device, so the same identity opens the same app again
-     * when it signs in.
+     * when it signs in. The session Pubky Ring granted for it ends, as the identity's own does.
      */
     suspend fun signOut() = endSignIn {
         closeLocked()
         forgetWallet()
         allowSignerRestore()
+        runSuspendCatching { ringSignIn.endSession() }
+            .onFailure { Logger.warn("Failed to forget the session Ring granted", it, context = TAG) }
     }
 
     /**
@@ -1150,6 +1155,7 @@ class PaykitWalletService @Inject constructor(
             stateStore.delete()
         }
         val mayBePaused = closeLocked(leaving = state)
+        state?.ringSession?.let { ringSignIn.revoke(it) }
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn

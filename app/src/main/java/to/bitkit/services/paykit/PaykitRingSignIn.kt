@@ -304,6 +304,18 @@ class PaykitRingSignIn<W>(
         mutex.withLock { if (signInStore.load()?.nonce == state.nonce) signInStore.delete() }
     }
 
+    /**
+     * Ends the session Ring granted the installed app, here and on the server, as when its identity signs out. The app
+     * stays approved, so the identity signs in again without asking Ring.
+     */
+    suspend fun endSession() {
+        val session = mutex.withLock {
+            val state = enrollmentStore.load()
+            state?.ringSession?.also { enrollmentStore.save(state.withoutRingSession()) }
+        } ?: return
+        revoke(session)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun ending(nonce: String): Flow<PaykitRingSignInResult> = wait.mapLatest {
         // A later sign-in took over, so this one was cancelled.
@@ -358,8 +370,7 @@ class PaykitRingSignIn<W>(
             PaykitRingSignInResult.Refused
         }
         if (result !is PaykitRingSignInResult.Approved) {
-            // Asks a server, so nobody waits for it.
-            scope.launch { revoke(session.sessionSecret) }
+            revoke(session.sessionSecret)
             end(state.nonce, result)
         }
         return result
@@ -459,13 +470,15 @@ class PaykitRingSignIn<W>(
         val unusedSession = state.sessionSecret
             ?.takeIf { enrollmentStore.load()?.ringSessionOf(state.identity) != it }
             ?: return
-        // Asks a server, so nobody waits for it.
-        scope.launch { revoke(unusedSession) }
+        revoke(unusedSession)
     }
 
-    private suspend fun revoke(sessionSecret: String) {
-        runSuspendCatching { relay.revoke(sessionSecret, clientId) }
-            .onFailure { Logger.warn("Failed to revoke the session of an ended Ring sign-in", it, context = TAG) }
+    /** Ends a session Ring granted on the server. It asks one, so nobody waits for it. */
+    fun revoke(sessionSecret: String) {
+        scope.launch {
+            runSuspendCatching { relay.revoke(sessionSecret, clientId) }
+                .onFailure { Logger.warn("Failed to revoke a session Ring granted", it, context = TAG) }
+        }
     }
 
     private suspend fun <T> paykit(block: suspend () -> T): T = runPaykitCall(scope, block)

@@ -726,6 +726,27 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out ends the installed app's session without waiting, and leaves the app approved`() = test {
+        relay.beforeRevoke = { delay(1.minutes) }
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        sut.install(IDENTITY)
+        sut.finish()
+
+        repeat(2) { sut.endSession() }
+
+        val left = checkNotNull(enrollmentStore.state)
+        assertNull(left.ringSession)
+        assertTrue(left.isRingApproved)
+        assertEquals(steps.appId.toHex(), left.appId)
+        assertTrue(relay.revoked.isEmpty())
+
+        delay(2.minutes)
+        assertEquals(listOf("session-1"), relay.revoked)
+    }
+
+    @Test
     fun `a grant that is being saved as the time runs out signs in`() = test {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
