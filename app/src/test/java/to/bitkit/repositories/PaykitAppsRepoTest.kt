@@ -3,9 +3,12 @@ package to.bitkit.repositories
 import app.cash.turbine.test
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.AppReviewView
 import com.synonym.paykit.AppScope
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.GrantPathView
+import com.synonym.paykit.PathAccessKind
 import com.synonym.paykit.ResumedAppApproval
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
@@ -181,6 +184,22 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         assertEquals(listOf(LINK), signer.reviewed)
         assertTrue(signer.approved.isEmpty())
+    }
+
+    @Test
+    fun `a link that asks for the user's files too is refused before anything is shared, approved or named`() = test {
+        signer.grantPaths = listOf(GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null))
+        val refused = PubkyAuthRequestError.InvalidBitkitClaimCapabilities
+
+        assertEquals(refused, sut.open(LINK, SHOP, SELLER).exceptionOrNull())
+        assertEquals(refused, approve().exceptionOrNull())
+
+        assertEquals(listOf(LINK, LINK), signer.reviewed)
+        signer.reviews.forEach { verify(it).close() }
+        assertTrue(signer.approved.isEmpty())
+        assertTrue(stored.value.authorizedAppNames.isEmpty())
+        assertTrue(sut.outcomes.isEmpty())
+        verifyBlocking(pubkyService, never()) { republishIdentityIfNeeded() }
     }
 
     @Test
@@ -1632,6 +1651,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     private class FakeSigner : PaykitSigner {
         val reviewed = mutableListOf<String>()
+        val reviews = mutableListOf<ReviewedApp>()
+        var grantPaths = emptyList<GrantPathView>()
         val approved = mutableListOf<ReviewedApp>()
         val reviewFailures = ArrayDeque<WalletException>()
         val approveFailures = ArrayDeque<WalletException>()
@@ -1675,7 +1696,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             reviewed += link
             onReview()
             reviewFailures.removeFirstOrNull()?.let { throw it }
-            return mock()
+            return mock<ReviewedApp> {
+                on { summary() } doReturn
+                    AppReviewView(SHOP.appId.fromHex(), CLIENT_ID, SHOP_SCOPES, emptyList(), "", grantPaths, "", false)
+            }.also { reviews += it }
         }
 
         override suspend fun approveApp(app: ReviewedApp): AppApprovalOutcome {
