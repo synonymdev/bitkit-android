@@ -55,6 +55,8 @@ data class PubkyStoreData(
     val contactEdits: PubkyContactEdits = emptyMap(),
     /** The contacts last read from the Paykit wallet with the last name seen, shown until it is read again. */
     val contactNames: Map<String, String> = emptyMap(),
+    /** The pictures of those contacts as last seen, where they had one. */
+    val contactImages: Map<String, String> = emptyMap(),
     /** Identities Bitkit has seen a pubky.app profile for, so a profile deleted there is not moved back from Bitkit. */
     val pubkyAppProfileOwners: Set<String> = emptySet(),
     /** Identities whose Bitkit avatar is still to be moved to pubky.app, retried on each profile load. */

@@ -93,7 +93,7 @@ class AllowancesViewModel @Inject constructor(
 
     private val allowances: Flow<ImmutableList<AllowanceUi>?> = combine(
         walletAllowances.entries,
-        pubkyRepo.contacts,
+        pubkyRepo.namedContacts,
         currencyRepo.currencyState,
         now,
     ) { entries, contacts, _, now ->

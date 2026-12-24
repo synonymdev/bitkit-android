@@ -130,6 +130,8 @@ class PaykitWalletRequests internal constructor(
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
+    /** The open [wallet] while its lists are shown and the user can act on them. */
+    private val listedWallet: () -> NativeWallet? = wallet,
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -298,6 +300,7 @@ class PaykitWalletRequests internal constructor(
         isExpected = { walletService.get().isWalletExpected() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
+        listedWallet = { walletService.get().listedWallet },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -2162,7 +2165,7 @@ class PaykitWalletRequests internal constructor(
 
     // endregion
 
-    private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
+    private fun openWallet(): NativeWallet = listedWallet() ?: throw PaykitWalletClosedError()
 
     private fun openContactWallet(): NativeWallet {
         if (!canPayWithoutRequest) throw PaykitRequestsError.PayWithoutRequestUnavailable()

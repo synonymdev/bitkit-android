@@ -94,6 +94,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
 import java.io.File
@@ -206,6 +207,7 @@ class PaykitWalletRequestsTest {
         isPaused: () -> Boolean = { false },
         onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
+        listedWallet: () -> NativeWallet? = openWallet,
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -229,6 +231,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
+        listedWallet = listedWallet,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -1457,7 +1460,7 @@ class PaykitWalletRequestsTest {
         pubkyService = mock(),
         keychain = mock(),
         json = Json,
-        pubkyRepo = Lazy { mock() },
+        pubkyRepo = Lazy { mock<PubkyRepo> { on { publicKey } doReturn MutableStateFlow("pubkyself") } },
         lightningRepo = Lazy { mock { on { lightningState } doReturn MutableStateFlow(LightningState()) } },
         requests = Lazy { mock { onBlocking { activeSubscriptions() } doReturn emptySet() } },
         rails = Lazy { mock() },
@@ -3131,6 +3134,19 @@ class PaykitWalletRequestsTest {
         sut.handleOutcomes(emptyList(), wallet)
 
         verify(wallet, never()).payments()
+    }
+
+    @Test
+    fun `a wallet whose identity signed out lists nothing, but still takes the outcomes it brings`() = runTest {
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val sut = createSut(listedWallet = { null })
+
+        assertFailsWith<PaykitWalletClosedError> { sut.receivedRequests() }
+        assertFailsWith<PaykitWalletClosedError> { sut.recurringRequests() }
+        sut.handleOutcomes(listOf(outcome), wallet)
+
+        verify(wallet).acknowledgePaymentOutcome(outcome)
     }
 
     @Test

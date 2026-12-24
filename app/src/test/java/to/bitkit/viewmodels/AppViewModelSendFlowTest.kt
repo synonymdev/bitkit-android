@@ -382,6 +382,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val allowanceOffers = MutableStateFlow<List<PaykitAllowance>>(emptyList())
     private val walletAllowances = mock<PaykitWalletAllowances> { on { offersToAnnounce } doReturn allowanceOffers }
     private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
+    private val namedContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val automaticPayments = mock<PaykitAutomaticPayments> { on { events } doReturn allowanceEvents }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -781,6 +782,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
+        whenever(pubkyRepo.namedContacts).thenReturn(namedContacts)
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.backupStateVersion).thenReturn(pubkyBackupStateVersion)
         whenever(pubkyRepo.identityRefreshVersion).thenReturn(MutableStateFlow(0L))
@@ -9908,6 +9910,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact last seen is named before the contacts are loaded`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
+        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
+            .thenReturn("{amount} to {name}")
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        val contact = PubkyProfile.placeholder(testPublicKey).copy(name = "Carol")
+        namedContacts.value = listOf(contact)
+        runCurrent()
+
+        assertEquals(contact, sut.contactProfile(testPublicKey))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically(testPublicKey, 4_000uL))
+        runCurrent()
+
+        verify(toastManager).enqueue(argThat { description == "4000 sats to Carol" })
+    }
+
+    @Test
     fun `limit reached behind the pin screen still notifies`() = test {
         turnNotificationsOff()
         whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
@@ -16886,7 +16907,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `the review names the provider of a swap when it is a contact`() = test {
         val provider = PubkyProfile.placeholder(testPublicKey).copy(name = "Swapper")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf(provider)))
+        namedContacts.value = listOf(provider)
 
         reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = testPublicKey.removePrefix("pubky")))
 
