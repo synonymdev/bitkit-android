@@ -414,14 +414,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.start(DISPATCH_ORIGIN)
         assertSame(wallet, service.nativeWallet)
         assertTrue(service.awaitsSessionCheck)
-        assertTrue(service.mayOpenLater)
+        assertTrue(service.mayOpenLater.value)
 
         answer = Result.success(Unit)
         service.start(DISPATCH_ORIGIN)
         service.start(DISPATCH_ORIGIN)
         assertSame(wallet, service.nativeWallet)
         assertFalse(service.awaitsSessionCheck)
-        assertFalse(service.mayOpenLater)
+        assertFalse(service.mayOpenLater.value)
         verifyBlocking(pubkyRepo, times(2)) { ensureDispatchSession(eq(SECRET_KEY), any()) }
     }
 
@@ -1676,24 +1676,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for ((error, mayOpenLater) in failures) {
             answer = error
             sut.start(DISPATCH_ORIGIN)
-            assertEquals(mayOpenLater, sut.mayOpenLater, "$error")
+            assertEquals(mayOpenLater, sut.mayOpenLater.value, "$error")
         }
 
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
             .thenReturn(Result.failure(PubkyException.Transport("offline")))
         sut.start(DISPATCH_ORIGIN)
-        assertTrue(sut.mayOpenLater)
+        assertTrue(sut.mayOpenLater.value)
 
         // A start whose caller goes away tells nothing.
         doSuspendableAnswer { awaitCancellation() }.whenever(pubkyRepo)
             .ensureDispatchSession(eq(SECRET_KEY), any())
         assertNull(withTimeoutOrNull(1.seconds) { sut.tryStart(DISPATCH_ORIGIN) })
-        assertTrue(sut.mayOpenLater)
+        assertTrue(sut.mayOpenLater.value)
 
         // Nothing is there to open any more.
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
         sut.start(DISPATCH_ORIGIN)
-        assertFalse(sut.mayOpenLater)
+        assertFalse(sut.mayOpenLater.value)
     }
 
     @Test
@@ -1740,7 +1740,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         starter.start(backgroundScope)
         runCurrent()
         assertEquals(1, opens)
-        assertTrue(service.mayOpenLater)
+        assertTrue(service.mayOpenLater.value)
 
         advanceTimeBy(59.seconds)
         assertEquals(1, opens, "Opens within the 60 seconds the server asked to wait")
