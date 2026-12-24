@@ -77,6 +77,11 @@ class PaykitWalletAllowances internal constructor(
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
+    /**
+     * A call failed that can have left a message for a contact all the same. The feed is read again now, unless the
+     * call is one that it makes again itself.
+     */
+    private val onMessageLeft: (readsNow: Boolean) -> Unit = {},
     /** Whether a wallet that is closed now still opens for the signed-in identity. */
     private val isWalletExpected: suspend () -> Boolean = { false },
 ) {
@@ -134,6 +139,7 @@ class PaykitWalletAllowances internal constructor(
         receive = { requests.get().readFeed(it) },
         requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = { walletService.get().onStoreChanged() },
+        onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
     )
 
@@ -310,7 +316,7 @@ class PaykitWalletAllowances internal constructor(
     ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         try {
-            val sent = wallet.proposeExecutableAllowance(peer, terms, true)
+            val sent = sending { wallet.proposeExecutableAllowance(peer, terms, true) }
             // The proposal went out, so a failure to keep its limits never fails it.
             runSuspendCatching {
                 limitsMutex.withLock {
@@ -343,20 +349,20 @@ class PaykitWalletAllowances internal constructor(
             // What is open stays the user's. Noted before, as what comes once the acceptance is out is paid.
             val earlier = requestsOf(allowance.counterparty)
             journal.update { it.copy(manualRequests = it.manualRequests + earlier) }
-            wallet.acceptExecutableAllowance(id.fromHex(), true)
+            sending { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
-            wallet.acceptAllowance(id.fromHex())
+            sending { wallet.acceptAllowance(id.fromHex()) }
         }
     }
 
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.isAnswerable }
-        wallet.rejectAllowance(id.fromHex())
+        sending { wallet.rejectAllowance(id.fromHex()) }
     }
 
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.canEnd }
-        wallet.endAllowance(id.fromHex())
+        sending { wallet.endAllowance(id.fromHex()) }
     }
 
     /**
@@ -388,10 +394,10 @@ class PaykitWalletAllowances internal constructor(
         if (resume == null) wallet.allowanceResume(paused.view.record)
         val isResumed = when {
             resume is AllowanceResume.Offered ->
-                wallet.confirmAllowanceResume(resume.offer.token, true) is ResumeOutcome.Resumed
+                sending { wallet.confirmAllowanceResume(resume.offer.token, true) } is ResumeOutcome.Resumed
 
             resume?.isHeldByAllowance(paused.view) == true -> {
-                wallet.confirmAllowanceExecutor(paused.view.hold, true)
+                sending { wallet.confirmAllowanceExecutor(paused.view.hold, true) }
                 true
             }
 
@@ -429,8 +435,7 @@ class PaykitWalletAllowances internal constructor(
         var hasAnswered = false
         waiting.forEach { view ->
             runSuspendCatching {
-                wallet.resumeAllowanceExecutor(view.record)
-                onStoreChanged()
+                sending(isRepeated = true) { wallet.resumeAllowanceExecutor(view.record) }
                 hasAnswered = true
             }.onFailure {
                 if (isNotResumed(it)) {
@@ -456,8 +461,7 @@ class PaykitWalletAllowances internal constructor(
         // Marked before the accept, or one that goes through as the app stops would never be announced.
         runSuspendCatching {
             journal.update { it.copy(unannouncedOffers = it.unannouncedOffers + offer.id) }
-            wallet.acceptAllowance(offer.id.fromHex())
-            onStoreChanged()
+            sending(isRepeated = true) { wallet.acceptAllowance(offer.id.fromHex()) }
         }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
@@ -488,6 +492,16 @@ class PaykitWalletAllowances internal constructor(
         }
     }
 
+    /**
+     * Makes a [call] that can leave a message for a contact, and has that sent. After a failure the next read of the
+     * feed has to finish it first. That read comes at once unless [isRepeated], as when the feed makes the call again.
+     */
+    private suspend fun <T> sending(isRepeated: Boolean = false, call: suspend () -> T): T =
+        runSuspendCatching { call() }
+            .onSuccess { onStoreChanged() }
+            .onFailure { if (it.leavesMessage()) onMessageLeft(!isRepeated) }
+            .getOrThrow()
+
     // Whatever the call did, the screens show the Allowances as they are after it.
     private suspend fun act(call: suspend (NativeWallet) -> Unit): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching { call(openWallet()) }
@@ -499,8 +513,6 @@ class PaykitWalletAllowances internal constructor(
                 Logger.warn("Failed to change an allowance: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
             .also {
-                // Whatever the answer, Paykit may have kept the change.
-                onStoreChanged()
                 refresh()
                 notifyChanged()
             }
