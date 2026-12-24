@@ -1340,7 +1340,10 @@ class PubkyRepo @Inject constructor(
                 }
                 invalidateReadOnlyProfile()
                 cacheMetadata(loaded.profile, isCurrentLoad)
-                if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                if (loaded.revision != null) {
+                    endProfileSetup(isCurrentLoad)
+                    markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                }
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1366,6 +1369,16 @@ class PubkyRepo @Inject constructor(
         } finally {
             _isLoadingProfile.update { false }
         }
+    }
+
+    // A profile still to be set up here was created on pubky.app meanwhile, so its owner isn't asked for one any more
+    // and its public endpoints are shared.
+    private suspend fun endProfileSetup(isCurrentLoad: () -> Boolean) {
+        runSuspendCatching {
+            if (settingsStore.isPubkyProfileSetupPending.first() && isCurrentLoad()) {
+                settingsStore.setPubkyProfileSetupPending(false)
+            }
+        }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
     }
 
     private suspend fun loadReadOnlyProfile() = withContext(ioDispatcher) {

@@ -164,10 +164,10 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a store too large for the server is not uploaded, and the last one stays`() = test {
+    fun `a store too large for the server fails, and the last one stays`() = test {
         sut.save(identity, copy(1uL))
 
-        sut.save(identity, copy(2uL, data = ByteArray(12_000_000)))
+        assertFailsWith<PaykitStoreTooLarge> { sut.save(identity, copy(2uL, data = ByteArray(12_000_000))) }
 
         assertEquals(1uL, sut.load(identity)?.sequence)
         assertEquals(1, writes)

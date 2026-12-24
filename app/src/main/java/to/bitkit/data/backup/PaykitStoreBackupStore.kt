@@ -35,8 +35,8 @@ class PaykitStoreBackupStore @Inject constructor(
 
     /**
      * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
-     * of a later version or from later in the app's feed, or when this one is too large: trying again changes none of
-     * that, so it is no failure.
+     * of a later version or from later in the app's feed: trying again changes none of that, so it is no failure. A
+     * [copy] too large for the server is one, as nothing holds what this one adds.
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
         client.ensureSetupForUpload()
@@ -66,9 +66,11 @@ class PaykitStoreBackupStore @Inject constructor(
         if (backup.isFromLaterVersion) throw PaykitStoreNotReplaced("A later version stored it")
         if (backup.isAheadOf(identity, copy)) throw PaykitStoreNotReplaced("It is from later in the app's feed")
         val bytes = backup.with(identity, copy).encode(clock.now().toEpochMilliseconds())
-        if (bytes.size > MAX_BYTES) throw PaykitStoreNotReplaced("The new one is too large: '${bytes.size}' bytes")
+        if (bytes.size > MAX_BYTES) throw PaykitStoreTooLarge(bytes.size)
         return bytes
     }
 }
 
 private class PaykitStoreNotReplaced(message: String) : AppError(message)
+
+class PaykitStoreTooLarge(size: Int) : AppError("The backup of the Paykit store is too large: '$size' bytes")
