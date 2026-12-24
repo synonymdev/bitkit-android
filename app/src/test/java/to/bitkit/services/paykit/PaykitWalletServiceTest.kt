@@ -3505,6 +3505,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a reconciliation that resolved nothing backs the store up too, unless nothing was restored`() = test {
+        val (new, restored) = List(2) { mock<NativeWallet>().also { wallet -> stubReads(wallet) { report() } } }
+        whenever(new.finishReconciliation()).thenReturn(ReconciliationFinish.Done(null))
+        whenever(restored.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+
+        readOnce(new)
+        verify(storeBackups, never()).onChanged()
+
+        readOnce(restored)
+        verify(storeBackups).onChanged()
+    }
+
+    @Test
     fun `a restored wallet reads again at once when it is reconciled, and any other waits for its feed`() = feedTest {
         for ((restored, reads) in listOf(reconciliation() to 2, null to 1)) {
             val wallet = mock<NativeWallet>()

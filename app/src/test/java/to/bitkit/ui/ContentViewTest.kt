@@ -26,7 +26,9 @@ import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.LightningState
+import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.navigateIfNotCurrent
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.utils.AppError
@@ -393,6 +395,19 @@ class ContentViewTest {
 
         navController.popBackStack()
         assertTrue(navController.currentDestination?.hasRoute<Routes.Home>() == true)
+    }
+
+    @Test
+    fun `an allowance to answer counts as seen only while the lock doesn't cover it, as a subscription does`() {
+        assertTrue(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Review("offer"))))
+        assertFalse(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Details("offer"))))
+        assertFalse(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Set)))
+
+        assertTrue(isSeenOnceVisible(Sheet.Subscription(SubscriptionRoute.Review("proposal"))))
+        assertFalse(isSeenOnceVisible(Sheet.Subscription(SubscriptionRoute.Details("proposal"))))
+        assertTrue(isSeenOnceVisible(Sheet.Send(request = mock())))
+        assertFalse(isSeenOnceVisible(Sheet.Send()))
+        assertFalse(isSeenOnceVisible(null))
     }
 
     private fun transferNavController(): NavHostController =

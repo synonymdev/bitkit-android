@@ -1790,7 +1790,11 @@ class PaykitWalletService @Inject constructor(
             val finish = settling { wallet.finishReconciliation() }
             when (finish) {
                 is ReconciliationFinish.Done -> {
-                    requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
+                    finish.report?.let {
+                        requests.get().handleOutcomes(it.resolved, wallet)
+                        // It changed the store also when it resolved nothing.
+                        storeBackups.onChanged()
+                    }
                     reconciledWallet = wallet
                 }
 

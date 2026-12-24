@@ -78,6 +78,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.Routes.ExternalConnection
+import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.AuthCheckScreen
 import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
@@ -298,6 +299,18 @@ internal fun shouldFinishWalletInitialization(
     restoreState !is RestoreState.InProgress &&
     restoreState !is RestoreState.BackupFailed &&
     !isRestoringFromRNRemoteBackup
+
+/**
+ * Whether [sheet] counts as seen once it is visible, and never opens by itself again after: the USDT intro, a payment
+ * request, and a subscription or Allowance to answer.
+ */
+internal fun isSeenOnceVisible(sheet: Sheet?): Boolean = when (sheet) {
+    is Sheet.TimedSheet -> sheet.type == TimedSheetType.USDT
+    is Sheet.Send -> sheet.request != null
+    is Sheet.Subscription -> sheet.route is SubscriptionRoute.Review
+    is Sheet.Allowance -> sheet.route is AllowanceRoute.Review
+    else -> false
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -595,11 +608,7 @@ fun ContentView(
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-        // A sheet that counts as seen once visible: the USDT intro, and a payment request or subscription proposal,
-        // never shown again after.
-        val isSeenWhenUncovered = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT ||
-            (currentSheet as? Sheet.Send)?.request != null ||
-            (currentSheet as? Sheet.Subscription)?.route is SubscriptionRoute.Review
+        val isSeenWhenUncovered = isSeenOnceVisible(currentSheet)
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()

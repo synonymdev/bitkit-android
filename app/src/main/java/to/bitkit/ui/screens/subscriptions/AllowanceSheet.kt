@@ -78,9 +78,9 @@ fun AllowanceSheet(
     onClose: () -> Unit,
     viewModel: AllowancesViewModel = hiltViewModel(),
     onLockChange: (Boolean) -> Unit = {},
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
     LaunchedEffect(viewModel) { viewModel.refresh() }
     LaunchedEffect(uiState.isWorking) { onLockChange(uiState.isWorking) }
 
@@ -109,16 +109,20 @@ fun AllowanceSheet(
         modifier = Modifier.sheetHeight()
     ) {
         when (route) {
-            AllowanceRoute.Set -> AllowanceSetFlow(
-                uiState = uiState,
-                onSave = { contact, perPaymentUsd, monthlyUsd ->
-                    viewModel.propose(contact, perPaymentUsd, monthlyUsd, onSuccess = onClose)
-                },
-            )
+            AllowanceRoute.Set -> {
+                LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
+                AllowanceSetFlow(
+                    uiState = uiState,
+                    onSave = { contact, perPaymentUsd, monthlyUsd ->
+                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, onSuccess = onClose)
+                    },
+                )
+            }
 
             is AllowanceRoute.Review -> {
                 val allowance = uiState.allowances.firstOrNull { it.id == route.entryId }
-                if (allowance == null) {
+                // One withdrawn or answered elsewhere leaves nothing to answer; the user's own answer closes the sheet.
+                if (allowance == null || !allowance.isAnswerable && !uiState.isWorking) {
                     AllowanceUnavailableContent(onClose = onClose, modifier = Modifier.sheetHeight())
                 } else {
                     AllowanceReviewContent(
