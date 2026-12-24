@@ -317,8 +317,10 @@ class PaykitContactLists internal constructor(
     }
 
     /** Whether [contact] ever sent a list to this app of the identity. */
-    fun hasSentList(contact: String): Boolean =
-        record().run { contact in senders && appId == runCatching(enrolledAppId).getOrNull() }
+    fun hasSentList(contact: String): Boolean {
+        val enrolled = runCatching(enrolledAppId).getOrNull() ?: return false
+        return record().run { contact in senders && appId == enrolled }
+    }
 
     /** Whom each invoice of a list was made for, by lowercase payment hash. */
     fun contactsByPaymentHash(): Map<String, String> = loaded().contactsByPaymentHash

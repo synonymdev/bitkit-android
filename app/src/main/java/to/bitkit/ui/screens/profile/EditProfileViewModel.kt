@@ -287,7 +287,7 @@ class EditProfileViewModel @Inject constructor(
                 )
                 if (changed) reloadAfterExternalEdit()
                 // The other fields are on pubky.app, so a retry starts from their revision.
-                if (it is PubkyProfileTagsNotSavedError) editBase = it.base
+                if (it is PubkyProfileTagsNotSavedError) goOnFrom(it.base, state)
             }
         }
     }
@@ -312,8 +312,25 @@ class EditProfileViewModel @Inject constructor(
             else -> return Result.failure(error)
         }
         // The photo, and a retry, start from the profile as pubky.app took it.
-        editBase = created
+        goOnFrom(created, state)
         return saveWithAvatar(created.profile?.copy(tags = state.tags) ?: edited, avatar, created)
+    }
+
+    // pubky.app can take less than was [sent], such as a shorter bio, and would refuse the rest with a retry. What was
+    // typed meanwhile stays.
+    private fun goOnFrom(base: ProfileEditBase, sent: EditProfileUiState) {
+        editBase = base
+        val taken = base.profile ?: return
+        val links = taken.links.map { ProfileEditLink(label = it.label, url = it.url) }.toImmutableList()
+        _uiState.update {
+            it.copy(
+                name = if (it.name == sent.name) taken.name else it.name,
+                bio = if (it.bio == sent.bio) taken.bio else it.bio,
+                links = if (it.links == sent.links) links else it.links,
+                storedLinks = links,
+                storedLinkUrls = links.map { link -> link.url }.toImmutableSet(),
+            )
+        }
     }
 
     private suspend fun saveWithAvatar(

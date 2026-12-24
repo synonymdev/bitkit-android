@@ -628,8 +628,8 @@ class PaykitWalletService @Inject constructor(
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
-                // Last, as it has the wallet opened again after that wait.
-                _mayOpenLater.update { isUnreached }
+                // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
+                _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
             }
         } finally {
             startsUnderway.update { it - 1 }
@@ -747,8 +747,9 @@ class PaykitWalletService @Inject constructor(
         pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
     }
 
-    private fun hasRingSession(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
-        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky) != null
+    // Not that of an enrollment the next open drops, which ends its session.
+    private fun hasRingSession(pubky: String): Boolean =
+        ringSignIn.isApprovedFor(pubky) || installedEnrollment()?.ringSessionOf(pubky) != null
 
     private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
         KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { it.isFor(pubky) && it.isRingApproved } == true
@@ -1038,6 +1039,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        _mayOpenLater.update { false }
         val isBeforeSignIn = pubkyRepo.get().publicKey.value == null
         openSigningWallet?.app = wallet
         listingPauses.reset()
@@ -1316,6 +1318,11 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { PubkyPublicKeyFormat.matches(it.identity, identity) }
         if (state != null) {
+            // Before the backup keeps them, which doesn't say which app sent one. Another phone that took the wallet
+            // over goes on with its requests.
+            if (!isPaused.value) {
+                state.appId?.let { requests.get().onAppRemoved(it, nativeWallet, endsUnknown = true) }
+            }
             // While the marker still says whose the records are.
             keepRecords()
             // Before the rest, so a leave cut short leaves only a store that no identity opens.
@@ -1353,6 +1360,7 @@ class PaykitWalletService @Inject constructor(
 
     private fun forgetWallet() {
         _isPaused.update { false }
+        _mayOpenLater.update { false }
         allowances.get().reset()
         automaticPayments.get().reset()
     }
@@ -1613,7 +1621,7 @@ class PaykitWalletService @Inject constructor(
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.
             saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
-            stateStore.delete()
+            stateStore.drop(saved)
         }
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
@@ -1621,10 +1629,16 @@ class PaykitWalletService @Inject constructor(
         if (state == null && store.hasFiles && !ringSignIn.isApprovedFor(identity)) removeStore { store.delete() }
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
-            stateStore.delete()
+            stateStore.drop(state)
             return null
         }
         return state
+    }
+
+    // The app of [state] never opens again, so nothing writes with the session Ring granted it.
+    private suspend fun PaykitEnrollmentStateStore.drop(state: PaykitEnrollmentState) {
+        delete()
+        state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
     // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
@@ -1743,6 +1757,8 @@ class PaykitWalletService @Inject constructor(
             scope.launch { ringSignIn.finish() }
             return installed
         }
+        // The app of [state] was dropped, and [host] still answers with the session Ring granted it, which ended.
+        if (installed != null && state?.ringSession != null) return open(key, dispatchOrigin, isCurrent)
 
         val identitySecret = key.secretKeyHex.fromHex()
         try {
@@ -1896,7 +1912,8 @@ class PaykitWalletService @Inject constructor(
     // for a long one that came first. Nothing keeps that waiting for good, though.
     private suspend fun letListsBeRead(wallet: NativeWallet) = withTimeoutOrNull(LISTS_FIRST) {
         val handed = handedRead
-        followedRead.first { it >= handed }
+        // A read is followed only once there is a sign-in.
+        if (pubkyRepo.get().publicKey.value != null) followedRead.first { it >= handed }
         readLists(wallet)
     }
 

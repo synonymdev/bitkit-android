@@ -800,6 +800,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment to a payee who was blocked ends also while the requests can't be read`() = runTest {
+        val payment = PaykitReviewedRequest(PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH)), null)
+        sut.journal.running.start("attempt", payment)
+        whenever(wallet.requests()).thenAnswer { throw WalletException.RetryLater(failure("store_busy")) }
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        sut.showRead(wallet, hasEvents = false)
+
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, payment.refusal)
+    }
+
+    @Test
     fun `a payment in doubt goes out again only while its request's payee isn't blocked`() = runTest {
         val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
         val send = refusedPaykitSend("attempt")
@@ -1381,6 +1393,31 @@ class PaykitWalletRequestsTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `the end of a payment begun earlier is left to the screen that was answered with it`() = runTest {
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks(),
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> told += notice },
+            isToldByApp = pending::tellsEnd,
+            follow = pending::follow,
+        )
+        sut = createSut(effects = effects)
+        whenever(wallet.payments()).thenReturn(emptyList())
+        // Paykit still has the earlier payment open, so the method begins none.
+        val open = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("earlier")), emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(open)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan, reviewed) { true }
+
+        sut.handleOutcomes(listOf(PaymentOutcome.Paid("earlier", "message")), wallet)
+
+        assertEquals(emptyList(), told)
+        assertEquals(listOf(true), pending.leaveScreen())
     }
 
     @Test
@@ -3439,6 +3476,31 @@ class PaykitWalletRequestsTest {
         assertEquals(1, changes.size)
         sut.onAppRemoved("0102", wallet)
         assertEquals(1, changes.size)
+    }
+
+    // Nobody knows who sent one that came back from the wallet backup, and with the whole profile every app goes.
+    @Test
+    fun `an open request of an unknown app ends only once the whole profile goes`() = runTest {
+        val own = PaykitSentRequest("own", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+        val restored = checkNotNull(checkNotNull(PaykitBackedUpRequest.of(own)).toOrder("restored"))
+        assertNull(restored.appId)
+        val kept = listOf(
+            own.copy(id = "another app's", appId = "0304"),
+            restored.copy(id = "paid", status = PaykitSentRequest.Status.PAID),
+        )
+        for ((endsUnknown, ended) in listOf(false to setOf("own"), true to setOf("own", "restored"))) {
+            orders.save(listOf(own, restored) + kept)
+
+            sut.onAppRemoved("0102", wallet, endsUnknown)
+
+            val canceled = orders.load().filter { it.status == PaykitSentRequest.Status.CANCELLED }
+            assertEquals(ended, canceled.map { it.id }.toSet(), "The whole profile: $endsUnknown")
+            assertEquals(
+                ended,
+                sut.backup().filterValues { it.status == PaykitBackedUpRequest.Status.CANCELLED }.keys,
+                "Kept in the backup, the whole profile: $endsUnknown",
+            )
+        }
     }
 
     // As when the open that restored its store finds it removed.

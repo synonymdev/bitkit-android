@@ -247,6 +247,28 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact removed by a payment's own read and back before the next one starts over`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+        onReceive = {
+            isAdmitted = false
+            report()
+        }
+        sut.afterReceive()
+
+        isAdmitted = true
+        onReceive = { report() }
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
     fun `no limit is told for a request whose contact is removed by the read of the payment before it`() = runTest {
         val events = events()
         startPaying()
@@ -275,6 +297,43 @@ class PaykitAutomaticPaymentsTest {
         assertFalse(isAdmitted)
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
+    }
+
+    @Test
+    fun `no limit is told for a request whose contact is removed while it is looked at again`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1, sats = PER_PAYMENT + 1uL)
+        var reads = 0
+        // After the feed, as the pass begins, and once more for the request before it is decided.
+        onRequests = { if (++reads == 3) isAdmitted = false }
+
+        sut.afterReceive()
+
+        assertFalse(isAdmitted)
+        assertEquals(emptyList(), events)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
+        startPaying()
+        val request = receive(1)
+        var isLookedAtAgain = false
+        onRequests = { if (plans.current != null) isLookedAtAgain = true }
+        whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer {
+            if (isLookedAtAgain) isAppOnScreen.value = false
+            true
+        }
+
+        sut.afterReceive()
+        assertTrue(isLookedAtAgain)
+        assertEquals(emptyList(), paid)
+
+        whenever(nativeWallet.admits(PAYEE_BYTES)).thenReturn(true)
+        isAppOnScreen.value = true
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
     }
 
     @Test

@@ -46,6 +46,7 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
@@ -65,6 +66,7 @@ import kotlin.time.Instant
 class AllowancesViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val walletAllowances: PaykitWalletAllowances,
+    private val paykitWalletService: PaykitWalletService,
     private val pubkyRepo: PubkyRepo,
     private val targetsRepo: PaykitRequestTargetsRepo,
     private val currencyRepo: CurrencyRepo,
@@ -193,13 +195,14 @@ class AllowancesViewModel @Inject constructor(
     /**
      * Runs [action] after the same PIN or biometric check as Send when the user requires a PIN for payments. Gated
      * actions are the payer's: they create or change the spending power that later pays without asking. The yes is for
-     * the identity it was asked of, so nothing runs once that one signed out.
+     * the identity it was asked of, so nothing runs once that one signed out. Its session can still come meanwhile, as
+     * at launch.
      */
     private fun authorizeThen(isGated: Boolean, action: () -> Unit) {
         if (!isGated) return action()
         if (isWorking.value || authorization.value != null) return
-        val signIn = pubkyRepo.currentSignIn()
-        val boundAction = { if (pubkyRepo.currentSignIn() == signIn) action() }
+        val signIn = paykitWalletService.signInId.value
+        val boundAction = { if (paykitWalletService.signInId.value == signIn) action() }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
             if (!settings.requiresPaymentAuth) return@launch boundAction()

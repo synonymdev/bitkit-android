@@ -16,6 +16,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
@@ -23,6 +24,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,6 +95,29 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         assertEquals(CreateProfileEffect.CreateSuccess, effects.single())
         assertEquals(warning, toasts.single().title)
+
+        effectsJob.cancel()
+        toastJob.cancel()
+    }
+
+    @Test
+    fun `save ends quietly and shares nothing once the sign-in it made ended`() = test {
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val effects = mutableListOf<CreateProfileEffect>()
+        val toasts = mutableListOf<Toast>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+        sut.save()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(effects.isEmpty())
+        assertTrue(toasts.isEmpty())
+        verify(publicPaykitRepo, never()).enableForNewProfile()
 
         effectsJob.cancel()
         toastJob.cancel()

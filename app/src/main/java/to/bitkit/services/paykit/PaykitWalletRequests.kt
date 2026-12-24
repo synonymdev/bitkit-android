@@ -1171,7 +1171,8 @@ class PaykitWalletRequests internal constructor(
                 val outcomes = (payment.outcomes + listOfNotNull(answer)).sortedByDescending(PaykitOutcomeRank::of)
                 // Before the feed can bring the end, which would then be told next to the screen that shows it.
                 if (leavesEndToScreen(result)) {
-                    payment.attemptId?.let { effects()?.leaveToScreen(it, payment.isShown) }
+                    val attemptId = answer?.let(PaykitOutcomeRank::attemptId) ?: payment.attemptId
+                    attemptId?.let { effects()?.leaveToScreen(it, payment.isShown) }
                 }
                 applyOutcomes(outcomes, wallet) { payment.isShown() && isLeftToScreen(it, result) }
             }
@@ -1367,7 +1368,10 @@ class PaykitWalletRequests internal constructor(
             .filter { it.status in ENDED || it.receipt != null || PaykitIncomingRequest.isContradictory(it) }
             .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
-        closeEndedPeriods(wallet)
+    }
+
+    private suspend fun closeBlockedRequests(wallet: NativeWallet) {
+        if (beingPaid().isEmpty()) return
         val blocked = blockedRead.of(wallet)
         closeRequests { key -> blocked.any(key::startsWith) }
     }
@@ -1737,19 +1741,20 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
-     * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it. The feed
-     * still decides one whose send is unclear, which fails when it never went out. [wallet] is the open one, null while
-     * none is.
+     * Ends the open requests of the app [appId], which was removed from its identity or leaves it, as nobody can pay
+     * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
+     * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
+     * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
      */
-    fun onAppRemoved(appId: String, wallet: NativeWallet?) {
+    fun onAppRemoved(appId: String, wallet: NativeWallet?, endsUnknown: Boolean = false) {
         val nowMs = clock.nowMs()
         fun isOpen(order: PaykitSentRequest) =
             order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
-                    if (it.appId == appId && isOpen(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
+                    val isOfApp = it.appId == appId || endsUnknown && it.appId == null
+                    if (isOfApp && isOpen(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
         }.onFailure {
@@ -1777,11 +1782,14 @@ class PaykitWalletRequests internal constructor(
         stopEndedPayments(wallet)
     }
 
-    private suspend fun stopEndedPayments(wallet: NativeWallet) {
-        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
-            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
+    // Each by itself, so a list that can't be read leaves the others checked.
+    private suspend fun stopEndedPayments(wallet: NativeWallet) =
+        listOf(::closeEndedRequests, ::closeEndedPeriods, ::closeBlockedRequests).forEach { close ->
+            runSuspendCatching { close(wallet) }.onFailure {
+                val reason = PaykitWalletService.describe(it)
+                Logger.warn("Failed to check the requests being paid: '$reason'", context = TAG)
+            }
         }
-    }
 
     /** Reads what the lists show since the last news, unless one of them did already. */
     suspend fun readLists(wallet: NativeWallet) {
