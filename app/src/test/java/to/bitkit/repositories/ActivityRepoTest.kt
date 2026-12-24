@@ -1742,15 +1742,19 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `mergeStoredBackup keeps the contact a payment has here and leaves out one removed here`() = test {
+    fun `mergeStoredBackup keeps the contact a payment has here and leaves out one or a payment removed here`() = test {
         val linked = createOnchainActivity(id = "linked", txId = "linked-tx", contact = "pubkyother")
         val unlinked = createOnchainActivity(id = "unlinked", txId = "unlinked-tx")
         val open = createOnchainActivity(id = "open", txId = "open-tx")
         stubActivities(listOf(linked, unlinked, open))
         stubNothingElseToMerge()
-        val removed = setOf(scopedActivityId(unlinked.v1.walletId, "unlinked"))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(detachedActivityContacts = removed)))
-        val remote = listOf(linked, unlinked, open).map { Activity.Onchain(it.v1.copy(contact = PAYEE)) }
+        val deleted = createOnchainActivity(id = "deleted", txId = "deleted-tx")
+        val cache = AppCacheData(
+            detachedActivityContacts = setOf(scopedActivityId(unlinked.v1.walletId, "unlinked")),
+            deletedActivities = listOf(scopedActivityId(deleted.v1.walletId, "deleted")),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val remote = listOf(linked, unlinked, open, deleted).map { Activity.Onchain(it.v1.copy(contact = PAYEE)) }
 
         sut.mergeStoredBackup(storedBackup(*remote.toTypedArray())).getOrThrow()
 

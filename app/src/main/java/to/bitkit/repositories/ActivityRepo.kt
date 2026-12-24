@@ -1361,7 +1361,8 @@ class ActivityRepo @Inject constructor(
                 val contact = remote.contact() ?: return@filter false
                 val id = localIdByStoredId[remote.scopedId()] ?: remote.rawId()
                 val own = local[scopedActivityId(remote.walletId(), id)]
-                own?.contact() == null && !cache.isContactDetached(id, remote.walletId()) &&
+                (own != null || remote in missing) && own?.contact() == null &&
+                    !cache.isContactDetached(id, remote.walletId()) &&
                     coreService.activity.setStoredContactIfNone(id, remote.walletId(), contact)
             }
             if (noted.isNotEmpty() || settled.isNotEmpty() || linked.isNotEmpty()) notifyActivitiesChanged()
