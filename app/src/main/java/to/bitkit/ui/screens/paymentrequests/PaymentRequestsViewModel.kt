@@ -43,6 +43,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -53,11 +54,13 @@ import javax.inject.Inject
 import kotlin.time.Clock
 
 /** The requests this identity received and sent, reloaded when they change. */
+@Suppress("LongParameterList")
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
+    private val allowances: PaykitWalletAllowances,
     private val checks: PaykitPaymentChecks,
     private val pubkyRepo: PubkyRepo,
     private val clock: Clock,
@@ -82,13 +85,14 @@ class PaymentRequestsViewModel @Inject constructor(
 
     // The parts of the list, each read for itself, so that a request paid meanwhile offers no payment while another
     // part is still read. Above init, whose collectors can load before the constructor ends on an immediate dispatcher.
+    private val receivedPart = ListPart(
+        read = { requests.incomingRequests() to openChecks() },
+        change = { (received, checks) ->
+            copy(incoming = incoming(received, incoming.filter { it.period != null }), checks = checks)
+        },
+    )
     private val parts = listOf(
-        ListPart(
-            read = { requests.incomingRequests() to openChecks() },
-            change = { (received, checks) ->
-                copy(incoming = incoming(received, incoming.filter { it.period != null }), checks = checks)
-            },
-        ),
+        receivedPart,
         ListPart(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
@@ -120,6 +124,10 @@ class PaymentRequestsViewModel @Inject constructor(
                 // changes during a load fold into one more. Not `merge`: its channel drops no change, conflated or not.
                 requests.changes.onStart { emit(Unit) }.conflate().collect { part.load() }
             }
+        }
+        viewModelScope.launch {
+            // The Allowances decide which of the received requests are paid without asking the user.
+            allowances.changes.conflate().collect { receivedPart.load() }
         }
         viewModelScope.launch {
             // A load started now would wait for the payment to end, so its request changes here.
