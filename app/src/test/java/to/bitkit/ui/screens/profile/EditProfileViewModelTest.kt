@@ -383,7 +383,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
             reset(pubkyRepo)
             val steps = mutableListOf<String>()
             stubPhotoSaves(steps) { if (steps.size == 1) firstSave else Result.success(Unit) }
-            whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenAnswer {
+            whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
                 steps += "upload"
                 Result.success("pubky://avatar")
             }
@@ -454,7 +454,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     fun `a new photo of a profile pubky app has goes out before the one save`() = test {
         val steps = mutableListOf<String>()
         stubPhotoSaves(steps) { Result.success(Unit) }
-        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenAnswer {
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
             steps += "upload"
             Result.success("pubky://avatar")
         }
@@ -845,7 +845,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     private suspend fun stubPhotoSaves(steps: MutableList<String>, save: () -> Result<Unit>) {
-        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).thenAnswer {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
             steps += "save ${it.arguments[0]} ${it.arguments[4]} on ${it.getArgument<ProfileEditBase>(5).revision}"
             save()
         }
