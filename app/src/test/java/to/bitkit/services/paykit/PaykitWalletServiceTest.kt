@@ -1563,13 +1563,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a feed whose wallet was closed under its resume stops reading`() = feedTest {
         val wallet = mock<NativeWallet>()
-        stubReads(wallet, ArrayDeque(listOf(report())))
-        whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.Closed() }
+        var isClosed = false
+        stubReads(wallet) { if (isClosed) throw WalletException.Closed() else report() }
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            isClosed = true
+            throw WalletException.Closed()
+        }
 
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
         advanceTimeBy(1.minutes)
 
-        verifyBlocking(wallet, times(1)) { receive() }
+        verifyBlocking(wallet, times(2)) { receive() }
         verifyBlocking(wallet, times(1)) { resumePayments() }
     }
 
@@ -1868,8 +1872,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet, times(3)) { receive() }
         verify(requests, atLeastOnce()).onSynced()
+        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
         verifyBlocking(publicEndpoints, atLeastOnce()) { syncIfOwed(wallet) }
-        verifyBlocking(automaticPayments, never()) { onReceived(any(), any()) }
+        verifyBlocking(automaticPayments, atLeastOnce()) { onReceived(eq(true), any()) }
+        inOrder(requests, wallet) {
+            verifyBlocking(requests) { readLists(wallet) }
+            verifyBlocking(wallet) { resumePayments() }
+        }
+    }
+
+    @Test
+    fun `what a resume or a reconciliation leaves to send goes out, also without an outcome`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val next = CompletableDeferred<Unit>()
+        val reports = ArrayDeque(List(2) { report() })
+        stubReads(wallet) {
+            if (reports.size == 1) next.await()
+            reports.removeFirstOrNull() ?: awaitCancellation()
+        }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        verifyBlocking(wallet, never()) { resumePayments() }
+        verifyBlocking(wallet, times(1)) { flush() }
+
+        next.complete(Unit)
+        runCurrent()
+        verifyBlocking(wallet, times(2)) { flush() }
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceTimeBy(6.seconds)
+        verifyBlocking(wallet, times(1)) { resumePayments() }
+        verifyBlocking(wallet, times(3)) { flush() }
     }
 
     @Test
@@ -2816,12 +2853,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `payments resumed without the node resume once more when it runs, also with none open`() = test {
+    fun `with none open the payments resume exactly once, when the node runs`() = test {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))
         val lookups = mutableListOf<Long>()
         val wallet = mock<NativeWallet>()
-        stubReads(wallet, ArrayDeque(listOf(report())))
+        stubReads(wallet) {
+            delay(1.minutes)
+            report()
+        }
         whenever(wallet.resumePayments()).doSuspendableAnswer {
             lookups += testScheduler.currentTime / 1_000
             emptyList()
@@ -2829,11 +2869,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.runWallet(wallet)
         advanceTimeBy(1.hours)
-        assertEquals(listOf(0L), lookups)
+        assertEquals(emptyList(), lookups)
 
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
         advanceTimeBy(1.hours)
-        assertEquals(listOf(0L, 3_605), lookups)
+        assertEquals(listOf(3_605L), lookups)
         service.shutdown()
     }
 
@@ -3838,6 +3878,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     /** Reads the feed once, with all that follows the read. */
     private suspend fun readOnce(wallet: NativeWallet): Boolean = sut.readFeedOnce(wallet, PaykitSendPasses()) {
+        sut.resumePayments(wallet, it)
         sut.followRead(wallet, it)
         sut.publish(wallet, it)
     }
