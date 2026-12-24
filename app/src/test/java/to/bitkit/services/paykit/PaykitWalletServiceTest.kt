@@ -2594,12 +2594,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
 
+        val answers = ArrayDeque<Boolean?>()
+        whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() ?: throw AppError("offline") }
+
         val passes = mapOf(listOf(true, true, false) to 3, listOf(true, null) to 2)
         for ((flushes, sent) in passes) {
+            answers.addAll(flushes)
             clearInvocations(wallet, requests)
-            val answers = ArrayDeque(flushes)
-            whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() ?: throw AppError("offline") }
-            clearInvocations(wallet)
 
             service.sendQueued()
             runCurrent()
