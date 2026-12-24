@@ -28,6 +28,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -48,6 +50,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -428,6 +431,9 @@ class PaykitWalletService @Inject constructor(
     // What waits to be sent from the open wallet, or from the last one.
     @Volatile
     private var sendPasses: PaykitSendPasses? = null
+
+    // Asks for a read of the feed that doesn't wait for news.
+    private val feedReads = Channel<Unit>(Channel.CONFLATED)
 
     private val readsBegun = AtomicLong()
 
@@ -1946,7 +1952,8 @@ class PaykitWalletService @Inject constructor(
             runSuspendCatching { readFeedOnce(wallet, passes, wasRead) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
                 .onFailure {
-                    passes.onReadFailed()
+                    // The last pass may have failed too.
+                    passes.askAfterRead()
                     // A wallet shut down under the read has no feed left to read.
                     if (it is WalletException.Closed) return
                     Logger.warn("Failed to read Paykit feed: '${describe(it)}'", context = TAG)
@@ -1959,8 +1966,19 @@ class PaykitWalletService @Inject constructor(
 
     // The sign-in of a wallet that opened without a connection shows that there is one again.
     private suspend fun awaitRetry() {
-        if (pubkyRepo.get().publicKey.value != null) return delay(RETRY_DELAY)
-        withTimeoutOrNull(RETRY_DELAY) { awaitSignIn() }
+        val isSignedIn = pubkyRepo.get().publicKey.value != null
+        withTimeoutOrNull(RETRY_DELAY) {
+            unlessRead { if (isSignedIn) awaitCancellation() else awaitSignIn() }
+        }
+    }
+
+    /** Waits for [wait], or null once the feed has to be read before that. */
+    private suspend fun <T> unlessRead(wait: suspend () -> T): T? = coroutineScope {
+        val waiting = async { wait() }
+        select<T?> {
+            waiting.onAwait { it }
+            feedReads.onReceive { null }
+        }.also { waiting.cancel() }
     }
 
     /**
@@ -2122,8 +2140,8 @@ class PaykitWalletService @Inject constructor(
         // Only the wallet's next reads are missing then, and it pays nothing until they are made.
         val isWaitedFor = reconciliation is ReconciliationFinish.Later
         val wait = if (isWaitedFor) reconciliationPauses.next().inWholeSeconds.toUInt() else FEED_WAIT_SECONDS
-        return when (wallet.feedWait(wait)) {
-            FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
+        return when (unlessRead { wallet.feedWait(wait) }) {
+            FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW, null -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
         }
     }
@@ -2183,6 +2201,17 @@ class PaykitWalletService @Inject constructor(
         requests.get().expireReads()
         storeBackups.onChanged()
         sendQueued()
+    }
+
+    /**
+     * A call failed that can have left a message for a contact all the same. The next read of the feed finishes that,
+     * and only then the message can go out. With [readsNow] that read doesn't wait for news.
+     */
+    fun onMessageLeft(readsNow: Boolean) {
+        requests.get().expireReads()
+        storeBackups.onChanged()
+        sendPasses?.askAfterRead()
+        if (readsNow) feedReads.trySend(Unit)
     }
 
     private val WalletEvent.isRegisteredElsewhere: Boolean

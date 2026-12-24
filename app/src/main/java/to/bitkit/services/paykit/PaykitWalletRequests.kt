@@ -122,6 +122,11 @@ class PaykitWalletRequests internal constructor(
         { _, _ -> PaykitCoveredRequests() },
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
+    /**
+     * A call failed that can have left a message for a contact all the same. The feed is read again now, unless the
+     * call is one that it makes again itself.
+     */
+    private val onMessageLeft: (readsNow: Boolean) -> Unit = {},
     /** Whether another phone goes on with the wallet, so nothing can be paid or dismissed here. */
     private val isPaused: () -> Boolean = { false },
     /** Paykit refused a payment because another phone goes on with the wallet. */
@@ -299,6 +304,7 @@ class PaykitWalletRequests internal constructor(
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
         onStoreChanged = { walletService.get().onStoreChanged() },
+        onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
@@ -1254,6 +1260,7 @@ class PaykitWalletRequests internal constructor(
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
+            onCallFailed(it)
             // One accepted earlier, as on another device, is subscribed to all the same.
             if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
         }
@@ -1323,6 +1330,15 @@ class PaykitWalletRequests internal constructor(
 
     /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
     suspend fun endSubscription(id: RequestId) = end(id) { it.cancelRequest(id, null) }
+
+    /**
+     * Takes note of a call that failed, as it can have left a message for a contact all the same: the next read of the
+     * feed finishes that. It comes at once with [readsNow], which a call the feed itself makes again doesn't ask for:
+     * one that keeps failing would have the feed read without a pause.
+     */
+    private fun onCallFailed(error: Throwable, readsNow: Boolean = true) {
+        if (error.leavesMessage()) onMessageLeft(readsNow)
+    }
 
     private suspend fun end(id: RequestId, answer: suspend (NativeWallet) -> Unit) =
         withContext(ioDispatcher + NonCancellable) {
@@ -1552,6 +1568,8 @@ class PaykitWalletRequests internal constructor(
     ): PaykitSentRequest {
         if (error is WalletException.Closed) throw error
         val isRefused = error is WalletException && failure(error)?.code() != MAYBE_SENT
+        // One that ended unclear is looked up right here, which reads the feed.
+        onCallFailed(error, readsNow = isRefused)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
             // The kept requests and the sends under way are read in one go: a twin has its record or is still sending.
@@ -1980,6 +1998,7 @@ class PaykitWalletRequests internal constructor(
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
+                    onCallFailed(it, readsNow = false)
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
                         context = TAG
@@ -1994,6 +2013,7 @@ class PaykitWalletRequests internal constructor(
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
+                    onCallFailed(it, readsNow = false)
                     Logger.warn(
                         "Failed to credit a subscription's period: '${PaykitWalletService.describe(it)}'",
                         context = TAG,
@@ -2145,6 +2165,7 @@ class PaykitWalletRequests internal constructor(
                 runSuspendCatching { wallet.confirmPayment(record.record, null) }.also {
                     keepChecked(it.getOrNull(), record, wallet)
                 }.onFailure {
+                    onCallFailed(it, readsNow = false)
                     Logger.warn(
                         "Failed to read a Paykit receipt again: '${PaykitWalletService.describe(it)}'",
                         context = TAG,
@@ -2183,6 +2204,7 @@ class PaykitWalletRequests internal constructor(
                 runSuspendCatching {
                     wallet.cancelSentRequest(record.record, PAID_OUTSIDE_REASON)
                 }.onSuccess { onStoreChanged() }.onFailure {
+                    onCallFailed(it, readsNow = false)
                     Logger.warn(
                         "Failed to close a request paid outside Paykit: '${PaykitWalletService.describe(it)}'",
                         context = TAG,

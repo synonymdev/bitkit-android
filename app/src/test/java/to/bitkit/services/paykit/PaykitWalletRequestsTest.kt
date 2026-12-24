@@ -22,6 +22,7 @@ import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
+import com.synonym.paykit.PeriodView
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.Receipt
 import com.synonym.paykit.RefusalKind
@@ -135,6 +136,9 @@ class PaykitWalletRequestsTest {
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private var storeChanges = 0
+
+    /** Whether the feed is read at once, for each failed call that can have left a message. */
+    private val messagesLeft = mutableListOf<Boolean>()
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
     private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
@@ -231,6 +235,7 @@ class PaykitWalletRequestsTest {
         clock = clock,
         canPayWithoutRequest = canPayWithoutRequest,
         onStoreChanged = { storeChanges++ },
+        onMessageLeft = { messagesLeft += it },
         isPaused = isPaused,
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
@@ -269,6 +274,11 @@ class PaykitWalletRequestsTest {
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
         on { code() } doReturn code
         on { refusal() } doReturn refusal
+    }
+
+    /** A failure of a call whose message Paykit kept, to send it later. */
+    private fun keptFailure(code: String = "transport_no_answer") = failure(code).also {
+        whenever(it.keptBatch()).thenReturn(ByteArray(1))
     }
 
     @Test
@@ -678,6 +688,41 @@ class PaykitWalletRequestsTest {
         assertEquals("rejected", sut.refusalCode(refused))
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
         assertEquals(PaykitIncomingRequest.Status.DECLINED, createSut().incomingRequests().single().status)
+    }
+
+    @Test
+    fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        val period = PeriodView(
+            record = RECORD,
+            billingPeriod = BillingPeriod(0uL, 10uL),
+            details = emptyList(),
+            paid = true,
+            mayBePaid = false,
+            credited = false,
+            receipt = null,
+            allowance = null,
+        )
+        val records = listOf(
+            payee(PayeeStatus.PROOF_RECEIVED),
+            payee(PayeeStatus.RECEIPTED),
+            payee(PayeeStatus.ACCEPTED).copy(recurring = true, periods = listOf(period)),
+        )
+        for ((error, isLeft) in mapOf(
+            WalletException.NeedsUser(keptFailure("settlement_warning_unsaved")) to true,
+            WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
+            WalletException.RetryLater(failure("transport")) to false,
+        )) {
+            whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer { throw error }
+            for (record in records) {
+                messagesLeft.clear()
+                whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+
+                sut.followOrders(wallet)
+
+                assertEquals(listOf(false).takeIf { isLeft }.orEmpty(), messagesLeft, "$error, ${record.status}")
+            }
+        }
     }
 
     @Test
@@ -3490,6 +3535,7 @@ class PaykitWalletRequestsTest {
             assertTrue(orders.load().isEmpty(), "$error")
         }
         verify(wallet, never()).receive()
+        assertEquals(listOf(true), messagesLeft, "Only an unknown outcome can have left a message")
     }
 
     @Test
@@ -3787,6 +3833,12 @@ class PaykitWalletRequestsTest {
         verify(wallet).cancelSentRequest(argThat { contentEquals(RECORD) }, eq("Paid outside Paykit"))
         assertTrue(storeChanges > 0, "The canceled request asks for a backup of the store")
         assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        assertTrue(messagesLeft.isEmpty())
+
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        sut.followOrders(wallet)
+        assertEquals(listOf(false), messagesLeft)
     }
 
     @Test

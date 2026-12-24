@@ -2624,6 +2624,76 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message a failed call can have left goes out after a read of the feed, which comes at once`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        advanceTimeBy(1.seconds)
+        clearInvocations(wallet, storeBackups)
+
+        service.onMessageLeft(readsNow = true)
+        advanceTimeBy(1.seconds)
+
+        inOrder(wallet) {
+            verifyBlocking(wallet) { receive() }
+            verifyBlocking(wallet) { flush() }
+        }
+        verify(storeBackups).onChanged()
+        verifyBlocking(wallet, times(1)) { receive() }
+        verifyBlocking(wallet, times(1)) { flush() }
+    }
+
+    @Test
+    fun `a message left by a call the feed makes again goes out after the next read, which comes as usual`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { report() }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer {
+                delay(it.getArgument<Int>(0).seconds)
+                FeedWake.QUIET
+            }
+            service.runWallet(wallet)
+            // Between two reads, with minutes to go until the next pass that comes by itself.
+            advanceTimeBy(200.seconds)
+            clearInvocations(wallet, storeBackups)
+
+            service.onMessageLeft(readsNow = false)
+            advanceTimeBy(30.seconds)
+            verifyBlocking(wallet, never()) { receive() }
+            verify(storeBackups).onChanged()
+
+            advanceTimeBy(20.seconds)
+            inOrder(wallet) {
+                verifyBlocking(wallet) { receive() }
+                verifyBlocking(wallet) { flush() }
+            }
+        }
+
+    @Test
+    fun `a feed that waits to be read again after an error is read at once for a message left`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            reads++
+            if (reads == 1) throw WalletException.RetryLater(failure("transport"))
+            report()
+        }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        advanceTimeBy(1.seconds)
+        assertEquals(1, reads)
+
+        service.onMessageLeft(readsNow = true)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(2, reads)
+    }
+
+    @Test
     fun `closing takes no longer while contacts are looked up, nor does a pause`() = feedTest {
         val shutdown: suspend (PaykitWalletService) -> Unit = { it.shutdown() }
         for ((name, end) in teardowns().drop(2) + ("shutdown" to shutdown)) {

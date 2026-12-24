@@ -60,7 +60,7 @@ class PaykitSendPassesTest {
         advanceTimeBy(10.seconds)
         assertEquals(minutes(0), passes)
 
-        sut.onReadFailed()
+        sut.askAfterRead()
         sut.onRead(report(1uL))
         runCurrent()
         assertEquals(2, passes.size)

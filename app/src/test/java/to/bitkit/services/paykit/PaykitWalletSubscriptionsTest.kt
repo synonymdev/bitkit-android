@@ -126,6 +126,9 @@ class PaykitWalletSubscriptionsTest {
     )
     private var nowMs = 0L
     private var storeChanges = 0
+
+    /** Whether the feed is read at once, for each failed call that can have left a message. */
+    private val messagesLeft = mutableListOf<Boolean>()
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
@@ -186,6 +189,7 @@ class PaykitWalletSubscriptionsTest {
         clock = clock,
         scheduleReminders = scheduleReminders,
         onStoreChanged = { storeChanges++ },
+        onMessageLeft = { messagesLeft += it },
     )
 
     @Test
@@ -880,6 +884,16 @@ class PaykitWalletSubscriptionsTest {
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
         assertNull(other.refusal)
+    }
+
+    @Test
+    fun `an acceptance whose outcome is unknown has the feed read again`() = runTest {
+        whenever(wallet.acceptSubscription(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+
+        assertFailsWith<WalletException.OutcomeUnknown> { sut.subscribe(proposal(day(0))) }
+
+        assertEquals(listOf(true), messagesLeft)
     }
 
     @Test
