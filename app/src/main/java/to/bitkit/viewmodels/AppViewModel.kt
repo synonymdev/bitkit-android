@@ -722,9 +722,11 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    @Volatile
     private var isSoftwarePaymentSubmissionActive = false
 
     // The confirmed send that holds the submission guard; dismissing that send releases the guard for the next one.
+    @Volatile
     private var confirmedPaymentSubmission: Any? = null
 
     // The prepared send whose mining fee is above the reviewed one, held until it is approved again or cancelled.
