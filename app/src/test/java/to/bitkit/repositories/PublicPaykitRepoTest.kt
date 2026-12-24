@@ -16,6 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -129,9 +130,11 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settings)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
         whenever(pubkyStore.data).thenReturn(pubkyData)
-        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isSetupPending)
-        whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
-        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
+        whenever(settingsStore.isPubkyProfileMissing).thenReturn(
+            combine(isSetupPending, isProfileUnread, deletedProfile) { isPending, isUnread, deleted ->
+                isPending || isUnread || deleted != null
+            },
+        )
         whenever(backupRepo.isWiping).thenReturn(isWiping)
         whenever { settingsStore.update(any()) }.thenAnswer {
             settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
@@ -203,6 +206,19 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
 
         verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isEmpty())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `a profile found missing between two reads publishes nothing`() = test {
+        isSetupPending.value = true
+        // One edit changes both, so a read before it and one after it see neither.
+        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(flowOf(false))
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(flowOf(false))
+
+        sut.syncIfOwed(wallet)
+
         assertTrue(held.isEmpty())
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
@@ -726,6 +742,18 @@ class PublicPaykitRepoTest : BaseUnitTest() {
 
             assertEquals(expected, held, name)
         }
+    }
+
+    @Test
+    fun `a profile found missing while the offer is made publishes nothing`() = test {
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.doSuspendableAnswer {
+            isSetupPending.value = true
+            Result.success(ADDRESS)
+        }
+
+        sut.syncIfOwed(wallet)
+
+        assertTrue(held.isEmpty())
     }
 
     @Test

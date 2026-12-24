@@ -72,6 +72,23 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile is missing while it is unread, to be set up or deleted`() = test {
+        assertFalse(sut.isPubkyProfileMissing.first())
+
+        sut.setPubkyProfileUnread()
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setPubkyProfileSetupPending(true)
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setPubkyProfileSetupPending(false)
+        assertFalse(sut.isPubkyProfileMissing.first())
+
+        sut.setDeletedPubkyProfile("pubky")
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setDeletedPubkyProfile(null)
+        assertFalse(sut.isPubkyProfileMissing.first())
+    }
+
+    @Test
     fun `swipe reports only the first visible to hidden transition`() = test {
         sut.update { it.copy(hideBalance = true) }
 

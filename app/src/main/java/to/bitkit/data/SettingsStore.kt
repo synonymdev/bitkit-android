@@ -97,6 +97,16 @@ class SettingsStore @Inject constructor(
     /** The identity whose pubky.app profile this wallet deleted while it stayed signed in: it publishes nothing. */
     val deletedPubkyProfile: Flow<String?> = localStore.data.map { it[DELETED_PUBKY_PROFILE_KEY] }
 
+    /**
+     * Whether an identity publishes nothing as its profile is still to be set up, isn't known to be there yet, or was
+     * deleted here. All of one snapshot: an edit can end one of these as it begins another, and reads one after the
+     * other then see none.
+     */
+    val isPubkyProfileMissing: Flow<Boolean> = localStore.data.map {
+        it[PUBKY_PROFILE_SETUP_PENDING_KEY] == true || it[PUBKY_PROFILE_UNREAD_KEY] == true ||
+            it[DELETED_PUBKY_PROFILE_KEY] != null
+    }
+
     @Volatile
     var restoredMonitoredTypesFromBackup: Boolean = false
         private set
