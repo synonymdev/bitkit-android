@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -16,6 +17,7 @@ import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -147,6 +149,26 @@ class PaykitPaymentResumesTest {
         isAnswered = true
         advanceTimeBy(1.hours)
         assertEquals(listOf(80L), resumed())
+    }
+
+    @Test
+    fun `a payment paid after all just after paykit was asked is asked for when the wallet opens again`() = runTest {
+        payments = listOf(payment("first"))
+        val following = launch {
+            val run = coroutineContext.job
+            sut.run("wallet", { payments.also { run.cancel() } }) {
+                resume()
+                news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+                true
+            }
+        }
+        runCurrent()
+        assertTrue(following.isCancelled)
+        assertEquals(1, resumed().size)
+
+        follow()
+
+        assertEquals(1, resumed().size)
     }
 
     @Test
