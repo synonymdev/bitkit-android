@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.UsdtPaymentProofBinding
 import com.synonym.bitkitcore.UsdtTransfer
+import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
 import org.junit.Test
@@ -74,6 +75,27 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
         // Core ends it as failed itself, once no block can hold it any more.
         whenever(wallet.history()).thenReturn(listOf(kept))
         assertFailsWith<UsdtException.SubmissionDeadlineExpired> { sut.send("quote", DEADLINE) {} }
+    }
+
+    @Test
+    fun `a transfer read for Paykit shows in the wallet as it is then`() = test {
+        val pending = transfer(UsdtTransferStatus.PENDING)
+        val confirmed = transfer(UsdtTransferStatus.CONFIRMED)
+        val repo = UsdtRepo(service, mock<CacheStore>(), testDispatcher)
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(service.send("quote", DEADLINE)).thenReturn(pending)
+        repo.sendQuoted("quote", DEADLINE).getOrThrow()
+        whenever(wallet.checkRecentExecution("quote")).thenReturn(confirmed)
+
+        val read = PaykitUsdtLiveRail(repo).transfer("quote")
+
+        assertEquals(PaykitUsdtTransfer.Status.CONFIRMED, read?.status)
+        assertEquals(listOf(confirmed), repo.state.value.transfers)
+    }
+
+    private fun transfer(status: UsdtTransferStatus) = mock<UsdtTransfer> {
+        on { id } doReturn "quote"
+        on { this.status } doReturn status
     }
 
     @Test

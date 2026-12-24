@@ -862,6 +862,32 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Paykit payment isn't told again once this screen showed how it ended`() = test {
+        val original = pendingOriginal().copy(paykitAttemptId = "attempt")
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertFalse(pendingPaymentRepo.tellsEnd("attempt", isPaid = false))
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        assertTrue(pendingPaymentRepo.tellsEnd("attempt", isPaid = false))
+        // What went out before the cancel can still confirm, which this screen never said.
+        assertFalse(pendingPaymentRepo.tellsEnd("attempt", isPaid = true))
+
+        val paid = original.copy(evidence = OnchainSendEvidence.Accepted, localFollowupComplete = true)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(paid)
+        attemptUpdates.value++
+        advanceUntilIdle()
+
+        assertEquals(paid.txid, sut.uiState.value.recoveredTxid)
+        assertTrue(pendingPaymentRepo.tellsEnd("attempt", isPaid = true))
+    }
+
+    @Test
     fun `Spark exit funding offers no retry and its release once the exit no longer needs it`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)

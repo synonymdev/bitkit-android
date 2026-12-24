@@ -31,7 +31,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
-import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendDescribed
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -126,7 +126,7 @@ class SubscriptionsViewModel @Inject constructor(
                 runSuspendCatching { action() }
                     .onFailure {
                         Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
-                        if (!ToastEventBus.sendPaused(it, context)) ToastEventBus.send(it)
+                        ToastEventBus.sendDescribed(it, context)
                     }
                     .also { load() }
             }

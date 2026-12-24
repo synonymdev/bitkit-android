@@ -33,6 +33,7 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.UsdtQuote
+import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.paykit.Amount
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -501,6 +502,11 @@ class AppViewModel @Inject constructor(
     /** Bumped only when a new send starts, unlike [sendStateGeneration], which edits within one send also bump. */
     @Volatile
     private var sendSession = 0L
+
+    /** The Paykit attempt and the transfer of the USDT payment this send made. */
+    @Volatile
+    private var usdtPayment: Pair<String, String>? = null
+
     private var maxRoutingFeeJob: Job? = null
 
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
@@ -3429,6 +3435,21 @@ class AppViewModel @Inject constructor(
             null -> paykitRequests.payContact(payment.publicKey, plan, destination, isShown)
             else -> paykitRequests.payRequest(request, plan, destination, isShown)
         }
+    }.onSuccess { (result, attempt) ->
+        if (session == sendSession) noteToldEnd(result, attempt, plan.rail)
+    }
+
+    /** The open sheet goes on to tell how a payment on [rail] ended when [result] says so, so nothing else does. */
+    private fun noteToldEnd(result: PaykitPayResult, attempt: PaykitMethodAttempt?, rail: PaykitMethodAttempt.Rail) {
+        if (result is PaykitPayResult.Refused) attempt?.let { pendingPaymentRepo.showedEnd(it.attemptId, false) }
+        val outcome = (result as? PaykitPayResult.Outcome)?.outcome ?: return
+        val rank = PaykitOutcomeRank.of(outcome)
+        // The USDT review shows how the transfer goes, not that Paykit has it as paid.
+        val isTold = rank == PaykitOutcomeRank.FAILED ||
+            rank == PaykitOutcomeRank.PAID && rail != PaykitMethodAttempt.Rail.USDT
+        if (isTold) {
+            pendingPaymentRepo.showedEnd(PaykitOutcomeRank.attemptId(outcome), rank == PaykitOutcomeRank.PAID)
+        }
     }
 
     /** Shows the earlier savings payment that is still open, as only one is sent at a time. False without one. */
@@ -3523,10 +3544,7 @@ class AppViewModel @Inject constructor(
         if (refusal != null) return onContactPaymentRefused(refusal, payment, session)
         val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
         if (rank == PaykitOutcomeRank.FAILED) return showFailedContactPayment(attempt, session)
-        val send = attempt?.let { paykitRails.onchainRecord(it.attemptId) }
-        val holdHash = send?.holdHash
-        val paymentId = holdHash ?: attempt?.txid ?: send?.candidateTxid ?: attempt?.paymentHash.orEmpty()
-        val isOnchain = holdHash == null && attempt?.rail == PaykitMethodAttempt.Rail.ONCHAIN
+        val (paymentId, isOnchain) = shownPayment(attempt)
         if (rank != PaykitOutcomeRank.PAID) {
             // Only a Lightning payment, a swap's hold payment included, reports its end to the pending screen.
             val isObserved = !isOnchain && paymentId.isNotEmpty()
@@ -3539,7 +3557,15 @@ class AppViewModel @Inject constructor(
                     isOnchain = isOnchain,
                 )
             )
-            if (isObserved) resolveSettledPendingSend(paymentId)
+            when {
+                isObserved -> {
+                    attempt?.let { pendingPaymentRepo.resolveUnseenEnd(it.attemptId) }
+                    resolveSettledPendingSend(paymentId)
+                }
+
+                attempt != null && result !is PaykitPayResult.MayBePaid ->
+                    followToEnd(attempt.attemptId, state.amount, session)
+            }
             return
         }
         onSendSuccess(
@@ -3556,6 +3582,46 @@ class AppViewModel @Inject constructor(
         if (!isOnchain) return
         activityRepo.syncActivities()
         _successSendUiState.update { it.copy(isLoadingDetails = false) }
+    }
+
+    /** What the wallet's activity lists the payment of [attempt] by, and whether that is an on-chain transaction. */
+    private fun shownPayment(attempt: PaykitMethodAttempt?): Pair<String, Boolean> {
+        val send = attempt?.let { paykitRails.onchainRecord(it.attemptId) }
+        val holdHash = send?.holdHash
+        val paymentId = holdHash ?: attempt?.txid ?: send?.candidateTxid ?: attempt?.paymentHash.orEmpty()
+        return paymentId to (holdHash == null && attempt?.rail == PaykitMethodAttempt.Rail.ONCHAIN)
+    }
+
+    /**
+     * Shows how the payment of [attemptId] ended in place of its pending screen once Paykit knows, as no event of the
+     * payment's own tells that screen. [walletId] names the hardware wallet that signed it.
+     */
+    private fun followToEnd(attemptId: String, amountSats: ULong, session: Long, walletId: String? = null) {
+        if (session != sendSession) return
+        pendingPaymentRepo.follow(attemptId)
+        viewModelScope.launch {
+            val ended = paykitRequests.endOf(attemptId) ?: return@launch
+            // The pending screen can still be opening.
+            isPaymentResultShown.first { it }
+            if (session != sendSession) return@launch
+            val isPaid = ended.state == PaykitMethodAttempt.State.PAID
+            pendingPaymentRepo.showedEnd(attemptId, isPaid)
+            if (!isPaid) {
+                isContactPaymentUnderWay = false
+                setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(ended)))
+                return@launch
+            }
+            val (paymentId, isOnchain) = shownPayment(ended)
+            onSendSuccess(
+                NewTransactionSheetDetails(
+                    type = if (isOnchain) NewTransactionSheetType.ONCHAIN else NewTransactionSheetType.LIGHTNING,
+                    direction = NewTransactionSheetDirection.SENT,
+                    paymentHashOrTxId = paymentId,
+                    activityWalletId = walletId,
+                    sats = amountSats.toLong(),
+                ),
+            )
+        }
     }
 
     /** Nothing was sent. What can be settled on the review goes on there, anything else on the error screen. */
@@ -3672,7 +3738,10 @@ class AppViewModel @Inject constructor(
                 HwRequestPayment.Changed
             }
 
-            else -> HwRequestPayment.Sent(txId, isPending = true)
+            else -> {
+                attempt?.let { followToEnd(it.attemptId, state.amount, session, state.hardwareWalletId) }
+                HwRequestPayment.Sent(txId, isPending = true)
+            }
         }
     }
 
@@ -3801,6 +3870,10 @@ class AppViewModel @Inject constructor(
             if (refusal != null) {
                 if (session == sendSession) isContactPaymentUnderWay = false
                 throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
+            }
+            if (attempt != null && session == sendSession) {
+                usdtPayment = attempt.attemptId to quote.id
+                pendingPaymentRepo.follow(attempt.attemptId)
             }
             val outcome = (result as? PaykitPayResult.Outcome)?.outcome ?: return
             if (PaykitOutcomeRank.of(outcome) == PaykitOutcomeRank.FAILED) {
@@ -7280,6 +7353,25 @@ class AppViewModel @Inject constructor(
         ).also { requireCurrentPaymentPreparation(walletGeneration) }.getOrDefault(0u).toLong()
     }
 
+    private fun endSendSession() {
+        sendSession++
+        refreshSendSwipeRunning()
+        usdtPayment?.let { (attemptId, transferId) ->
+            // Its screen showed what the transfer says, which can end before Paykit asks for it.
+            when (usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }?.status) {
+                UsdtTransferStatus.CONFIRMED -> pendingPaymentRepo.showedEnd(attemptId, isPaid = true)
+                UsdtTransferStatus.FAILED, UsdtTransferStatus.REPLACED, UsdtTransferStatus.BRIDGE_REFUNDED ->
+                    pendingPaymentRepo.showedEnd(attemptId, isPaid = false)
+
+                else -> Unit
+            }
+        }
+        usdtPayment = null
+        pendingPaymentRepo.leaveScreen().forEach { isPaid ->
+            if (isPaid) notifyPendingPaymentSucceeded() else notifyPendingPaymentFailed()
+        }
+    }
+
     suspend fun resetSendState(
         hardwareWalletId: String? = activeHardwareWalletId,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
@@ -7297,8 +7389,7 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         if (payment == null) dropPaymentPreparation()
         sendStateGeneration++
-        sendSession++
-        refreshSendSwipeRunning()
+        endSendSession()
         cancelPreparedFeeReview()
         addressValidationJob?.cancel()
         paykitAmountConversion = PaykitAmountConversion()
@@ -7588,8 +7679,7 @@ class AppViewModel @Inject constructor(
             hasLeftSendRecipient = true
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.
-            sendSession++
-            refreshSendSwipeRunning()
+            endSendSession()
             cancelPreparedFeeReview()
             activeContactPayment = null
             isContactPaymentUnderWay = false

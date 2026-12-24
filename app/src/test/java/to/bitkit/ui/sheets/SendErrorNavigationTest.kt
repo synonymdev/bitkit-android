@@ -45,6 +45,7 @@ class SendErrorNavigationTest {
                     swipe = { loading = true }
                 }
                 composable<SendRoute.UsdtReview> {}
+                composable<SendRoute.Pending> {}
                 composable<SendRoute.Error> {}
             }
         }
@@ -63,6 +64,20 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
 
         assertFalse(isLoading)
+    }
+
+    @Test
+    fun `the error of a pending payment takes its place`() {
+        setContent()
+        val pending = SendRoute.Pending("", amount = 1L, walletId = "wallet")
+        composeRule.runOnUiThread { navController.navigateToSendPending(pending) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.navigateToSendError(SendRoute.Error()) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Error>() == true)
+        assertNull(navController.previousBackStackEntry)
     }
 
     @Test
