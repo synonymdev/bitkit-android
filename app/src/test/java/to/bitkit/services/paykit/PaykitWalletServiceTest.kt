@@ -78,6 +78,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
 import org.mockito.Mockito.timeout
@@ -1530,6 +1531,58 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
         sut.start(DISPATCH_ORIGIN)
         assertFalse(sut.mayOpenLater)
+    }
+
+    @Test
+    fun `an open the server asked to wait with is not tried again by itself before that`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val limited = mock<WalletFailure> {
+            on { code() } doReturn "dispatch_rate_limited"
+            on { retryAfterMs() } doReturn 60_000uL
+        }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(PubkySignIn("pubky-key", 1)))
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.RetryLater(limited) }
+        whenever(lightningRepo.isRecoveryMode).thenReturn(MutableStateFlow(false))
+        whenever(lightningRepo.monitoredTypesVersion).thenReturn(MutableStateFlow(0L))
+        whenever(backedUpRecords.signerIdMerges).thenReturn(MutableStateFlow(0))
+        // The real service, opened as with payments on.
+        var opens = 0
+        val opened = mock<PaykitWalletService>(defaultAnswer = AdditionalAnswers.delegatesTo<Any>(service))
+        doSuspendableAnswer {
+            opens++
+            service.start(DISPATCH_ORIGIN)
+        }.whenever(opened).start()
+        val connectivity = mock<ConnectivityRepo> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+        }
+        val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn MutableStateFlow(WipeState.Idle) }
+        val starter = PaykitWalletStarter(
+            { lightningRepo },
+            { pubkyRepo },
+            { connectivity },
+            { opened },
+            { mock<PrivatePaykitAddressReservationRepo>() },
+            { mock<RingSignInRepo>() },
+            { mock<PaykitAppsRepo>() },
+            { wipeCoordinator },
+            { settingsStore },
+            { backedUpRecords },
+            { mock<BackupRepo>() },
+            StandardTestDispatcher(testScheduler),
+        )
+
+        starter.onForeground()
+        starter.start(backgroundScope)
+        runCurrent()
+        assertEquals(1, opens)
+        assertTrue(service.mayOpenLater)
+
+        advanceTimeBy(59.seconds)
+        assertEquals(1, opens, "Opens within the 60 seconds the server asked to wait")
+        advanceTimeBy(2.seconds)
+        assertEquals(2, opens)
     }
 
     @Test

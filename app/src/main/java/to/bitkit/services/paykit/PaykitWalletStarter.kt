@@ -213,7 +213,7 @@ class PaykitWalletStarter @Inject constructor(
         var pause = FIRST_RETRY_PAUSE
         while (true) {
             val isTriggered = if (paykitWalletService.mayOpenLater && isOnScreen.value) {
-                withTimeoutOrNull(pause) { triggers.receive() } != null
+                withTimeoutOrNull(maxOf(pause, paykitWalletService.askedToWait)) { triggers.receive() } != null
             } else {
                 triggers.receive()
                 true

@@ -86,6 +86,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -454,6 +455,11 @@ class PaykitWalletService @Inject constructor(
     var mayOpenLater = false
         private set
 
+    /** How long the server that refused the last start asked to wait before another one. */
+    @Volatile
+    var askedToWait = Duration.ZERO
+        private set
+
     private val _isPaused = MutableStateFlow(false)
 
     /**
@@ -594,6 +600,7 @@ class PaykitWalletService @Inject constructor(
             // One that was cancelled, as when its caller goes away, tells nothing.
             startLocked(dispatchOrigin) { failure = it }.also {
                 mayOpenLater = failure?.let { couldNotReach(it) } == true
+                askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
             }
         } finally {
             startsUnderway.update { it - 1 }
