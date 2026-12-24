@@ -220,15 +220,15 @@ internal object Env {
         get() {
             val fixture = BlocktankTestEndpoint.resolve(isDebug && isE2eTest, BuildConfig.E2E_BLOCKTANK_API_URL)
             return fixture ?: when (network) {
-                Network.BITCOIN -> "https://api1.blocktank.to/api"
-                else -> "https://bitkit.stag0.blocktank.to/rates"
+                Network.BITCOIN -> "https://rates.bitkit.to/api"
+                else -> "https://rates.staging.bitkit.to/api"
             }
         }
 
     val btcRatesServer
         get() = when (network) {
-            Network.BITCOIN -> "https://api1.blocktank.to/api/fx/rates/btc"
-            else -> "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
+            Network.BITCOIN -> "https://rates.bitkit.to/api/fx/rates/btc"
+            else -> "https://rates.staging.bitkit.to/api/fx/rates/btc"
         }
 
     const val chatwootUrl = "https://synonym.to/api/chatwoot"
@@ -244,7 +244,7 @@ internal object Env {
     val RELEASE_URL = if (isE2eTest) {
         "https://github.com/synonymdev/bitkit-e2e-tests/releases/download/updater/release.json"
     } else {
-        "$REPO_URL/releases/download/updater/release.json"
+        "https://github.com/synonymdev/bitkit/releases/download/updater-v2/release.json"
     }
     const val EXCHANGES_URL = "https://bitcoin.org/en/exchanges#international"
     const val BTC_MAP_URL = "https://btcmap.org/map"

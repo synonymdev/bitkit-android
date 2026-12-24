@@ -1535,8 +1535,10 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     @Test
     fun `a link refused for good closes the sheet and says why`() = test {
         whenever(context.getString(R.string.profile__auth_error_invalid_url)).thenReturn("Invalid link")
+        whenever(context.getString(R.string.profile__auth_error_invalid_capabilities)).thenReturn("Other access")
         val expected = mapOf(
             WalletException.InvalidInput("sign-in link relay") to "Invalid link",
+            PubkyAuthRequestError.InvalidBitkitClaimCapabilities to "Other access",
             WalletException.ApprovalRefused() to "Sign in again",
             PubkyCompanionClaimException.EncryptionFailure("x") to "Sign in again",
         )

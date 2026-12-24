@@ -88,6 +88,21 @@ class PaykitSendPassesTest {
         assertEquals(2, passes)
     }
 
+    @Test
+    fun `what is asked for before a pass begins to send goes out with it`() = runTest {
+        val listsRead = CompletableDeferred<Unit>()
+        var passes = 0
+        backgroundScope.launch { sut.run(before = { listsRead.await() }) { passes++ } }
+        sut.ask()
+        runCurrent()
+
+        sut.ask()
+        listsRead.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, passes)
+    }
+
     private fun minutes(vararg minutes: Int) = minutes.map { it.minutes.inWholeMilliseconds }
 
     /** The moments the passes began at. */

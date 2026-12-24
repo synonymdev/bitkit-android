@@ -111,6 +111,13 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
+    // The sign-out of a profile deletion closes the wallet itself. Closed here before, its app couldn't leave the
+    // Dispatch any more.
+    private suspend fun awaitProfileDeletion() {
+        val pubkyRepo = pubkyRepo.get()
+        if (pubkyRepo.signIn.value == null) pubkyRepo.awaitProfileDeletion()
+    }
+
     // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
     // so the wipe's own last backup could find it closed.
     private suspend fun finishStoreBackup() {
@@ -142,6 +149,7 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
                     if (mayBeOpen) {
+                        awaitProfileDeletion()
                         if (isLeavingPaykit()) {
                             finishStoreBackup()
                             paykitWalletService.close()

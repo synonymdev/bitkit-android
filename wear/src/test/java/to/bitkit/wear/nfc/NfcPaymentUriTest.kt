@@ -36,73 +36,6 @@ class NfcPaymentUriTest {
     }
 
     @Test
-    fun `keeps a Square request for the scanner`() {
-        assertEquals(PosNfcFixtures.SQUARE_URI, scannedPaymentRequest(PosNfcFixtures.SQUARE_URI))
-        assertEquals("LIGHTNING:LNTBS1P", scannedPaymentRequest(" LIGHTNING:LNTBS1P\n"))
-    }
-
-    @Test
-    fun `turns a BIP 321 request without an address into its Lightning request`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
-
-        assertEquals("lightning:$invoice", scannedPaymentRequest(PosNfcFixtures.BIP321_URI))
-        assertEquals("lightning:$invoice", scannedPaymentRequest("BITCOIN:?LIGHTNING=$invoice"))
-        assertEquals("lightning:$invoice", scannedPaymentRequest("bitcoin:?amount=0.0000799&lightning=$invoice&creq=x"))
-    }
-
-    @Test
-    fun `keeps other bitcoin requests unchanged`() {
-        val unified = "bitcoin:bc1qtest?lightning=lnbc1"
-
-        assertEquals(unified, scannedPaymentRequest(unified))
-        assertEquals("bitcoin:?amount=0.001", scannedPaymentRequest("bitcoin:?amount=0.001"))
-        assertEquals("bitcoin:?lightning=", scannedPaymentRequest("bitcoin:?lightning="))
-        assertEquals("bitcoin:?lno=lno1qgsq", scannedPaymentRequest("bitcoin:?lno=lno1qgsq"))
-    }
-
-    @Test
-    fun `request repeating a parameter is kept`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
-        for (repeated in listOf(
-            "bitcoin:?lightning=$invoice&amount=0.01&AMOUNT=0.02",
-            "bitcoin:?lightning=$invoice&lightning=lnbc1other",
-            "bitcoin:?lightning=$invoice&label=a&label=b",
-            "bitcoin:?lightning=$invoice&message=a&message=b",
-            "bitcoin:?lightning=$invoice&amount=0.0000799&amount=0.0000799",
-            "bitcoin:?lightning=$invoice&pop=a%3a&POP=b%3a",
-        )) {
-            assertEquals(repeated, scannedPaymentRequest(repeated))
-        }
-    }
-
-    @Test
-    fun `request repeating an optional extension is unwrapped`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
-        assertEquals(
-            "lightning:$invoice",
-            scannedPaymentRequest("bitcoin:?lightning=$invoice&x-shop=a&X-SHOP=b&creq=c&creq=d&lno=lno1a&lno=lno1b"),
-        )
-    }
-
-    @Test
-    fun `request whose amount the invoice does not carry is kept`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
-        assertEquals("lightning:$invoice", scannedPaymentRequest("bitcoin:?amount=0.0000799&lightning=$invoice"))
-        assertEquals("lightning:$invoice", scannedPaymentRequest("bitcoin:?amount=0.00007990&lightning=$invoice"))
-        for (kept in listOf(
-            "bitcoin:?amount=0.0001&lightning=$invoice",
-            "bitcoin:?amount=0.0001&lightning=lnbcrt1pamountless",
-            "bitcoin:?amount=abc&lightning=$invoice",
-            "bitcoin:?amount=0.0000799,50&lightning=$invoice",
-            "bitcoin:?amount=0.0000799BTC&lightning=$invoice",
-            "bitcoin:?amount=7.99E-5&lightning=$invoice",
-            "bitcoin:?amount=+0.0000799&lightning=$invoice",
-        )) {
-            assertEquals(kept, scannedPaymentRequest(kept))
-        }
-    }
-
-    @Test
     fun `nfc read with a required parameter is refused`() {
         assertNull(nfcPaymentRequest("bitcoin:bcrt1qtest?amount=0.001&req-pop=callback%3a"))
         assertNull(nfcPaymentRequest("BITCOIN:BCRT1QTEST?REQ-FOO=bar"))
@@ -120,7 +53,7 @@ class NfcPaymentUriTest {
         assertEquals(lnurlPay, nfcPaymentRequest(lnurlPay))
         assertEquals("bitcoin:bcrt1qtest?amount=0.001", nfcPaymentRequest(" bitcoin:bcrt1qtest?amount=0.001 "))
         val invoice = PosNfcFixtures.SQUARE_INVOICE
-        assertEquals("lightning:$invoice", nfcPaymentRequest("bitcoin:?lightning=$invoice"))
+        assertEquals("bitcoin:?lightning=$invoice", nfcPaymentRequest("bitcoin:?lightning=$invoice"))
     }
 
     @Test
@@ -148,38 +81,24 @@ class NfcPaymentUriTest {
     }
 
     @Test
-    fun `request with an empty amount is kept`() {
+    fun `leaves a request without an address to the decoder`() {
         val invoice = PosNfcFixtures.SQUARE_INVOICE
-        for (empty in listOf("bitcoin:?amount=&lightning=$invoice", "bitcoin:?lightning=$invoice&amount")) {
-            assertEquals(empty, scannedPaymentRequest(empty))
-        }
-    }
-
-    @Test
-    fun `request with a required parameter is kept`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
-        val required = "bitcoin:?lightning=$invoice&req-pop=callback%3a"
-        assertEquals(required, scannedPaymentRequest(required))
-        val uppercase = "BITCOIN:?REQ-FOO=bar&LIGHTNING=$invoice"
-        assertEquals(uppercase, scannedPaymentRequest(uppercase))
-        for (empty in listOf("bitcoin:?lightning=$invoice&req-foo=", "bitcoin:?lightning=$invoice&req-foo")) {
-            assertEquals(empty, scannedPaymentRequest(empty))
-        }
-    }
-
-    @Test
-    fun `refuses an address-less request it cannot rewrite`() {
-        val invoice = PosNfcFixtures.SQUARE_INVOICE
+        // bitkit-core checks such a URI itself, its amount included.
         listOf(
+            PosNfcFixtures.BIP321_URI,
+            "BITCOIN:?LIGHTNING=$invoice",
             "bitcoin:?amount=0.000799&lightning=$invoice",
-            "bitcoin:?amount=0.0000799BTC&lightning=$invoice",
             "bitcoin:?lightning=$invoice&lightning=$invoice",
             "lightning:bitcoin:?amount=0.000799&lightning=$invoice",
-        ).forEach { assertTrue(it, isRefusedScan(it)) }
-        listOf(
-            "bitcoin:?amount=0.0000799&lightning=$invoice",
-            "bitcoin:?lightning=$invoice",
-            "lightning:$invoice",
         ).forEach { assertFalse(it, isRefusedScan(it)) }
+        assertEquals(PosNfcFixtures.BIP321_URI, nfcPaymentRequest(" ${PosNfcFixtures.BIP321_URI}\n"))
+        assertEquals(PosNfcFixtures.SQUARE_URI, nfcPaymentRequest(PosNfcFixtures.SQUARE_URI))
+    }
+
+    @Test
+    fun `refuses a request the decoder reads only through its lnurl fallback`() {
+        val request = "bitcoin:bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk?lightning=lnurl1example&req-pop=callback"
+        listOf("lightning: $request", "bitkit://lightning: $request").forEach { assertTrue(it, isRefusedScan(it)) }
+        listOf(" $request", "lightning:$request").forEach { assertFalse(it, reachesLnurlFallback(it)) }
     }
 }

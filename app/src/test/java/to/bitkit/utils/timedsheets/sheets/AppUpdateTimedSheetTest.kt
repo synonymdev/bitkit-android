@@ -2,8 +2,7 @@ package to.bitkit.utils.timedsheets.sheets
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.mock
@@ -15,6 +14,8 @@ import to.bitkit.data.dto.ReleaseInfoDTO
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.TimedSheetType
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class AppUpdateTimedSheetTest : BaseUnitTest() {
     private lateinit var appUpdaterService: AppUpdaterService
@@ -44,14 +45,10 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE,
-                    notes = "Test release",
-                    pubDate = "2024-01-01",
-                    url = "https://example.com",
-                    isCritical = false
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE),
                 ),
-                ios = null
-            )
+            ),
         )
         whenever(appUpdaterService.getReleaseInfo()).thenReturn(releaseInfo)
 
@@ -66,14 +63,10 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE + 1,
-                    notes = "Test release",
-                    pubDate = "2024-01-01",
-                    url = "https://example.com",
-                    isCritical = true
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
                 ),
-                ios = null
-            )
+            ),
         )
         whenever(appUpdaterService.getReleaseInfo()).thenReturn(releaseInfo)
 
@@ -88,14 +81,10 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE + 1,
-                    notes = "Test release",
-                    pubDate = "2024-01-01",
-                    url = "https://example.com",
-                    isCritical = false
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE),
                 ),
-                ios = null
-            )
+            ),
         )
         whenever(appUpdaterService.getReleaseInfo()).thenReturn(releaseInfo)
 
