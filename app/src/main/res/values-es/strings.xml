@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">MI PERFIL</string>
     <string name="contacts__nav_title">Contactos</string>
     <string name="contacts__not_saved">Este contacto ya no está guardado</string>
+    <string name="contacts__pay_private_link_pending">Bitkit todavía está configurando una conexión privada con este contacto. Asegúrese de que también le haya añadido como contacto o pídale que le envíe una solicitud de pago.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__instant__duration">±2 segundos</string>
     <string name="fee__instant__shortDescription">Instantáneo</string>
@@ -1129,6 +1130,8 @@
     <string name="subscriptions__expired">Caducada</string>
     <string name="subscriptions__expires">Caduca</string>
     <string name="subscriptions__expires_date">Caduca el %1$s</string>
+    <string name="subscriptions__first_payment_failed">Error en el primer pago</string>
+    <string name="subscriptions__first_payment_failed_description">Se ha suscrito, pero su primer pago no se envió.</string>
     <string name="subscriptions__frequency">Frecuencia</string>
     <string name="subscriptions__icon_error">No se pudo cargar esta imagen. Elija otra imagen e inténtelo de nuevo.</string>
     <string name="subscriptions__monthly">Mensual</string>
@@ -1157,6 +1160,7 @@
     <string name="subscriptions__propose_subscription">Proponer suscripción</string>
     <string name="subscriptions__renews">Se renueva</string>
     <string name="subscriptions__renews_date">Se renueva el %1$s</string>
+    <string name="subscriptions__retry_payment">Reintentar pago</string>
     <string name="subscriptions__status">Estatus</string>
     <string name="subscriptions__subscribed">Suscrito</string>
     <string name="subscriptions__subscribers">Suscriptores</string>
@@ -1906,6 +1910,7 @@
     <string name="profile__sign_out_description">Esto desconectará su perfil de Pubky de Bitkit. Puede volver a conectarlo en cualquier momento.</string>
     <string name="profile__sign_out_title">Desconectar perfil</string>
     <string name="profile__source_lost">Este pubky ya no está disponible en Pubky Ring. Su perfil se ha desconectado.</string>
+    <string name="profile__update_required">Este perfil necesita una versión más reciente de Bitkit. Actualice la app para usarlo.</string>
     <string name="profile__your_pubky">Su pubky</string>
     <string name="pubky_auth__already_signed_in">Ya ha iniciado sesión</string>
     <string name="pubky_auth__homeserver">Servidor principal</string>
@@ -1956,6 +1961,9 @@
     <string name="subscriptions__ended_by_update">Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.</string>
     <string name="subscriptions__payment_due_description">Abra Bitkit para revisar el pago</string>
     <string name="subscriptions__payment_due_title">Pago de suscripción pendiente</string>
+    <string name="subscriptions__phone_paused_description">Este monedero se ha restaurado en otro teléfono, por eso las solicitudes, las suscripciones y los pagos automáticos están en pausa aquí. Si usa este teléfono, se pausarán en el otro.</string>
+    <string name="subscriptions__phone_paused_title">Pagos en pausa en este teléfono</string>
+    <string name="subscriptions__phone_paused_use">Usar este teléfono</string>
     <string name="subscriptions__review_and_subscribe">Revisar y suscribirse</string>
     <string name="subscriptions__subscription">Suscripción</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslizar para suscribirse y pagar</string>

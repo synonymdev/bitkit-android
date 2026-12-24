@@ -213,10 +213,12 @@ class PaykitSubscriptionsTest {
         val statusOnly = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
 
         assertEquals(false, subscribed(isDivergent = false).toSubscription()?.isUnavailable)
+        assertFalse(subscribed(isDivergent = false).duePayments().single().isContradictory)
         // Paykit keeps the status of one that was accepted.
         for (divergent in listOf(subscribed(isDivergent = true), statusOnly)) {
             assertEquals(true, divergent.toSubscription()?.isUnavailable)
             assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
+            assertTrue(divergent.duePayments().single().isContradictory)
             assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
             assertTrue(divergent.isRunning)
         }
@@ -245,6 +247,7 @@ class PaykitSubscriptionsTest {
                 listOf(day(1uL) to PaykitIncomingRequest.Status.BEING_PAID),
                 ended.duePayments().map { it.period to it.status },
             )
+            assertTrue(ended.duePayments().single().isContradictory)
         }
 
     @Test
@@ -581,6 +584,7 @@ class PaykitSubscriptionsTest {
                 metadataJson = null,
                 status = status,
                 stopReason = null,
+                stoppedBy = null,
                 held = null,
                 manualOnly = true,
                 divergent = isDivergent,

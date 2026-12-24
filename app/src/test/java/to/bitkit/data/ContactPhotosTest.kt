@@ -133,10 +133,40 @@ class ContactPhotosTest : BaseUnitTest() {
         assertEquals(setOf(mine, theirs, unused, "USDT_RECOVERY_1"), entries.keys, "no stored edits, nothing is unused")
 
         storedEdits = """{"pubkyContactEdits":{"$ME":{"$BOB":{"profile":{"name":"Bob","image":"$theirs"}}}}}"""
-        sut.checkAgain()
+        sut.checkAgain("{}".toByteArray())
         sut.backUp()
 
         assertEquals(setOf(mine, theirs, "USDT_RECOVERY_1"), entries.keys)
+    }
+
+    @Test
+    fun `a photo that came with stored edits goes too when its contact is deleted before the next backup`() = test {
+        val reference = pick(PHOTO)
+        sut.checkAgain("""{"pubkyContactEdits":{"$ME":{"$ALICE":{"profile":{"image":"$reference"}}}}}""".toByteArray())
+
+        edit(ME, ALICE, null)
+        sut.backUp()
+        assertTrue(entries.isEmpty())
+
+        requests.clear()
+        sut.backUp()
+        assertEquals(emptyList(), requests, "it looks only once")
+    }
+
+    @Test
+    fun `a photo whose upload seemed to fail goes too when its contact is deleted before the retry`() = test {
+        sut.photo(pick(PHOTO))
+        entries.clear()
+        whenever { client.putObject(any(), any()) }.doSuspendableAnswer {
+            entries[it.getArgument(0)] = it.getArgument(1)
+            Result.failure(AppError("no answer"))
+        }
+        assertFailsWith<AppError> { sut.backUp() }
+
+        edit(ME, ALICE, null)
+        sut.backUp()
+
+        assertTrue(entries.isEmpty())
     }
 
     @Test
@@ -146,7 +176,7 @@ class ContactPhotosTest : BaseUnitTest() {
         sut.backUp()
         entries.clear()
 
-        sut.checkAgain()
+        sut.checkAgain("{}".toByteArray())
         isDown = true
         assertFailsWith<AppError> { sut.backUp() }
         isDown = false
@@ -157,7 +187,7 @@ class ContactPhotosTest : BaseUnitTest() {
 
     @Test
     fun `only a change of the photos asks the server`() = test {
-        sut.checkAgain()
+        sut.checkAgain("{}".toByteArray())
         sut.backUp()
         assertEquals(emptyList(), requests, "without a photo there is nothing to ask for")
 

@@ -173,6 +173,7 @@
     <string name="contacts__my_profile">MY PROFILE</string>
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">This contact is no longer saved</string>
+    <string name="contacts__pay_private_link_pending">Bitkit is still setting up a private connection with this contact. Make sure they\'ve added you as a contact too, or ask them to send you a payment request.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
@@ -937,6 +938,7 @@
     <string name="profile__unlink_error_title">Unable to Unlink Pubky</string>
     <string name="profile__unlink_pubky">Unlink pubky</string>
     <string name="profile__unlink_success">Pubky unlinked</string>
+    <string name="profile__update_required">This profile needs a newer version of Bitkit. Update the app to use it.</string>
     <string name="profile__your_name">Your Name</string>
     <string name="profile__your_pubky">Your Pubky</string>
     <string name="pubky_auth__already_signed_in">Already signed in</string>
@@ -1452,6 +1454,8 @@
     <string name="subscriptions__expired">Expired</string>
     <string name="subscriptions__expires">Expires</string>
     <string name="subscriptions__expires_date">Expires %1$s</string>
+    <string name="subscriptions__first_payment_failed">First Payment Failed</string>
+    <string name="subscriptions__first_payment_failed_description">You’re subscribed, but your first payment wasn’t sent.</string>
     <string name="subscriptions__frequency">Frequency</string>
     <string name="subscriptions__icon_error">Could not load this image. Choose another image and try again.</string>
     <string name="subscriptions__monthly">Monthly</string>
@@ -1471,6 +1475,9 @@
     <string name="subscriptions__per_month">Per Month</string>
     <string name="subscriptions__per_week">Per Week</string>
     <string name="subscriptions__per_year">Per Year</string>
+    <string name="subscriptions__phone_paused_description">This wallet was restored on another phone, so requests, subscriptions and automatic payments are paused here. If you use this phone, they pause on the other one.</string>
+    <string name="subscriptions__phone_paused_title">Payments paused on this phone</string>
+    <string name="subscriptions__phone_paused_use">Use This Phone</string>
     <string name="subscriptions__proposal_queued_description">Your subscription proposal is queued and will send automatically.</string>
     <string name="subscriptions__proposal_queued_headline"><![CDATA[Queued\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>
@@ -1482,6 +1489,7 @@
     <string name="subscriptions__propose_subscription">Propose Subscription</string>
     <string name="subscriptions__renews">Renews</string>
     <string name="subscriptions__renews_date">Renews %1$s</string>
+    <string name="subscriptions__retry_payment">Retry Payment</string>
     <string name="subscriptions__review_and_subscribe">Review &amp; Subscribe</string>
     <string name="subscriptions__status">Status</string>
     <string name="subscriptions__subscribed">Subscribed</string>

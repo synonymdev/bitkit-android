@@ -68,6 +68,23 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pubky a newer version signed for asks for an update`() = test {
+        val error = WalletException.UpdateRequired()
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(error))
+        assertEquals(AuthorizedAppsLoadState.UPDATE_REQUIRED, createSut().uiState.value.loadState)
+
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.failure(error))
+        whenever(context.getString(R.string.authorized_apps__disconnect_error_title)).thenReturn("failed")
+        whenever(context.getString(R.string.profile__update_required)).thenReturn("update")
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+        ToastEventBus.events.test {
+            sut.disconnect()
+            assertEquals("update", awaitItem().description)
+        }
+    }
+
+    @Test
     fun `this phone's own app and a disconnected one can't be disconnected`() = test {
         val sut = createSut(listOf(OWN, SHOP.copy(status = PaykitAuthorizedApp.Status.DISCONNECTED)))
 

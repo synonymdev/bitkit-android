@@ -62,6 +62,7 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,7 +80,7 @@ import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
-import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalCurrencies
@@ -142,6 +143,7 @@ fun SubscriptionsScreen(
     val now = rememberSubscriptionNow(uiState.subscriptions)
     val contactList = contacts.toImmutableList()
     val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
+    val pausedCard = walletPausedCard()
 
     AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
         SubscriptionsContent(
@@ -152,6 +154,7 @@ fun SubscriptionsScreen(
             initialTab = if (showPayments) SubscriptionTab.Payments else SubscriptionTab.Overview,
             showAllowances = showAllowances,
             pendingPaymentRequestCount = pendingPaymentRequestCount,
+            walletPausedCard = pausedCard,
             onSubscription = { subscription ->
                 if (subscription.isPayer && subscription.isProposalVisible(now)) {
                     onReview(subscription.id)
@@ -169,6 +172,7 @@ fun SubscriptionsScreen(
                         val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
                         onAllowance(route)
                     },
+                    walletPausedCard = pausedCard,
                     viewModel = allowancesViewModel,
                 )
             },
@@ -187,6 +191,7 @@ internal fun SubscriptionsContent(
     initialTab: SubscriptionTab = SubscriptionTab.Overview,
     showAllowances: Boolean = true,
     pendingPaymentRequestCount: Int = 0,
+    walletPausedCard: (@Composable () -> Unit)? = null,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
@@ -221,10 +226,11 @@ internal fun SubscriptionsContent(
                 allowancesContent(headerHeight)
             } else if (!uiState.hasLoaded) {
                 // Whether there are subscriptions isn't known yet.
-                Unit
+                WalletPausedOnly(card = walletPausedCard, topPadding = headerHeight)
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
-                    Modifier
+                    walletPausedCard = walletPausedCard,
+                    modifier = Modifier
                         .fillMaxSize()
                         .padding(top = headerHeight, bottom = footerHeight)
                 )
@@ -239,6 +245,7 @@ internal fun SubscriptionsContent(
                     verticalArrangement = Arrangement.spacedBy(32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    walletPausedCard?.let { card -> item { card() } }
                     item {
                         SubscriptionMetrics(
                             monthlyCosts = subscriptionMonthlyCosts(subscriptions, now).toImmutableList(),
@@ -397,12 +404,16 @@ internal enum class SubscriptionTab : TabItem {
 }
 
 @Composable
-private fun SubscriptionEmptyState(modifier: Modifier = Modifier) {
+private fun SubscriptionEmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 32.dp)
     ) {
+        walletPausedCard?.invoke()
         FillHeight()
         Image(
             painter = painterResource(R.drawable.subscription_intro_clock),
@@ -775,7 +786,7 @@ fun SubscriptionSheet(
     viewModel: SubscriptionsViewModel,
     initialRoute: SubscriptionRoute,
     onClose: () -> Unit,
-    onPay: (PaykitIncomingRequest) -> Unit,
+    onPay: (PaykitFirstPayment) -> Unit,
     onLockChange: (Boolean) -> Unit,
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
@@ -822,17 +833,18 @@ fun SubscriptionSheet(
                 onSubscribe = {
                     requestNotifications()
                     isAccepting = true
-                    val result = viewModel.subscribe(subscription)
-                    result.onSuccess { due ->
-                        if (due != null) {
-                            isOpeningPayment = true
-                            onPay(due)
-                        } else {
-                            route = SubscriptionRoute.Success(subscription.id)
-                        }
+                    try {
+                        viewModel.subscribe(subscription).onSuccess { due ->
+                            if (due != null) {
+                                isOpeningPayment = true
+                                onPay(due)
+                            } else {
+                                route = SubscriptionRoute.Success(subscription.id)
+                            }
+                        }.isSuccess
+                    } finally {
+                        isAccepting = false
                     }
-                    isAccepting = false
-                    result.isSuccess
                 },
             )
             is SubscriptionRoute.Success -> SubscriptionSuccess(onClose = onClose, paymentType = null)
@@ -855,8 +867,12 @@ fun SubscriptionSheet(
                 },
                 onCancel = {
                     isCancelling = true
-                    val result = viewModel.cancel(subscription)
-                    isCancelling = false
+                    // Leaving this step ends the call before it returns.
+                    val result = try {
+                        viewModel.cancel(subscription)
+                    } finally {
+                        isCancelling = false
+                    }
                     result.onSuccess { onClose() }.isSuccess
                 },
             )
@@ -881,6 +897,24 @@ private fun SubscriptionUnavailable(onClose: () -> Unit) {
     }
 }
 
+/** Keeps the review of an accepted subscription on screen while its first payment is sent. */
+@Composable
+fun SubscriptionFirstPaymentProgress(
+    subscription: PaykitSubscription,
+    contact: PubkyProfile,
+    modifier: Modifier = Modifier,
+) {
+    SubscriptionReview(
+        subscription = subscription,
+        contact = contact,
+        now = rememberSubscriptionNow(persistentListOf(subscription)),
+        onDetails = null,
+        onSubscribe = { true },
+        isPaying = true,
+        modifier = modifier
+    )
+}
+
 @Composable
 internal fun SubscriptionReview(
     subscription: PaykitSubscription,
@@ -889,8 +923,9 @@ internal fun SubscriptionReview(
     onDetails: (() -> Unit)?,
     onSubscribe: suspend () -> Boolean,
     modifier: Modifier = Modifier,
+    isPaying: Boolean = false,
 ) {
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(isPaying) }
     val scope = rememberCoroutineScope()
     Column(
         modifier = modifier
@@ -949,6 +984,7 @@ internal fun SubscriptionReview(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
                 color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
                 loading = loading,
+                confirmed = isPaying,
                 onConfirm = {
                     loading = true
                     scope.launch {

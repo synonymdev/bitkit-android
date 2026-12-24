@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.RequestId
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
@@ -13,7 +14,6 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import to.bitkit.models.WalletScope
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -27,6 +27,33 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+
+/** What the wallet keeps of the Paykit payment [attemptId] from savings, which the network refused. */
+internal fun refusedPaykitSend(attemptId: String) = OnchainSendAttempt(
+    walletId = "wallet",
+    attemptId = "send",
+    requestId = null,
+    orderId = null,
+    address = "address",
+    amountSats = 1_000uL,
+    isMaxAmount = false,
+    feeRateSatsPerVByte = 1uL,
+    isTransfer = false,
+    channelId = null,
+    tags = emptyList(),
+    evidence = OnchainSendEvidence.Rejected,
+    txid = "ab".repeat(32),
+    originalInputs = listOf(OnchainSendInput("ee".repeat(32), 0u)),
+    candidateTxids = listOf("ab".repeat(32)),
+    paykitAttemptId = attemptId,
+)
+
+/** Whether [send] is offered again, may go out again, and passes the check right before it does. */
+internal suspend fun PaykitSavingsRetry.answers(send: OnchainSendAttempt): List<Boolean> = listOf(
+    isOffered(send),
+    runCatching { authorize(send) }.isSuccess,
+    runCatching { submissionCheck(send).invoke() }.isSuccess,
+)
 
 class PaykitSavingsRetryTest : BaseUnitTest() {
     companion object {
@@ -63,6 +90,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
             val request = it.getArgument<PaykitIncomingRequest>(0)
             PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
         }
+        whenever { requests.isPayeeBlocked(any()) }.thenReturn(false)
         whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenReturn(true)
         journal.begin(payment(paysFor = request().key))
         sut = PaykitSavingsRetry(requests, rails, lightningRepo, clock)
@@ -102,6 +130,24 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
             assertFalse(sut.isOffered(sent))
             assertFailsWith<OnchainSendBlockedError> { sut.authorize(sent) }
         }
+    }
+
+    @Test
+    fun `a subscription's payment never goes out again once Paykit pays nothing of it`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "period")
+        whenever { requests.duePayments() }.thenReturn(listOf(due))
+        assertTrue(sut.isOffered(sent))
+        sut.authorize(sent)
+        sut.submissionCheck(sent).invoke()
+
+        whenever { requests.duePayments() }.thenReturn(listOf(due.copy(isContradictory = true)))
+
+        assertFalse(sut.isOffered(sent))
+        assertFailsWith<OnchainSendBlockedError> { sut.authorize(sent) }
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(sent) }
     }
 
     @Test
@@ -211,22 +257,6 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         manualOnly = false,
     )
 
-    private fun send(evidence: OnchainSendEvidence, txids: List<String> = listOf(FIRST)) = OnchainSendAttempt(
-        walletId = WalletScope.default,
-        attemptId = "send",
-        requestId = null,
-        orderId = null,
-        address = "address",
-        amountSats = 1_000uL,
-        isMaxAmount = false,
-        feeRateSatsPerVByte = 1uL,
-        isTransfer = false,
-        channelId = null,
-        tags = emptyList(),
-        evidence = evidence,
-        txid = txids.last(),
-        originalInputs = listOf(OnchainSendInput("ee".repeat(32), 0u)),
-        candidateTxids = txids,
-        paykitAttemptId = ATTEMPT,
-    )
+    private fun send(evidence: OnchainSendEvidence, txids: List<String> = listOf(FIRST)) =
+        refusedPaykitSend(ATTEMPT).copy(evidence = evidence, txid = txids.last(), candidateTxids = txids)
 }

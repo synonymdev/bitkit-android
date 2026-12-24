@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -133,6 +134,16 @@ class SettingsViewModelTest : BaseUnitTest() {
 
         assertFalse(job.isActive)
         assertTrue(settingsData.value.isDevModeEnabled)
+    }
+
+    @Test
+    fun `setting dev mode first notes that it can switch allowances on`() = test {
+        sut.setIsDevModeEnabled(false)
+
+        inOrder(settingsStore) {
+            verify(settingsStore).noteAllowancesSwitch()
+            verify(settingsStore).update(any())
+        }
     }
 
     @Test

@@ -174,6 +174,35 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the copy of an app that ended is removed, and the other identities' stay`() = test {
+        sut.save(identity, copy(1uL))
+        sut.save(other, copy(2uL))
+
+        sut.remove(identity, appId)
+
+        assertNull(sut.load(identity))
+        assertEquals(2uL, sut.load(other)?.sequence)
+        assertEquals(3, writes)
+        sut.remove(identity, appId)
+        assertEquals(3, writes, "There is nothing left to remove")
+    }
+
+    @Test
+    fun `the copy another phone's app stored stays, also when it comes right before the removal`() = test {
+        val theirs = PaykitStoreCopy(ByteArray(16), 1uL, 5uL, byteArrayOf(1))
+        sut.save(identity, copy(1uL))
+        beforeWrite = {
+            beforeWrite = {}
+            store(PaykitStoreBackup.decode(stored?.value).with(identity, theirs).encode(1))
+        }
+
+        repeat(2) { sut.remove(identity, appId) }
+
+        assertEquals(5uL, sut.load(identity)?.sequence)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun `a failed upload fails, and nothing deletes the entry`() = test {
         whenever { client.putMerged(any(), any(), any(), any()) }.thenReturn(Result.failure(AppError("offline")))
 

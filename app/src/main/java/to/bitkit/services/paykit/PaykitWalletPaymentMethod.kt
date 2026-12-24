@@ -2,7 +2,6 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.EndpointCandidate
-import com.synonym.paykit.EndpointFailure
 import com.synonym.paykit.EndpointSupport
 import com.synonym.paykit.MethodDeclaration
 import com.synonym.paykit.MethodException
@@ -14,10 +13,17 @@ import com.synonym.paykit.MethodTransfer
 import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.SelectedEndpoints
+import com.synonym.paykit.UndecidedEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.ext.nowMs
@@ -34,6 +40,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.time.TimeSource
@@ -42,6 +49,12 @@ import kotlin.time.TimeSource
 interface PaykitPaymentRails {
     /** Whether the node runs. While it doesn't, no payment is made and none is judged. */
     fun isNodeRunning(): Boolean
+
+    /**
+     * Emits when the node starts and when a payment ended or a transaction changed, which may tell how an attempt still
+     * open ended.
+     */
+    val paymentChanges: Flow<Unit>
 
     /** What each rail can send now, read from a cache with no network. */
     fun spendableSats(): PaykitSpendable
@@ -387,6 +400,10 @@ class PaykitWalletPaymentMethod(
 
         val LIGHTNING_POLL = 1.seconds
 
+        /** The pause before an open attempt is looked up again: it doubles with each lookup, up to the longest. */
+        private val FIRST_LOOKUP_PAUSE = 5.seconds
+        private val LONGEST_LOOKUP_PAUSE = 10.minutes
+
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
          * device only.
@@ -437,28 +454,27 @@ class PaykitWalletPaymentMethod(
 
     /**
      * An endpoint this payment never goes to is in neither list: Paykit then pays another, or says that the payee
-     * offers none this wallet pays. A failure says that this wallet can't pay it now, so Paykit asks the payee for
-     * nothing.
+     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing.
      */
-    override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
+    override fun selectEndpoints(candidates: List<EndpointCandidate>, requestedAmount: Amount?): SelectedEndpoints {
         val preview = rails.preview()
         val staged = rails.stagedPlan()
         // The review of a request with rates showed what it comes to in USDT.
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
-        val supported = candidates.filter { isPayable(it, amount, hasRates) }
-        if (preview != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        val supported = candidates.filter { isPayable(it, requestedAmount, hasRates) }
+        if (preview != null) return SelectedEndpoints(previewed(supported, requestedAmount), emptyList())
         if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
-        val plan = staged?.takeIf { isSelecting(it, amount) }
+        val plan = staged?.takeIf { isSelecting(it, requestedAmount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
         return SelectedEndpoints(
             payable = covered.sortedBy { rank(it.identifier) }.map { it.id },
-            failures = short.map { notNow(it, "balance too low") },
+            undecided = short.map { notNow(it, "balance too low") },
         )
     }
 
     private fun notNow(candidate: EndpointCandidate, reason: String) =
-        EndpointFailure(candidate.id, MethodException.NotSubmitted(reason))
+        UndecidedEndpoint(candidate.id, MethodException.NotSubmitted(reason))
 
     private fun isSelecting(plan: PaykitPaymentPlan, amount: Amount?): Boolean {
         if (plan.isFor(amount)) return true
@@ -817,6 +833,25 @@ class PaykitWalletPaymentMethod(
     override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) {
         if (!rails.isNodeRunning()) throw MethodException.Unknown(NODE_OFF)
         lookUp(attemptId)
+    }
+
+    /**
+     * Looks up the [attempts] still open whenever something may have ended one, and else soon at first and then less
+     * and less often, so the journal learns how each ended. Paykit asks only when told to, which costs far more.
+     */
+    suspend fun followOpenAttempts(attempts: Flow<Set<String>>) = attempts.collectLatest { open ->
+        if (open.isEmpty()) return@collectLatest
+        val changed = Channel<Unit>(Channel.CONFLATED)
+        coroutineScope {
+            launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
+            var pause = FIRST_LOOKUP_PAUSE
+            while (true) {
+                val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
+                // One that can't be looked up now stays open.
+                open.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
+                pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
+            }
+        }
     }
 
     private suspend fun lookUp(attemptId: String): MethodOutcome? {

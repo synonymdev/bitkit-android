@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">EL MEU PERFIL</string>
     <string name="contacts__nav_title">Contactes</string>
     <string name="contacts__not_saved">Aquest contacte ja no està desat</string>
+    <string name="contacts__pay_private_link_pending">Bitkit encara està configurant una connexió privada amb aquest contacte. Assegura\'t que també t\'ha afegit com a contacte o demana-li que t\'enviï una sol·licitud de pagament.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">Depèn de la tarifa</string>
     <string name="fee__custom__duration">Depèn de la tarifa</string>
@@ -1128,6 +1129,8 @@
     <string name="subscriptions__expired">Caducada</string>
     <string name="subscriptions__expires">Caduca</string>
     <string name="subscriptions__expires_date">Caduca el %1$s</string>
+    <string name="subscriptions__first_payment_failed">Ha fallat el primer pagament</string>
+    <string name="subscriptions__first_payment_failed_description">T\'has subscrit, però el teu primer pagament no s\'ha enviat.</string>
     <string name="subscriptions__frequency">Freqüència</string>
     <string name="subscriptions__icon_error">No s\'ha pogut carregar aquesta imatge. Tria una altra imatge i torna-ho a provar.</string>
     <string name="subscriptions__monthly">Mensual</string>
@@ -1156,6 +1159,7 @@
     <string name="subscriptions__propose_subscription">Proposar subscripció</string>
     <string name="subscriptions__renews">Es renova</string>
     <string name="subscriptions__renews_date">Es renova el %1$s</string>
+    <string name="subscriptions__retry_payment">Reintentar el pagament</string>
     <string name="subscriptions__status">Estat</string>
     <string name="subscriptions__subscribed">Subscrit</string>
     <string name="subscriptions__subscribers">Subscriptors</string>
@@ -1908,6 +1912,7 @@
     <string name="profile__sign_out_title">Desconnectar el perfil</string>
     <string name="profile__source_lost">Aquest pubky ja no està disponible a Pubky Ring. El teu perfil s\'ha desconnectat.</string>
     <string name="profile__suggestions_to_add">Suggeriments per afegir</string>
+    <string name="profile__update_required">Aquest perfil necessita una versió més recent de Bitkit. Actualitza l\'aplicació per fer-lo servir.</string>
     <string name="profile__your_pubky">El teu pubky</string>
     <string name="pubky_auth__already_signed_in">Ja has iniciat sessió</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1958,6 +1963,9 @@
     <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d\'abans ja no es poden pagar.</string>
     <string name="subscriptions__payment_due_description">Obre Bitkit per revisar el pagament</string>
     <string name="subscriptions__payment_due_title">Pagament de subscripció pendent</string>
+    <string name="subscriptions__phone_paused_description">Aquest moneder s\'ha restaurat en un altre telèfon, per això les sol·licituds, les subscripcions i els pagaments automàtics estan en pausa aquí. Si fas servir aquest telèfon, es posaran en pausa a l\'altre.</string>
+    <string name="subscriptions__phone_paused_title">Pagaments en pausa en aquest telèfon</string>
+    <string name="subscriptions__phone_paused_use">Fes servir aquest telèfon</string>
     <string name="subscriptions__review_and_subscribe">Revisar i subscriure\'s</string>
     <string name="subscriptions__subscription">Subscripció</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Desplaça per subscriure\'t i pagar</string>

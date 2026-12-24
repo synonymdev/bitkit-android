@@ -104,7 +104,7 @@ data class PaymentRequestItem(
                 } else {
                     PaymentRequestDisplay.statusRes(request.status)
                 },
-                isActive = isPayable,
+                isActive = request.isOpen && !needsCheck,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
                 isAutoPaid = request.isAutoPaid,
@@ -113,7 +113,7 @@ data class PaymentRequestItem(
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
-                isUnlisted = request.awaitsAutomaticPayment && !request.isPayable && !needsCheck,
+                isUnlisted = request.awaitsAutomaticPayment && !request.isOpen && !needsCheck,
             )
         }
 

@@ -154,20 +154,55 @@ class PaykitWalletStoreTest {
     }
 
     @Test
-    fun `a delete that leaves the store fails, and its key is gone all the same`() {
+    fun `a store set aside stays readable until the wipe, and the next one starts empty`() {
+        val directory = tempFolder.newFolder()
+        val aside = File("${directory.path}-removed/app")
         val cipher = FakeCipher()
-        // A directory that isn't empty can't be deleted.
-        val directory = object : File(tempFolder.newFolder().path) {
-            override fun listFiles(): Array<File>? = null
-        }
         val sut = PaykitWalletStore(directory, cipher)
+        sut.setAside("app")
+        assertFalse(aside.exists())
         sut.acquire(NAMESPACE, owner)
         sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        sut.file("sends.json").writeText("sends")
 
-        assertFailsWith<IllegalStateException> { sut.delete() }
+        sut.setAside("app")
 
-        assertTrue(sut.exists)
+        assertFalse(sut.exists)
+        assertFalse(sut.file("sends.json").exists())
+        assertNull(sut.get(NAMESPACE, key("a")))
+        assertTrue(sut.acquire(NAMESPACE, otherOwner))
+        sut.commitIf(NAMESPACE, otherOwner, listOf(put("a", "y")))
+        // Named again, as after a crash, it doesn't take the place of the first.
+        sut.setAside("app")
+        sut.delete()
+        assertFalse(cipher.forgotten)
+        assertEquals("x", PaykitWalletStore(aside, cipher).get(NAMESPACE, key("a"))?.decodeToString())
+        assertEquals("sends", File(aside, "sends.json").readText())
+
+        sut.wipe()
+
+        assertFalse(aside.exists())
+        assertFalse(directory.exists())
         assertTrue(cipher.forgotten)
+    }
+
+    @Test
+    fun `a delete or a wipe that leaves the store fails, and its key is gone all the same`() {
+        for (remove in listOf<(PaykitWalletStore) -> Unit>({ it.delete() }, { it.wipe() })) {
+            val cipher = FakeCipher()
+            // A directory that isn't empty can't be deleted.
+            val directory = object : File(tempFolder.newFolder().path) {
+                override fun listFiles(): Array<File>? = null
+            }
+            val sut = PaykitWalletStore(directory, cipher)
+            sut.acquire(NAMESPACE, owner)
+            sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+
+            assertFailsWith<IllegalStateException> { remove(sut) }
+
+            assertTrue(sut.exists)
+            assertTrue(cipher.forgotten)
+        }
     }
 
     @Test

@@ -9,12 +9,32 @@ import com.synonym.paykit.MethodException
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import to.bitkit.R
+import to.bitkit.models.Toast
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 
 private const val TAG = "PaykitErrorMessage"
+
+/** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
+fun Throwable.pausedToast(context: Context): Toast? {
+    if (generateSequence(this) { it.cause }.none(PaykitWalletService::isPaused)) return null
+    return Toast(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.subscriptions__phone_paused_title),
+        description = context.getString(R.string.subscriptions__phone_paused_description),
+        autoHide = true,
+        testTag = "WalletPausedToast",
+    )
+}
+
+/** Shows the [pausedToast] of [error], and answers whether there was one. */
+suspend fun ToastEventBus.sendPaused(error: Throwable, context: Context): Boolean {
+    send(error.pausedToast(context) ?: return false)
+    return true
+}
 
 /** What a toast says about this error: a retry hint for one of Paykit or Pubky, whose own text is a raw SDK detail. */
 fun Throwable.toastDescription(context: Context): String? {

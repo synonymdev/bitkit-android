@@ -212,6 +212,15 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a proposal another phone goes on with, or that is unread, stays shown but takes no answer`() {
+        val shown = assertNotNull(request.copy(isUnread = true).toSubscription())
+
+        assertTrue(shown.isProposalVisible(Instant.fromEpochMilliseconds(0)))
+        assertFalse(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)))
+        assertTrue(assertNotNull(request.toSubscription()).isProposalActionable(Instant.fromEpochMilliseconds(0)))
+    }
+
+    @Test
     fun `a subscription is named by its note, and a paid period knows its method`() {
         val subscription = assertNotNull(
             request.copy(

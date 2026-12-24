@@ -2629,7 +2629,7 @@ class BackupRepoTest : BaseUnitTest() {
             "HTTP status client error (401 Unauthorized)",
             "error sending request for url (not a URL)",
             "prefix error sending request for url (https://example.com)",
-            "error sending request for url (https://example.com/deleteObject)",
+            "error sending request for url (https://example.com/other)",
             "error sending request for url (file://example.com/putObjects)",
             "error sending request for url (https:///putObjects)",
             "error sending request for url (https://example.com/putObjects) suffix",
@@ -4359,9 +4359,19 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(edits, payload.pubkyContactEdits)
         assertEquals(overrides, payload.pubkyContactProfileOverrides)
         inOrder(contactPhotos) {
-            verifyBlocking(contactPhotos) { checkAgain() }
+            verifyBlocking(contactPhotos) { checkAgain(envelope.toByteArray()) }
             verifyBlocking(contactPhotos) { backUp() }
         }
+    }
+
+    @Test
+    fun `a restore has the next backup look at the stored photos of contacts`() = test {
+        val envelope = metadataEnvelope()
+        stubMetadataRestore(envelope = envelope)
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(contactPhotos) { checkAgain(envelope.toByteArray()) }
     }
 
     @Test
@@ -5703,7 +5713,7 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
-        listOf("getObject", "listKeyVersions").forEach {
+        listOf("getObject", "listKeyVersions", "deleteObject").forEach {
             assertTrue(
                 VssException.UnknownException("error sending request for url (http://127.0.0.1:1/$it)")
                     .isTemporaryBackupFailure()
@@ -6535,6 +6545,26 @@ class BackupRepoTest : BaseUnitTest() {
         val expected = json.parseToJsonElement("""{"signerIds": {"mine": "01", "theirs": "03"}, "laterPart": 1}""")
         assertEquals(expected, json.parseToJsonElement(String(data.firstValue)).jsonObject["paykitWallet"])
         assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+    }
+
+    @Test
+    fun `the other phone's signer comes with its stored wallet copy, which isn't replaced`() = test {
+        paykitWalletBackupStore.update { paykitWallet("me" to "01") }
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitWallet": {"signerIds": {"me": {"id": "02", "at": 9}}}}""".toByteArray()
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3)),
+            Result.failure(AppError("offline")),
+        )
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
+
+        assertTrue(sut.mergeOtherPhonesWallet().isSuccess)
+
+        val expected = json.parseToJsonElement("""{"signerIds": {"me": {"id": "02", "at": 9}}}""")
+        assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+        assertTrue(sut.mergeOtherPhonesWallet().isFailure)
+        verifyBlocking(vssBackupClient, never()) { putMerged(any(), any(), any(), any()) }
     }
 
     @Test

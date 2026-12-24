@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Rule
@@ -49,6 +48,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.nowMillis
+import to.bitkit.repositories.LightningState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import java.io.File
@@ -98,14 +98,14 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         test {
             val running = subscription()
             stubWallet()
-            whenever(wallet.recurringRequests()).thenReturn(listOf(running))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
             val requests = requests()
             val allowances = allowances()
             val automaticPayments = automaticPayments(requests, allowances)
             val service = service(requests, allowances, automaticPayments)
             backgroundScope.launch { automaticPayments.follow() }
 
-            repeat(2) { service.readFeedOnce(wallet) }
+            repeat(2) { readOnce(service) }
 
             assertEquals(listOf(dueNow), requests.recurringRequests().single().duePeriods)
             val sent = mockingDetails(wallet).invocations.map { it.method.name.substringBefore('-') }
@@ -135,16 +135,16 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             val automaticPayments = automaticPayments(requests, allowances)
             val service = service(requests, allowances, automaticPayments)
             backgroundScope.launch { automaticPayments.follow() }
-            service.readFeedOnce(wallet)
+            readOnce(service)
 
             whenever(report.more).thenReturn(true)
-            whenever(wallet.requests()).thenReturn(listOf(request(3), request(4)))
-            service.readFeedOnce(wallet)
+            whenever(wallet.requests()).thenReturn(requestList(request(3), request(4)))
+            readOnce(service)
             verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
 
             whenever(report.more).thenReturn(false)
-            whenever(wallet.requests()).thenReturn(listOf(request(3, OneTimeRequestStatus.CANCELLED), request(4)))
-            service.readFeedOnce(wallet)
+            whenever(wallet.requests()).thenReturn(requestList(request(3, OneTimeRequestStatus.CANCELLED), request(4)))
+            readOnce(service)
 
             val paid = argumentCaptor<RequestId>()
             verify(wallet).payUnderAllowance(paid.capture(), any(), anyOrNull())
@@ -159,19 +159,22 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         val automaticPayments = automaticPayments(requests, allowances)
         val service = service(requests, allowances, automaticPayments)
         backgroundScope.launch { automaticPayments.follow() }
-        service.readFeedOnce(wallet)
+        readOnce(service)
         isAppOnScreen.value = false
-        whenever(wallet.requests()).thenReturn(listOf(request(3)))
-        service.readFeedOnce(wallet)
+        whenever(wallet.requests()).thenReturn(requestList(request(3)))
+        readOnce(service)
 
         whenever(report.stopped).thenReturn(true)
-        service.readFeedOnce(wallet)
+        readOnce(service)
         isAppOnScreen.value = true
-        whenever(wallet.requests()).thenReturn(listOf(request(3), request(4)))
-        service.readFeedOnce(wallet)
+        whenever(wallet.requests()).thenReturn(requestList(request(3), request(4)))
+        readOnce(service)
 
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
     }
+
+    private suspend fun readOnce(service: PaykitWalletService) =
+        service.readFeedOnce(wallet, PaykitSendPasses()) { service.followRead(wallet, it) }
 
     private suspend fun stubWallet() {
         whenever(wallet.receive()).thenReturn(report)
@@ -179,11 +182,11 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payments()).thenReturn(emptyList())
-        whenever(wallet.requests()).thenReturn(emptyList())
-        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
-        whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
+        whenever(wallet.allowances()).thenReturn(allowanceList(activeAllowance()))
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
     }
 
@@ -201,6 +204,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         metadataJson = null,
         status = status,
         stopReason = null,
+        stoppedBy = null,
         held = null,
         manualOnly = false,
         divergent = false,
@@ -223,6 +227,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         metadataJson = null,
         status = RecurringRequestStatus.SUBSCRIBED,
         stopReason = null,
+        stoppedBy = null,
         held = null,
         manualOnly = false,
         divergent = false,
@@ -240,7 +245,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         role = AllowanceRole.ALLOWER,
         proposedHere = true,
         terms = PaykitWalletAllowances.terms(perPaymentSats = 10_000uL, monthlySats = 100_000uL),
-        acceptanceCreatedAtMs = null,
+        acceptanceCreatedAtMs = startsAt,
         status = AllowanceStatus.ACCEPTED,
         executorAppId = null,
         consented = true,
@@ -261,7 +266,6 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             file("outcomes"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(file("dismissed"), SetSerializer(String.serializer())) { emptySet() },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         plans = PaykitPaymentPlans(),
         effects = { null },
@@ -282,7 +286,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         keychain = mock(),
         json = Json,
         pubkyRepo = Lazy { mock() },
-        lightningRepo = Lazy { mock() },
+        lightningRepo = Lazy { mock { on { lightningState } doReturn MutableStateFlow(LightningState()) } },
         requests = Lazy { requests },
         rails = Lazy { mock() },
         usdtRail = Lazy { mock() },
@@ -290,13 +294,13 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
         contactLists = Lazy { mock() },
-        locksReaders = Lazy { mock() },
         walletBackup = mock(),
         publicEndpoints = Lazy { mock() },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
+        locksReaders = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
         storeBackups = mock(),
@@ -318,8 +322,9 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
+            enabledAtMs = flowOf(0L),
+            isReconciled = { true },
             isAppOnScreen = isAppOnScreen,
-            reconciliation = { PaykitReconciliation.DONE },
         )
 
     private fun allowances() = PaykitWalletAllowances(
