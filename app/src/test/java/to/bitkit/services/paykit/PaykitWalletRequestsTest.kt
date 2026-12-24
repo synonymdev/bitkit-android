@@ -434,7 +434,7 @@ class PaykitWalletRequestsTest {
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
         assertEquals(PaykitPaymentNews(), sut.paymentNews.value, "Paykit was told to pay nothing")
 
-        sut.onRead(wallet, end)
+        whenever(wallet.receive()).thenReturn(end)
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
     }
@@ -478,10 +478,13 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `nothing is paid under an allowance when a read finds more in the feed at the last moment`() = runTest {
+        val part = receiveReport(more = true)
+        whenever(wallet.receive()).thenReturn(part)
         sut.onRead(wallet, receiveReport())
 
         val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) {
-            sut.onRead(wallet, receiveReport(more = true))
+            // The read has just ended, and nothing has handled its report yet.
+            sut.receive(wallet)
             true
         }
 
@@ -2328,12 +2331,15 @@ class PaykitWalletRequestsTest {
         // While more waits the list can be short.
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         for (part in listOf(receiveReport(more = true), receiveReport(recordsUnlisted = "listing"))) {
-            sut.onRead(wallet, part)
+            whenever(wallet.receive()).thenReturn(part)
+            sut.receive(wallet)
             sut.followOrders(wallet)
             assertEquals(setOf(PAYER), payers("shop"))
             assertEquals(2, sut.serviceRecords().size)
         }
-        sut.onRead(wallet, receiveReport())
+        val end = receiveReport()
+        whenever(wallet.receive()).thenReturn(end)
+        sut.receive(wallet)
         sut.followOrders(wallet)
         assertTrue(payers("shop").isEmpty())
         assertEquals(emptyList(), sut.serviceRecords())

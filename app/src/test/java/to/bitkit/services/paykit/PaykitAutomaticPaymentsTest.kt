@@ -1573,7 +1573,8 @@ class PaykitAutomaticPaymentsTest {
     }
 
     private suspend fun read(stopped: Boolean = false) {
-        requests.onRead(nativeWallet, report(stopped))
+        onReceive = { report(stopped) }
+        requests.onRead(nativeWallet, requests.receive(nativeWallet))
         sut.onReceived(isAtEnd = !stopped, hasBegunSince = true)
     }
 

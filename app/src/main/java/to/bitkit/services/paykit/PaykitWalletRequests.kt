@@ -873,8 +873,9 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings.
-    private fun mayBringMore(wallet: NativeWallet) = behind === wallet || readsUnderWay.get() > 0
+    // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
+    // reads are asked first, as each notes what it left before it is over.
+    private fun mayBringMore(wallet: NativeWallet) = readsUnderWay.get() > 0 || behind === wallet
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
@@ -1776,11 +1777,13 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile. */
+    /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
     suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
         readsUnderWay.incrementAndGet()
         return try {
-            wallet.receive()
+            wallet.receive().also { report ->
+                behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
+            }
         } finally {
             readsUnderWay.decrementAndGet()
         }
@@ -1794,7 +1797,6 @@ class PaykitWalletRequests internal constructor(
         PaykitFeedReadEnd.of(report).also {
             // Also one without events can change what is listed.
             expireReads()
-            behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
             noteReceivedLists(report)
             lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
