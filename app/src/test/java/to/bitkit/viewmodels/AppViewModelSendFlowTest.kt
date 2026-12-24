@@ -15020,6 +15020,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a first payment the balance covers only later waits for a swipe`() = test {
+        openFirstPayment(firstPeriod(), lightningDestination("lnbcrt1firstlater"), spendable = 1_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+        startFirstPayment()
+
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
     fun `a USDT review pays a subscription's first payment by itself once`() = test {
         usdtState.value = UsdtWalletState(balance = 10_000_000uL)
         openFirstPayment(firstPeriod(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
