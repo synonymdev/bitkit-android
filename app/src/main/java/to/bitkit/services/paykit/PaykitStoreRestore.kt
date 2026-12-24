@@ -9,6 +9,7 @@ import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
@@ -115,9 +116,11 @@ class PaykitStoreRestore<W>(
 
     /**
      * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [copy], over the
-     * store it has here, which keeps what only this phone holds.
+     * store it has here, which keeps what only this phone holds. Null for the backup of another app, as when the
+     * identity changed while it was loaded.
      */
-    suspend fun takeBack(state: PaykitEnrollmentState, copy: PaykitStoreCopy): W {
+    suspend fun takeBack(state: PaykitEnrollmentState, copy: PaykitStoreCopy): W? {
+        if (copy.appId.toHex() != state.appId) return null
         val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
         // Marked before, so a kill right after the restore still brings back the signer, which is the other phone's.
         stateStore.save(state.restored(copy.appId, signerId(identity)))

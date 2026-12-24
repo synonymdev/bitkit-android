@@ -168,6 +168,19 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the backup of another app never goes over the store of the app here`() = test {
+        // The identity changed while the backup was on its way.
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(byteArrayOf(9))
+        stateStore.state = state
+
+        assertNull(sut.takeBack(state, COPY))
+
+        assertTrue(steps.restored.isEmpty())
+        assertSame(state, stateStore.state)
+        assertTrue(markersAtDeletion.isEmpty())
+    }
+
+    @Test
     fun `an app that can't be taken back keeps its store, whatever stopped it`() = test {
         val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
         val errors = listOf(
