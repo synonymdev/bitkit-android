@@ -314,9 +314,12 @@ class PaymentsRepo @Inject constructor(
         return SendRequest.Lnurl(this, minSats.coerceAtLeast(1uL), maxSats.coerceAtMost(MAX_SATS), payee)
     }
 
-    /** The Lightning address when [input] is one, or else the host of the LNURL callback. */
+    /**
+     * The Lightning address when [input] is one, or else the host of the LNURL callback. A `bitcoin:` URI is never one:
+     * its parameters, such as the label, are whatever the tag or link says.
+     */
     private fun lnurlPayee(input: String, data: LnurlPayData): String? {
-        val address = input.substringAfter(':').takeIf { '@' in it && !it.contains('/') }
+        val address = input.substringAfter(':').takeIf { '@' in it && '/' !in it && '?' !in it }
         return address ?: runCatching { URI(data.callback).host }.getOrNull()
     }
 

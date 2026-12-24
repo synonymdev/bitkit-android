@@ -63,6 +63,7 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -85,6 +86,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         private val CAROL_BYTES = ByteArray(32) { 3 }
         private val ALICE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ALICE_BYTES))
         private val BOB = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        private val CAROL = checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES))
     }
 
     @get:Rule
@@ -95,7 +97,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val sparkState = MutableStateFlow(SparkState(isReady = true))
     private val activitiesChanged = MutableStateFlow(0L)
     private val isWiping = MutableStateFlow(false)
-    private val nodeChannel = createChannelDetails().copy(channelId = "channel", inboundScidAlias = SCID)
+    private val nodeChannel = createChannelDetails()
+        .copy(channelId = "channel", inboundScidAlias = SCID, isChannelReady = true)
 
     /** What the wallet did, in order. */
     private val steps = mutableListOf<String>()
@@ -123,6 +126,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
     private var channels: List<String>? = listOf("channel")
+
+    /** Whether an invoice for a contact goes to Spark now; null while that can't be told. */
+    private var goesToSpark: Boolean? = null
+
     private var isInvoiceFailing = false
     private var isUsdtEnabled = false
     private var isRestoring = false
@@ -150,6 +157,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val backupRepo = mock<BackupRepo>()
     private val sparkRepo = mock<SparkRepo> {
         on { state } doReturn sparkState
+        on { canReceive() } doAnswer { sparkState.value.run { isReady && !isExiting } }
         on { madeInvoice(any(), any()) } doAnswer { isMadeBySpark }
     }
     private val requests = mock<PaykitWalletRequests> {
@@ -185,6 +193,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.lastOnchainSyncAt).thenAnswer { lastSync() }
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenAnswer { goesToSpark }
         whenever(lightningRepo.getChannels())
             .thenAnswer { channels?.map { id -> nodeChannel.copy(channelId = id) } }
         whenever(lightningRepo.createInvoice(anyOrNull(), eq(""), eq(EXPIRY_SECONDS.toUInt()), eq(true)))
@@ -278,6 +287,19 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private fun refuse(code: String): Nothing =
         throw WalletException.NotSent(mock<WalletFailure> { on { code() } doReturn code })
 
+    // Such an invoice names no channel.
+    private fun makeOnSpark() {
+        goesToSpark = true
+        isMadeBySpark = true
+        hasRouteHints = false
+    }
+
+    private fun makeOnChannel() {
+        goesToSpark = false
+        isMadeBySpark = false
+        hasRouteHints = true
+    }
+
     /** Opens the wallet and reads its feed whole once. */
     private suspend fun TestScope.open(
         lists: PaykitContactLists = sut,
@@ -290,6 +312,14 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     /** The feed of the open wallet is read whole. */
     private fun TestScope.read(lists: PaykitContactLists = sut) {
         lists.afterReceive()
+        runCurrent()
+    }
+
+    /** The server keeps [contact], as the end of a save. */
+    private fun TestScope.save(wallet: NativeWallet, contact: ByteArray) {
+        peers += AllowedPeer(contact, kept = true, reply = null)
+        sut.contactSaved(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(contact)))
+        sut.contactsSaved()
         runCurrent()
     }
 
@@ -401,6 +431,112 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sparkState.update { SparkState(isExiting = true) }
         read()
         assertEquals(listOf(ALICE to listOf(onchain(2))), seen())
+    }
+
+    @Test
+    fun `an invoice spark made is replaced at once when a channel came that takes it, and still names its contact`() =
+        test {
+            channels = emptyList()
+            makeOnSpark()
+            open()
+            assertEquals(listOf(ALICE to list(1)), seen())
+
+            channels = listOf("channel")
+            read()
+            assertEquals(emptyList(), seen(), "Its inbound is too small")
+
+            makeOnChannel()
+            read()
+            assertEquals(listOf(ALICE to list(2)), seen())
+            assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), sut.contactsByPaymentHash())
+            read()
+            assertEquals(emptyList(), seen())
+        }
+
+    @Test
+    fun `an invoice of the channels is replaced at once when spark became ready to take it`() = test {
+        sparkState.update { SparkState(hasStartFailed = true) }
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        sparkState.update { SparkState(isReady = true) }
+        makeOnSpark()
+        read()
+        assertEquals(listOf(ALICE to list(2)), seen())
+        read()
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `an inbound that moves around the limit replaces a list at most once a day`() = test {
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        for ((number, makeOnOther) in listOf(2 to ::makeOnSpark, 3 to ::makeOnChannel)) {
+            makeOnOther()
+            now += 1.days - 1.seconds
+            read()
+            assertEquals(emptyList(), seen())
+
+            now += 1.seconds
+            read()
+            assertEquals(listOf(ALICE to list(number)), seen())
+        }
+    }
+
+    @Test
+    fun `a list still unsent gets the other invoice and keeps its address`() = test {
+        channels = emptyList()
+        makeOnSpark()
+        refusals += "transport"
+        open()
+        assertEquals(emptyList(), seen())
+
+        channels = listOf("channel")
+        makeOnChannel()
+        now += 1.minutes
+        read()
+
+        val invoice = PrivateListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "invoice2", singleUse = true)
+        assertEquals(listOf(ALICE to listOf(invoice, onchain(1))), seen())
+        assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `lists kept without what was ready stay and still name their contact until their invoice moves`() = test {
+        close(open())
+        assertEquals(listOf(ALICE to list(1)), seen())
+        val file = folder.root.resolve("contact-lists.json")
+        val kept = file.readText()
+        file.writeText(kept.replace(""","rails":["spark","channel"]""", ""))
+        assertNotEquals(kept, file.readText())
+
+        val lists = createSut()
+        open(lists)
+        assertEquals(emptyList(), seen())
+        assertEquals(mapOf("hash1" to ALICE), lists.contactsByPaymentHash())
+
+        makeOnSpark()
+        read(lists)
+        assertEquals(listOf(ALICE to list(2)), seen())
+        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
+    }
+
+    @Test
+    fun `an invoice spark made stays while the channel that is to take it names no way to it`() = test {
+        channels = emptyList()
+        makeOnSpark()
+        open()
+        seen()
+
+        channels = listOf("channel")
+        makeOnChannel()
+        hasRouteHints = false
+        repeat(2) { read() }
+
+        assertEquals(emptyList(), seen())
+        assertEquals(1, addresses)
+        assertEquals(2, invoices)
     }
 
     @Test
@@ -1149,6 +1285,143 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact's list is made beside their save and goes out once it ended, before contacts are read`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        whenever(wallet.allowList()).thenAnswer {
+            steps += "read"
+            AllowList(peers = peers.toList(), deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
+        }
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        assertEquals(listOf("invoice", "address", "backup"), steps)
+        assertEquals(1, queued)
+
+        save(wallet, BOB_BYTES)
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(listOf("invoice", "address", "backup", "send", "read"), steps)
+        assertEquals(2, queued, "Paykit is told to send it")
+        read()
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a save that fails sends nothing and leaves its list for the next`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        sut.contactsSaved()
+        read()
+        assertEquals(emptyList(), seen())
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        save(wallet, BOB_BYTES)
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(2, addresses)
+    }
+
+    @Test
+    fun `a contact removed or blocked right after their save gets no list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        listOf({ peers.removeAll { it.pubky.contentEquals(BOB_BYTES) } }, { denied += BOB_BYTES }).forEach { end ->
+            val backup = CompletableDeferred<Unit>()
+            whenever(backupRepo.backUpWalletBeforeSending()).doSuspendableAnswer {
+                backup.await()
+                true
+            }
+            sut.contactsSaving(wallet, listOf(BOB))
+            save(wallet, BOB_BYTES)
+            sut.removing(wallet, BOB) { end() }
+            backup.complete(Unit)
+            read()
+            assertEquals(emptyList(), seen())
+        }
+        verify(wallet, times(2)).withdrawListFrom(BOB_BYTES)
+    }
+
+    @Test
+    fun `contacts saved one after the other each get their own list`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        val backup = CompletableDeferred<Unit>()
+        whenever(backupRepo.backUpWalletBeforeSending()).doSuspendableAnswer {
+            backup.await()
+            true
+        }
+
+        listOf(BOB to BOB_BYTES, CAROL to CAROL_BYTES).forEach { (contact, bytes) ->
+            sut.contactsSaving(wallet, listOf(contact))
+            save(wallet, bytes)
+        }
+        backup.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(BOB to list(2), CAROL to list(3)), seen())
+    }
+
+    @Test
+    fun `a contact added while the others get new lists goes before the rest of them`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(2, seen().size)
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            answer.await()
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+
+        channels = listOf("other")
+        read()
+        sut.contactsSaving(wallet, listOf(CAROL))
+        save(wallet, CAROL_BYTES)
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(ALICE, CAROL, BOB), seen().map { it.first })
+    }
+
+    @Test
+    fun `a contact saved while the backup server can't be reached gets their list after one try`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        isBackupUploaded = false
+
+        sut.contactsSaving(wallet, listOf(BOB))
+        save(wallet, BOB_BYTES)
+
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(1, steps.count { it == "backup" })
+    }
+
+    @Test
+    fun `a save that ends after its wallet closed gives nothing out in the next one`() = test {
+        val closed = wallet()
+        val following = open(wallet = closed)
+        seen()
+        sut.contactsSaving(closed, listOf(BOB))
+        close(following)
+        open(wallet = wallet())
+
+        sut.contactSaved(closed, BOB)
+        sut.contactsSaved()
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
     fun `the allow list is read again only after a change here or after a while, and any read of it counts`() = test {
         val wallet = wallet()
         open(wallet = wallet)
@@ -1165,6 +1438,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.allowList(wallet)
         now += 14.minutes
         read()
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
         verify(wallet, times(3)).allowList()
 
         sut.contactsSaved()

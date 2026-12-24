@@ -404,6 +404,8 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
   git push origin refs/tags/v{newVersionName}
 ```
 
+For 3.3.0, coordinate both final store build numbers and run the [shared updater initialization](https://github.com/synonymdev/bitkit/blob/master/.claude/commands/updater.md#one-time-330-rollout) before public rollout. Verify the shared v2 asset before either app goes live.
+
 Confirm the remote final tag resolves to the approved RC commit. Edit the existing draft to select `v{newVersionName}`, keep its approved notes and release assets, clear **Set as a pre-release** if selected, and save it as a draft. Read back the tag, changelog, draft status and current URL. Before publication, confirm the live draft still has the approved changelog and exactly one `## Store Release Notes` section with the approved English text.
 
 Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols, mapping and matching manifest if any are missing or differ. Remove superseded candidate assets and verify the restored checksums. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
@@ -420,7 +422,7 @@ The sanity-planning handoff in step 8a runs once the intended candidates are ava
 
    This archives the validated regtest APK and iOS simulator build. In the same E2E follow-up, update the released platform entry in `config/migration-baselines.json` to `{newVersionName}` and record the uploaded asset checksum in `config/migration-checksums.json`. Open and merge that E2E change so the next release tests migration from the actual previous release.
 
-2. After the store release is live, switch to the shared `bitkit` repository and run `/updater` for Android (or Both when both platforms shipped). Confirm the published updater JSON before considering the release complete.
+2. In the shared `bitkit` repository, use `/updater` to freeze the legacy feeds at 3.3.0 once both store builds are available to everyone. For later releases, update only the shared v2 manifest after the relevant store rollout. Verify the published files before considering the release complete.
 
 ### 11. Output Summary
 

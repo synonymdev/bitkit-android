@@ -73,6 +73,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -367,6 +368,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
+        on { receivedLists } doReturn MutableStateFlow(emptyMap())
+        on { isContact(any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
@@ -993,6 +996,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `cancelled update check cannot gate the app after the response arrives`() = test {
+        val response = CompletableDeferred<ReleaseInfoDTO>()
+        whenever(appUpdaterService.getReleaseInfo()).doSuspendableAnswer { response.await() }
+        val check = launch { sut.checkCriticalAppUpdate(isDebug = false) }
+        runCurrent()
+        verifyBlocking(appUpdaterService) { getReleaseInfo() }
+        check.cancelAndJoin()
+        response.complete(releaseInfo(BuildConfig.VERSION_CODE + 1, true))
+        runCurrent()
+        assertFalse(sut.isCriticalUpdateRequired.value)
+    }
+
+    @Test
     fun `critical update clears an already showing transaction sheet`() = test {
         val details = NewTransactionSheetDetails(
             type = NewTransactionSheetType.LIGHTNING,
@@ -1215,7 +1231,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nfc tag launch rewrites a bip 321 request without an address`() = test {
+    fun `nfc tag launch hands a bip 321 request without an address to the decoder`() = test {
         val bolt11 = "lnbcrt1nfctap"
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         sut.setIsAuthenticated(true)
@@ -1225,7 +1241,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         val decoded = argumentCaptor<String>()
         verify(coreService, atLeastOnce()).decode(decoded.capture())
-        assertTrue(decoded.allValues.none { it.startsWith("bitcoin:?") }, decoded.allValues.toString())
+        assertTrue(decoded.allValues.contains("bitcoin:?lightning=$bolt11"), decoded.allValues.toString())
     }
 
     @Test
@@ -4788,6 +4804,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
         }
         verify(toastManager, times(scans.size)).enqueue(check { assertEquals("On-chain only", it.title) })
+    }
+
+    @Test
+    fun `hardware send refuses an lnurl without an address before decoding it`() = test {
+        whenever(context.getString(R.string.hardware__send_onchain_only_title)).thenReturn("On-chain only")
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager, coreService)
+        val inputs = listOf(
+            "bitcoin:?lightning=lnurl1dp68gurn8ghj7",
+            "BITCOIN:?AMOUNT=0.00002&LIGHTNING=LNURL1DP68GURN8GHJ7",
+        )
+
+        inputs.forEach { input ->
+            sut.onScanResult(input)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.AddressChange(input))
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+            assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        }
+
+        verify(coreService, never()).decode(any())
+        verify(toastManager, times(inputs.size * 2)).enqueue(check { assertEquals("On-chain only", it.title) })
     }
 
     @Test
@@ -12876,13 +12917,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         platforms = Platforms(
             android = PlatformDetails(
                 version = "1.0.0",
-                buildNumber = buildNumber,
-                notes = "Test release",
-                pubDate = "2024-01-01",
-                url = "https://example.com",
-                isCritical = isCritical,
+                buildNumber = JsonPrimitive(buildNumber),
+                minimumSupportedBuild = JsonPrimitive(if (isCritical) buildNumber else BuildConfig.VERSION_CODE),
             ),
-            ios = null,
         ),
     )
 
@@ -16588,6 +16625,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         assertTrue(plans.lastValue.sendMax)
         assertEquals(89_000uL, plans.lastValue.amountSats)
+    }
+
+    @Test
+    fun `a pubky saved since its review is no longer paid at its public address`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(
+            private = { refuse("waiting_for_list") },
+            public = { listOf(onchainDestination(1u).copy(isPublic = true)) },
+        )
+        enterContactAmount(5_000u)
+        clearInvocations(paykitRequests)
+        whenever { paykitRequests.isContact(testPublicKey) }.thenReturn(true)
+        whenever { payReviewedContact() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+
+        confirmCurrentPayment()
+
+        verify(toastManager).enqueue(check { assertEquals("ContactPaymentUnavailableToast", it.testTag) })
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(true), any()) }
+
+        // Once its own details came, the payment is reviewed again with those.
+        val own = onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS)
+        stubContactDestinations(private = { listOf(own) })
+        confirmCurrentPayment()
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
     }
 
     @Test

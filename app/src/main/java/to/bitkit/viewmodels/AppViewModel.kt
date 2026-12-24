@@ -34,6 +34,7 @@ import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransferStatus
+import com.synonym.paykit.Amount
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -101,6 +102,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
@@ -170,6 +172,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -2060,9 +2063,15 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            showHardwareOnchainOnlyValidationError()
+            return@withContext
+        }
+
         val scanResult = runSuspendCatching {
             val request = input.removeLightningSchemes()
-            check(!isRefusedScan(request)) { "Refused address-less request" }
+            check(!isRefusedScan(request)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(request)
         }
 
@@ -2830,7 +2839,7 @@ class AppViewModel @Inject constructor(
         val amount = state.enteredAmount ?: return null
         _sendUiState.update { it.copy(isLoading = true) }
         val asked = runSuspendCatching {
-            paykitRequests.contactDestinations(payment.publicKey, amount, payment.isPublic, isEntered = true)
+            contactWays(payment, amount)
                 .reachable()
                 .ifEmpty { throw PaykitRequestsError.NoDestination() }
         }
@@ -2852,6 +2861,16 @@ class AppViewModel @Inject constructor(
         }
         activeContactPayment = previewed
         return previewed
+    }
+
+    /** Where [payment] goes now: at a contact's own details once it was saved, also if it opened at its public ones. */
+    private suspend fun contactWays(payment: ContactPaymentContext, amount: Amount): List<PaykitDestination> {
+        val key = payment.publicKey
+        val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
+            paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
+        }
+        if (!payment.isPublic || !paykitRequests.isContact(key)) return ask(payment.isPublic)
+        return PaykitContactPayment.privateFirst(paykitRequests, key, ask)
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */
@@ -4870,8 +4889,14 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            rejectHardwarePaymentTarget()
+            return@withContext
+        }
+
         val scan = runSuspendCatching {
-            check(!isRefusedScan(input)) { "Refused address-less request" }
+            check(!isRefusedScan(input)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(input)
         }
             .onFailure {
@@ -8047,7 +8072,7 @@ class AppViewModel @Inject constructor(
                 return
             }
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
-            // A tapped tag goes through the same rewrite and refusal as a scanner read.
+            // A tapped tag goes through the same refusal as a scanner read.
             val value = if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
                 nfcPaymentRequest(uri.toString()) ?: return showNfcReadError()
             } else {
@@ -8481,7 +8506,8 @@ class AppViewModel @Inject constructor(
         runSuspendCatching {
             appUpdaterService.getReleaseInfo().platforms.android
         }.onSuccess {
-            if (it.isCritical && it.buildNumber > BuildConfig.VERSION_CODE) {
+            currentCoroutineContext().ensureActive()
+            if (it.updateFor(BuildConfig.VERSION_CODE) == AppUpdate.REQUIRED) {
                 _isCriticalUpdateRequired.update { true }
                 hideNewTransactionSheet()
             }

@@ -2,12 +2,21 @@ package to.bitkit.services.paykit
 
 import androidx.annotation.StringRes
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.Logger
+import kotlin.time.Duration.Companion.seconds
 
-/** The contact keeps no details for this wallet, so only its public ones are left to pay it at. */
-private val WITHOUT_DETAILS = setOf("waiting_for_list", "no_destination")
+private const val WAITING_FOR_LIST = "waiting_for_list"
+private const val NO_PRIVATE_LISTS = "no_private_lists"
+
+/** The contact keeps no details for this wallet that can be used. */
+private val WITHOUT_DETAILS = setOf(WAITING_FOR_LIST, "no_destination", NO_PRIVATE_LISTS)
 
 private val FAILED_READS = setOf("identity_unconfirmed", "identity_unavailable", "dispatch_unavailable")
 
@@ -21,21 +30,64 @@ sealed interface PaykitContactPayment {
     companion object {
         private const val TAG = "PaykitContactPayment"
 
-        /**
-         * Asks for the details [publicKey] keeps for this wallet. Only a contact without any is paid at its public
-         * ones: a read that failed, or a phone whose clock is behind, says nothing about what it keeps.
-         */
-        suspend fun resolve(requests: PaykitWalletRequests, publicKey: String): PaykitContactPayment {
-            val kept = runSuspendCatching { destinations(requests, publicKey, isPublic = false) }
-            val refusal = kept.exceptionOrNull() ?: return Open(kept.getOrThrow())
-            if (requests.failureMessage(refusal) != R.string.slashtags__error_pay_empty_msg) {
-                return failure(requests, refusal)
-            }
-            return runSuspendCatching { destinations(requests, publicKey, isPublic = true) }.fold(
+        /** How long 3.2 waited for the details a contact keeps for this wallet. */
+        private val LIST_WAIT = 12.seconds
+
+        suspend fun resolve(requests: PaykitWalletRequests, publicKey: String): PaykitContactPayment =
+            runSuspendCatching {
+                afterList(requests, publicKey) {
+                    privateFirst(requests, publicKey) { destinations(requests, publicKey, isPublic = it) }
+                }
+            }.fold(
                 onSuccess = { Open(it) },
                 onFailure = { failure(requests, it) },
             )
+
+        /** Paykit asks the contact for a list itself, so [ask] runs again only once one arrives. */
+        private suspend fun afterList(
+            requests: PaykitWalletRequests,
+            publicKey: String,
+            ask: suspend () -> List<PaykitDestination>,
+        ): List<PaykitDestination> {
+            fun Result<*>.isWaiting() = exceptionOrNull()?.let(requests::refusalCode) == WAITING_FOR_LIST
+            // From before the first ask, so none arrives unseen.
+            val known = requests.receivedLists.value[publicKey]
+            val first = runSuspendCatching { ask() }
+            if (!first.isWaiting()) return first.getOrThrow()
+            val later = withTimeoutOrNull(LIST_WAIT) {
+                requests.receivedLists.map { it[publicKey] }
+                    .distinctUntilChanged()
+                    .filter { it != known }
+                    .map { runSuspendCatching { ask() } }
+                    .first { !it.isWaiting() }
+            }
+            return (later ?: first).getOrThrow()
         }
+
+        /**
+         * Asks for the details [publicKey] keeps for this wallet, and for its public ones only if [isPaidPublicly].
+         * [ask] is told whether it reads the public ones.
+         */
+        suspend fun privateFirst(
+            requests: PaykitWalletRequests,
+            publicKey: String,
+            ask: suspend (Boolean) -> List<PaykitDestination>,
+        ): List<PaykitDestination> = runSuspendCatching { ask(false) }.getOrElse {
+            if (!isPaidPublicly(requests, publicKey, refusal = it)) throw it
+            ask(true)
+        }
+
+        /**
+         * Whether [publicKey] is paid at its public details, as Paykit refused its own ones with [refusal]. A saved
+         * contact is only when its apps send no private lists: any other may have none that can be used yet, or any
+         * more.
+         */
+        suspend fun isPaidPublicly(requests: PaykitWalletRequests, publicKey: String, refusal: Throwable): Boolean =
+            when (requests.refusalCode(refusal)) {
+                NO_PRIVATE_LISTS -> true
+                in WITHOUT_DETAILS -> !requests.isContact(publicKey)
+                else -> false
+            }
 
         private fun failure(requests: PaykitWalletRequests, error: Throwable): Failure {
             Logger.warn("A contact can't be paid now: '${PaykitWalletService.describe(error)}'", context = TAG)
@@ -74,11 +126,13 @@ sealed interface PaykitContactPayment {
     }
 }
 
-/** Why a contact can't be paid now, as the user is told: that it enabled no payments when it keeps no details. */
+/** Why a contact can't be paid now, as the user is told. */
 @StringRes
 fun PaykitWalletRequests.failureMessage(error: Throwable): Int {
     val code = refusalCode(error)
     return when {
+        // It never sent a list, or the one it sent is used up or expired.
+        code == WAITING_FOR_LIST -> R.string.contacts__pay_private_link_pending
         code in WITHOUT_DETAILS -> R.string.slashtags__error_pay_empty_msg
         code == "waiting_for_list_clock_behind" -> R.string.wallet__contact_pay_clock_behind
         code == "unsupported_endpoint" -> R.string.slashtags__error_pay_not_opened_msg
