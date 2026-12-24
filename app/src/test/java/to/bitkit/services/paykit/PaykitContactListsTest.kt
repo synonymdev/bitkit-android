@@ -63,6 +63,7 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -499,6 +500,26 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val invoice = PrivateListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "invoice2", singleUse = true)
         assertEquals(listOf(ALICE to listOf(invoice, onchain(1))), seen())
         assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `lists kept without what was ready stay and still name their contact until their invoice moves`() = test {
+        close(open())
+        assertEquals(listOf(ALICE to list(1)), seen())
+        val file = folder.root.resolve("contact-lists.json")
+        val kept = file.readText()
+        file.writeText(kept.replace(""","rails":["spark","channel"]""", ""))
+        assertNotEquals(kept, file.readText())
+
+        val lists = createSut()
+        open(lists)
+        assertEquals(emptyList(), seen())
+        assertEquals(mapOf("hash1" to ALICE), lists.contactsByPaymentHash())
+
+        makeOnSpark()
+        read(lists)
+        assertEquals(listOf(ALICE to list(2)), seen())
+        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
     }
 
     @Test
