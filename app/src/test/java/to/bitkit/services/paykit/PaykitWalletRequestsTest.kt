@@ -92,6 +92,7 @@ import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
 import java.io.File
@@ -665,6 +666,63 @@ class PaykitWalletRequestsTest {
         val unblocked = start()
         sut.afterReceive(wallet)
         assertNull(unblocked.refusal)
+    }
+
+    @Test
+    fun `a payment in doubt goes out again only while its request's payee isn't blocked`() = runTest {
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        val send = refusedPaykitSend("attempt")
+        for (status in listOf(OneTimeRequestStatus.BEING_PAID_HERE, OneTimeRequestStatus.MAY_BE_PAID)) {
+            paysInDoubt(request(1, status))
+            assertEquals(listOf(true, true, true), retry.answers(send), "$status")
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            assertEquals(1, sut.incomingRequests().size, "$status")
+            assertEquals(listOf(false, false, false), retry.answers(send), "$status")
+
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            assertEquals(listOf(true, true, true), retry.answers(send), "$status")
+        }
+    }
+
+    @Test
+    fun `a payment offered again stays here once its payee is blocked`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        val send = refusedPaykitSend("attempt")
+        paysInDoubt(request(1, OneTimeRequestStatus.MAY_BE_PAID))
+        assertTrue(retry.isOffered(send))
+        val checkMadeBefore = retry.submissionCheck(send)
+
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        assertFailsWith<OnchainSendBlockedError> { retry.submissionCheck(send) }
+        assertFailsWith<OnchainSendBlockedError> { retry.authorize(send) }
+        // Paykit hears of a block as it reads its feed, which also ends what waits for the node by then.
+        sut.afterReceive(wallet)
+        assertFailsWith<OnchainSendBlockedError> { checkMadeBefore() }
+    }
+
+    @Test
+    fun `a payment in doubt never goes out again once its request's record contradicts itself`() = runTest {
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        paysInDoubt(request)
+        whenever(request.divergent).thenReturn(true)
+
+        assertEquals(1, sut.incomingRequests().size)
+        assertEquals(listOf(false, false, false), retry.answers(refusedPaykitSend("attempt")))
+    }
+
+    // A payment from savings for [request] that may have gone out.
+    private suspend fun paysInDoubt(request: OneTimeRequest) {
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        sut.journal.begin(
+            onchainAttempt("attempt", viaSpending = false)
+                .copy(paysFor = PaykitIncomingRequest.key(request.id), state = PaykitMethodAttempt.State.SUBMITTING)
+        )
     }
 
     @Test

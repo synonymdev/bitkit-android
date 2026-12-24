@@ -1268,6 +1268,10 @@ class PaykitWalletRequests internal constructor(
         closeRequests { key -> key in paid || stopped.any { PaykitIncomingRequest.isOf(key, it) } }
     }
 
+    /** Whether the user blocked the payee of [request], which can stay listed all the same. */
+    suspend fun isPayeeBlocked(request: PaykitIncomingRequest): Boolean =
+        withContext(ioDispatcher) { request.id.payee.toHex() in blockedPeers(openWallet()) }
+
     // Whom the user blocked, from the wallet's own copy: nothing asks the server.
     private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
         wallet.blockedCounterparties().map { it.toHex() }.toSet()
