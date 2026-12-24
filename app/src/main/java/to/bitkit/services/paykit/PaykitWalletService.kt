@@ -1920,6 +1920,8 @@ class PaykitWalletService @Inject constructor(
             if (it is WalletException.Closed) return
             Logger.warn("Failed to $name: '${describe(it)}'", context = TAG)
             if (isPaused(it)) onPaused(wallet)
+            // The feed finds the removal too, and ends with it.
+            if (isRemoved(it)) feedReads.trySend(Unit)
         }
     }
 

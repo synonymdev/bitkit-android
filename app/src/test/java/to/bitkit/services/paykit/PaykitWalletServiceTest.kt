@@ -2624,6 +2624,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removal found while something is sent has the feed read at once, and closes the wallet once`() = feedTest {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isRemoved = false
+        stubReads(wallet) { if (isRemoved) throw removal() else report() }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.flush()).doSuspendableAnswer {
+            isRemoved = true
+            throw removal()
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.seconds)
+
+        verifyBlocking(wallet, times(2)) { receive() }
+        verifyBlocking(wallet, times(1)) { shutdown() }
+        verify(requests, times(1)).onAppRemoved("0102", wallet)
+        assertNull(service.nativeWallet)
+    }
+
+    @Test
     fun `a message a failed call can have left goes out after a read of the feed, which comes at once`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
