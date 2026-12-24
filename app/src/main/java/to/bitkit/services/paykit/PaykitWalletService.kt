@@ -1594,11 +1594,8 @@ class PaykitWalletService @Inject constructor(
                 besideFeed("follow whether public endpoints are shared") { publicEndpoints.get().followSharing(wallet) }
             }
             launch {
-                passes.run {
-                    besideFeed("send what waits for contacts") {
-                        letListsBeRead(wallet)
-                        wallet.flush()
-                    }
+                passes.run(before = { letListsBeRead(wallet) }) {
+                    besideFeed("send what waits for contacts") { wallet.flush() }
                 }
             }
             // They go by the last read when several came meanwhile.

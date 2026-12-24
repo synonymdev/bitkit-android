@@ -22,11 +22,17 @@ class PaykitSendPasses {
     // Where the last read of the feed ended, null after one that failed.
     private var lastRead: Pair<ULong, ULong>? = null
 
-    /** Runs one pass after the other. The first follows the first read, and what one leaves the next tries again. */
-    suspend fun run(flush: suspend () -> Unit) {
+    /**
+     * Runs one pass after the other, each once what comes [before] it is done. The first follows the first read, and
+     * what one leaves the next tries again.
+     */
+    suspend fun run(before: suspend () -> Unit = {}, flush: suspend () -> Unit) {
         asked.receive()
         var pause = FIRST_PAUSE
         while (true) {
+            before()
+            // What was asked for until now goes out with it.
+            asked.tryReceive()
             flush()
             val isAsked = withTimeoutOrNull(pause) { asked.receive() } != null
             pause = if (isAsked) FIRST_PAUSE else (pause * 2).coerceAtMost(LONGEST_PAUSE)
