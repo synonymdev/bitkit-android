@@ -130,6 +130,8 @@ class PaykitWalletRequests internal constructor(
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
+    /** The open [wallet] while its lists are shown and the user can act on them. */
+    private val listedWallet: () -> NativeWallet? = wallet,
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -298,6 +300,7 @@ class PaykitWalletRequests internal constructor(
         isExpected = { walletService.get().isWalletExpected() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
+        listedWallet = { walletService.get().listedWallet },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -990,7 +993,7 @@ class PaykitWalletRequests internal constructor(
         } finally {
             // Whatever its answer, Paykit may have kept the payment.
             onStoreChanged()
-            if (result !is PaykitPayResult.Outcome && payment in unanswered) record(null, payment, wallet)
+            if (result !is PaykitPayResult.Outcome && payment in unanswered) record(result, payment, wallet)
             if (result == null || result is PaykitPayResult.Pending) keepUnanswered(payment.attemptId, obligation)
             journal.note(end)
         }
@@ -1120,38 +1123,56 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
         when (val decision = result.decision) {
             is PaymentDecision.Outcome -> {
-                val isWatched = payment.isShown()
-                val recording = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    record(decision.outcome, payment, wallet, isWatched)
-                }
+                val answer = PaykitPayResult.Outcome(decision.outcome)
+                val recording = scope.launch(start = CoroutineStart.UNDISPATCHED) { record(answer, payment, wallet) }
                 // Paykit has it as paid for good, so a user who looks on needn't wait for a wallet that is busy.
                 val isPaid = PaykitOutcomeRank.of(decision.outcome) == PaykitOutcomeRank.PAID
-                if (!isPaid || !isWatched) recording.join()
-                PaykitPayResult.Outcome(decision.outcome)
+                if (!isPaid || !payment.isShown()) recording.join()
+                answer
             }
 
             is PaymentDecision.Error -> refusedResult(decision.error, wallet, hasBegun = payment.attemptId != null)
         }
     }
 
-    // Acts on [answer], if Paykit gave one, and on what the feed brought of [payment] before. The pay went through: a
-    // failure to record it never fails it, and the feed hands the outcome over again, as it is not acknowledged.
+    // Acts on the outcome Paykit answered, if any, and on what the feed brought of [payment] before. The pay went
+    // through: a failure to record it never fails it, and the feed hands the outcome over again, as it is not
+    // acknowledged.
     private suspend fun record(
-        answer: PaymentOutcome?,
+        result: PaykitPayResult?,
         payment: UnansweredPayment,
         wallet: NativeWallet,
-        isShown: Boolean = payment.isShown(),
     ) = withContext(NonCancellable) {
         runSuspendCatching {
             outcomesMutex.withLock {
                 unanswered -= payment
-                applyOutcomes(payment.outcomes + listOfNotNull(answer), wallet, isShown)
+                val answer = (result as? PaykitPayResult.Outcome)?.outcome
+                // The strongest first, so none is told that another one overtook.
+                val outcomes = (payment.outcomes + listOfNotNull(answer)).sortedByDescending(PaykitOutcomeRank::of)
+                applyOutcomes(outcomes, wallet) { payment.isShown() && isLeftToScreen(it, result) }
             }
         }.onFailure {
             Logger.warn(
                 "Failed to handle a Paykit payment outcome: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
+        }
+    }
+
+    /**
+     * Whether the screen that made a payment goes on to tell its [outcome] once it has the [result]: the end that was
+     * answered, or any one while it waits for that. A refusal says that nothing was sent. No screen tells that a
+     * payment may have gone out.
+     */
+    private fun isLeftToScreen(outcome: PaymentOutcome, result: PaykitPayResult?): Boolean {
+        val end = PaykitOutcomeRank.of(outcome).takeIf { it >= PaykitOutcomeRank.FAILED } ?: return false
+        return when (result) {
+            is PaykitPayResult.Outcome ->
+                PaykitOutcomeRank.of(result.outcome).let { it == end || it < PaykitOutcomeRank.FAILED }
+
+            is PaykitPayResult.Pending -> true
+            is PaykitPayResult.Refused -> end == PaykitOutcomeRank.FAILED
+            is PaykitPayResult.MayBePaid, null -> false
         }
     }
 
@@ -1822,11 +1843,15 @@ class PaykitWalletRequests internal constructor(
             val payment = unanswered.firstOrNull { (it.attemptId ?: plans.attemptId) == attemptId && it.isShown() }
             payment?.outcomes?.add(outcome) == true
         }
-        applyOutcomes(others, wallet, isShown = false)
+        applyOutcomes(others, wallet) { false }
     }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
-    private suspend fun applyOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet, isShown: Boolean) {
+    private suspend fun applyOutcomes(
+        outcomes: List<PaymentOutcome>,
+        wallet: NativeWallet,
+        isShown: (PaymentOutcome) -> Boolean,
+    ) {
         // A wallet closed meanwhile, as for a sign-out or wipe, may have its store deleted: nothing of it is written.
         if (outcomes.isEmpty() || wallet() !== wallet) return
         val payments = wallet.payments()
@@ -1837,7 +1862,7 @@ class PaykitWalletRequests internal constructor(
                 val attempt = runCatching { journal.attempt(attemptId) }.getOrNull()
                 val payment = payments.firstOrNull { it.attemptId == attemptId }
                 if (PaykitOutcomeRank.of(outcome) == PaykitOutcomeRank.FAILED) releaseFailed(attemptId, payment)
-                effects()?.apply(outcome, payment, attempt, isShown)
+                effects()?.apply(outcome, payment, attempt, isShown(outcome))
             },
             acknowledge = { wallet.acknowledgePaymentOutcome(it) },
         )
@@ -2140,7 +2165,7 @@ class PaykitWalletRequests internal constructor(
 
     // endregion
 
-    private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
+    private fun openWallet(): NativeWallet = listedWallet() ?: throw PaykitWalletClosedError()
 
     private fun openContactWallet(): NativeWallet {
         if (!canPayWithoutRequest) throw PaykitRequestsError.PayWithoutRequestUnavailable()
@@ -2216,7 +2241,10 @@ class PaykitWalletRequests internal constructor(
 
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
-    /** [isShown] says that the user already sees how the payment ended, as on the Send sheet that made it. */
+    /**
+     * [isShown] leaves telling the [outcome] to the screen that made the payment, as the Send sheet, which shows it or
+     * has it told once it closes.
+     */
     suspend fun apply(
         outcome: PaymentOutcome,
         payment: PaymentEntry?,

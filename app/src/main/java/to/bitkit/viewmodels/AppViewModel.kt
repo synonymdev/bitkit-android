@@ -3288,7 +3288,7 @@ class AppViewModel @Inject constructor(
                         PaykitRouteUi.SpendingOnchain(
                             feeSats = quoted.sats,
                             swapProvider = quoted.swapProvider,
-                            swapProviderName = pubkyRepo.contacts.value.firstOrNull { contact ->
+                            swapProviderName = pubkyRepo.namedContacts.value.firstOrNull { contact ->
                                 PubkyPublicKeyFormat.matches(contact.publicKey, quoted.swapProvider)
                             }?.name,
                         )
@@ -3450,6 +3450,21 @@ class AppViewModel @Inject constructor(
             null -> paykitRequests.payContact(payment.publicKey, plan, destination, isShown)
             else -> paykitRequests.payRequest(request, plan, destination, isShown)
         }
+    }.onSuccess { (result, attempt) ->
+        if (session == sendSession) noteToldEnd(result, attempt, plan.rail)
+    }
+
+    /** The open sheet goes on to tell how a payment on [rail] ended when [result] says so, so nothing else does. */
+    private fun noteToldEnd(result: PaykitPayResult, attempt: PaykitMethodAttempt?, rail: PaykitMethodAttempt.Rail) {
+        if (result is PaykitPayResult.Refused) attempt?.let { pendingPaymentRepo.showedEnd(it.attemptId, false) }
+        val outcome = (result as? PaykitPayResult.Outcome)?.outcome ?: return
+        val rank = PaykitOutcomeRank.of(outcome)
+        // The USDT review shows how the transfer goes, not that Paykit has it as paid.
+        val isTold = rank == PaykitOutcomeRank.FAILED ||
+            rank == PaykitOutcomeRank.PAID && rail != PaykitMethodAttempt.Rail.USDT
+        if (isTold) {
+            pendingPaymentRepo.showedEnd(PaykitOutcomeRank.attemptId(outcome), rank == PaykitOutcomeRank.PAID)
+        }
     }
 
     /** Shows the earlier savings payment that is still open, as only one is sent at a time. False without one. */
@@ -3558,7 +3573,11 @@ class AppViewModel @Inject constructor(
                 )
             )
             when {
-                isObserved -> resolveSettledPendingSend(paymentId)
+                isObserved -> {
+                    attempt?.let { pendingPaymentRepo.resolveUnseenEnd(it.attemptId) }
+                    resolveSettledPendingSend(paymentId)
+                }
+
                 attempt != null && result !is PaykitPayResult.MayBePaid ->
                     followToEnd(attempt.attemptId, state.amount, session)
             }
@@ -3967,7 +3986,7 @@ class AppViewModel @Inject constructor(
             ?: "$sats sats"
 
     private fun allowanceContactName(publicKey: String): String =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        pubkyRepo.namedContacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?.name
             ?.takeIf { it.isNotBlank() }
             ?: PubkyPublicKeyFormat.display(publicKey)
@@ -7374,7 +7393,9 @@ class AppViewModel @Inject constructor(
             }
         }
         usdtPayment = null
-        pendingPaymentRepo.leaveScreen()
+        pendingPaymentRepo.leaveScreen().forEach { isPaid ->
+            if (isPaid) notifyPendingPaymentSucceeded() else notifyPendingPaymentFailed()
+        }
     }
 
     suspend fun resetSendState(
@@ -7427,7 +7448,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun contactProfile(publicKey: String): PubkyProfile =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        pubkyRepo.namedContacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?: PubkyProfile.placeholder(publicKey)
 
     /** Runs [prepare] to its end as the one preparation there is, so another payment taking Send over ends it. */
