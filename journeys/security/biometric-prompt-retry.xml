@@ -1,0 +1,31 @@
+<journey name="biometric prompt retry after cancel">
+  <description>
+    On a check that accepts biometrics only, cancelling the system prompt leaves the "Authenticate
+    with Biometrics" screen. Every tap on that screen shows the prompt again. It used to depend on
+    timing and about half of the taps did nothing.
+
+    Precondition: onboarded dev wallet with a PIN and biometrics enabled (Settings ▸ Security ▸
+    "Biometrics instead of PIN" is on), and a fingerprint enrolled on the device; see the
+    fingerprint row under Capabilities in `journeys/README.md`. Start unlocked on the wallet home
+    screen. The setting ends as it started.
+
+    The prompt belongs to the system: `adb shell uiautomator dump` lists its "Confirm Biometrics"
+    title and "Use PIN code" button, and screenshots are black while it is open. The dump does not
+    show whether a settings row is on, so check that on a screenshot.
+  </description>
+  <actions>
+    <action>Tap the menu button (tag "HeaderMenu") and tap Settings (tag "DrawerSettings")</action>
+    <action>Tap the Security tab (tag "Tab-security")</action>
+    <action>Verify the "Biometrics instead of PIN" row (tag "UseBiometryInstead") is on and tap it</action>
+    <action>Verify the system prompt "Confirm Biometrics" is visible</action>
+    <action>Tap "Use PIN code" in the prompt</action>
+    <action>Verify the prompt is gone, the screen (tag "Biometrics") shows "Authenticate with Biometrics" and no PIN pad (tag "PinPad") is visible</action>
+    <action>Tap the middle of the screen (tag "Biometrics") and verify the prompt is visible again</action>
+    <action>Repeat the previous step 5 times, tapping "Use PIN code" before each tap, and verify that every tap shows the prompt</action>
+    <action>Tap "Use PIN code" in the prompt, then press back</action>
+    <action>Verify the "Biometrics instead of PIN" row (tag "UseBiometryInstead") is still on</action>
+    <action>Tap the row, tap "Use PIN code" in the prompt, tap the middle of the screen (tag "Biometrics") and touch the enrolled finger</action>
+    <action>Verify the Security tab is back and the row (tag "UseBiometryInstead") is off</action>
+    <action>Tap the row, touch the enrolled finger and verify the row is on again</action>
+  </actions>
+</journey>

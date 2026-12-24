@@ -105,10 +105,10 @@ class LaunchRequestTest {
     }
 
     @Test
-    fun `a bip321 tag without an address asks for a send of its lightning invoice`() {
+    fun `a bip321 tag without an address asks for a send of that uri`() {
         val uri = "bitcoin:?lightning=lnbcrt1abc"
 
-        assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), fromTag(data = uri, texts = listOf(uri)))
+        assertEquals(LaunchRequest.Send(uri), fromTag(data = uri, texts = listOf(uri)))
     }
 
     @Test

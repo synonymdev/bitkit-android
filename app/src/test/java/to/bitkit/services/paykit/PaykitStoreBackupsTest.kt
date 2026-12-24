@@ -159,7 +159,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
             uploading.await()
             order += "saved"
         }
-        whenever { remote.remove(IDENTITY, APP_ID) }.doSuspendableAnswer { order += "removed" }
+        whenever { remote.remove(IDENTITY, APP_ID, 1uL, 4uL) }.doSuspendableAnswer { order += "removed" }
         sut.onRead(wallet(), report(4uL))
         val upload = launch { sut.upload() }
         runCurrent()
@@ -173,6 +173,18 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         sut.upload()
 
         assertEquals(listOf("saved", "removed"), order)
+    }
+
+    @Test
+    fun `the backup of an app that ended stays while nothing tells whether another phone made it`() = test {
+        sut.remove(IDENTITY, APP_ID)
+        sut.onRead(wallet(), report(4uL))
+        sut.forgetReads()
+        sut.remove(IDENTITY, APP_ID)
+        sut.onRead(wallet(ByteArray(16)), report(4uL))
+        sut.remove(IDENTITY, APP_ID)
+
+        verifyBlocking(remote, never()) { remove(any(), any(), any(), any()) }
     }
 
     @Test

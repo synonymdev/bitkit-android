@@ -318,6 +318,16 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an lnurl in a bitcoin uri is named by its host, not by an address in the uri`() = test {
+        for (param in listOf("label=pay@shop.example", "message=a@b")) {
+            val uri = "bitcoin:?$param&lightning=lnurl1abc"
+            decoder.inputs[uri] = Scanner.LnurlPay(lnurl())
+
+            assertEquals("pay.example", assertIs<SendRequest.Lnurl>(sut.parse(uri).getOrThrow()).payee)
+        }
+    }
+
+    @Test
     fun `an lnurl link loses its scheme, and an uppercase one is read lowercase`() = test {
         decoder.inputs["lnurl1abc"] = Scanner.LnurlPay(lnurl())
 
@@ -373,17 +383,18 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address-less request the phone refuses is refused before the decoder`() = test {
-        val refused = listOf(
-            "bitcoin:?lightning=$BOLT11&lightning=$BOLT11",
-            "bitcoin:?amount=0.001BTC&lightning=$BOLT11",
-            "LIGHTNING:BITKIT://BITCOIN:?LIGHTNING=${BOLT11.uppercase()}&LIGHTNING=${BOLT11.uppercase()}",
-        )
-        refused.forEach { decoder.inputs[PaymentsRepo.decoderInput(it)] = lightning(BOLT11, amountSats = 500uL) }
+    fun `an address-less request is left to the decoder`() = test {
+        // bitkit-core checks an address-less URI itself: it reads the first invoice, and refuses an amount the
+        // invoice does not state.
+        val twoInvoices = "LIGHTNING:BITKIT://BITCOIN:?LIGHTNING=${BOLT11.uppercase()}&LIGHTNING=${BOLT11.uppercase()}"
+        decoder.inputs[PaymentsRepo.decoderInput(twoInvoices)] = lightning(BOLT11, amountSats = 500uL)
         decoder.inputs["bitcoin:?lightning=$BOLT11"] = lightning(BOLT11, amountSats = 500uL)
 
-        refused.forEach { assertIs<SendError.Invalid>(sut.parse(it).exceptionOrNull(), it) }
         assertEquals(SendRequest.Invoice(BOLT11, 500uL, null), sut.parse("bitcoin:?lightning=$BOLT11").getOrThrow())
+        assertEquals(SendRequest.Invoice(BOLT11, 500uL, null), sut.parse(twoInvoices).getOrThrow())
+        val mismatched = "bitcoin:?amount=0.001BTC&lightning=$BOLT11"
+        assertIs<SendError.Invalid>(sut.parse(mismatched).exceptionOrNull())
+        assertTrue(PaymentsRepo.decoderInput(mismatched) in decoder.decoded, decoder.decoded.toString())
     }
 
     @Test

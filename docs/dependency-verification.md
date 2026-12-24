@@ -31,9 +31,16 @@ The script records release dependencies with the tnet flavor, because a mainnet 
 
 ## Dependabot
 
-Dependabot does not update `gradle/verification-metadata.xml`, so its Gradle PRs fail CI. To fix one, check out its branch, run `just deps`, commit the file and push.
+Dependabot does not update `gradle/verification-metadata.xml`, so the first CI run of its Gradle PRs fails. The `Dependabot Verification Metadata` workflow then regenerates the file and pushes it to the PR branch:
 
-After someone else pushes to a Dependabot branch, Dependabot stops rebasing that PR. If the PR needs a fresh update, comment `@dependabot recreate` and regenerate the file again.
+1. One job runs `scripts/update-verification-metadata.sh` with a read-only token, because it executes the new dependency versions.
+2. A second job, which has write access and runs no Gradle, checks the result and commits only this file. It fails if the `<configuration>` block changed, or if a recorded checksum changed or disappeared.
+
+Review the version bumps and the new entries in the PR, then select **Approve workflows to run** so CI runs on the new commit. CI builds and runs the new dependency versions, and may do so with the repository's secrets. GitHub asks for this approval because the commit is pushed with the workflow token.
+
+The commit message contains `[dependabot skip]`, so Dependabot can still rebase the PR. A rebase drops the commit, and the workflow runs again.
+
+If the workflow fails, for example because a bump does not compile, check out the branch, fix the cause, run `just deps`, commit the file and push. After someone pushes a commit without `[dependabot skip]`, Dependabot stops rebasing that PR. If the PR then needs a fresh update, comment `@dependabot recreate`.
 
 ## Host-specific artifacts
 
