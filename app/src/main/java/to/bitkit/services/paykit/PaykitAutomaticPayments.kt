@@ -285,12 +285,9 @@ class PaykitAutomaticPayments internal constructor(
         // One that closed meanwhile stopped nothing.
         val wallet = wallet() ?: return emptyList()
         val active = activeWhileEnabled(wallet)
-        val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
+        val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList())
         journal.update { kept ->
-            // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
-            val accepted = listed.filter {
-                it.acceptedAtMs != null && it.lifecycle != AllowanceStatus.AWAITING_CONFLICT_CHECK
-            }.ids
+            val accepted = listed.filter { it.wasAccepted }.ids
             kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
         }
         if (active == null || !requests().isSynced) return emptyList()
@@ -352,6 +349,10 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun NativeWallet.admitsContact(publicKey: String): Boolean =
         PubkyPublicKeyFormat.toBytes(publicKey)?.let { admits(it) } == true
+
+    // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
+    private val PaykitAllowance.wasAccepted: Boolean
+        get() = isAllower && acceptedAtMs != null && lifecycle != AllowanceStatus.AWAITING_CONFLICT_CHECK
 
     private fun PaykitAllowance.isFrom(request: PaykitIncomingRequest): Boolean =
         PubkyPublicKeyFormat.matches(counterparty, request.payee)
@@ -436,13 +437,15 @@ class PaykitAutomaticPayments internal constructor(
             when {
                 payers.isEmpty() -> Unit
                 !isStillUnanswered(request, paying) -> Unit
-                fitting.isEmpty() -> onLimitReached(request, sats, paying)
+                fitting.isEmpty() -> onLimitReached(request, sats)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
             }
+            // However it ended: while a payment runs, a contact can be gone and back before the next review.
+            noteRemovedContacts()
         }
         if (!hasStarted) return
         // The Allowances show what they paid.
@@ -461,7 +464,7 @@ class PaykitAutomaticPayments internal constructor(
         when (result) {
             PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED ->
-                if (isStillUnanswered(request, paying)) onLimitReached(request, sats, paying)
+                if (isStillUnanswered(request, paying)) onLimitReached(request, sats)
 
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.REFUSED -> {
@@ -470,19 +473,31 @@ class PaykitAutomaticPayments internal constructor(
                 requests().notifyChanged()
             }
 
-            // What stopped it says when to go on, such as the app that is back on screen. Only a contact who was
-            // removed doesn't, and may be back before the next review.
-            PaykitAutomaticPayResult.STOPPED -> noteRemovedContacts(paying)
+            // What stopped it says when to go on, such as the app that is back on screen.
+            PaykitAutomaticPayResult.STOPPED -> Unit
         }
         return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
     }
 
-    /** Notes which of the [paying] Allowances stopped with their contact's removal, as [review] does. */
-    private suspend fun noteRemovedContacts(paying: List<PaykitAllowance>) = reviewMutex.withLock {
-        // One that closed meanwhile stopped nothing.
-        val wallet = wallet() ?: return@withLock
-        val removed = paying.filterNot { wallet.admitsContact(it.counterparty) }.ids
-        if (removed.isNotEmpty()) journal.update { it.withStopped(removed) }
+    /**
+     * Notes which Allowances stopped with their contact's removal, as [review] does: once the contact is back, nothing
+     * tells that they were gone.
+     */
+    private suspend fun noteRemovedContacts() = withContext(ioDispatcher) {
+        runSuspendCatching {
+            reviewMutex.withLock {
+                // One that closed meanwhile stopped nothing.
+                val wallet = wallet() ?: return@withLock
+                val kept = journal.read()
+                val removed = allowances.current().filter {
+                    it.wasAccepted && kept.startOf(it) != null && !wallet.admitsContact(it.counterparty)
+                }.ids
+                if (removed.isNotEmpty()) journal.update { it.withStopped(removed) }
+            }
+        }.onFailure {
+            Logger.warn("Failed to note removed contacts: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
+        Unit
     }
 
     // Nothing else tells the lists when a request has waited long enough to be shown, as while no read goes through.
@@ -518,9 +533,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
-    private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong, paying: List<PaykitAllowance>) {
-        // Its contact can be removed while the request is looked at again, and be back before the next review.
-        if (wallet()?.admitsContact(request.payee) != true) return noteRemovedContacts(paying)
+    private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
+        // Its contact can be removed while the request is looked at again.
+        if (wallet()?.admitsContact(request.payee) != true) return
         settle(request)
         _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }

@@ -363,6 +363,42 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact blocked during a payment, and back, starts over however that ended`() = runTest {
+        val events = events()
+        startPaying()
+        val ends = listOf<(RequestId) -> PaymentResult>(
+            ::paidResult,
+            ::failedResult,
+            { refused(WalletException.NotSent(failure("blocked"))) },
+            { refused(WalletException.NotSent(failure("counterparty_blocked"))) },
+            { refused(WalletException.RetryLater(failure("waiting_for_list"))) },
+            { refused(WalletException.RetryLater(failure("allowance_limit"))) },
+        )
+        ends.forEachIndexed { index, end ->
+            nowMs += MINUTE
+            val request = receive(3 * index + 1)
+            val older = receive(3 * index + 2)
+            pay = {
+                setBlocked(true)
+                end(it)
+            }
+            sut.afterReceive()
+            assertEquals(request, paid.last().first, "$index")
+            pay = { paidResult(it) }
+
+            setBlocked(false)
+            sut.afterReceive()
+            assertEquals(request, paid.last().first, "$index")
+            assertLeftToUser(older)
+
+            val later = receive(3 * index + 3)
+            sut.afterReceive()
+            assertEquals(listOf(request, later), paid.takeLast(2).map { it.first }, "$index")
+        }
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
         startPaying()
         val request = receive(1)
@@ -1067,10 +1103,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a failed automatic payment is the user's to pay for good`() = runTest {
         startPaying()
-        pay = {
-            attempt(it, PaykitMethodAttempt.State.FAILED)
-            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")), emptyList())
-        }
+        pay = ::failedResult
         val request = receive(1)
 
         repeat(2) { sut.afterReceive() }
@@ -1954,6 +1987,20 @@ class PaykitAutomaticPaymentsTest {
         val index = received.indexOfFirst { it.id == id }
         received[index] = received[index].copy(status = OneTimeRequestStatus.PAID, allowance = ALLOWANCE.fromHex())
         return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+    }
+
+    private fun failedResult(id: RequestId): PaymentResult {
+        attempt(id, PaykitMethodAttempt.State.FAILED)
+        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")), emptyList())
+    }
+
+    /** As by another app of the identity, which starts no review here. Open requests read as blocked meanwhile. */
+    private fun setBlocked(isBlocked: Boolean) {
+        isAdmitted = !isBlocked
+        val from = if (isBlocked) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
+        val to = if (isBlocked) OneTimeRequestStatus.BLOCKED else OneTimeRequestStatus.OPEN
+        received.replaceAll { if (it.status == from) it.copy(status = to) else it }
+        requests.notifyChanged()
     }
 
     private fun attempt(id: RequestId, state: PaykitMethodAttempt.State, allowance: String? = ALLOWANCE) {
