@@ -393,12 +393,12 @@ class SubscriptionsScreenTest {
     }
 
     @Test
-    fun `proposal Bitkit can't pay or answer stays listed but can't be subscribed to`() {
+    fun `proposal Bitkit can't pay stays listed but can't be subscribed to`() {
         val proposal = subscription(RecurrenceUnit.MONTH).copy(state = State.PROPOSED, wasAccepted = false)
         val hourly = subscription(RecurrenceUnit.HOUR).copy(state = State.PROPOSED)
 
         assertTrue(proposal.isProposalActionable(now))
-        for (it in listOf(hourly, proposal.copy(isAmountSupported = false), proposal.copy(isAnswerable = false))) {
+        for (it in listOf(hourly, proposal.copy(isAmountSupported = false))) {
             assertTrue(it.isProposalVisible(now))
             assertFalse(it.isProposalActionable(now))
         }

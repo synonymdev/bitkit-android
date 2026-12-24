@@ -76,8 +76,10 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
     private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
     private val receivingMethods = MutableStateFlow(listOf(LIGHTNING, ONCHAIN))
+    private val lightningInboundSats = MutableStateFlow<ULong?>(null)
     private val receivingMethodsRepo = mock<PaykitReceivingMethodsRepo> {
         on { paykitReceivingMethods } doReturn receivingMethods
+        on { lightningInboundSats } doReturn lightningInboundSats
     }
     private val clock = mock<Clock> { on { now() } doReturn NOW }
 
@@ -390,6 +392,22 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
         assertFalse(sut.uiState.value.isSending)
         assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a request offers spending only while the channels can take its amount in`() = test {
+        val sut = createSut()
+        lightningInboundSats.value = 10_000uL
+        sut.startFromContacts()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        assertEquals(listOf(ONCHAIN), sut.uiState.value.selectedMethods)
+
+        sut.prefill(25_000uL, "")
+        assertEquals(listOf(ONCHAIN), sut.uiState.value.selectedMethods)
+
+        // Spark connected, which takes any amount.
+        lightningInboundSats.value = null
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
     }
 
     @Test

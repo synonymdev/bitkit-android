@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -498,6 +499,9 @@ class AppViewModel @Inject constructor(
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
     private val isSendApprovalPending = MutableStateFlow(false)
 
+    /** Whether the Send sheet shows how its payment went; see [onPaymentResultShown]. */
+    private val isPaymentResultShown = MutableStateFlow(false)
+
     /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
     private var swipedOnchainFee: Pair<Long, OnchainFeeUi>? = null
 
@@ -838,7 +842,14 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            ToastEventBus.events.collect {
+            ToastEventBus.events.filterNot { it.waitsForUnlock }.collect {
+                toast(it)
+            }
+        }
+        viewModelScope.launch {
+            // Only the latest one is kept until the unlock.
+            ToastEventBus.events.filter { it.waitsForUnlock }.collectLatest {
+                isAuthenticated.first { isUnlocked -> isUnlocked }
                 toast(it)
             }
         }
@@ -1068,7 +1079,9 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // The PIN lock and a reset cover the sheet and leave it set.
-                combine(_currentSheet, _isAuthenticated) { sheet, isUnlocked -> sheet is Sheet.Send && isUnlocked }
+                combine(_currentSheet, _isAuthenticated, isPaymentResultShown) { sheet, isUnlocked, isEnded ->
+                    sheet is Sheet.Send && isUnlocked && !isEnded
+                }
                     .distinctUntilChanged()
                     .collect { backupRepo.setPayScreenOpen(it) }
             } finally {
@@ -2848,10 +2861,11 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        val current = runSuspendCatching { paykitRequests.current(request) }.getOrNull() ?: return
-        if (!current.isOver || reviewedRequest()?.key != request.key) return
+        // A list that can't be read closes nothing; one without the request does.
+        val current = runSuspendCatching { paykitRequests.current(request) }.getOrElse { return }
+        if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
-        val isExpired = current.status == PaykitIncomingRequest.Status.EXPIRED
+        val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
         toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
     }
 
@@ -3049,19 +3063,21 @@ class AppViewModel @Inject constructor(
 
     /**
      * With no node start coming, or one that takes longer than [awaitRouteBalances] waits, a request waits for the node
-     * to run: a balance no running node confirmed never tells how it is paid. Spark and USDT need no node.
+     * to run, also when it stops again meanwhile: a balance no running node confirmed never tells how it is paid. Spark
+     * and USDT need no node.
      */
     private suspend fun awaitRunningNode(
         payment: ContactPaymentContext,
         route: PaykitRouteUi,
         walletGeneration: Long?,
     ) {
-        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
         if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
-        val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
-        if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
-        lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
-        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+        while (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
+            val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
+            if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
+            lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
+            waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
+        }
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
@@ -6753,6 +6769,9 @@ class AppViewModel @Inject constructor(
      */
     fun onSendApprovalChange(isPending: Boolean) = isSendApprovalPending.update { isPending }
 
+    /** Records whether the Send sheet shows its payment as sent, pending or failed: no backup waits for it then. */
+    fun onPaymentResultShown(isShown: Boolean) = isPaymentResultShown.update { isShown }
+
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
      * not change the amount or fee on screen. Refuses it if one is already changing them, or has changed them from what
@@ -8128,6 +8147,7 @@ class AppViewModel @Inject constructor(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
             description = context.getString(message),
+            waitsForUnlock = true,
         )
         if (answer.ending != PaykitRingShopEnding.FAILED && isShownOrPending(sheet)) hideSheet()
     }

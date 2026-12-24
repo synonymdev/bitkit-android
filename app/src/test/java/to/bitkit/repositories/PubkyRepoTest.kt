@@ -1449,6 +1449,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile created again on pubky app needs no setup here any more`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        sut.loadProfile()
+        assertNull(sut.profile.value)
+        assertTrue(profileSetupPending.value, "deleted on pubky.app")
+
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+        sut.loadProfile()
+
+        assertEquals("Again", sut.profile.value?.name)
+        assertFalse(profileSetupPending.value)
+    }
+
+    @Test
     fun `createIdentity does not restore against a profile from an earlier lookup after a failed one`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
@@ -2051,6 +2067,7 @@ class PubkyRepoTest : BaseUnitTest() {
             resetForCase()
             clearInvocations(paykitWalletService)
             authenticateForTesting(publicKey = VALID_SELF_KEY)
+            clearInvocations(pubkyService)
             whenever(paykitWalletService.signOut()).doSuspendableAnswer { stopWallet() }
             val startedAt = currentTime
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
@@ -2062,8 +2079,11 @@ class PubkyRepoTest : BaseUnitTest() {
             assertTrue(currentTime - startedAt <= 5_000, case)
             assertNull(sut.publicKey.value, case)
             assertNull(sut.signIn.value, case)
-            verifyBlocking(pubkyService) { clearSessionAccess() }
+            // None of its steps takes the time of another.
             verifyBlocking(paykitWalletService) { signOut() }
+            verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            verifyBlocking(pubkyService) { signOut() }
+            verifyBlocking(pubkyService) { clearSessionAccess() }
             verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         }
     }

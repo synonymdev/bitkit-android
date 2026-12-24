@@ -287,6 +287,9 @@ class PubkyRepo @Inject constructor(
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
 
+        /** The part of it that the end of the session on the homeserver has for itself. */
+        private val SIGN_OUT_REVOKE_TIMEOUT = 2.seconds
+
         // pubky.app profile limits (pubky-app-specs), applied to a profile written without a base.
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
         private const val PUBKY_APP_BIO_MAX_LENGTH = 160
@@ -1337,7 +1340,10 @@ class PubkyRepo @Inject constructor(
                 }
                 invalidateReadOnlyProfile()
                 cacheMetadata(loaded.profile, isCurrentLoad)
-                if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                if (loaded.revision != null) {
+                    endProfileSetup(isCurrentLoad)
+                    markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                }
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1363,6 +1369,16 @@ class PubkyRepo @Inject constructor(
         } finally {
             _isLoadingProfile.update { false }
         }
+    }
+
+    // A profile still to be set up here was created on pubky.app meanwhile, so its owner isn't asked for one any more
+    // and its public endpoints are shared.
+    private suspend fun endProfileSetup(isCurrentLoad: () -> Boolean) {
+        runSuspendCatching {
+            if (settingsStore.isPubkyProfileSetupPending.first() && isCurrentLoad()) {
+                settingsStore.setPubkyProfileSetupPending(false)
+            }
+        }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
     }
 
     private suspend fun loadReadOnlyProfile() = withContext(ioDispatcher) {
@@ -3529,17 +3545,20 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching {
                 tearingDown {
                     var isRemovalOwed = publicKey != null
-                    withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
-                        // Before the session it writes through is revoked. A slow stop finishes by itself.
-                        stopPaykitWallet()
+                    // Both before the session they write through is revoked, and side by side, so that neither takes
+                    // the other's time.
+                    withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) {
+                        // A slow stop finishes by itself.
+                        launch { stopPaykitWallet() }
                         // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a
                         // rolled back adoption or creation never does, as the identity may still be live on another
                         // device.
                         if (publicKey != null) {
                             isRemovalOwed = !deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
                         }
-                        signOutRemotely()
-                    } ?: Logger.warn("Signed out before the network finished", context = TAG)
+                    } ?: Logger.warn("Signed out before what the identity shares was withdrawn", context = TAG)
+                    withTimeoutOrNull(SIGN_OUT_REVOKE_TIMEOUT) { signOutRemotely() }
+                        ?: Logger.warn("Signed out before the homeserver ended the session", context = TAG)
                     endRingRequests()
                     if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.

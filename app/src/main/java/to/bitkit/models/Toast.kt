@@ -12,6 +12,8 @@ data class Toast(
     val interruptible: Boolean = true,
     /** A queued toast is replaced by a newer one with the same key, so only the latest status shows. */
     val replaceKey: String? = null,
+    /** Whether it waits for the unlock while the app is locked, as behind the lock it would come and go unseen. */
+    val waitsForUnlock: Boolean = false,
 ) {
     enum class ToastType { SUCCESS, INFO, LIGHTNING, WARNING, ERROR }
 

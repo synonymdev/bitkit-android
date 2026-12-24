@@ -2545,7 +2545,11 @@ class PaykitWalletRequestsTest {
         assertNull(paid.copy(receiptMsgId = null).usdtResult)
         assertNull(paid.copy(receiptMsgId = null, usdtUnits = 6uL).usdtResult)
         assertNull(paid.copy(status = PaykitSentRequest.Status.PROOF_RECEIVED).usdtResult)
-        assertNull(paid.copy(paidWith = PaykitMethodAttempt.Rail.LIGHTNING).usdtResult)
+        // Its receipt says what paid it, also when bitcoin arrived for it too.
+        assertEquals(
+            PaykitSentRequest.UsdtResult.VERIFIED,
+            paid.copy(paidWith = PaykitMethodAttempt.Rail.LIGHTNING).usdtResult,
+        )
     }
 
     @Test

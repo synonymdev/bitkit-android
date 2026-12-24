@@ -564,13 +564,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     /** Shows what the shop may already have for this link, which a retry can't change. */
     private suspend fun showAnswer(request: PubkyAuthRequest) {
         val answer = connectShop.answerTo(request) ?: return
-        _uiState.update { state ->
-            if (state.authUrl == request.rawUrl) {
-                state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
-            } else {
-                state
-            }
+        fun answered(state: PubkyAuthApprovalUiState) =
+            state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
+        // The approval's own sheet too, which is shown when the link is opened again.
+        inFlightAuthorization.get()?.takeIf { it.authUrl == request.rawUrl }?.let {
+            it.uiState = it.uiState?.let(::answered)
         }
+        _uiState.update { if (it.authUrl == request.rawUrl) answered(it) else it }
     }
 
     /** Prepares the sheet for a retry after a failed approval, which left it ready to authorize. */
@@ -682,6 +682,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
             description = error.localizedPubkyAuthMessage(context),
+            waitsForUnlock = true,
         )
     }
 

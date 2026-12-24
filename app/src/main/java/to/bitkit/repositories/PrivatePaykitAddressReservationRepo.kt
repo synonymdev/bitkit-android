@@ -627,20 +627,25 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun persistAllocation(
         wipesBefore: Int,
         change: (PrivatePaykitReservationData) -> PrivatePaykitReservationData,
-    ) = try {
-        persistUnlessWiped(wipesBefore, change)
-    } finally {
-        notifyBackupStateChanged()
+    ) = locked { current ->
+        checkNotWiped(wipesBefore)
+        try {
+            persist(change(current))
+        } finally {
+            notifyBackupStateChanged()
+        }
     }
 
-    // What was worked out for a wallet wiped since is an error, and not kept for the next one.
     private suspend fun persistUnlessWiped(
         wipesBefore: Int,
         change: (PrivatePaykitReservationData) -> PrivatePaykitReservationData,
     ) = locked { current ->
-        check(wipes == wipesBefore) { "Wallet wiped" }
+        checkNotWiped(wipesBefore)
         persist(change(current))
     }
+
+    // What was worked out for a wallet wiped since is an error, and neither kept nor backed up for the next one.
+    private fun checkNotWiped(wipesBefore: Int) = check(wipes == wipesBefore) { "Wallet wiped" }
 
     private fun ensurePublicAddressRestoreComplete() {
         if (keychain.exists(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name)) {

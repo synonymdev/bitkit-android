@@ -150,6 +150,8 @@
     <string name="contacts__edit_contact_saved">Contact updated</string>
     <string name="contacts__edit_contact_title">Edit Contact</string>
     <string name="contacts__edit_save_error">Failed to save contact</string>
+    <string name="contacts__error_loading">Failed to load contacts</string>
+    <string name="contacts__error_unavailable">Contacts aren\'t available right now. Please try again later.</string>
     <string name="contacts__import_all">Import All</string>
     <plurals name="contacts__import_friends_count">
         <item quantity="one">%1$d friend</item>

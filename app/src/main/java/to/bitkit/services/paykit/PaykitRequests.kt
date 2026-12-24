@@ -76,8 +76,8 @@ data class PaykitIncomingRequest(
     val isSubscribed: Boolean = false,
     /** A recurring request's Billing Periods already paid. */
     val paidPeriods: List<BillingPeriod> = emptyList(),
-    /** The endpoint this wallet paid a period to, by period. */
-    val paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
+    /** How this wallet paid each of [paidPeriods], where it knows. */
+    val periodsPaidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
     /** When the user subscribed, also after the subscription ended; null for one never accepted. */
     val acceptedAtMs: Long? = null,
     /** The periods that started since the user subscribed and are neither paid nor dismissed, oldest first. */
@@ -92,6 +92,8 @@ data class PaykitIncomingRequest(
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
+    /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
+    val sharedEndpoints: List<String>? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -199,16 +201,18 @@ data class PaykitIncomingRequest(
             nowMs: Long,
             dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
-            paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
+            paidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
         ): PaykitIncomingRequest {
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
             val unclear = attempted + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val isCanceled = request.status == RecurringRequestStatus.CANCELLED
+            val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
-                isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
                 // It asks for nothing any more, but money may have gone out for these.
-                request.status == RecurringRequestStatus.CANCELLED -> unclear.sortedBy { it.startsAt }
+                isOver -> unclear.sortedBy { it.startsAt }
+                isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
                 else -> emptyList()
             }
             val due = started.filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
@@ -219,12 +223,16 @@ data class PaykitIncomingRequest(
             val expiresAtMs = request.proposalExpiresAtMs?.toLong()?.takeUnless { isSubscribed }
             val atMs = maxOf(nowMs.coerceAtLeast(0).toULong(), request.recurrence.startsAt)
             val first = if (isSubscribed) null else PaykitBillingPeriods.at(request.recurrence, atMs)
-            val status = status(
-                status = request.status,
-                hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
-                    open.any { it !in unclear },
-                hasUnclearPeriod = open.any { it in unclear },
-            )
+            val status = if (isUnavailable(request)) {
+                Status.UNAVAILABLE
+            } else {
+                status(
+                    status = request.status,
+                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
+                        open.any { it !in unclear },
+                    hasUnclearPeriod = open.any { it in unclear },
+                )
+            }
             return PaykitIncomingRequest(
                 id = request.id,
                 payee = payee,
@@ -243,7 +251,7 @@ data class PaykitIncomingRequest(
                 periodDeadlineS = request.periodDeadlineS,
                 isSubscribed = isSubscribed,
                 paidPeriods = paidPeriods,
-                paidEndpoints = paidEndpoints,
+                periodsPaidWith = paidWith,
                 acceptedAtMs = acceptedAtMs,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
@@ -251,6 +259,8 @@ data class PaykitIncomingRequest(
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,
+                sharedEndpoints = (request.destination as? RequestDestination.Endpoints)
+                    ?.takeUnless { request.perPeriodEndpoints }?.endpoints?.map { it.identifier },
             )
         }
 
@@ -279,6 +289,17 @@ data class PaykitIncomingRequest(
             RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER,
             -> false
         }
+
+        /**
+         * Whether the user subscribed but Paykit pays nothing of it, as its record contradicts itself: the status says
+         * so only of a proposal.
+         */
+        fun isContradictory(request: RecurringRequest): Boolean =
+            isSubscribed(request) && (request.divergent || request.status == RecurringRequestStatus.DIVERGENT)
+
+        /** Whether it still runs but [isContradictory]: one that ended is over all the same. */
+        private fun isUnavailable(request: RecurringRequest): Boolean =
+            request.status != RecurringRequestStatus.ENDED && isContradictory(request)
 
         /** A subscription with nothing due is paid up to now, and one whose due periods all wait is being paid. */
         @Suppress("CyclomaticComplexMethod")
@@ -342,8 +363,8 @@ data class PaykitIncomingRequest(
     val key: String get() = if (isSubscribed && period != null) key(id, period) else key(id)
 
     /**
-     * One payment per due period, as each is paid on its own. An ended subscription's stay due, of a canceled one only
-     * those that may have been paid are left.
+     * One payment per due period, as each is paid on its own. An ended subscription's stay due; of a canceled one, and
+     * of an ended one whose record contradicts itself, only those that may have been paid are left.
      */
     fun duePayments(): List<PaykitIncomingRequest> = duePeriods.map {
         payment(
@@ -365,7 +386,7 @@ data class PaykitIncomingRequest(
         createdAtMs = of.startsAt.toLong(),
         period = of,
         expiresAtMs = payableUntilMs(of, periodDeadlineS),
-        paidWith = paidEndpoints[of]?.let(PaykitWalletPaymentMethod::rail),
+        paidWith = periodsPaidWith[of],
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
         attemptedPeriods = emptySet(),
@@ -603,9 +624,8 @@ data class PaykitSentRequest(
 
     fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
-    /** Whether Paykit credited [usdtReceived] to it: it is paid, its receipt is kept, and no bitcoin paid it. */
-    val isPaidInUsdt: Boolean
-        get() = status == Status.PAID && receiptMsgId != null && paidWith == null && usdtReceived != null
+    /** Whether Paykit credited [usdtReceived] to it, which its receipt says also when bitcoin arrived for it too. */
+    val isPaidInUsdt: Boolean get() = status == Status.PAID && receiptMsgId != null && usdtReceived != null
 
     /**
      * What [usdtReceived] is to this request, null when none arrived. One that Paykit didn't credit may have paid

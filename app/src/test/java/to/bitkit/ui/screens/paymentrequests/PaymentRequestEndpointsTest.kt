@@ -108,6 +108,33 @@ class PaymentRequestEndpointsTest {
     }
 
     @Test
+    fun `without a rate only the ways that need none are offered, or all when each needs one`() {
+        fun available(asset: PaykitAsset, methods: List<String>) =
+            PaymentRequestEndpoints.available(PaykitAmount(asset, 2_500uL), methods)
+
+        assertEquals(listOf(USDT), available(PaykitAsset.USD, listOf(LIGHTNING, ONCHAIN, USDT)))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, listOf(LIGHTNING, ONCHAIN, USDT)))
+        // Sending then says that the rate is missing.
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.USD, listOf(LIGHTNING, ONCHAIN)))
+    }
+
+    @Test
+    fun `spending is offered up to what the channels take in`() {
+        val rate = PaykitExchangeRate(price = "100000", timestampMillis = 0)
+        fun available(asset: PaykitAsset, atomic: ULong) = PaymentRequestEndpoints.available(
+            PaykitAmount(asset, atomic),
+            listOf(LIGHTNING, ONCHAIN),
+            rate,
+            lightningInboundSats = 10_000uL,
+        )
+
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, 10_000uL))
+        assertEquals(listOf(ONCHAIN), available(PaykitAsset.BTC, 10_001uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.USD, 1_000uL))
+        assertEquals(listOf(ONCHAIN), available(PaykitAsset.USD, 1_001uL))
+    }
+
+    @Test
     fun `a held request reads as waiting, and one that may be paid says so`() {
         assertEquals(
             R.string.wallet__payment_request_waiting,

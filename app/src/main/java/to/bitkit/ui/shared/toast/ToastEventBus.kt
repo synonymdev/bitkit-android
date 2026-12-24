@@ -17,6 +17,7 @@ object ToastEventBus {
         testTag: String? = null,
         replaceKey: String? = null,
         interruptible: Boolean = true,
+        waitsForUnlock: Boolean = false,
     ) {
         _events.emit(
             Toast(
@@ -28,6 +29,7 @@ object ToastEventBus {
                 testTag = testTag,
                 interruptible = interruptible,
                 replaceKey = replaceKey,
+                waitsForUnlock = waitsForUnlock,
             )
         )
     }

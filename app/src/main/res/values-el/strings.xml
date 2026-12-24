@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Η επαφή ενημερώθηκε</string>
     <string name="contacts__edit_contact_title">Επεξεργασία επαφής</string>
     <string name="contacts__edit_save_error">Αποτυχία αποθήκευσης επαφής</string>
+    <string name="contacts__error_loading">Αποτυχία φόρτωσης επαφών</string>
+    <string name="contacts__error_unavailable">Οι επαφές δεν είναι διαθέσιμες αυτή τη στιγμή. Δοκίμασε ξανά αργότερα.</string>
     <string name="contacts__import_all">Εισαγωγή όλων</string>
     <string name="contacts__import_from_pubky">Εισαγωγή από το Pubky</string>
     <string name="contacts__import_overview_headline">Βρέθηκαν\n&lt;accent&gt;προφίλ και επαφές&lt;/accent&gt;</string>

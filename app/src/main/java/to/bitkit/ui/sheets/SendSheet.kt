@@ -182,12 +182,7 @@ internal fun waitsForNode(
     destination: NavDestination? = null,
     isPaykitPayment: Boolean = false,
 ): Boolean {
-    if (destination?.hasRoute<SendRoute.Pending>() == true ||
-        destination?.hasRoute<SendRoute.Success>() == true ||
-        destination?.hasRoute<SendRoute.Error>() == true
-    ) {
-        return false
-    }
+    if (destination?.isPaymentResult() == true) return false
     if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
@@ -245,10 +240,13 @@ internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
 internal fun forwardsAmountEvent(event: SendEvent, isAmountActive: Boolean): Boolean =
     event !is SendEvent.EstimateMaxRoutingFee || isAmountActive
 
+/** Whether [this] shows a payment as sent, pending or failed. A USDT payment shows it on its review. */
+internal fun NavDestination.isPaymentResult(): Boolean =
+    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>()
+
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
-    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
-        hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
+    isPaymentResult() || hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
 /** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
 internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
@@ -290,6 +288,13 @@ internal fun NavController.returnToSendConfirm() {
     currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
         ?.savedStateHandle
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+}
+
+/** Shows [route] in place of the confirmation there is, so Back never returns to its stale terms. */
+internal fun NavController.replaceSendConfirmation(route: SendRoute) {
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
@@ -377,6 +382,11 @@ fun SendSheet(
     }
     DisposableEffect(Unit) {
         onDispose { appViewModel.onSendApprovalChange(false) }
+    }
+    val isResultShown = entry?.destination?.isPaymentResult() == true
+    DisposableEffect(isResultShown) {
+        if (isResultShown) appViewModel.onPaymentResultShown(true)
+        onDispose { if (isResultShown) appViewModel.onPaymentResultShown(false) }
     }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
@@ -494,14 +504,7 @@ fun SendSheet(
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
                         is SendEffect.NavigateToConfirm -> navController.navigateTo(SendRoute.Confirm)
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
-                        is SendEffect.ShowPaykitConfirmation -> {
-                            // Replace the other asset's confirmation, so Back never returns to its stale terms.
-                            val replaced = when (it.route) {
-                                SendRoute.Confirm -> SendRoute.UsdtReview
-                                else -> SendRoute.Confirm
-                            }
-                            navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
-                        }
+                        is SendEffect.ShowPaykitConfirmation -> navController.replaceSendConfirmation(it.route)
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
