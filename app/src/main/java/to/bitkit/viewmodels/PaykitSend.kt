@@ -228,7 +228,8 @@ internal enum class PaykitRefusal(
     ;
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
-    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED || this == PAUSED
+    private val namesNoRequest: Boolean
+        get() = this == WAITING || this == CONTACT_UNCHECKED || this == UNDER_WAY || this == PAUSED
 
     @StringRes
     fun title(isRequest: Boolean): Int =

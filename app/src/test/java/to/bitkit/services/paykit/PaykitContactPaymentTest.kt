@@ -238,6 +238,15 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact can't be paid while another phone goes on with the wallet, which the user is told`() = test {
+        stub(private = { throw Refusal("paused") }, public = { listOf(destination(true)) })
+
+        assertEquals(PaykitContactPayment.Failure(R.string.subscriptions__phone_paused_description), resolve())
+
+        verifyPublicNeverRead()
+    }
+
+    @Test
     fun `details that can't be read now never lead to the public ones`() = test {
         val failures = listOf(null, "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable")
         for (code in failures) {

@@ -150,6 +150,7 @@ suspend fun PaykitWalletRequests.failureMessage(publicKey: String, error: Throwa
         code in WITHOUT_DETAILS -> R.string.slashtags__error_pay_empty_msg
         code == "waiting_for_list_clock_behind" -> R.string.wallet__contact_pay_clock_behind
         code == "unsupported_endpoint" -> R.string.slashtags__error_pay_not_opened_msg
+        code == "paused" -> R.string.subscriptions__phone_paused_description
         code == null || code in FAILED_READS || error is WalletException.RetryLater ->
             R.string.wallet__payment_request_identity_unconfirmed
 

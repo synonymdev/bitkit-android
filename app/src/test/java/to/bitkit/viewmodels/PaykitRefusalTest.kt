@@ -15,6 +15,19 @@ class PaykitRefusalTest {
     }
 
     @Test
+    fun `a payment that may be under way already never reads as not sent`() {
+        val codes =
+            listOf("may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet")
+        for (code in codes) {
+            for (isRequest in listOf(true, false)) {
+                val refusal = PaykitRefusal.of(code, isRequest)
+
+                assertEquals(R.string.wallet__payment_request_needs_check, refusal.description(isRequest), code)
+            }
+        }
+    }
+
+    @Test
     fun `a payment refused as another phone goes on with the wallet reads as the card that says so`() {
         for (isRequest in listOf(true, false)) {
             val refusal = PaykitRefusal.of("paused", isRequest)
