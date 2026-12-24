@@ -3967,15 +3967,21 @@ class AppViewModel @Inject constructor(
             val (result, attempt) = payContact(payment, plan, destination, session)
                 .onFailure { if (session == sendSession) isContactPaymentUnderWay = false }
                 .getOrThrow()
-            // One that may be paid already is on its way as far as this wallet knows, never "not sent".
-            val refusal = result.refusal(payment).takeIf { result !is PaykitPayResult.MayBePaid }
-            if (refusal == PaykitRefusal.CHANGED) {
-                if (session == sendSession) onContactPaymentRefused(refusal, payment, session)
-                throw PaykitPaymentChangedError()
-            }
-            if (refusal != null) {
-                if (session == sendSession) isContactPaymentUnderWay = false
-                throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
+            when (val refusal = result.refusal(payment)) {
+                null -> Unit
+
+                // Shown as for the other ways to pay: the review neither calls it submitted nor offers it again.
+                PaykitRefusal.CHANGED, PaykitRefusal.ALREADY_PAID, PaykitRefusal.UNDER_WAY -> {
+                    // USDT has no amount in bitcoin.
+                    val state = _sendUiState.value.copy(amount = 0uL)
+                    showContactPayment(PaykitPayment(result, attempt = null), payment, state, session)
+                    throw PaykitPaymentChangedError()
+                }
+
+                else -> {
+                    if (session == sendSession) isContactPaymentUnderWay = false
+                    throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
+                }
             }
             val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
             if (rank == PaykitOutcomeRank.FAILED) {
