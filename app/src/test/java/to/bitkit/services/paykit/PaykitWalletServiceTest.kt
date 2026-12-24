@@ -608,6 +608,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what waits is sent at once before the sign-in too, after the lists are read`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        publicKey.value = null
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        service.markContactsRead(service.openToken.value)
+
+        runCurrent()
+
+        inOrder(requests, wallet) {
+            verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
+            verifyBlocking(requests) { readLists(wallet) }
+            verifyBlocking(wallet) { flush() }
+        }
+        verifyBlocking(requests, never()) { afterReceive(wallet) }
+    }
+
+    @Test
     fun `a wallet that opened without a connection reads its feed and sends what waits once it is signed in`() =
         feedTest {
             val service = createSut(StandardTestDispatcher(testScheduler))

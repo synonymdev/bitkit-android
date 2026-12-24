@@ -1896,7 +1896,8 @@ class PaykitWalletService @Inject constructor(
     // for a long one that came first. Nothing keeps that waiting for good, though.
     private suspend fun letListsBeRead(wallet: NativeWallet) = withTimeoutOrNull(LISTS_FIRST) {
         val handed = handedRead
-        followedRead.first { it >= handed }
+        // A read is followed only once there is a sign-in.
+        if (pubkyRepo.get().publicKey.value != null) followedRead.first { it >= handed }
         readLists(wallet)
     }
 
