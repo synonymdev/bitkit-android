@@ -354,6 +354,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
+        on { receivedLists } doReturn MutableStateFlow(emptyMap())
+        on { isContact(any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
@@ -16150,6 +16152,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         assertTrue(plans.lastValue.sendMax)
         assertEquals(89_000uL, plans.lastValue.amountSats)
+    }
+
+    @Test
+    fun `a pubky saved since its review is no longer paid at its public address`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(
+            private = { refuse("waiting_for_list") },
+            public = { listOf(onchainDestination(1u).copy(isPublic = true)) },
+        )
+        enterContactAmount(5_000u)
+        clearInvocations(paykitRequests)
+        whenever { paykitRequests.isContact(testPublicKey) }.thenReturn(true)
+        whenever { payReviewedContact() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+
+        confirmCurrentPayment()
+
+        verify(toastManager).enqueue(check { assertEquals("ContactPaymentUnavailableToast", it.testTag) })
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(true), any()) }
+
+        // Once its own details came, the payment is reviewed again with those.
+        val own = onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS)
+        stubContactDestinations(private = { listOf(own) })
+        confirmCurrentPayment()
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
     }
 
     @Test

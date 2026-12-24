@@ -1072,6 +1072,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.allowList(wallet)
         now += 14.minutes
         read()
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
         verify(wallet, times(3)).allowList()
 
         sut.contactsSaved()

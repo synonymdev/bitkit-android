@@ -33,6 +33,7 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.UsdtQuote
+import com.synonym.paykit.Amount
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -2792,7 +2793,7 @@ class AppViewModel @Inject constructor(
         val amount = state.enteredAmount ?: return null
         _sendUiState.update { it.copy(isLoading = true) }
         val asked = runSuspendCatching {
-            paykitRequests.contactDestinations(payment.publicKey, amount, payment.isPublic, isEntered = true)
+            contactWays(payment, amount)
                 .reachable()
                 .ifEmpty { throw PaykitRequestsError.NoDestination() }
         }
@@ -2814,6 +2815,16 @@ class AppViewModel @Inject constructor(
         }
         activeContactPayment = previewed
         return previewed
+    }
+
+    /** Where [payment] goes now: at a contact's own details once it was saved, also if it opened at its public ones. */
+    private suspend fun contactWays(payment: ContactPaymentContext, amount: Amount): List<PaykitDestination> {
+        val key = payment.publicKey
+        val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
+            paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
+        }
+        if (!payment.isPublic || !paykitRequests.isContact(key)) return ask(payment.isPublic)
+        return PaykitContactPayment.privateFirst(paykitRequests, key, ask)
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */

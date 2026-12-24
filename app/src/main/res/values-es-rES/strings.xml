@@ -135,6 +135,7 @@
     <string name="contacts__my_profile">MI PERFIL</string>
     <string name="contacts__nav_title">Contactos</string>
     <string name="contacts__not_saved">Este contacto ya no está guardado</string>
+    <string name="contacts__pay_private_link_pending">Bitkit todavía está configurando una conexión privada con este contacto. Asegúrate de que también te haya añadido como contacto o pídele que te envíe una solicitud de pago.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">Depende de la tarifa</string>
     <string name="fee__custom__duration">Depende de la tarifa</string>

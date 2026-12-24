@@ -143,6 +143,7 @@
     <string name="contacts__my_profile">МОЙ ПРОФИЛЬ</string>
     <string name="contacts__nav_title">Контакты</string>
     <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
+    <string name="contacts__pay_private_link_pending">Bitkit всё ещё настраивает приватное соединение с этим контактом. Убедитесь, что контакт тоже добавил вас, или попросите его отправить вам запрос на оплату.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">Зависит от комиссии</string>
     <string name="fee__custom__duration">Зависит от комиссии</string>

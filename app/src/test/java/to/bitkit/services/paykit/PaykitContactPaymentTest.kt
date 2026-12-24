@@ -1,6 +1,13 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
@@ -15,7 +22,9 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitContactPaymentTest : BaseUnitTest() {
     companion object {
         private const val CONTACT = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
@@ -24,8 +33,12 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     private class Refusal(val code: String?) : AppError("refused")
 
     private var usesUsdt = false
+    private var isSaved = false
+    private val receivedLists = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val requests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { usesUsdt }
+        on { receivedLists } doReturn receivedLists
+        on { isContact(CONTACT) } doAnswer { isSaved }
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
 
@@ -40,7 +53,82 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact that keeps no details for this wallet is paid at its public ones`() = test {
+    fun `a saved contact without a list that can be used is never paid at its public details`() = test {
+        isSaved = true
+        // Paykit answers the same for a list that never came and for one that is used up or expired.
+        val messages = mapOf(
+            "waiting_for_list" to R.string.contacts__pay_private_link_pending,
+            "no_destination" to R.string.slashtags__error_pay_empty_msg,
+        )
+        for ((code, message) in messages) {
+            stub(private = { throw Refusal(code) }, public = { listOf(destination(isPublic = true)) })
+
+            assertEquals(PaykitContactPayment.Failure(message), resolve(), code)
+        }
+        verifyPublicNeverRead()
+        assertEquals(12.seconds.inWholeMilliseconds, currentTime, "Only a list that may still come is waited for")
+    }
+
+    @Test
+    fun `a saved contact opens as soon as its list arrives`() = test {
+        isSaved = true
+        val kept = destination(isPublic = false)
+        var asks = 0
+        var hasUsableList = false
+        stub(private = {
+            asks++
+            if (hasUsableList) listOf(kept) else throw Refusal("waiting_for_list")
+        })
+        val opening = async { resolve() }
+        runCurrent()
+
+        // Another contact's says nothing about this one, and one this wallet can't use yet isn't enough.
+        receivedLists.update { it + ("other" to 1) }
+        runCurrent()
+        assertEquals(1, asks)
+        receivedLists.update { it + (CONTACT to 1) }
+        runCurrent()
+        assertEquals(2, asks)
+        hasUsableList = true
+        receivedLists.update { it + (CONTACT to 2) }
+        runCurrent()
+
+        assertEquals(PaykitContactPayment.Open(listOf(kept)), opening.await())
+        assertEquals(3, asks)
+        assertEquals(0L, currentTime)
+        verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `leaving ends the wait for a saved contact's list`() = test {
+        isSaved = true
+        var asks = 0
+        stub(private = {
+            asks++
+            throw Refusal("waiting_for_list")
+        })
+        val opening = async { resolve() }
+        runCurrent()
+
+        opening.cancel()
+        receivedLists.update { it + (CONTACT to 1) }
+        advanceUntilIdle()
+
+        assertTrue(opening.isCancelled)
+        assertEquals(1, asks)
+    }
+
+    @Test
+    fun `a saved contact whose apps send no private lists is paid at its public details`() = test {
+        isSaved = true
+        val public = destination(isPublic = true)
+        stub(private = { throw Refusal("no_private_lists") }, public = { listOf(public) })
+
+        assertEquals(PaykitContactPayment.Open(listOf(public)), resolve())
+    }
+
+    @Test
+    fun `a pubky that isn't saved and keeps no details for this wallet is paid at its public ones`() = test {
         val public = destination(isPublic = true)
         for (code in listOf("waiting_for_list", "no_destination")) {
             stub(private = { throw Refusal(code) }, public = { listOf(public) })
@@ -122,7 +210,7 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact without any details says so`() = test {
+    fun `a pubky without any details says so`() = test {
         stub(private = { throw Refusal("waiting_for_list") }, public = { throw Refusal("no_destination") })
 
         assertEquals(
