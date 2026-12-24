@@ -279,6 +279,7 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
 
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
+    leaveSendApproval()
     // A contact's USDT payment has its own review, whose place this one takes.
     if (currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return replaceSendConfirmation(SendRoute.Confirm)
     returnToSendConfirm()
@@ -308,25 +309,36 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-/** Shows [route] in place of the confirmation there is, so Back never returns to its stale terms. */
+/** Shows [route] in place of the confirmation or QuickPay there is, so Back never returns to its stale terms. */
 internal fun NavController.replaceSendConfirmation(route: SendRoute) {
-    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.QuickPay)
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    val coversApproval = currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true
+    leaveSendApproval()
+    val coversReview = currentDestination?.hasRoute<SendRoute.Confirm>() == true
     navigateTo(SendRoute.Amount) {
         if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
             // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
             popUpTo(graph.id)
-        } else if (coversApproval) {
-            // Another send's PIN or signing, which Back never returns to.
+        } else if (coversReview) {
+            // Another send's review, which Back never returns to.
             popUpTo<SendRoute.Confirm> { inclusive = true }
         }
     }
+}
+
+/** Shows [route] of a payment link, in place of the PIN or signing of the send before it. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute) {
+    leaveSendApproval()
+    navigateTo(route)
+}
+
+private fun NavController.leaveSendApproval() {
+    if (currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true) popBackStack()
 }
 
 internal fun NavController.navigateToSendPending(route: SendRoute.Pending) {
@@ -556,8 +568,8 @@ fun SendSheet(
                             }
                         }
 
-                        is SendEffect.NavigateToQuickPay -> navController.navigateTo(SendRoute.QuickPay)
-                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateTo(
+                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
+                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
                             SendRoute.WithdrawConfirm
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
@@ -946,9 +958,7 @@ fun SendSheet(
                             },
                             onFallBackToConfirm = {
                                 if (appViewModel.fallBackFromQuickPay()) {
-                                    navController.navigateTo(SendRoute.Confirm) {
-                                        popUpTo<SendRoute.QuickPay> { inclusive = true }
-                                    }
+                                    navController.replaceSendConfirmation(SendRoute.Confirm)
                                 }
                             },
                             onShowError = { failure ->
