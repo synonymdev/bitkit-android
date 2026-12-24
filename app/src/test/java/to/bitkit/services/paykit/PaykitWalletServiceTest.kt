@@ -1434,6 +1434,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a profile deletion leaves the dispatch once and deletes the store, but the backup only once it left`() = test {
         val answers = listOf<Pair<() -> LeaveOutcome, Boolean>>(
             { LeaveOutcome.LEFT } to true,
+            { LeaveOutcome.TAKEN_OVER } to false,
             { LeaveOutcome.PENDING } to false,
             { throw WalletException.Storage(StorageException.Unavailable()) } to false,
         )
