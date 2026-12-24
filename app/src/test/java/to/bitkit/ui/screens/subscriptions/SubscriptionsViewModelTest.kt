@@ -50,7 +50,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         onBlocking { isWalletExpected() } doReturn false
     }
     private val pubkyRepo = mock<PubkyRepo> {
-        on { contacts } doReturn MutableStateFlow(emptyList())
+        on { namedContacts } doReturn MutableStateFlow(emptyList())
     }
 
     private fun incoming(id: Byte, status: PaykitIncomingRequest.Status, isSubscribed: Boolean) =

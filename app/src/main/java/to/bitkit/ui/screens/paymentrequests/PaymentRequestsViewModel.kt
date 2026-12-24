@@ -66,7 +66,7 @@ class PaymentRequestsViewModel @Inject constructor(
         private const val TAG = "PaymentRequestsViewModel"
     }
 
-    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.namedContacts
 
     /** Whether there is nobody to ask yet; contacts still loading count as some. */
     val hasNoContacts: StateFlow<Boolean> = combine(

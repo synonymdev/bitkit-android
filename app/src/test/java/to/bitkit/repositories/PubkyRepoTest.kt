@@ -4377,6 +4377,80 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact shows its last seen picture while its profile can't be read`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice", image = "pubky://alice/picture")
+        stubProfileRead(VALID_CONTACT_KEY_B, "Bob")
+        sut.loadContacts()
+        advanceUntilIdle()
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "pubky://alice/picture"), store.data.contactImages)
+
+        sut = createSut()
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.thenAnswer { throw TestAppError("offline") }
+        sut.loadContacts()
+        advanceUntilIdle()
+
+        assertEquals(
+            mapOf("Alice" to "pubky://alice/picture", "Bob" to null),
+            sut.contacts.value.associate { it.name to it.imageUrl },
+        )
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+        assertEquals(emptyMap(), store.data.contactImages)
+    }
+
+    @Test
+    fun `a wallet opened at launch names the held identity's contacts as last seen until they are loaded`() = test {
+        val stored = PubkyStoreData(
+            ownerPublicKey = VALID_SELF_KEY,
+            contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice"),
+            contactImages = mapOf(VALID_CONTACT_KEY_A to "pubky://alice/picture"),
+        )
+        for (end in listOf("loaded", "signed out", "of another identity")) {
+            val isOwn = end != "of another identity"
+            val owner = if (isOwn) VALID_SELF_KEY else VALID_CONTACT_KEY_B
+            resetForCase()
+            whenever(pubkyStore.data).thenReturn(flowOf(stored.copy(ownerPublicKey = owner)))
+            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(true)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("saved-secret")
+            whenever(pubkyService.publicKeyFromSecret("saved-secret")).thenReturn(VALID_SELF_KEY)
+            val restore = stubSavedSessionRestore()
+            val answer = CompletableDeferred<String>()
+            restore.answer = { answer.await() }
+            stubContacts(VALID_CONTACT_KEY_B)
+            closeWallet()
+            sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            runCurrent()
+            assertTrue(sut.namedContacts.value.isEmpty())
+
+            openWallet()
+            runCurrent()
+            val seen = sut.namedContacts.value.map { it.name to it.imageUrl }
+            assertEquals(if (isOwn) listOf("Alice" to "pubky://alice/picture") else emptyList(), seen, end)
+            assertTrue(sut.contacts.value.isEmpty(), end)
+
+            when (end) {
+                "loaded" -> {
+                    answer.complete(VALID_SELF_KEY)
+                    runCurrent()
+                    assertEquals(listOf(VALID_CONTACT_KEY_B), sut.namedContacts.value.map { it.publicKey })
+                }
+
+                "signed out" -> {
+                    answer.completeExceptionally(PubkyException.ConcurrentUpdate("Locked"))
+                    runCurrent()
+                    assertEquals(listOf("Alice"), sut.namedContacts.value.map { it.name })
+                    sut.signOut().getOrThrow()
+                    runCurrent()
+                    assertTrue(sut.namedContacts.value.isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test
     fun `the contacts last read show until the wallet answers, then its own list replaces them`() = test {
         val store = stubGatedPubkyStore()
         whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })

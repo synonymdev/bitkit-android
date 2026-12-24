@@ -92,6 +92,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
         whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
         whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.namedContacts).thenReturn(contacts)
         whenever(targetsRepo.targets).thenReturn(targets)
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenAnswer {

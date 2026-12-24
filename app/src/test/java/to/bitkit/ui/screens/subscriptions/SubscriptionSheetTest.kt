@@ -62,7 +62,7 @@ class SubscriptionSheetTest {
             PaykitFirstPayment(running)
         }
     }
-    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
 
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
