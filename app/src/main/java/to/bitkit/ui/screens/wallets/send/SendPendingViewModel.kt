@@ -57,6 +57,7 @@ class SendPendingViewModel @Inject constructor(
     private var recoveryApproval: CompletableDeferred<Boolean>? = null
     private var recoveryPinOpened = false
     private var recoveryPinJob: Job? = null
+    private var isNextApprovalDeclined = false
     private var isInitialized = false
 
     fun init(paymentHash: String, amount: Long) {
@@ -150,6 +151,7 @@ class SendPendingViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false) }
+        isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
                 val result = runSuspendCatching { retry(original, feeRateSatsPerVByte).getOrThrow() }
@@ -218,6 +220,7 @@ class SendPendingViewModel @Inject constructor(
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
+        isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
                 releaseExpired(attempt, requiresPin, useBiometrics)
@@ -278,7 +281,8 @@ class SendPendingViewModel @Inject constructor(
         recoveryPinOpened = false
         _uiState.update { it.copy(recoveryApproval = step) }
         try {
-            if (!answer.await()) throw CancellationException("Original payment retry cancelled")
+            val isApproved = !isNextApprovalDeclined && answer.await()
+            if (!isApproved) throw CancellationException("Original payment retry cancelled")
         } finally {
             if (recoveryApproval === answer) {
                 recoveryApproval = null
@@ -303,8 +307,10 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
+    /** Takes the PIN's answer. A decline ends the retry or release at any approval, also one it has yet to ask for. */
     fun answerRecoveryPin(approved: Boolean) {
-        if (_uiState.value.recoveryApproval == RecoveryApproval.Pin) answerRecoveryApproval(approved)
+        if (!approved) isNextApprovalDeclined = recoveryApproval == null
+        if (!approved || _uiState.value.recoveryApproval == RecoveryApproval.Pin) answerRecoveryApproval(approved)
     }
 
     fun useRecoveryPin() {

@@ -48,6 +48,7 @@ import to.bitkit.ui.screens.wallets.send.RecoveryApproval
 import to.bitkit.ui.screens.wallets.send.SendPendingScreen
 import to.bitkit.ui.screens.wallets.send.SendPendingViewModel
 import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SettingsViewModel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -130,6 +131,26 @@ class SendPendingPinTest {
     }
 
     @Test
+    fun `a payment opened over a pending one ends its retry at the fee and at a warning`() {
+        runBlocking { sendPending() }
+        setContent()
+        for ((answered, step) in listOf(RecoveryApproval.Fee::class, RecoveryApproval.Warning::class).withIndex()) {
+            retry(warnings = listOf(SanityWarning.FEE_OVER_10_USD))
+            repeat(answered) { approve() }
+            assertTrue(step.isInstance(viewModel.uiState.value.recoveryApproval), "$step")
+
+            composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+            composeRule.waitForIdle()
+
+            assertFalse(viewModel.uiState.value.isRecovering, "$step")
+            assertNull(viewModel.uiState.value.recoveryApproval, "$step")
+            composeRule.runOnUiThread { navController.popBackStack() }
+            composeRule.waitForIdle()
+            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Pending>() == true, "$step")
+        }
+    }
+
+    @Test
     fun `a savings payment opened over the PIN of a pending one goes out once that one is known`() {
         val pending = runBlocking { sendPending() }
         setContent()
@@ -207,6 +228,19 @@ class SendPendingPinTest {
 
     /** Sends the pending payment again, up to the PIN. */
     private fun retryUntilPin() {
+        retry()
+        approve()
+        assertEquals(RecoveryApproval.Pin, viewModel.uiState.value.recoveryApproval)
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.RecoveryPinCheck>() == true)
+    }
+
+    private fun approve() {
+        composeRule.runOnUiThread { viewModel.answerRecoveryApproval(true) }
+        composeRule.waitForIdle()
+    }
+
+    /** Sends the pending payment again, up to its first approval. */
+    private fun retry(warnings: List<SanityWarning> = emptyList()) {
         composeRule.runOnUiThread {
             viewModel.retryOriginal(2uL) { attempt, feeRate ->
                 coordinator.retryOriginal(
@@ -214,16 +248,12 @@ class SendPendingPinTest {
                     walletId = attempt.walletId,
                     feeRateSatsPerVByte = feeRate,
                     approvePrepared = {
-                        viewModel.approveRecoveryFee(it, emptyList(), requiresPin = true, useBiometrics = false)
+                        viewModel.approveRecoveryFee(it, warnings, requiresPin = true, useBiometrics = false)
                     },
                 ) {}
             }
         }
         composeRule.waitForIdle()
-        composeRule.runOnUiThread { viewModel.answerRecoveryApproval(true) }
-        composeRule.waitForIdle()
-        assertEquals(RecoveryApproval.Pin, viewModel.uiState.value.recoveryApproval)
-        assertTrue(navController.currentDestination?.hasRoute<SendRoute.RecoveryPinCheck>() == true)
     }
 
     /** Sends a payment that the network may have or not. */
