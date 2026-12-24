@@ -1182,6 +1182,10 @@ class PaykitWalletRequests internal constructor(
                 val answer = (result as? PaykitPayResult.Outcome)?.outcome
                 // The strongest first, so none is told that another one overtook.
                 val outcomes = (payment.outcomes + listOfNotNull(answer)).sortedByDescending(PaykitOutcomeRank::of)
+                // Before the feed can bring the end, which would then be told next to the screen that shows it.
+                if (leavesEndToScreen(result)) {
+                    payment.attemptId?.let { effects()?.leaveToScreen(it, payment.isShown) }
+                }
                 applyOutcomes(outcomes, wallet) { payment.isShown() && isLeftToScreen(it, result) }
             }
         }.onFailure {
@@ -1199,14 +1203,18 @@ class PaykitWalletRequests internal constructor(
      */
     private fun isLeftToScreen(outcome: PaymentOutcome, result: PaykitPayResult?): Boolean {
         val end = PaykitOutcomeRank.of(outcome).takeIf { it >= PaykitOutcomeRank.FAILED } ?: return false
-        return when (result) {
-            is PaykitPayResult.Outcome ->
-                PaykitOutcomeRank.of(result.outcome).let { it == end || it < PaykitOutcomeRank.FAILED }
-
-            is PaykitPayResult.Pending -> true
+        return leavesEndToScreen(result) || when (result) {
+            is PaykitPayResult.Outcome -> PaykitOutcomeRank.of(result.outcome) == end
             is PaykitPayResult.Refused -> end == PaykitOutcomeRank.FAILED
-            is PaykitPayResult.MayBePaid, null -> false
+            is PaykitPayResult.Pending, is PaykitPayResult.MayBePaid, null -> false
         }
+    }
+
+    /** Whether the screen that made a payment waits for its end after the [result]. */
+    private fun leavesEndToScreen(result: PaykitPayResult?): Boolean = when (result) {
+        is PaykitPayResult.Outcome -> PaykitOutcomeRank.of(result.outcome) < PaykitOutcomeRank.FAILED
+        is PaykitPayResult.Pending -> true
+        is PaykitPayResult.MayBePaid, is PaykitPayResult.Refused, null -> false
     }
 
     // Paykit answers a payment that may have gone out with its outcome, also when the wallet stopped meanwhile, so an
@@ -1783,9 +1791,10 @@ class PaykitWalletRequests internal constructor(
     /**
      * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
      * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it. The feed
-     * still decides one whose send is unclear, which fails when it never went out.
+     * still decides one whose send is unclear, which fails when it never went out. [wallet] is the open one, null while
+     * none is.
      */
-    fun onAppRemoved(appId: String, wallet: NativeWallet) {
+    fun onAppRemoved(appId: String, wallet: NativeWallet?) {
         val nowMs = clock.nowMs()
         fun isOpen(order: PaykitSentRequest) =
             order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
@@ -2300,12 +2309,13 @@ class PaykitWalletRequests internal constructor(
 
     // Writes only a change, and says whether there was one.
     private fun mutateOrders(
-        wallet: NativeWallet,
+        wallet: NativeWallet?,
         change: (List<PaykitSentRequest>) -> List<PaykitSentRequest>,
     ): Boolean = synchronized(ordersLock) {
         val current = orders.load()
         val changed = change(current)
-        // Only while [wallet] is still the open one, checked under the lock the store's deletion takes.
+        // Only while [wallet] is still the open one, or none is when it is null, checked under the lock the store's
+        // deletion takes.
         (changed != current).also { if (it) save(current, changed) { wallet() === wallet } }
     }
 
@@ -2377,6 +2387,9 @@ interface PaykitOutcomeEffects {
         attempt: PaykitMethodAttempt?,
         isShown: Boolean = false,
     )
+
+    /** Leaves the end of [attemptId], still open, to the screen that made it, unless [isShown] says that it closed. */
+    fun leaveToScreen(attemptId: String, isShown: () -> Boolean)
 
     /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
     suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)

@@ -56,7 +56,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     private val sut = PaykitStoreRestore(
         steps = steps,
         stateStore = stateStore,
-        deleteStore = { markersAtDeletion += stateStore.state },
+        deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
         load = { identity ->
             asked += identity
             loadError?.let { throw it }
@@ -369,7 +369,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             val restore = PaykitStoreRestore(
                 steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
                 stateStore = stateStore,
-                deleteStore = { markersAtDeletion += stateStore.state },
+                deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
                 load = { COPY },
                 signerId = { null },
             )
@@ -397,7 +397,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         val restore = PaykitStoreRestore(
             steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
             stateStore = stateStore,
-            deleteStore = { markersAtDeletion += stateStore.state },
+            deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
             load = { COPY },
             signerId = { null },
         )

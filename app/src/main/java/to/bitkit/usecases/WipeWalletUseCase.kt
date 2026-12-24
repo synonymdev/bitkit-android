@@ -200,6 +200,7 @@ class WipeWalletUseCase @Inject constructor(
         paykitWalletService.shutdown()
         // Read from the keychain too, to end its wait and revoke what Ring granted.
         step("end Ring sign-in") { paykitWalletService.ringSignIn.cancel() }
+        step("end Ring session") { paykitWalletService.ringSignIn.endSession() }
         pubkySwapsRouteRepo.resetForWipe()
         paymentRequestPresenter.get().resetForWipe()
         paykitLegacyImport.get().resetForWipe()
