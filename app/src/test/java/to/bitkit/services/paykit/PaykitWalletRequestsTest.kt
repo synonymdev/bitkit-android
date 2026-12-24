@@ -1788,6 +1788,7 @@ class PaykitWalletRequestsTest {
         storeBackups = mock(),
         storeBackupStore = mock(),
         settingsStore = mock(),
+        accountLoss = PaykitAccountLoss(mock(), ioDispatcher),
         ioDispatcher = ioDispatcher,
     )
 

@@ -1,0 +1,100 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AccountLoss
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.serializer
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.di.IoDispatcher
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Whether the server of the Paykit wallet lost its account for good. Paykit then reads and pays nothing until the
+ * account starts again, which only the user's tap does, see [PaykitWalletService.startAccountAgain].
+ */
+@Singleton
+class PaykitAccountLoss @Inject constructor(
+    private val store: PaykitWalletStore,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) {
+    companion object {
+        private const val ASKED_FILE = "account-loss-asked.json"
+    }
+
+    /** With the [loss] as Paykit told it, or null where the server doesn't even know the account any more. */
+    sealed interface State {
+        val loss: AccountLoss?
+
+        data object None : State {
+            override val loss: AccountLoss? = null
+        }
+
+        data class Lost(override val loss: AccountLoss?) : State
+
+        /** Pubky Ring manages the pubky, so the account starts again there. */
+        data class InRing(override val loss: AccountLoss?) : State
+
+        /** The account is being started again. */
+        data class Running(override val loss: AccountLoss?) : State
+    }
+
+    private val lock = Any()
+    private val _state = MutableStateFlow<State>(State.None)
+
+    /** Stays as it is while the wallet is closed, as [PaykitWalletService.isPaused] does. */
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    /** Rises as a start or the sign-in ends, so what a read that began before that found doesn't count any more. */
+    @Volatile
+    var version = 0
+        private set
+
+    /** What a read of the feed that began at [version] found. Nothing it finds ends a start that runs. */
+    fun found(state: State, version: Int) = synchronized(lock) {
+        val current = _state.value
+        // Paykit already refused to start this one again here.
+        val isRefused = current is State.InRing && state == State.Lost(current.loss)
+        if (version == this.version && current !is State.Running && !isRefused) _state.update { state }
+    }
+
+    /**
+     * Begins the one start that runs at a time. Null without one to begin, as while nothing is lost or Pubky Ring
+     * manages the pubky.
+     */
+    fun begin(): State.Running? = synchronized(lock) {
+        (_state.value as? State.Lost)?.let { State.Running(it.loss) }?.also { running -> _state.update { running } }
+    }
+
+    /** The start [begun] ended, and leaves [state] unless the sign-in ended first. */
+    fun ended(begun: State.Running, state: State) = synchronized(lock) {
+        if (_state.value === begun) {
+            version++
+            _state.update { state }
+        }
+    }
+
+    /** The sign-in ended, or another phone goes on with the wallet. */
+    fun reset() = synchronized(lock) {
+        version++
+        _state.update { State.None }
+    }
+
+    /**
+     * Whether to ask the user without being asked, once for each loss. A server that was set up from nothing can answer
+     * as one that lost the account, so without a loss from Paykit only the settings offer the start.
+     */
+    suspend fun asksUser(): Boolean = withContext(ioDispatcher) { askedMark()?.let { it != asked.load() } == true }
+
+    suspend fun onUserAsked() = withContext(ioDispatcher) { askedMark()?.let { asked.save(it) } ?: Unit }
+
+    private fun askedMark(): String? = _state.value.takeUnless { it is State.Running }?.loss
+        ?.let { "${it.dispatchOrigin} ${it.generation}" }
+
+    // Next to the store, so it goes with the identity.
+    private val asked by lazy { PaykitJsonFile(store.file(ASKED_FILE), String.serializer(), store = store) { "" } }
+}
