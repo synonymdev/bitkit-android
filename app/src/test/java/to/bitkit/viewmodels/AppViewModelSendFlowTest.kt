@@ -26473,6 +26473,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the review of a fixed amount takes a swipe once QuickPay is ruled out`() = test {
+        val lnurl = "lnurl1quickpayundecided"
+        val data =
+            LnurlPayData(lnurl, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val bolt11 = "lnbcrt1quickpayundecided"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(1_000u)).thenReturn(true)
+        for (link in listOf(lnurl, uri)) {
+            for (answer in listOf(Result.success(false), Result.failure<Boolean>(AppError("No rate")))) {
+                val decided = CompletableDeferred<Unit>()
+                whenever { quickPayRepo.canApply(any<ULong>()) }.doSuspendableAnswer {
+                    decided.await()
+                    answer
+                }
+
+                sut.onScanResult(link)
+                advanceUntilIdle()
+                assertTrue(sut.sendUiState.value.amount > 0uL, link)
+                assertFalse(sut.sendUiState.value.canSwipeToPay(), link)
+
+                decided.complete(Unit)
+                advanceUntilIdle()
+                assertNull(sut.quickPayData.value, link)
+                assertTrue(sut.sendUiState.value.canSwipeToPay(), link)
+            }
+        }
+    }
+
+    @Test
     fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
