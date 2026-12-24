@@ -3355,6 +3355,46 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restored wallet reads on by itself, less and less often, until it is reconciled`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        val readAt = mutableListOf<Long>()
+        stubReads(wallet) {
+            readAt += testScheduler.currentTime / 1_000
+            report()
+        }
+        val answers = ArrayDeque<() -> ReconciliationFinish>(
+            List(3) { { ReconciliationFinish.Later } } + { ReconciliationFinish.Done(reconciliation()) },
+        )
+        whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
+        // A feed without news.
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            delay(it.getArgument<Int>(0).seconds)
+            FeedWake.QUIET
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(100.seconds)
+
+        assertEquals(listOf<Long>(0, 1, 3, 7, 7, 67), readAt)
+    }
+
+    @Test
+    fun `a reconciliation that failed waits for the feed as usual`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        whenever(wallet.finishReconciliation()).thenAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            delay(it.getArgument<Int>(0).seconds)
+            FeedWake.QUIET
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(59.seconds)
+
+        verifyBlocking(wallet, times(1)) { receive() }
+    }
+
+    @Test
     fun `a wallet opened again finishes its reconciliation again, before its payments resume`() = test {
         val wallets = List(2) { mock<NativeWallet>() }
         for (wallet in wallets) {

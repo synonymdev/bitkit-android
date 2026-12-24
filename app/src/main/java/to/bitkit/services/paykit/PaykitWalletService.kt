@@ -81,6 +81,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -129,7 +130,7 @@ class PaykitWalletService @Inject constructor(
 
         /** The longest that a call which can hold the wallet for long lets the lists be read before it. */
         private val LISTS_FIRST = 2.seconds
-        private val LISTING_DELAY = 1.seconds
+        private val FIRST_READ_PAUSE = 1.seconds
 
         /** How long a profile deletion waits for the homeserver to take the public endpoints down. */
         private val WITHDRAW_TIMEOUT = 15.seconds
@@ -427,8 +428,8 @@ class PaykitWalletService @Inject constructor(
     // The reads begun when the Allowances were last looked at.
     private var allowancesSeenAt = 0L
 
-    // Doubles while the records stay unlisted, up to the usual retry delay.
-    private var listingDelay = LISTING_DELAY
+    private val listingPauses = ReadPauses()
+    private val reconciliationPauses = ReadPauses()
 
     // The host whose calls sign as the identity. It opened the wallet too, unless Ring has just approved Bitkit's app:
     // Paykit refuses the calls then, because Ring signs.
@@ -887,7 +888,8 @@ class PaykitWalletService @Inject constructor(
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
         openSigningWallet?.app = wallet
-        listingDelay = LISTING_DELAY
+        listingPauses.reset()
+        reconciliationPauses.reset()
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
@@ -1850,16 +1852,32 @@ class PaykitWalletService @Inject constructor(
         }
         if (report.more) return false
         if (!isListed) {
-            delay(listingDelay)
-            listingDelay = minOf(listingDelay * 2, RETRY_DELAY)
+            delay(listingPauses.next())
             return false
         }
-        listingDelay = LISTING_DELAY
+        listingPauses.reset()
         // The next read asks the contacts to send again what the restored wallet lacks.
         if (reconciliation is ReconciliationFinish.Done && reconciliation.report != null) return false
-        return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
+        // Only the wallet's next reads are missing then, and it pays nothing until they are made.
+        val isWaitedFor = reconciliation is ReconciliationFinish.Later
+        val wait = if (isWaitedFor) reconciliationPauses.next().inWholeSeconds.toUInt() else FEED_WAIT_SECONDS
+        return when (wallet.feedWait(wait)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
+        }
+    }
+
+    /**
+     * How long to wait before the next read while the records stay unlisted, or a reconciliation needs more reads:
+     * twice as long each time, up to the usual retry delay.
+     */
+    private class ReadPauses {
+        private var pause = FIRST_READ_PAUSE
+
+        fun next(): Duration = pause.also { pause = minOf(it * 2, RETRY_DELAY) }
+
+        fun reset() {
+            pause = FIRST_READ_PAUSE
         }
     }
 
