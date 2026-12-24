@@ -413,6 +413,8 @@ class PaykitAutomaticPaymentsTest {
         startPaying()
         payingWallet.isReady = false
         receive(1)
+        // The first read since the allowance pays looks for what came before that.
+        sut.afterReceive()
         clearInvocations(nativeWallet)
 
         sut.afterReceive()

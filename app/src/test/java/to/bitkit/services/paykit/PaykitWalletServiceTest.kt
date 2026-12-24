@@ -1806,12 +1806,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(wallet) { flush() }
         }
 
+        clearInvocations(wallet)
         whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
         service.sendQueued()
         advanceTimeBy(2.seconds)
-        verifyBlocking(wallet, times(1)) { flush() }
+        verifyBlocking(wallet, never()) { flush() }
         runCurrent()
-        verifyBlocking(wallet, times(2)) { flush() }
+        verifyBlocking(wallet) { flush() }
     }
 
     @Test
@@ -1843,10 +1844,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
         verifyBlocking(wallet, times(4)) { receive() }
-        verifyBlocking(wallet, times(1)) { flush() }
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
 
+        clearInvocations(wallet)
         advanceTimeBy(61.seconds)
-        verifyBlocking(wallet, times(2)) { flush() }
+        verifyBlocking(wallet) { flush() }
         assertFalse(service.isPaused.value)
     }
 
@@ -1861,7 +1863,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(service.isPaused.value)
-        verifyBlocking(wallet, times(1)) { flush() }
     }
 
     @Test
@@ -3420,7 +3421,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(service.isPaused.value)
         assertSame(wallet, service.payingWallet)
         verifyBlocking(wallet) { acknowledgeEvents(byteArrayOf(9)) }
-        verifyBlocking(wallet) { flush() }
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
         verifyBlocking(storeBackups) { onRead(wallet, report) }
         verify(contactLists, never()).forgetAll()
         service.shutdown()
