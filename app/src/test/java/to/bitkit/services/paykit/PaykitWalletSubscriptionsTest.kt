@@ -169,6 +169,7 @@ class PaykitWalletSubscriptionsTest {
         isPaused: () -> Boolean = { false },
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
     ) = PaykitWalletRequests(
         isPaused = isPaused,
         wallet = openWallet,
@@ -194,6 +195,7 @@ class PaykitWalletSubscriptionsTest {
         scheduleReminders = scheduleReminders,
         onStoreChanged = { storeChanges++ },
         onMessageLeft = { messagesLeft += it },
+        isReconciledSinceLoss = isReconciledSinceLoss,
     )
 
     @Test
@@ -917,6 +919,24 @@ class PaykitWalletSubscriptionsTest {
             for (period in due) {
                 assertEquals(listOf(since), sut.destinationsOf(period).single().confirmations)
             }
+        }
+    }
+
+    @Test
+    fun `no period from before the loss is paid until all records are here and reconciled`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val (_, asked) = stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription().copy(periods = listOf(unclear))))
+            sut = createSut(isReconciledSinceLoss = { false })
+
+            val due = sut.duePayments()
+
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, due.first().status)
+            for (period in due) assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(period) }
+            assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
         }
     }
 

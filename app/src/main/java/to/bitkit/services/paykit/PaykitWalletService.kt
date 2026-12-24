@@ -87,6 +87,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.isTemporaryBackupFailure
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAccountLoss.Companion.FIRST_GENERATION
 import to.bitkit.services.paykit.PaykitAccountLoss.State
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
@@ -434,8 +435,11 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
-    /** An open wallet, and the generation of its account in which it accounted for the payments from before. */
-    private class Reconciled(val wallet: NativeWallet, val generation: ULong)
+    /**
+     * An open wallet, and the generation of its account in which it accounted for the payments from before. For
+     * [isSinceLoss] see [isReconciledSinceLoss].
+     */
+    private class Reconciled(val wallet: NativeWallet, val generation: ULong, val isSinceLoss: Boolean)
 
     @Volatile
     private var reconciled: Reconciled? = null
@@ -1958,6 +1962,11 @@ class PaykitWalletService @Inject constructor(
                 reads.filterNotNull().collect { besideFeed(wallet, "follow a feed read") { followRead(wallet, it) } }
             }
             launch {
+                reads.filterNotNull().collect {
+                    besideFeed(wallet, "reconcile the records since the loss") { reconcileSinceLoss(wallet, it) }
+                }
+            }
+            launch {
                 // Paykit resumes no payment before the records are listed.
                 reads.first { it?.isRead == true }
                 besideFeed(wallet, "resume payments") { followPayments(wallet) }
@@ -2214,8 +2223,13 @@ class PaykitWalletService @Inject constructor(
                         requests.get().handleOutcomes(it.resolved, wallet)
                         // It changed the store also when it resolved nothing.
                         storeBackups.onChanged()
+                        // Paykit reports one only once it listed the records.
+                        accountLoss.onReconciled(generation)
                     }
-                    reconciled = Reconciled(wallet, generation)
+                    val isSinceLoss = finish.report != null || accountLoss.isReconciled(generation)
+                    reconciled = Reconciled(wallet, generation, isSinceLoss)
+                    // The user may pay the requests from before the loss from now on.
+                    if (isSinceLoss && generation > FIRST_GENERATION) requests.get().notifyChanged()
                 }
 
                 is ReconciliationFinish.Later -> Unit
@@ -2234,6 +2248,33 @@ class PaykitWalletService @Inject constructor(
      */
     fun isReconciled(wallet: NativeWallet): Boolean =
         reconciled?.wallet === wallet && accountLoss.state.value == State.None
+
+    /**
+     * Whether [wallet] also reconciled all records of its account since the server lost it. Before that another app of
+     * the user may have paid a request from before the loss, or tried to, and only a record still to come says so.
+     */
+    fun isReconciledSinceLoss(wallet: NativeWallet): Boolean = isReconciled(wallet) && reconciled?.isSinceLoss == true
+
+    /**
+     * Paykit finishes nothing for a wallet that joined the account after the loss, so [isReconciledSinceLoss] needs a
+     * reconciliation of its own there, once [read] shows that all records are here. It asks the server for every
+     * payment there was, so it is made once for each time the account started again.
+     */
+    private suspend fun reconcileSinceLoss(wallet: NativeWallet, read: FeedRead) {
+        val current = reconciled?.takeIf { it.generation == read.generation && !it.isSinceLoss }
+        if (current == null || current.generation == FIRST_GENERATION || !isReconciled(wallet) || !read.isAtEnd) return
+        val report = try {
+            wallet.reconcile()
+        } finally {
+            onStoreChanged()
+        }
+        requests.get().handleOutcomes(report.resolved, wallet)
+        // The account can have started again meanwhile, which takes another one.
+        if (reconciled !== current) return
+        accountLoss.onReconciled(read.generation)
+        reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
+        requests.get().notifyChanged()
+    }
 
     /** A read of the feed, for what follows it. [number] counts the reads in the order they began. */
     internal class FeedRead(

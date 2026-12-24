@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,7 +25,12 @@ class PaykitAccountLoss @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
+        private const val TAG = "PaykitAccountLoss"
         private const val ASKED_FILE = "account-loss-asked.json"
+        private const val RECONCILED_FILE = "account-loss-reconciled.json"
+
+        /** The generation of an account that never started again. */
+        const val FIRST_GENERATION = 1uL
     }
 
     /** With the [loss] as Paykit told it, or null where the server doesn't even know the account any more. */
@@ -95,6 +102,24 @@ class PaykitAccountLoss @Inject constructor(
     private fun askedMark(): String? = _state.value.takeUnless { it is State.Running }?.loss
         ?.let { "${it.dispatchOrigin} ${it.generation}" }
 
-    // Next to the store, so it goes with the identity.
+    /** Whether the account started again before, and [onReconciled] was called for its [generation]. */
+    suspend fun isReconciled(generation: ULong): Boolean {
+        if (generation == FIRST_GENERATION) return false
+        return withContext(ioDispatcher) {
+            runSuspendCatching { reconciled.load() == generation.toString() }.getOrDefault(false)
+        }
+    }
+
+    /** All records of the account at this [generation] were listed here and reconciled after that. */
+    suspend fun onReconciled(generation: ULong) {
+        if (generation == FIRST_GENERATION) return
+        withContext(ioDispatcher) { runSuspendCatching { reconciled.save(generation.toString()) } }
+            .onFailure { Logger.warn("Failed to keep that a started account was reconciled", it, context = TAG) }
+    }
+
+    // Next to the store, so they go with the identity.
+    private val reconciled by lazy {
+        PaykitJsonFile(store.file(RECONCILED_FILE), String.serializer(), store = store) { "" }
+    }
     private val asked by lazy { PaykitJsonFile(store.file(ASKED_FILE), String.serializer(), store = store) { "" } }
 }

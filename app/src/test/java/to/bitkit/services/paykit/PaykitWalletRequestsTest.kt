@@ -218,6 +218,7 @@ class PaykitWalletRequestsTest {
         onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
         listedWallet: () -> NativeWallet? = openWallet,
+        isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -245,6 +246,7 @@ class PaykitWalletRequestsTest {
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
+        isReconciledSinceLoss = isReconciledSinceLoss,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -1318,6 +1320,35 @@ class PaykitWalletRequestsTest {
         }
 
         assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+    }
+
+    @Test
+    fun `a request from before the loss is nobody's to pay until all records are here and reconciled`() = runTest {
+        val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        val asked = stubDoubt { since }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        var reconciled: NativeWallet? = null
+        sut = createSut(isReconciledSinceLoss = { it === reconciled })
+
+        val early = sut.incomingRequests().single()
+        assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, early.status)
+        assertFalse(early.isPayable)
+        val error = assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(early) }
+        assertEquals("may_be_paid", sut.refusalCode(error))
+        assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+
+        reconciled = wallet
+        sut.notifyChanged()
+        val listed = sut.incomingRequests().single()
+        assertEquals(PaykitIncomingRequest.Status.HELD, listed.status)
+        assertTrue(sut.destinationsOf(listed).single().isInDoubtSinceLoss)
+
+        // The server lost the account again.
+        reconciled = null
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.incomingRequests().single().status)
+        assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(listed) }
     }
 
     @Test

@@ -235,7 +235,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val storeBackups = mock<PaykitStoreBackups>()
     private val storeBackupStore = mock<PaykitStoreBackupStore>()
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
-    private val accountLoss = PaykitAccountLoss(store, Dispatchers.IO)
+    private val accountLoss = PaykitAccountLoss(store, testDispatcher)
     private val created = mutableListOf<PaykitWalletService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -4956,6 +4956,110 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an account started again elsewhere is reconciled once with all its records, also before a later open`() =
+        feedTest {
+            stubStoreFiles()
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val listed = CompletableDeferred<WalletReceiveReport>()
+            val reads = ArrayDeque<suspend () -> WalletReceiveReport>(
+                listOf(
+                    { report(generation = 2uL, recordsUnlisted = "records_unlisted") },
+                    { report(generation = 2uL, more = true) },
+                    { listed.await() },
+                ),
+            )
+            stubReads(wallet) { reads.removeFirstOrNull()?.invoke() ?: awaitCancellation() }
+            val paid = PaymentOutcome.Paid("a", "message")
+            val answer = CompletableDeferred<WalletReconciliation>()
+            whenever(wallet.reconcile()).doSuspendableAnswer { answer.await() }
+
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            // Paykit has nothing to finish here, though another app's records are still to come.
+            assertTrue(reads.isEmpty())
+            assertTrue(service.isReconciled(wallet))
+            assertFalse(service.isReconciledSinceLoss(wallet))
+            verifyBlocking(wallet, never()) { reconcile() }
+
+            listed.complete(report(generation = 2uL))
+            runCurrent()
+            assertFalse(service.isReconciledSinceLoss(wallet))
+            clearInvocations(requests)
+            answer.complete(reconciliation().copy(resolved = listOf(paid)))
+            runCurrent()
+
+            assertTrue(service.isReconciledSinceLoss(wallet))
+            verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
+            verify(requests).notifyChanged()
+            verifyBlocking(wallet, times(1)) { reconcile() }
+            service.shutdown()
+
+            val later = mock<NativeWallet>()
+            stubReads(later, ArrayDeque(listOf(report(generation = 2uL))))
+            val next = createSut(StandardTestDispatcher(testScheduler))
+            next.runWallet(later)
+            assertFalse(next.isReconciledSinceLoss(later))
+            advanceTimeBy(5.seconds)
+            assertTrue(next.isReconciledSinceLoss(later))
+            verifyBlocking(later, never()) { reconcile() }
+            next.shutdown()
+
+            // The server lost the account once more.
+            val lostAgain = mock<NativeWallet>()
+            stubReads(lostAgain, ArrayDeque(listOf(report(generation = 3uL))))
+            whenever(lostAgain.reconcile()).doSuspendableAnswer { awaitCancellation() }
+            val last = createSut(StandardTestDispatcher(testScheduler))
+            last.runWallet(lostAgain)
+            advanceTimeBy(5.seconds)
+            assertFalse(last.isReconciledSinceLoss(lostAgain))
+            verifyBlocking(lostAgain) { reconcile() }
+        }
+
+    @Test
+    fun `a reconciliation since the loss that failed is made again after the next read`() = feedTest {
+        stubStoreFiles()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report(generation = 2uL) }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            delay(it.getArgument<Int>(0).seconds)
+            FeedWake.QUIET
+        }
+        val answers = ArrayDeque<() -> WalletReconciliation>(
+            listOf({ throw WalletException.RetryLater(failure("transport")) }, { reconciliation() }),
+        )
+        whenever(wallet.reconcile()).thenAnswer { answers.removeFirst()() }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        assertFalse(service.isReconciledSinceLoss(wallet))
+
+        advanceTimeBy(10.minutes)
+        assertTrue(service.isReconciledSinceLoss(wallet))
+        verifyBlocking(wallet, times(2)) { reconcile() }
+    }
+
+    @Test
+    fun `what Paykit reconciled after the start itself, and an account never lost, need no other one`() = feedTest {
+        stubStoreFiles()
+        for ((generation, finish) in listOf(2uL to reconciliation(), 1uL to null)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(List(2) { report(generation = generation) }))
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(finish))
+
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+
+            assertTrue(service.isReconciled(wallet))
+            assertEquals(finish != null, service.isReconciledSinceLoss(wallet))
+            verifyBlocking(wallet, never()) { reconcile() }
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `an account another app started again is reconciled anew too`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
@@ -5125,6 +5229,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.openSigningWallet = PaykitSigningWallet(host, ALICE, 0) {}
         service.runWallet(wallet)
         return service to wallet
+    }
+
+    private fun stubStoreFiles() {
+        whenever(store.file(any())).thenAnswer { File(folder.root, it.getArgument<String>(0)) }
+        whenever(store.writeFile(any())).thenAnswer { it.getArgument<() -> Unit>(0)() }
     }
 
     /** Runs [block] where Paykit's enrollment, which the signer's calls are made next to, can be created. */

@@ -111,6 +111,19 @@ class PaykitAccountLossTest : BaseUnitTest() {
         assertFalse(sut.asksUser())
     }
 
+    @Test
+    fun `the records count as reconciled for the account's present generation only, also after a restart`() = test {
+        assertFalse(sut.isReconciled(2uL))
+        sut.onReconciled(2uL)
+
+        val restarted = create()
+        assertTrue(restarted.isReconciled(2uL))
+        assertFalse(restarted.isReconciled(3uL))
+        restarted.onReconciled(PaykitAccountLoss.FIRST_GENERATION)
+        assertFalse(restarted.isReconciled(PaykitAccountLoss.FIRST_GENERATION))
+        assertTrue(restarted.isReconciled(2uL))
+    }
+
     private fun create(): PaykitAccountLoss {
         val store = mock<PaykitWalletStore> {
             on { file(any()) } doAnswer { File(folder.root, it.getArgument<String>(0)) }

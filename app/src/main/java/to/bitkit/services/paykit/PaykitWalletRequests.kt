@@ -143,6 +143,8 @@ class PaykitWalletRequests internal constructor(
     private val isListSender: (String) -> Boolean = { false },
     /** The open [wallet] while its lists are shown and the user can act on them. */
     private val listedWallet: () -> NativeWallet? = wallet,
+    /** Whether all records of the wallet's account were listed and reconciled since the server lost it. */
+    private val isReconciledSinceLoss: (NativeWallet) -> Boolean = { false },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -313,6 +315,7 @@ class PaykitWalletRequests internal constructor(
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
         isListSender = { contactLists.get().hasSentList(it) },
         listedWallet = { walletService.get().listedWallet },
+        isReconciledSinceLoss = { walletService.get().isReconciledSinceLoss(it) },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -576,11 +579,12 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The keys of those [requests] that may be paid only since the server lost the account, which Paykit tells without
-     * asking anybody. None that a payment from here may have gone out for: the server's note of that is gone too.
+     * asking anybody. None that a payment from here may have gone out for: the server's note of that is gone too. And
+     * none before all records were reconciled, as another app's record of a payment may only come with them.
      */
     private suspend fun inDoubtSinceLoss(requests: List<PaykitIncomingRequest>, wallet: NativeWallet): Set<String> {
         val unclear = requests.filter { it.status == PaykitIncomingRequest.Status.MAY_BE_PAID && !it.isUnread }
-        if (unclear.isEmpty()) return emptySet()
+        if (unclear.isEmpty() || !isReconciledSinceLoss(wallet)) return emptySet()
         val paidFor = paidFromHere() ?: return emptySet()
         val known = beforeLoss.get()?.takeIf { it.wallet === wallet }?.keys.orEmpty()
         val inDoubt = unclear.filter { it.key !in paidFor && (it.key in known || isOnlyBeforeLoss(it, wallet)) }
@@ -797,7 +801,7 @@ class PaykitWalletRequests internal constructor(
             val key = PaykitIncomingRequest.key(id)
             val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
             val review = PaykitPreview(hasRates = request?.conversion != null, paysFor = key)
-            preview(review, isPublic = false, confirmed = listOfNotNull(held), isReviewed = true) {
+            preview(review, isPublic = false, confirmed = listOfNotNull(held), reviewedIn = wallet) {
                 wallet.requestDestinationPreview(id, it)
             }
         }
@@ -815,7 +819,8 @@ class PaykitWalletRequests internal constructor(
             val wallet = openWallet()
             readFeedUnlessFresh(wallet)
             val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
-            preview(review, isPublic = false, confirmed = listOfNotNull(request.held), isReviewed = isReviewed) {
+            val reviewedIn = wallet.takeIf { isReviewed }
+            preview(review, isPublic = false, confirmed = listOfNotNull(request.held), reviewedIn = reviewedIn) {
                 wallet.periodDestinationPreview(request.id, period, it)
             }
         }
@@ -843,7 +848,7 @@ class PaykitWalletRequests internal constructor(
         preview: PaykitPreview,
         isPublic: Boolean,
         confirmed: List<PaymentRefusal> = emptyList(),
-        isReviewed: Boolean = false,
+        reviewedIn: NativeWallet? = null,
         ask: suspend (PaymentOptions) -> List<ShownDestination>,
     ): List<PaykitDestination> {
         suspend fun ways(confirmed: List<PaymentRefusal>) =
@@ -853,7 +858,7 @@ class PaykitWalletRequests internal constructor(
 
         return runSuspendCatching { ways(confirmed) }
             .getOrElse {
-                val doubt = if (isReviewed) doubtSinceLoss(it, preview.paysFor) else null
+                val doubt = reviewedIn?.let { wallet -> doubtSinceLoss(it, preview.paysFor, wallet) }
                 ways(confirmed + (doubt ?: throw it))
             }
             // Paykit always shows a way or says why there is none, so each asks for what the user never confirms here.
@@ -861,9 +866,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     // What Paykit wants confirmed when [error] says that only the account's loss leaves open whether [paysFor] is paid.
-    private suspend fun doubtSinceLoss(error: Throwable, paysFor: String?): PaymentRefusal? {
+    // Nothing is, as in the lists, before the records tell all they can.
+    private suspend fun doubtSinceLoss(error: Throwable, paysFor: String?, wallet: NativeWallet): PaymentRefusal? {
         val refusal = (error as? WalletException)?.let(::failure)?.refusal() ?: return null
-        if (paysFor == null || !refusal.isOnlyBeforeLoss) return null
+        if (paysFor == null || !refusal.isOnlyBeforeLoss || !isReconciledSinceLoss(wallet)) return null
         return refusal.takeIf { paidFromHere()?.contains(paysFor) == false }
     }
 

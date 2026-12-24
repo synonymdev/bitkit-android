@@ -93,9 +93,6 @@ class PaykitWalletAllowances internal constructor(
         private const val MONTH = "month"
         private const val NOT_RESUMED = "allowance_not_resumed_after_restore"
 
-        /** The generation of an account that never started again. */
-        private const val FIRST_GENERATION = 1uL
-
         /** Refusals of a proposal that say the contact takes no message from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
             setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
@@ -433,7 +430,7 @@ class PaykitWalletAllowances internal constructor(
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
      * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's.
      */
-    suspend fun afterReceive(wallet: NativeWallet, generation: ULong = FIRST_GENERATION) {
+    suspend fun afterReceive(wallet: NativeWallet, generation: ULong = PaykitAccountLoss.FIRST_GENERATION) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -475,7 +472,8 @@ class PaykitWalletAllowances internal constructor(
      * says so, but where Paykit offers no resume only its executor's answer does.
      */
     private fun mayHaveStopped(view: AllowanceView, generation: ULong): Boolean =
-        generation > FIRST_GENERATION && isPayable(view) && view.consented && !view.confirmationNeeded &&
+        generation > PaykitAccountLoss.FIRST_GENERATION &&
+            isPayable(view) && view.consented && !view.confirmationNeeded &&
             synchronized(lock) { answeredIn[view.record.toHex()] != generation }
 
     /** One that fails stays unanswered and goes again after the next `receive`. */
