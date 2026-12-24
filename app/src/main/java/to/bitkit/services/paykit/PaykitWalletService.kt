@@ -1434,8 +1434,9 @@ class PaykitWalletService @Inject constructor(
         }
 
     private fun enrollmentToWithdraw(): PaykitEnrollmentState? {
-        if (publicEndpoints.get().isTakenDown && !contactLists.get().hasListsToWithdraw) return null
         val enrollment = installedEnrollment() ?: return null
+        val hasLists = contactLists.get().hasListsToWithdraw(enrollment.appId)
+        if (publicEndpoints.get().isTakenDown && !hasLists) return null
         val identity = enrollment.identity ?: return null
         return enrollment.takeIf { isSignedIn(identity) && homeserverSession(identity, it) != null }
     }
@@ -1497,10 +1498,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun withdrawLists(wallet: NativeWallet) {
         runSuspendCatching {
             withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) {
-                val hasLists = contactLists.get().hasListsToWithdraw
-                contactLists.get().withdrawAll(wallet)
                 // Paykit only keeps the withdrawals until it is told to send, and no feed read follows.
-                if (hasLists) wallet.flush()
+                if (contactLists.get().withdrawAll(wallet)) wallet.flush()
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }

@@ -276,19 +276,25 @@ class PaykitContactLists internal constructor(
     /**
      * Withdraws every contact's list, as the end of a sign-in and a wipe do, so each gets a new one at the next
      * sign-in. One that couldn't be withdrawn, also when the time for it ran out, is tried again then: it can be paid
-     * until it expires, and the money still arrives.
+     * until it expires, and the money still arrives. Returns whether there were any.
      */
-    suspend fun withdrawAll(wallet: NativeWallet) {
+    suspend fun withdrawAll(wallet: NativeWallet): Boolean {
         try {
-            record().run { lists.keys + withdrawing }.forEach { mutex.withLock { withdraw(wallet, it) } }
+            if (!record().hasLists) return false
+            // Before the first pass they can be those of an app removed since, which this one can't take back.
+            val appId = wallet.appId().toHex()
+            change { it.of(appId) }
+            val contacts = record().run { lists.keys + withdrawing }
+            contacts.forEach { mutex.withLock { withdraw(wallet, it) } }
+            return contacts.isNotEmpty()
         } finally {
             change { it.copy(lists = emptyMap(), withdrawing = it.withdrawing + it.lists.keys) }
             sendPauses.clear()
         }
     }
 
-    /** Whether a contact may still hold a list that the end of a sign-in or a wipe has to withdraw. */
-    val hasListsToWithdraw: Boolean get() = record().run { lists.isNotEmpty() || withdrawing.isNotEmpty() }
+    /** Whether a contact may still hold a list of [appId] that the end of a sign-in or a wipe has to withdraw. */
+    fun hasListsToWithdraw(appId: String?): Boolean = record().run { this.appId == appId && hasLists }
 
     /** Forgets every list without taking one back: each contact gets a new one once the wallet goes on here. */
     fun forgetAll() = change { it.copy(lists = emptyMap()) }
@@ -801,7 +807,9 @@ data class PaykitContactListsRecord(
     val withdrawing: Set<String> = emptySet(),
     /** Those who ever sent the app a list, also after they were removed. */
     val senders: Set<String> = emptySet(),
-)
+) {
+    val hasLists: Boolean get() = lists.isNotEmpty() || withdrawing.isNotEmpty()
+}
 
 /** The one payment list a contact holds, made only for them. */
 @Serializable
