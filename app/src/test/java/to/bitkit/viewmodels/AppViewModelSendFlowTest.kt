@@ -179,6 +179,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PaymentAbortedBeforeSend
@@ -11729,6 +11730,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         invokeBeforeSendAttempt: Boolean = true,
         broadcastTxId: String? = null,
         beforeRecheck: (() -> Unit)? = null,
+        ended: CompletableDeferred<Unit>? = null,
     ) {
         whenever {
             lightningRepo.sendOnChain(
@@ -11760,6 +11762,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             kotlin.check(invocation.getArgument<Long>(1).toULong() == sats)
             runSuspendCatching {
                 if (invokeBeforeSendAttempt) invocation.getArgument<suspend () -> Unit>(9)()
+                ended?.await()
                 beforeRecheck?.let {
                     it()
                     runSuspendCatching { invocation.getArgument<suspend () -> Unit>(19)() }
@@ -12643,6 +12646,262 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value)
         verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.SUCCESS, it.type) })
+    }
+
+    private suspend fun TestScope.reviewAndGetLink(amountSats: ULong = 1_000u): String {
+        val link = stubOnchainAmountScan(amountSats = 30_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qreviewed",
+                amount = amountSats,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                onchainFeeUi = OnchainFeeUi(sats = 100L),
+            )
+        )
+        return link
+    }
+
+    private fun TestScope.openLink(link: String) {
+        sut.onScanResult(link)
+        advanceUntilIdle()
+        assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount })
+    }
+
+    @Test
+    fun `a link opened during the checks of a swipe is neither confirmed nor warned about by them`() = test {
+        // The second one is more than half of the amount swiped, which would ask.
+        for (feeSats in listOf(100uL, 900uL)) {
+            val fee = CompletableDeferred<Result<ULong>>()
+            whenever {
+                lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any())
+            }.doSuspendableAnswer { fee.await() }
+            val link = reviewAndGetLink()
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            openLink(link)
+
+            fee.complete(Result.success(feeSats))
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.shouldConfirmPay, "Fee: $feeSats")
+            assertNull(sut.sendUiState.value.showSanityWarningDialog, "Fee: $feeSats")
+        }
+    }
+
+    @Test
+    fun `a link opened after a swipe's release is not confirmed by that swipe`() = test {
+        val link = reviewAndGetLink()
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        openLink(link)
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
+    fun `a link opened while a swipe asks about its amount is not confirmed by that answer`() = test {
+        val link = reviewAndGetLink(amountSats = 60_000u)
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+        openLink(link)
+
+        sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.OVER_HALF_BALANCE))
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        assertEquals(emptyList(), sut.sendUiState.value.confirmedWarnings)
+    }
+
+    @Test
+    fun `a link opened while a swipe asks for the PIN is paid only by a swipe of its own`() = test {
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 30_000u)
+        val link = reviewAndGetLink()
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        sut.setSendEvent(SendEvent.ClearPayConfirmation)
+        openLink(link)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+
+        confirmCurrentPayment()
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `a swipe on the review of one send is refused for a link opened meanwhile`() = test {
+        reviewAndGetLink()
+        val shown = sut.sendUiState.value
+        val bolt11 = "lnbcrt1afterlink"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+
+        assertFalse(sut.onSendSwipeRelease(shown))
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+    }
+
+    @Test
+    fun `a swipe while a link is still being decoded is refused and does not confirm it later`() = test {
+        val lnurl = "lnurl1afterswipe"
+        val lnurlPay = LnurlPayData(
+            uri = lnurl,
+            callback = "https://example.com/callback",
+            minSendable = 2_000_000uL,
+            maxSendable = 2_000_000uL,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        val address = reviewAndGetLink()
+        whenever(lightningRepo.canSend(2_000uL)).thenReturn(true)
+        val links = mapOf(
+            address to Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 30_000uL, null, null, null)),
+            lnurl to Scanner.LnurlPay(lnurlPay),
+        )
+        for ((link, scanned) in links) {
+            reviewAndGetLink()
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+            val decoded = CompletableDeferred<Scanner>()
+            whenever { coreService.decode(link) }.doSuspendableAnswer { decoded.await() }
+            sut.onScanResult(link)
+            advanceUntilIdle()
+
+            assertFalse(sut.onSendSwipeRelease(sut.sendUiState.value), link)
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            decoded.complete(scanned)
+            advanceUntilIdle()
+
+            assertTrue(sut.sendUiState.value.isAmountInputValid, link)
+            assertFalse(sut.sendUiState.value.shouldConfirmPay, link)
+        }
+    }
+
+    @Test
+    fun `a link opened while the payment swiped before it goes out keeps its amount once that is sent`() = test {
+        val ended = CompletableDeferred<Unit>()
+        val link = reviewAndGetLink()
+        val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted("txid", amountSats = 1_000uL))
+        stubOnchainSend("bcrt1qreviewed", 1_000u, sent, broadcastTxId = "txid", ended = ended)
+        confirmCurrentPayment()
+        openLink(link)
+
+        ended.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1_000L, sut.successSendUiState.value.sats)
+        assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount })
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
+    fun `a link opened while the payment swiped before it goes out keeps its address and amount`() = test {
+        val earlier = OnchainSendAttempt(
+            walletId = WalletScope.default,
+            attemptId = "earlier-payment",
+            requestId = null,
+            orderId = null,
+            address = "bcrt1qearlier",
+            amountSats = 2_000uL,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL,
+            isTransfer = false,
+            channelId = null,
+            tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+        )
+        // The screen of the payment that isn't settled shows that payment's amount, not the link's.
+        val failures = listOf(
+            OnchainSendBlockedError(earlier) to 2_000L,
+            OnchainSendPendingError(AppError("timeout")) to 1_000L,
+        )
+        for ((failure, shownSats) in failures) {
+            val ended = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink()
+            stubOnchainSend("bcrt1qreviewed", 1_000u, Result.failure(failure), ended = ended)
+            confirmCurrentPayment()
+            openLink(link)
+
+            sut.sendEffect.test {
+                ended.complete(Unit)
+                advanceUntilIdle()
+                val pending = expectMostRecentItem() as SendEffect.NavigateToPending
+                assertEquals(shownSats, pending.amount, failure.message)
+            }
+            val review = sut.sendUiState.value
+            assertEquals(REGTEST_ADDRESS to 30_000uL, review.address to review.amount, failure.message)
+        }
+    }
+
+    @Test
+    fun `a link opened while a swiped lnurl payment gets its invoice is not paid`() = test {
+        val link = reviewAndGetLink()
+        val fetched = CompletableDeferred<Unit>()
+        val bolt11 = "lnbcrt1afterlink"
+        stubLnurlPayment(bolt11, description = null, payResult = Result.success("hash"))
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            fetched.await()
+            Result.success(lightningInvoice(bolt11, amountSats = 0uL))
+        }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        openLink(link)
+
+        fetched.complete(Unit)
+        advanceUntilIdle()
+
+        verifyOnchainSendCount(0)
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
+    fun `a link opened while the tags of a swiped lnurl payment are saved leaves its comment and its error`() = test {
+        val link = reviewAndGetLink()
+        val saved = CompletableDeferred<Unit>()
+        val bolt11 = "lnbcrt1commented"
+        stubLnurlPayment(bolt11, description = null, payResult = Result.failure(AppError("No route")))
+        setSendState(sut.sendUiState.value.copy(selectedTags = persistentListOf("rent")))
+        whenever {
+            preActivityMetadataRepo.savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }.doSuspendableAnswer {
+            saved.await()
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        openLink(link)
+
+        sut.sendEffect.test {
+            saved.complete(Unit)
+            advanceUntilIdle()
+            val error = expectMostRecentItem() as SendEffect.NavigateToError
+            assertEquals(bolt11, error.failure.paymentRequest)
+        }
+        verify(activityRepo).savePendingLightningMessage("010203", "thanks")
     }
 
     @Test

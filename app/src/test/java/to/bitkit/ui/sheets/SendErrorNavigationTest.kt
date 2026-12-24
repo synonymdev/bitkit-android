@@ -95,4 +95,16 @@ class SendErrorNavigationTest {
             assertNull(navController.previousBackStackEntry)
         }
     }
+
+    @Test
+    fun `a review opened over a swiped one takes a swipe`() {
+        setContent()
+        assertTrue(isLoading)
+
+        composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertFalse(isLoading)
+        assertNull(navController.previousBackStackEntry)
+    }
 }
