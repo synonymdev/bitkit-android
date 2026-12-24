@@ -747,8 +747,9 @@ class PaykitWalletService @Inject constructor(
         pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
     }
 
-    private fun hasRingSession(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
-        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky) != null
+    // Not that of an enrollment the next open drops, which ends its session.
+    private fun hasRingSession(pubky: String): Boolean =
+        ringSignIn.isApprovedFor(pubky) || installedEnrollment()?.ringSessionOf(pubky) != null
 
     private fun isApprovedByRing(pubky: String): Boolean = ringSignIn.isApprovedFor(pubky) ||
         KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { it.isFor(pubky) && it.isRingApproved } == true
@@ -1749,6 +1750,8 @@ class PaykitWalletService @Inject constructor(
             scope.launch { ringSignIn.finish() }
             return installed
         }
+        // The app of [state] was dropped, and [host] still answers with the session Ring granted it, which ended.
+        if (installed != null && state?.ringSession != null) return open(key, dispatchOrigin, isCurrent)
 
         val identitySecret = key.secretKeyHex.fromHex()
         try {

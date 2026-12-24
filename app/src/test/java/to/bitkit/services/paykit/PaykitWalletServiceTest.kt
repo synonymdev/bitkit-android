@@ -10,6 +10,7 @@ import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
@@ -36,6 +37,7 @@ import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
@@ -82,6 +84,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
+import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -97,6 +100,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -432,6 +436,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             stubRingIdentity()
             val wallet = mock<NativeWallet>()
             stubReads(wallet) { awaitCancellation() }
+            whenever(store.exists).thenReturn(true)
             stubEnrollment(ringEnrollment())
             service.runIfCurrent(wallet, isCurrent = true, openedWith = RING_KEY)
 
@@ -1860,6 +1865,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubRingIdentity()
         val approved = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, ALICE)
             .withRingSession("ring_session")
+        whenever(store.exists).thenReturn(true)
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(approved))
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw AppError("stops here") }
 
@@ -1873,6 +1879,75 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
         verifyBlocking(pubkyService) { publicKeyFromSecret(RING_KEY) }
+    }
+
+    @Test
+    fun `a start that drops the app ring approved ensures the identity's own session`() = test {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw AppError("stops here") }
+        val otherScopes = PaykitEnrollmentState("00", "00", "00", "0102", "pay", ALICE, "ring_session")
+        val cases = listOf(otherScopes to true, ringEnrollment() to false)
+        for ((index, case) in cases.withIndex()) {
+            val (saved, hasStore) = case
+            whenever(store.exists).thenReturn(hasStore)
+            stubEnrollment(saved)
+
+            sut.start(DISPATCH_ORIGIN)
+
+            verifyBlocking(pubkyRepo, times(index + 1)) { ensureDispatchSession(eq(RING_KEY), any()) }
+        }
+    }
+
+    @Test
+    fun `the app after a restored one that ring removed enrolls without the session of that one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(store.exists).thenReturn(true)
+        val restored = ringEnrollment().restored(byteArrayOf(1, 2), missingSignerId = null)
+        var saved: String? = Json.encodeToString(restored)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved = null }
+        whenever(keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()))
+            .thenAnswer { saved = it.getArgument(1) }
+        val removed = mock<NativeWallet>()
+        whenever(removed.receive()).doSuspendableAnswer { throw removal() }
+        val enrolled = mock<NativeWallet>()
+        stubReads(enrolled) { awaitCancellation() }
+
+        // Both are objects of the native library, which unit tests lack.
+        val hosts = mockConstruction(WalletHost::class.java) { host, _ ->
+            host.stub {
+                onBlocking { load(any()) } doReturn removed
+                onBlocking { completeEnrollment(any()) } doReturn enrolled
+            }
+        }
+        val enrollments = mockConstruction(WalletEnrollment::class.java) { enrollment, _ ->
+            enrollment.stub {
+                onBlocking { beginEnrollment(any()) } doReturn EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record")
+                // Has the app of this reference opened, without an approval.
+                onBlocking { prepareEnrollment(any(), any(), any(), any(), any(), any()) } doSuspendableAnswer {
+                    throw WalletException.EnrollmentUnavailable()
+                }
+            }
+        }
+        hosts.use {
+            enrollments.use {
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+
+                assertSame(enrolled, service.nativeWallet)
+                // Each host keeps the session it was made with.
+                assertEquals(2, hosts.constructed().size)
+                val (first, second) = hosts.constructed()
+                verifyBlocking(first, never()) { completeEnrollment(any()) }
+                inOrder(removed, second) {
+                    verifyBlocking(removed) { shutdown() }
+                    verifyBlocking(second) { completeEnrollment(any()) }
+                }
+                assertEquals("0304", Json.decodeFromString<PaykitEnrollmentState>(checkNotNull(saved)).appId)
+            }
+        }
     }
 
     @Test
