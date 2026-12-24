@@ -374,6 +374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
         on { isContact(any()) } doReturn false
+        on { hasSentList(any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
@@ -382,6 +383,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val allowanceOffers = MutableStateFlow<List<PaykitAllowance>>(emptyList())
     private val walletAllowances = mock<PaykitWalletAllowances> { on { offersToAnnounce } doReturn allowanceOffers }
     private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
+    private val namedContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val automaticPayments = mock<PaykitAutomaticPayments> { on { events } doReturn allowanceEvents }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -781,6 +783,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
+        whenever(pubkyRepo.namedContacts).thenReturn(namedContacts)
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.backupStateVersion).thenReturn(pubkyBackupStateVersion)
         whenever(pubkyRepo.identityRefreshVersion).thenReturn(MutableStateFlow(0L))
@@ -9908,6 +9911,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact last seen is named before the contacts are loaded`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
+        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
+            .thenReturn("{amount} to {name}")
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        val contact = PubkyProfile.placeholder(testPublicKey).copy(name = "Carol")
+        namedContacts.value = listOf(contact)
+        runCurrent()
+
+        assertEquals(contact, sut.contactProfile(testPublicKey))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically(testPublicKey, 4_000uL))
+        runCurrent()
+
+        verify(toastManager).enqueue(argThat { description == "4000 sats to Carol" })
+    }
+
+    @Test
     fun `limit reached behind the pin screen still notifies`() = test {
         turnNotificationsOff()
         whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
@@ -15730,6 +15752,232 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an end that Send closed on before its screen showed it is told then`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, toast) in endToasts) {
+                openPending(way)
+                told.clear()
+
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null)
+                advanceUntilIdle()
+                assertEquals(emptyList(), told, "$way, $outcome")
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(listOf(toast), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `an end that came while the payment was still being made is told once Send closes`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, toast) in endToasts) {
+                openPending(way) {
+                    told.clear()
+                    outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                }
+                assertEquals(emptyList(), told, "$way, $outcome")
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(listOf(toast), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `an end that came while a lightning payment was still being made is shown by its pending screen`() = test {
+        val bolt11 = "lnbcrt1endedearly"
+        val told = toldByToasts()
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+        for ((outcome, _) in endToasts) {
+            val pending = usePendingPayments()
+            whenever { payReviewedRequest() }.doSuspendableAnswer {
+                told.clear()
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = attempt, isShown = true)
+                PaykitPayment(PaykitPayResult.Pending, attempt)
+            }
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+            confirmCurrentPayment()
+            advanceUntilIdle()
+
+            val shown = pending.consumeResolution("010203")
+            if (outcome is PaymentOutcome.Paid) {
+                assertIs<PendingPaymentResolution.Success>(shown)
+            } else {
+                assertIs<PendingPaymentResolution.Failure>(shown)
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+            assertEquals(emptyList(), told, "$outcome")
+        }
+    }
+
+    @Test
+    fun `the end a payment answers with is told by its screen alone`() = test {
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, _) in endToasts) {
+                val pending = usePendingPayments()
+                openPending(way, PaykitPayResult.Outcome(outcome)) {
+                    told.clear()
+                    outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                }
+                if (way == PendingWay.USDT && outcome is PaymentOutcome.Paid) {
+                    showUsdtTransfer(UsdtTransferStatus.CONFIRMED)
+                }
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(emptyList(), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `the end a payment answers with is told otherwise when Send closed just before`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((outcome, toast) in endToasts) {
+            whenever { payReviewedRequest() }.doSuspendableAnswer {
+                told.clear()
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                sut.hideSheet()
+                val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)
+                PaykitPayment(PaykitPayResult.Outcome(outcome), attempt)
+            }
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            confirmCurrentPayment()
+            advanceUntilIdle()
+
+            assertEquals(listOf(toast), told, "$outcome")
+        }
+    }
+
+    @Test
+    fun `a payment that was refused isn't told again as failed, but is once it went out after all`() = test {
+        val told = toldByToasts()
+        for (way in listOf(PendingWay.SAVINGS, PendingWay.HARDWARE, PendingWay.USDT)) {
+            for (isEndFirst in listOf(true, false)) {
+                val pending = usePendingPayments()
+                val effects = outcomeEffects(pending, told)
+                val failed = PaymentOutcome.Failed("attempt", "no route")
+                openPending(way, PaykitPayResult.Refused("not_sent")) {
+                    if (isEndFirst) effects.apply(failed, payment = null, attempt = null, isShown = true)
+                }
+                told.clear()
+                if (!isEndFirst) effects.apply(failed, payment = null, attempt = null)
+                sut.hideSheet()
+                advanceUntilIdle()
+                assertEquals(emptyList(), told, "$way, end first: $isEndFirst")
+
+                effects.apply(PaymentOutcome.Paid("attempt", null), payment = null, attempt = null)
+                assertEquals(listOf("PAID"), told, "$way, end first: $isEndFirst")
+            }
+        }
+    }
+
+    @Test
+    fun `an end is told once when another sheet took the place of the one that would show it`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for (isEndFirst in listOf(true, false)) {
+                val end = PaymentOutcome.Failed("attempt", "no route")
+                openPending(way)
+                told.clear()
+
+                if (isEndFirst) outcomeEffects(pending, told).apply(end, payment = null, attempt = null)
+                sut.showSheet(Sheet.ConnectionClosed)
+                advanceUntilIdle()
+                if (!isEndFirst) outcomeEffects(pending, told).apply(end, payment = null, attempt = null)
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                val notice = if (isEndFirst) endToasts.getValue(end) else "FAILED"
+                assertEquals(listOf(notice), told, "$way, end first: $isEndFirst")
+            }
+        }
+    }
+
+    @Test
+    fun `a USDT payment that failed without a transfer shows the error in place of its review`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (transfer in listOf(null, UsdtTransferStatus.FAILED)) {
+            val end = CompletableDeferred<PaykitMethodAttempt?>()
+            whenever { paykitRequests.endOf("attempt") }.doSuspendableAnswer { end.await() }
+            openPending(PendingWay.USDT)
+            transfer?.let { showUsdtTransfer(it) }
+            told.clear()
+
+            sut.sendEffect.test {
+                sut.onPaymentResultShown(true)
+                end.complete(
+                    paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(state = PaykitMethodAttempt.State.FAILED),
+                )
+                advanceUntilIdle()
+                if (transfer == null) assertIs<SendEffect.NavigateToError>(awaitItem()) else expectNoEvents()
+            }
+            outcomeEffects(pending, told)
+                .apply(PaymentOutcome.Failed("attempt", "expired"), payment = null, attempt = null)
+            sut.onPaymentResultShown(false)
+            sut.hideSheet()
+            advanceUntilIdle()
+
+            assertEquals(emptyList(), told, "Transfer: $transfer")
+        }
+    }
+
+    @Test
+    fun `a refused USDT payment opens no error over the next one`() = test {
+        usePendingPayments()
+        val failed = PaymentOutcome.Failed("attempt", "no funds")
+        whenever { paykitRequests.endOf("attempt") }
+            .thenReturn(paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(state = PaykitMethodAttempt.State.FAILED))
+        openPending(PendingWay.USDT, PaykitPayResult.Outcome(failed))
+
+        sut.sendEffect.test {
+            val another = paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(attemptId = "another")
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, another))
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            sut.onPaymentResultShown(true)
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+    }
+
+    /** How a payment can end, with the message that tells it once its screen is gone. */
+    private val endToasts: Map<PaymentOutcome, String> = mapOf(
+        PaymentOutcome.Paid("attempt", null) to "PendingPaymentSucceededToast",
+        PaymentOutcome.Failed("attempt", "no route") to "PendingPaymentFailedToast",
+    )
+
+    /** The test tags of the messages shown from now on. */
+    private fun toldByToasts(): MutableList<String> {
+        val told = mutableListOf<String>()
+        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0).testTag.orEmpty() }
+        return told
+    }
+
+    private fun showUsdtTransfer(status: UsdtTransferStatus) {
+        val transfer = mock<UsdtTransfer> {
+            on { id } doReturn "quote"
+            on { this.status } doReturn status
+        }
+        usdtState.update { it.copy(transfers = persistentListOf(transfer)) }
+    }
+
+    @Test
     fun `a USDT payment isn't told again once its screen showed how the transfer ended`() = test {
         val pending = usePendingPayments()
         val cases = mapOf(
@@ -15739,11 +15987,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         for ((status, told) in cases) {
             openPending(PendingWay.USDT)
-            val transfer = mock<UsdtTransfer> {
-                on { id } doReturn "quote"
-                on { this.status } doReturn status
-            }
-            usdtState.update { it.copy(transfers = persistentListOf(transfer)) }
+            showUsdtTransfer(status)
 
             sut.hideSheet()
 
@@ -15770,14 +16014,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return pending
     }
 
-    /** Pays a request that Paykit doesn't know the end of yet, and that nothing but Paykit tells the app of. */
-    private suspend fun TestScope.openPending(way: PendingWay) {
+    /**
+     * Pays a request that Paykit doesn't know the end of yet, unless [result] says it, and that nothing but Paykit
+     * tells the app of.
+     */
+    private suspend fun TestScope.openPending(
+        way: PendingWay,
+        result: PaykitPayResult = PaykitPayResult.Pending,
+        whilePaying: suspend () -> Unit = {},
+    ) {
         val rail = when (way) {
             PendingWay.SAVINGS, PendingWay.HARDWARE -> PaykitMethodAttempt.Rail.ONCHAIN
             PendingWay.USDT -> PaykitMethodAttempt.Rail.USDT
             PendingWay.UNKNOWN_INVOICE -> PaykitMethodAttempt.Rail.LIGHTNING
         }
-        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, paykitAttempt(rail)))
+        whenever { payReviewedRequest() }.doSuspendableAnswer {
+            whilePaying()
+            PaykitPayment(result, paykitAttempt(rail))
+        }
         when (way) {
             PendingWay.SAVINGS -> {
                 balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -15788,13 +16042,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PendingWay.HARDWARE -> {
                 openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
                 val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
-                assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed))
+                val payment = sut.payRequestWithHardware(signed)
+                if (result is PaykitPayResult.Pending) assertIs<HwRequestPayment.Sent>(payment)
             }
 
             PendingWay.USDT -> {
                 usdtState.value = UsdtWalletState(balance = 50_000_000u)
                 openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
-                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+                val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
+                val payment = runCatching { sut.sendPaykitUsdt(quote) }
+                if (result is PaykitPayResult.Pending) payment.getOrThrow()
             }
 
             PendingWay.UNKNOWN_INVOICE -> {
@@ -15805,7 +16062,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 confirmCurrentPayment()
             }
         }
-        assertIs<Sheet.Send>(sut.currentSheet.value)
+        // A refusal closes the review with its message.
+        if (result !is PaykitPayResult.Refused) assertIs<Sheet.Send>(sut.currentSheet.value)
         advanceUntilIdle()
     }
 
@@ -16114,6 +16372,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request is the user's to pay while its sheet is prepared and open, however that ends`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        val endings = listOf<Pair<String, () -> Unit>>(
+            "closed" to { sut.hideSheet() },
+            "replaced" to { sut.showSheet(Sheet.Receive()) },
+        )
+        stubDestinations { emptyList() }
+        sut.setIsAuthenticated(true)
+        for ((case, end) in endings) {
+            val prepared = CompletableDeferred<List<PaykitDestination>>()
+            whenever { paykitRequests.destinations(any(), anyOrNull()) }.doSuspendableAnswer { prepared.await() }
+            clearInvocations(automaticPayments)
+            sut.openPaymentRequest(request)
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(request.key)
+
+            prepared.complete(listOf(onchainDestination(20_000u)))
+            advanceUntilIdle()
+            verify(automaticPayments, never().description(case)).setOpenRequest(null)
+
+            end()
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(null)
+        }
+    }
+
+    @Test
     fun `hardware funded request keeps its amount when the speed changes`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
 
@@ -16141,6 +16426,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             signedTransaction = PaykitSignedTransaction(txId, signedTx, 250u),
         )
         verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), any(), any()) }
+    }
+
+    @Test
+    fun `a request's hardware transaction an ordinary send holds, or may hold, may be out already`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        openRequestOnHardware(request, 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        val held = HwRetainedSend(HARDWARE_WALLET_ID, "address", 20_000u, signedTx.uppercase(), 250u, 3u, 20_250u)
+        val records = listOf(
+            Result.success(held) to true,
+            Result.failure<HwRetainedSend?>(AppError("unreadable")) to true,
+            Result.success(held.copy(serializedTx = "00")) to false,
+        )
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        for ((record, mayBeOut) in records) {
+            whenever { hwRetainedSendRepo.record(HARDWARE_WALLET_ID) }.thenReturn(record)
+            clearInvocations(paykitRequests)
+
+            sut.payRequestWithHardware(signed)
+
+            val plan = argumentCaptor<PaykitPaymentPlan>()
+            verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+            assertEquals(mayBeOut, plan.firstValue.signedTransaction?.mayBeOut, "$record")
+        }
+
+        // Without the wallet nothing tells.
+        setSendState(sut.sendUiState.value.copy(hardwareWalletId = null))
+        clearInvocations(paykitRequests)
+
+        sut.payRequestWithHardware(signed)
+
+        val plan = argumentCaptor<PaykitPaymentPlan>()
+        verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+        assertEquals(true, plan.firstValue.signedTransaction?.mayBeOut)
     }
 
     @Test
@@ -16678,6 +16997,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact whose apps send no private lists any more is reviewed again at its public address`() = test {
+        val public = onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS, isPublic = true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever { paykitRequests.isContact(testPublicKey) }.thenReturn(true)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        clearInvocations(toastManager)
+        stubContactDestinations(private = { refuse("no_private_lists") }, public = { listOf(public) })
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("no_private_lists"), null))
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        verify(toastManager, never()).enqueue(any())
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), eq(public.copy(amount = PaykitBitcoin.amount(5_000u))), any())
+        }
+    }
+
+    @Test
     fun `a contact reviewed at its public address stays public when its details are read again`() = test {
         val before = onchainDestination(1u).copy(isPublic = true)
         val after = before.copy(payload = OTHER_REGTEST_ADDRESS)
@@ -16721,7 +17067,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `the review names the provider of a swap when it is a contact`() = test {
         val provider = PubkyProfile.placeholder(testPublicKey).copy(name = "Swapper")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf(provider)))
+        namedContacts.value = listOf(provider)
 
         reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = testPublicKey.removePrefix("pubky")))
 

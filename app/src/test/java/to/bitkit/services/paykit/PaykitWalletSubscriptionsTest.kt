@@ -1027,20 +1027,20 @@ class PaykitWalletSubscriptionsTest {
     @Test
     fun `a period whose payment may have gone out is pending and never offered again`() = runTest {
         val errors = listOf(
-            WalletException.OutcomeUnknown(failure("outcome_unknown")) to false,
-            WalletException.Storage(StorageException.Unknown()) to false,
-            WalletException.Closed() to true,
+            WalletException.OutcomeUnknown(failure("outcome_unknown")),
+            WalletException.Storage(StorageException.Unknown()),
+            WalletException.Closed(),
         )
         withDays {
             nowMs = 1
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
-            for ((error, hasBegun) in errors) {
+            for (error in errors) {
                 for (isThrown in listOf(true, false)) {
                     val sut = createSut()
                     val due = sut.duePayments().single()
                     assertTrue(due.isPayable)
                     whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
-                        if (hasBegun) stage.began("attempt")
+                        stage.began("attempt")
                         if (isThrown) throw error
                         PaymentResult(PaymentDecision.Error(error), emptyList())
                     }
@@ -1073,8 +1073,10 @@ class PaykitWalletSubscriptionsTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = { reschedules++ })
         val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
-        whenever(wallet.payPeriod(any(), any(), any()))
-            .thenAnswer { throw WalletException.OutcomeUnknown(failure("outcome_unknown")) }
+        whenever(wallet.payPeriod(any(), any(), any())).thenAnswer {
+            stage.began("attempt")
+            throw WalletException.OutcomeUnknown(failure("outcome_unknown"))
+        }
 
         sut.payPeriod(duePeriod(), plan, reviewed) { true }
 

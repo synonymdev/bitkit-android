@@ -101,6 +101,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -1496,6 +1497,95 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a signed transaction the server refuses at its first broadcast was never sent`() = runTest {
+        for (reason in listOf("min relay fee not met, 100 < 110", "mempool min fee not met, 110 < 300", "non-final")) {
+            val sut = rails(mock(), store = sendsStore(), trezor = broadcaster(refusal(reason)))
+
+            assertFailsWith<PaykitRailNotSent>(reason) { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+            assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT), reason)
+        }
+    }
+
+    @Test
+    fun `an answer that doesn't show a signed transaction isn't out leaves it pending`() = runTest {
+        val replaced = "insufficient fee, rejecting replacement ${"ab".repeat(32)}; " +
+            "new feerate 0.00001000 BTC/kvB <= old feerate 0.00001018 BTC/kvB"
+        val answers = listOf(
+            refusal("bad-txns-inputs-missingorspent"),
+            refusal("txn-mempool-conflict"),
+            refusal(replaced),
+            refusal("unknown"),
+            // Not the server's answer to this broadcast.
+            Result.failure(BroadcastException.ElectrumException("Broadcast failed: min relay fee not met")),
+        )
+        for (answer in answers) {
+            val sut = rails(mock(), store = sendsStore(), trezor = broadcaster(answer))
+
+            assertFailsWith<PaykitRailInDoubt>("$answer") { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT), "$answer")
+        }
+    }
+
+    @Test
+    fun `a refusal of a signed transaction that may be out already leaves it pending`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("Broadcast failed: connection lost")
+        val trezor = broadcaster(Result.failure(unanswered))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        stubBroadcast(trezor, refusal())
+
+        // The same payment, another one with the same transaction, and one sent before outside Paykit.
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "another") }
+        val other = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, other, "outside") }
+
+        for (attemptId in listOf(ATTEMPT, "another", "outside")) {
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(attemptId), attemptId)
+        }
+    }
+
+    @Test
+    fun `a refused signed transaction can be paid again with the same bytes`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("Broadcast failed: connection lost")
+        val cases = listOf(
+            refusal() to PaykitRailOnchainStatus.NeverSent,
+            Result.success(SIGNED.txid) to PaykitRailOnchainStatus.Sent(SIGNED.txid),
+            Result.failure<String>(unanswered) to PaykitRailOnchainStatus.Pending,
+        )
+        for ((answer, expected) in cases) {
+            val trezor = broadcaster(refusal())
+            val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+            assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+            stubBroadcast(trezor, answer)
+            runCatching { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "again") }
+
+            assertEquals(expected, sut.onchainSend("again"))
+            assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+            assertNull(sut.onchainRecord(ATTEMPT)?.candidateTxid, "The first payment keeps the second one's txid")
+        }
+    }
+
+    @Test
+    fun `a refusal that can't be saved leaves a signed transaction pending`() = runTest {
+        val store = sendsStore()
+        val trezor = mock<TrezorRepo>()
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            whenever(store.writeFile(any())).thenAnswer { throw IOException("disk full") }
+            refusal()
+        }
+        val sut = rails(mock(), store = store, trezor = trezor)
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
     fun `an attempt without a send record stays pending, and only a refusal mark makes it never sent`() = runTest {
         assertEquals(PaykitRailOnchainStatus.Pending, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
 
@@ -1759,6 +1849,13 @@ class PaykitLivePaymentRailsTest {
             }
         return answers
     }
+
+    /** What bitkit-core gives when the server refused its one broadcast for [reason]. */
+    private fun refusal(reason: String = "min relay fee not met, 100 < 110"): Result<String> = Result.failure(
+        BroadcastException.ElectrumException(
+            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -26: $reason\"",
+        ),
+    )
 
     private suspend fun broadcaster(result: Result<String>) = mock<TrezorRepo>().also { stubBroadcast(it, result) }
 

@@ -172,6 +172,38 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment isn't offered again while the wallet is paused, and is once it goes on here`() = test {
+        whenever(requests.isWalletPaused).thenReturn(true)
+        assertFalse(sut.isOffered(send(OnchainSendEvidence.Rejected)))
+
+        whenever(requests.isWalletPaused).thenReturn(false)
+        assertTrue(sut.isOffered(send(OnchainSendEvidence.Rejected)))
+    }
+
+    @Test
+    fun `a payment offered before the wallet was paused doesn't go out again`() = test {
+        whenever(requests.isWalletPaused).thenReturn(true)
+
+        assertFailsWith<OnchainSendBlockedError> { sut.authorize(send(OnchainSendEvidence.Rejected)) }
+
+        verify(rails, never()).noteSavingsRetried(any(), any())
+    }
+
+    @Test
+    fun `a wallet paused while a payment waits for the node stops the retry`() = test {
+        journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
+        for (attemptId in listOf(ATTEMPT, "contact")) {
+            whenever(requests.isWalletPaused).thenReturn(false)
+            val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId))
+            recheck()
+
+            whenever(requests.isWalletPaused).thenReturn(true)
+
+            assertFailsWith<OnchainSendBlockedError>(attemptId) { recheck() }
+        }
+    }
+
+    @Test
     fun `a payment whose request can't be read does not go out again`() = test {
         whenever { requests.incomingRequests() }.thenReturn(emptyList())
         assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(send(OnchainSendEvidence.Rejected)) }

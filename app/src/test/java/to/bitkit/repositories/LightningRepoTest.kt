@@ -4250,6 +4250,16 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node that stops while it is asked doesn't send a contact endpoint to spark`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 1_000_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel)).thenReturn(null)
+
+        assertEquals(false, sut.contactEndpointGoesToSpark())
+    }
+
+    @Test
     fun `plain amountless invoice stays on the node when a channel has inbound`() = test {
         startNodeForTesting()
         readyChannelWithInbound(50_000uL)

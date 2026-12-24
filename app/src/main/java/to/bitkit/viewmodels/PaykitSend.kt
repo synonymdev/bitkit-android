@@ -228,7 +228,8 @@ internal enum class PaykitRefusal(
     ;
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
-    private val namesNoRequest: Boolean get() = this == WAITING || this == CONTACT_UNCHECKED || this == PAUSED
+    private val namesNoRequest: Boolean
+        get() = this == WAITING || this == CONTACT_UNCHECKED || this == UNDER_WAY || this == PAUSED
 
     @StringRes
     fun title(isRequest: Boolean): Int =
@@ -249,6 +250,7 @@ internal enum class PaykitRefusal(
             "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet" -> UNDER_WAY
             // A contact is asked again where it is paid now, which says why it can't be when it is nowhere.
             "no_destination" if !isRequest -> CHANGED
+            "no_private_lists" if !isRequest -> CHANGED
             "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found",
             "already_paid", "blocked", "counterparty_blocked",
             -> UNAVAILABLE
