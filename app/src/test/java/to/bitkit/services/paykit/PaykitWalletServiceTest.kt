@@ -46,6 +46,7 @@ import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletReconciliation
 import com.synonym.vssclient.VssException
 import dagger.Lazy
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -106,6 +107,7 @@ import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitStoreCopy
@@ -2620,6 +2622,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         next.complete(Unit)
         runCurrent()
         verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
+    }
+
+    @Test
+    fun `the public endpoints go out again once the node runs and once it can receive`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val wallet = mock<NativeWallet>()
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { reports.receive() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        val receiving = running.copy(channels = persistentListOf(createChannelDetails().copy(isUsable = true)))
+
+        // Before the feed was read, that read publishes them.
+        nodeState.value = running
+        runCurrent()
+        verifyBlocking(publicEndpoints, never()) { syncIfOwed(any()) }
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        reports.send(report())
+        runCurrent()
+        // The last is a channel that lost its peer for a moment.
+        val syncs = listOf(running to 2, receiving to 3, running to 3)
+        verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+        for ((state, count) in syncs) {
+            nodeState.value = state
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(count)) { syncIfOwed(wallet) }
+        }
     }
 
     @Test
