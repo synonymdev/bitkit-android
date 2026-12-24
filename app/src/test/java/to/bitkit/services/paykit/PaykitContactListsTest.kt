@@ -1348,6 +1348,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact added while the others get new lists goes before the rest of them`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(2, seen().size)
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            answer.await()
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+
+        channels = listOf("other")
+        read()
+        sut.contactsSaving(wallet, listOf(CAROL))
+        save(wallet, CAROL_BYTES)
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(ALICE, CAROL, BOB), seen().map { it.first })
+    }
+
+    @Test
     fun `a contact saved while the backup server can't be reached gets their list after one try`() = test {
         val wallet = wallet()
         open(wallet = wallet)

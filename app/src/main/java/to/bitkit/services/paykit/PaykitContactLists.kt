@@ -313,7 +313,7 @@ class PaykitContactLists internal constructor(
             checksPayments = activities != open.checkedActivities,
             waiting = { waitingContacts(open.native, it) },
             // Contacts that changed on the way are read again by the next pass.
-            isCurrent = { contactsVersion.get() == allowed.version },
+            isCurrent = { contactsVersion.get() == allowed.version && !isAdding(open) },
         )
         open.checkedActivities = activities.takeIf { renewal.isChecked }
         val hasSent = send(open, contacts - renewal.held)
@@ -321,6 +321,9 @@ class PaykitContactLists internal constructor(
         // Paykit only keeps them until it is told to send.
         if (hasSent || hasWithdrawn) onQueued()
     }
+
+    // The other contacts' lists wait for the next pass, which begins with the added ones.
+    private fun isAdding(open: OpenWallet): Boolean = added.values.any { it.wallet === open.native }
 
     /**
      * Gives the contacts just added here their list before anything else is read. One who isn't saved yet by the time
@@ -395,7 +398,8 @@ class PaykitContactLists internal constructor(
     private suspend fun send(open: OpenWallet, contacts: List<String>): Boolean {
         val unsent = unsent(contacts)
         backUp(unsent)
-        return unsent.count { contact -> mutex.withLock { sendList(open, contact) } } > 0
+        return unsent.asSequence().takeWhile { !isAdding(open) }
+            .count { contact -> mutex.withLock { sendList(open, contact) } } > 0
     }
 
     private fun unsent(contacts: List<String>): List<String> =
