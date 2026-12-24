@@ -176,7 +176,7 @@ data class PaykitIncomingRequest(
             isMerchantRequest = request.label != null,
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
-            isContradictory = request.divergent,
+            isContradictory = isContradictory(request),
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -299,6 +299,10 @@ data class PaykitIncomingRequest(
             RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER,
             -> false
         }
+
+        /** Whether Paykit pays nothing of it, as its record contradicts itself. */
+        fun isContradictory(request: OneTimeRequest): Boolean =
+            request.divergent || request.status == OneTimeRequestStatus.DIVERGENT
 
         /**
          * Whether the user subscribed but Paykit pays nothing of it, as its record contradicts itself: the status says

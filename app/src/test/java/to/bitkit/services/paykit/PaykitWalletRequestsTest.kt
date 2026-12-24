@@ -707,12 +707,37 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment in doubt never goes out again once its request's record contradicts itself`() = runTest {
         val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
-        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
-        paysInDoubt(request)
-        whenever(request.divergent).thenReturn(true)
+        for (request in contradictoryRequests()) {
+            paysInDoubt(request)
 
-        assertEquals(1, sut.incomingRequests().size)
-        assertEquals(listOf(false, false, false), retry.answers(refusedPaykitSend("attempt")))
+            assertEquals(1, sut.incomingRequests().size, "${request.status}")
+            assertEquals(listOf(false, false, false), retry.answers(refusedPaykitSend("attempt")), "${request.status}")
+        }
+    }
+
+    @Test
+    fun `a payment offered again stays here once its request's record contradicts itself`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        for (request in contradictoryRequests()) {
+            paysInDoubt(request(1, OneTimeRequestStatus.MAY_BE_PAID))
+            val checkMadeBefore = retry.submissionCheck(refusedPaykitSend("attempt"))
+            sut.afterReceive(wallet)
+            checkMadeBefore()
+
+            whenever(wallet.requests()).thenReturn(requestList(request))
+            sut.afterReceive(wallet)
+
+            assertFailsWith<OnchainSendBlockedError>("${request.status}") { checkMadeBefore() }
+        }
+    }
+
+    // Paykit marks a record that contradicts itself whatever its status, or says so by the status alone.
+    private fun contradictoryRequests(): List<OneTimeRequest> {
+        val marked = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(marked.divergent).thenReturn(true)
+        return listOf(marked, request(1, OneTimeRequestStatus.DIVERGENT))
     }
 
     // A payment from savings for [request] that may have gone out.
