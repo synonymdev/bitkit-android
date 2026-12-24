@@ -1673,14 +1673,14 @@ class BackupRepo @Inject constructor(
 
         vssBackupClient.ensureSetupForUpload()
         cache.digest = null // A failed PUT may already have changed the remote value.
-        var uploaded = payload
+        // The client may call back on another thread each time.
+        val uploaded = AtomicReference(payload)
         putMerged(category, owner, ::mergeStoredActivity) {
-            uploaded = getActivityBackupPayload()
-            json.encodeToString(uploaded).toByteArray()
+            json.encodeToString(getActivityBackupPayload().also(uploaded::set)).toByteArray()
         }
         cache.ownerGeneration = owner.native.generation
         cache.digest = MessageDigest.getInstance("SHA-256")
-            .digest(json.encodeToString(uploaded.copy(createdAt = 0)).toByteArray())
+            .digest(json.encodeToString(uploaded.get().copy(createdAt = 0)).toByteArray())
         true
     }
 
@@ -1705,13 +1705,13 @@ class BackupRepo @Inject constructor(
      * activity backup first. A row Core deletes after this read stays in this copy, and is held for the next write.
      */
     private suspend fun putMetadataBackup(owner: BackupOwner, firstPayload: MetadataBackupV1) {
-        var captured: MetadataBackupV1? = firstPayload
+        val captured = AtomicReference<MetadataBackupV1?>(firstPayload)
         val merge: suspend (ByteArray) -> Unit = {
-            captured = null
+            captured.set(null)
             mergeStoredMetadata(owner, it)
         }
         putMerged(BackupCategory.METADATA, owner, merge) {
-            buildMetadataBackup(owner, captured ?: getMetadataBackupPayload()).also { captured = null }
+            buildMetadataBackup(owner, captured.getAndSet(null) ?: getMetadataBackupPayload())
         }
     }
 

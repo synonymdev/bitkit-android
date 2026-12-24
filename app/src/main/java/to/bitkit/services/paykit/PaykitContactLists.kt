@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Bolt11Invoice
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
@@ -62,6 +64,8 @@ class PaykitContactLists internal constructor(
     private val backupRepo: Lazy<BackupRepo>,
     private val requests: Lazy<PaykitWalletRequests>,
     private val isOpen: (NativeWallet) -> Boolean,
+    /** The app enrolled here, as hex, also while its wallet is closed or busy. Null without one. */
+    private val enrolledAppId: () -> String?,
     private val parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
     private val onQueued: () -> Unit = {},
     private val clock: Clock = Clock.System,
@@ -129,6 +133,8 @@ class PaykitContactLists internal constructor(
         activityRepo: Lazy<ActivityRepo>,
         backupRepo: Lazy<BackupRepo>,
         requests: Lazy<PaykitWalletRequests>,
+        keychain: Keychain,
+        json: Json,
     ) : this(
         file = PaykitJsonFile(
             store.file(FILE),
@@ -143,6 +149,7 @@ class PaykitContactLists internal constructor(
         backupRepo = backupRepo,
         requests = requests,
         isOpen = { walletService.get().nativeWallet === it },
+        enrolledAppId = { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.appId },
         onQueued = { walletService.get().sendQueued() },
     )
 
@@ -304,11 +311,14 @@ class PaykitContactLists internal constructor(
 
     /** Remembers that [senders] sent [wallet] a list: Paykit answers the same for a used-up list as for none at all. */
     fun listsReceived(wallet: NativeWallet, senders: Set<String>) {
-        if (isOpen(wallet)) change { it.copy(senders = it.senders + senders) }
+        if (!isOpen(wallet)) return
+        val appId = enrolledAppId() ?: return
+        change { record -> record.of(appId).let { it.copy(senders = it.senders + senders) } }
     }
 
     /** Whether [contact] ever sent a list to this app of the identity. */
-    fun hasSentList(contact: String): Boolean = contact in record().senders
+    fun hasSentList(contact: String): Boolean =
+        record().run { contact in senders && appId == runCatching(enrolledAppId).getOrNull() }
 
     /** Whom each invoice of a list was made for, by lowercase payment hash. */
     fun contactsByPaymentHash(): Map<String, String> = loaded().contactsByPaymentHash

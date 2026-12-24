@@ -80,7 +80,8 @@ class PaykitTakenBack(private val identity: String, val copy: PaykitStoreCopy) {
 class PaykitStoreRestore<W>(
     private val steps: PaykitStoreRestoreSteps<W>,
     private val stateStore: PaykitEnrollmentStateStore,
-    private val deleteStore: suspend () -> Unit,
+    /** Deletes the store of a restored app that was removed, whose marker still names it. */
+    private val deleteStore: suspend (PaykitEnrollmentState) -> Unit,
     private val load: suspend (identity: ByteArray) -> PaykitStoreCopy?,
     /** The ID of the signer the app was approved with, null when there is none for Bitkit to bring back. */
     private val signerId: (identity: ByteArray) -> ByteArray?,
@@ -158,7 +159,7 @@ class PaykitStoreRestore<W>(
             withContext(NonCancellable) {
                 runSuspendCatching { steps.close(wallet) }
                 // The marker last: it names whose store it was, and without a store it opens nothing.
-                deleteStore()
+                deleteStore(state)
                 stateStore.delete()
             }
             return false

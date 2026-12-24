@@ -46,6 +46,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
     private val isToldByApp: suspend (attemptId: String, isPaid: Boolean, isShown: Boolean) -> Boolean =
         { _, _, isShown -> isShown },
+    private val follow: (attemptId: String, isShown: () -> Boolean) -> Unit = { _, _ -> },
     private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
 ) : PaykitOutcomeEffects {
     companion object {
@@ -116,6 +117,7 @@ class PaykitAppOutcomeEffects internal constructor(
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
         isToldByApp = pendingPaymentRepo::tellsEnd,
+        follow = pendingPaymentRepo::follow,
         onPaidAutomatically = { publicKey, sats -> automaticPayments.get().onPaid(publicKey, sats) },
     )
 
@@ -156,6 +158,8 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitOutcomeRank.OPEN -> Unit
         }
     }
+
+    override fun leaveToScreen(attemptId: String, isShown: () -> Boolean) = follow(attemptId, isShown)
 
     override suspend fun keepUnanswered(
         attempt: PaykitMethodAttempt,
