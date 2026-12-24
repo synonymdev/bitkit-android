@@ -247,6 +247,28 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact removed by a payment's own read and back before the next one starts over`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+        onReceive = {
+            isAdmitted = false
+            report()
+        }
+        sut.afterReceive()
+
+        isAdmitted = true
+        onReceive = { report() }
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
     fun `no limit is told for a request whose contact is removed by the read of the payment before it`() = runTest {
         val events = events()
         startPaying()

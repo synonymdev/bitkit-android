@@ -345,12 +345,12 @@ class PaykitAutomaticPayments internal constructor(
         val now = clock.now()
         return allowances.current().filter {
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE &&
-                wallet.admitsContactOf(it)
+                wallet.admitsContact(it.counterparty)
         }
     }
 
-    private suspend fun NativeWallet.admitsContactOf(allowance: PaykitAllowance): Boolean =
-        PubkyPublicKeyFormat.toBytes(allowance.counterparty)?.let { admits(it) } == true
+    private suspend fun NativeWallet.admitsContact(publicKey: String): Boolean =
+        PubkyPublicKeyFormat.toBytes(publicKey)?.let { admits(it) } == true
 
     private fun PaykitAllowance.isFrom(request: PaykitIncomingRequest): Boolean =
         PubkyPublicKeyFormat.matches(counterparty, request.payee)
@@ -469,10 +469,19 @@ class PaykitAutomaticPayments internal constructor(
                 requests().notifyChanged()
             }
 
-            // What stopped it says when to go on, such as the app that is back on screen.
-            PaykitAutomaticPayResult.STOPPED -> Unit
+            // What stopped it says when to go on, such as the app that is back on screen. Only a contact who was
+            // removed doesn't, and may be back before the next review.
+            PaykitAutomaticPayResult.STOPPED -> noteRemovedContacts(paying)
         }
         return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
+    }
+
+    /** Notes which of the [paying] Allowances stopped with their contact's removal, as [review] does. */
+    private suspend fun noteRemovedContacts(paying: List<PaykitAllowance>) = reviewMutex.withLock {
+        // One that closed meanwhile stopped nothing.
+        val wallet = wallet() ?: return@withLock
+        val removed = paying.filterNot { wallet.admitsContact(it.counterparty) }.ids
+        if (removed.isNotEmpty()) journal.update { it.withStopped(removed) }
     }
 
     // Nothing else tells the lists when a request has waited long enough to be shown, as while no read goes through.
@@ -503,7 +512,7 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            isAppOnScreen.first() && wallet()?.admitsContactOf(allowance) == true
+            isAppOnScreen.first() && wallet()?.admitsContact(allowance.counterparty) == true
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
