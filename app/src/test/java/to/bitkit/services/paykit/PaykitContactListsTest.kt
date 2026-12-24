@@ -126,6 +126,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var hasRouteHints = true
     private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
+    private var enrolledAppId: () -> String? = { appId.toHex() }
     private var channels: List<String>? = listOf("channel")
 
     /** Whether an invoice for a contact goes to Spark now; null while that can't be told. */
@@ -233,7 +234,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         requests = Lazy { requests },
         parseInvoice = ::invoice,
         isOpen = { openWallet == null || it === openWallet },
-        enrolledAppId = { appId.toHex() },
+        enrolledAppId = { enrolledAppId() },
         onQueued = { queued++ },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
@@ -1294,6 +1295,16 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         restarted.listsReceived(next, setOf(CAROL))
         open(restarted, next)
         assertEquals(listOf(false, false, true), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
+    }
+
+    @Test
+    fun `without an app of the identity, nobody sent it a list`() {
+        folder.root.resolve("contact-lists.json").writeText("""{"senders":["$ALICE"]}""")
+
+        for (enrolled in listOf<() -> String?>({ null }, { throw AppError("unreadable") })) {
+            enrolledAppId = enrolled
+            assertFalse(createSut().hasSentList(ALICE))
+        }
     }
 
     @Test
