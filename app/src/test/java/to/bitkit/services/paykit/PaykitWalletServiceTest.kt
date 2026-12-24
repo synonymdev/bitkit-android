@@ -2012,6 +2012,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `the app after a restored one that ring removed enrolls without the session of that one`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withRemovedRingApp {
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+
+            assertSame(enrolled, service.nativeWallet)
+            // Each host keeps the session it was made with.
+            assertEquals(2, hosts().size)
+            val (first, second) = hosts()
+            verifyBlocking(first, never()) { completeEnrollment(any()) }
+            inOrder(removed, second) {
+                verifyBlocking(removed) { shutdown() }
+                verifyBlocking(second) { completeEnrollment(any()) }
+            }
+            assertEquals("0304", enrollment()?.appId)
+        }
+    }
+
+    @Test
+    fun `an app that ring removed is not restored again by the start that found it`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(storeBackupStore.load(any())).thenReturn(PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)))
+
+        withRemovedRingApp {
+            service.start(DISPATCH_ORIGIN)
+
+            assertSame(enrolled, service.nativeWallet)
+            hosts().forEach { verifyBlocking(it, never()) { restore(any(), any()) } }
+        }
+    }
+
+    private class RemovedRingApp(
+        val removed: NativeWallet,
+        val enrolled: NativeWallet,
+        val restored: PaykitEnrollmentState,
+        val hosts: () -> List<WalletHost>,
+        val enrollment: () -> PaykitEnrollmentState?,
+        val save: (PaykitEnrollmentState) -> Unit,
+    )
+
+    /** Runs [block] where Ring removed the restored app that opens next. One restored again can't be read. */
+    private suspend fun withRemovedRingApp(block: suspend RemovedRingApp.() -> Unit) {
         stubRingIdentity()
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
@@ -2024,6 +2065,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             .thenAnswer { saved = it.getArgument(1) }
         val removed = mock<NativeWallet>()
         whenever(removed.receive()).doSuspendableAnswer { throw removal() }
+        val restoredAgain = mock<NativeWallet>()
+        var isReadOnce = false
+        stubReads(restoredAgain) {
+            if (isReadOnce) awaitCancellation()
+            isReadOnce = true
+            throw WalletException.RetryLater(failure("transport"))
+        }
         val enrolled = mock<NativeWallet>()
         stubReads(enrolled) { awaitCancellation() }
 
@@ -2031,6 +2079,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val hosts = mockConstruction(WalletHost::class.java) { host, _ ->
             host.stub {
                 onBlocking { load(any()) } doReturn removed
+                onBlocking { restore(any(), any()) } doReturn restoredAgain
                 onBlocking { completeEnrollment(any()) } doReturn enrolled
             }
         }
@@ -2045,18 +2094,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         hosts.use {
             enrollments.use {
-                assertNull(service.tryStart(DISPATCH_ORIGIN))
-
-                assertSame(enrolled, service.nativeWallet)
-                // Each host keeps the session it was made with.
-                assertEquals(2, hosts.constructed().size)
-                val (first, second) = hosts.constructed()
-                verifyBlocking(first, never()) { completeEnrollment(any()) }
-                inOrder(removed, second) {
-                    verifyBlocking(removed) { shutdown() }
-                    verifyBlocking(second) { completeEnrollment(any()) }
-                }
-                assertEquals("0304", Json.decodeFromString<PaykitEnrollmentState>(checkNotNull(saved)).appId)
+                RemovedRingApp(
+                    removed = removed,
+                    enrolled = enrolled,
+                    restored = restored,
+                    hosts = hosts::constructed,
+                    enrollment = { saved?.let { Json.decodeFromString<PaykitEnrollmentState>(it) } },
+                    save = { saved = Json.encodeToString(it) },
+                ).block()
             }
         }
     }

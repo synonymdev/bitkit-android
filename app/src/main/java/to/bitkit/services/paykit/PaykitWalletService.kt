@@ -1793,7 +1793,11 @@ class PaykitWalletService @Inject constructor(
             return installed
         }
         // The app of [state] was dropped, and [host] still answers with the session Ring granted it, which ended.
-        if (installed != null && state?.ringSession != null) return open(key, dispatchOrigin, isCurrent)
+        if (installed != null && state?.ringSession != null) {
+            // As an enrollment does first, so no open takes the identity for new and restores that app from its backup.
+            stateStore.save(PaykitEnrollmentState.fresh(identity))
+            return open(key, dispatchOrigin, isCurrent)
+        }
 
         val identitySecret = key.secretKeyHex.fromHex()
         try {
