@@ -4628,7 +4628,7 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        if (!prepareCoinSelection()) return
+        if (!prepareCoinSelection(session)) return
 
         val lnurl = _sendUiState.value.lnurl
         if (lnurl is LnurlParams.LnurlWithdraw) {
@@ -4734,7 +4734,7 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    private suspend fun prepareCoinSelection(session: Long = sendSession): Boolean {
+    private suspend fun prepareCoinSelection(session: Long): Boolean {
         val state = _sendUiState.value
         val generation = sendStateGeneration
         val sheet = currentSheet.value
@@ -5996,7 +5996,7 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onSwipeToPay(session: Long = sendSession) {
+    private fun onSwipeToPay(session: Long) {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         // A payment link can open another send at any time, and a swipe pays only the one it was made on.
         if (session != sendSession) return
@@ -6058,7 +6058,7 @@ class AppViewModel @Inject constructor(
             }
             if (!canPay) return@launch
             keepSwipedContactWay()
-            onSwipeToPay()
+            onSwipeToPay(session)
         }
     }
 
