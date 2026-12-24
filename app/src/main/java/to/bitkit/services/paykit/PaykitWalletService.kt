@@ -591,9 +591,11 @@ class PaykitWalletService @Inject constructor(
         startsUnderway.update { it + 1 }
         var failure: Throwable? = null
         try {
-            startLocked(dispatchOrigin) { failure = it }
+            // One that was cancelled, as when its caller goes away, tells nothing.
+            startLocked(dispatchOrigin) { failure = it }.also {
+                mayOpenLater = failure?.let { couldNotReach(it) } == true
+            }
         } finally {
-            mayOpenLater = failure?.let { couldNotReach(it) } == true
             startsUnderway.update { it - 1 }
         }
     }

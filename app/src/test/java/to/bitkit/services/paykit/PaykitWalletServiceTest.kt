@@ -1520,6 +1520,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.start(DISPATCH_ORIGIN)
         assertTrue(sut.mayOpenLater)
 
+        // A start whose caller goes away tells nothing.
+        doSuspendableAnswer { awaitCancellation() }.whenever(pubkyRepo)
+            .ensureDispatchSession(eq(SECRET_KEY), any())
+        assertNull(withTimeoutOrNull(1.seconds) { sut.tryStart(DISPATCH_ORIGIN) })
+        assertTrue(sut.mayOpenLater)
+
         // Nothing is there to open any more.
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
         sut.start(DISPATCH_ORIGIN)
