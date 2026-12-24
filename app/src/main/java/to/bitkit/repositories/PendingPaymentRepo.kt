@@ -5,7 +5,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
 import to.bitkit.models.NotificationDetails
@@ -38,20 +40,34 @@ class PendingPaymentRepo @Inject constructor() {
         attempts.update { all ->
             // One that ended keeps how, for a notice of it that comes later.
             val others = all.filterValues { it.paymentHash != paymentHash || it.isPaid != null }
-            if (attemptId == null) others else others + (attemptId to FollowedAttempt(paymentHash))
+            if (attemptId == null) return@update others
+            others + (attemptId to FollowedAttempt(paymentHash, unseenEnd = all[attemptId]?.unseenEnd))
         }
         _state.update { it.copy(pendingPayments = it.pendingPayments + paymentHash) }
     }
 
     /** Follows the Paykit attempt [attemptId], whose own screen shows how it ends, for as long as that is open. */
-    fun follow(attemptId: String) = attempts.update { it + (attemptId to FollowedAttempt(paymentHash = null)) }
+    fun follow(attemptId: String) =
+        attempts.update { if (attemptId in it) it else it + (attemptId to FollowedAttempt(paymentHash = null)) }
 
     /** The screen of the Paykit attempt [attemptId] showed that it ended as [isPaid] says. */
     fun showedEnd(attemptId: String, isPaid: Boolean) =
         attempts.update { it + (attemptId to FollowedAttempt(paymentHash = null, isPaid = isPaid)) }
 
-    /** Send closed, so an end that a screen of its own hasn't shown is told otherwise. */
-    fun leaveScreen() = attempts.update { all -> all.filterValues { it.paymentHash != null || it.isPaid != null } }
+    /**
+     * Send closed, so an end that a screen of its own hasn't shown is told otherwise. Returns whether each payment
+     * whose end was left to such a screen paid: nothing else tells those.
+     */
+    fun leaveScreen(): List<Boolean> = attempts
+        .getAndUpdate { all -> all.filterValues { it.paymentHash != null || it.isPaid != null } }
+        .values.filter { it.paymentHash == null && it.isPaid == null }
+        .mapNotNull { it.unseenEnd }
+
+    /** Hands the end of the Paykit attempt [attemptId] to the pending screen that opens for it, if it came before. */
+    suspend fun resolveUnseenEnd(attemptId: String) {
+        val attempt = attempts.value[attemptId] ?: return
+        resolve(resolution(attempt.paymentHash ?: return, isPaid = attempt.unseenEnd ?: return))
+    }
 
     fun isPending(hash: String): Boolean = _state.value.pendingPayments.contains(hash)
 
@@ -69,21 +85,23 @@ class PendingPaymentRepo @Inject constructor() {
 
     /**
      * Whether the app itself tells the user that the Paykit attempt [attemptId] ended as [isPaid] says, so Paykit's
-     * notice would tell it twice. An attempt still pending here ends with this.
+     * notice would tell it twice. An attempt still pending here ends with this. [isScreenOpen] says that the screen
+     * that made the payment is still there, also before it follows the attempt.
      */
-    suspend fun tellsEnd(attemptId: String, isPaid: Boolean): Boolean {
-        val attempt = attempts.value[attemptId] ?: return false
+    suspend fun tellsEnd(attemptId: String, isPaid: Boolean, isScreenOpen: Boolean = false): Boolean {
+        val attempt = attempts.updateAndGet { all ->
+            val followed = all[attemptId] ?: FollowedAttempt(paymentHash = null).takeIf { isScreenOpen }
+            if (followed == null) all else all + (attemptId to followed.copy(unseenEnd = isPaid))
+        }[attemptId] ?: return false
         if (attempt.isPaid != null) return attempt.isPaid == isPaid
-        val paymentHash = attempt.paymentHash ?: return true
-        val resolution = if (isPaid) {
-            PendingPaymentResolution.Success(paymentHash)
-        } else {
-            PendingPaymentResolution.Failure(paymentHash)
-        }
+        val resolution = resolution(attempt.paymentHash ?: return true, isPaid)
         resolve(resolution)
         _endedByPaykit.emit(resolution)
         return true
     }
+
+    private fun resolution(paymentHash: String, isPaid: Boolean) =
+        if (isPaid) PendingPaymentResolution.Success(paymentHash) else PendingPaymentResolution.Failure(paymentHash)
 
     /** Whether the user was told that a followed Paykit payment ended as [isPaid] says. */
     fun isEndTold(paymentHash: String, isPaid: Boolean): Boolean =
@@ -101,10 +119,14 @@ class PendingPaymentRepo @Inject constructor() {
 }
 
 /**
- * The payment of a Paykit attempt, null when no event of its own reports its end, and how it ended, null while it is
- * open.
+ * The payment of a Paykit attempt, null when no event of its own reports its end, and how the user was told that it
+ * ended, null until then. [unseenEnd] is how Paykit says it ended, which its screen may still have to show.
  */
-private data class FollowedAttempt(val paymentHash: String?, val isPaid: Boolean? = null)
+private data class FollowedAttempt(
+    val paymentHash: String?,
+    val isPaid: Boolean? = null,
+    val unseenEnd: Boolean? = null,
+)
 
 data class PendingPaymentsState(
     val pendingPayments: Set<String> = emptySet(),
