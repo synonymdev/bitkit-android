@@ -190,29 +190,36 @@ class PaykitWalletStarter @Inject constructor(
                     if (!use.isAwaited) launch { appsRepo.get().followPendingApprovals() }
                     launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
                     val triggers = merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
-                    openAgain(paykitWalletService, use, triggers.produceIn(this))
+                    val failures = paykitWalletService.mayOpenLater.filter { it }
+                    val wakes = merge(triggers.map { true }, failures.map { false })
+                    openAgain(paykitWalletService, use, wakes.produceIn(this))
                 }
             }
     }
 
     /**
-     * Opens a wallet that stayed closed, or whose session wasn't checked yet, at each of the [triggers], and on screen
-     * also by itself after longer and longer pauses while something can't be reached: Dispatch or the homeserver may
-     * come back without any trigger.
+     * Opens a wallet that stayed closed, or whose session wasn't checked yet, at each of the [wakes] that is true, and
+     * on screen also by itself after longer and longer pauses while something can't be reached: Dispatch or the
+     * homeserver may come back without any trigger. One that is false says that a start couldn't reach something, maybe
+     * one made elsewhere, as after a restore, so the pauses begin.
      */
     private suspend fun openAgain(
         paykitWalletService: PaykitWalletService,
         use: WalletUse,
-        triggers: ReceiveChannel<Unit>,
+        wakes: ReceiveChannel<Boolean>,
     ) {
         var pause = FIRST_RETRY_PAUSE
         while (true) {
-            val isTriggered = if (paykitWalletService.mayOpenLater && isOnScreen.value) {
-                withTimeoutOrNull(maxOf(pause, paykitWalletService.askedToWait)) { triggers.receive() } != null
+            val wake = if (paykitWalletService.mayOpenLater.value && isOnScreen.value) {
+                withTimeoutOrNull(maxOf(pause, paykitWalletService.askedToWait)) { wakes.receive() }
             } else {
-                triggers.receive()
-                true
+                wakes.receive()
             }
+            if (wake == false) {
+                pause = FIRST_RETRY_PAUSE
+                continue
+            }
+            val isTriggered = wake != null
             pause = if (isTriggered) FIRST_RETRY_PAUSE else minOf(pause * 2, LONGEST_RETRY_PAUSE)
             // The app may have been left during the pause.
             val isNeeded = paykitWalletService.nativeWallet == null ||
