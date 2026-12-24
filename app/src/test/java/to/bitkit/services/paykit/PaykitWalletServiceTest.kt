@@ -1240,7 +1240,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out sends the withdrawn lists before it closes the wallet, in the same few seconds`() = feedTest {
+    fun `a sign-out sends the withdrawn lists until none is left, but closes the wallet in a few seconds`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -1250,7 +1250,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         service.runWallet(wallet)
         runCurrent()
-        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        // The first sends the others' withdrawals, and only a contact who can't be reached is left.
+        val answers = ArrayDeque(listOf(true))
+        whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirstOrNull() ?: awaitCancellation() }
         clearInvocations(wallet)
         val start = testScheduler.currentTime
 
@@ -1259,7 +1261,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
         val order = inOrder(contactLists, wallet)
         order.verify(contactLists).withdrawAll(wallet)
-        order.verify(wallet).flush()
+        order.verify(wallet, times(2)).flush()
         order.verify(wallet).shutdown()
     }
 
@@ -2490,7 +2492,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 if (reports.size == 1) arrival.await()
                 reports.removeFirstOrNull() ?: awaitCancellation()
             }
-            val lookup = CompletableDeferred<Unit>()
+            val lookup = CompletableDeferred<Boolean>()
             whenever(wallet.flush()).doSuspendableAnswer { lookup.await() }
 
             service.runIfCurrent(wallet, isCurrent = true)
@@ -2503,7 +2505,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(requests, times(2)) { afterReceive(wallet) }
             verifyBlocking(wallet, times(1)) { flush() }
 
-            lookup.complete(Unit)
+            lookup.complete(false)
             runCurrent()
             verifyBlocking(wallet, times(2)) { flush() }
         }
@@ -2562,6 +2564,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sending pass goes on until nothing is left or it fails, with the lists read in between`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        val passes = mapOf(listOf(true, true, false) to 3, listOf(true, null) to 2)
+        for ((flushes, sent) in passes) {
+            clearInvocations(wallet, requests)
+            val answers = ArrayDeque(flushes)
+            whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() ?: throw AppError("offline") }
+            clearInvocations(wallet)
+
+            service.sendQueued()
+            runCurrent()
+
+            inOrder(requests, wallet) {
+                repeat(sent) {
+                    verifyBlocking(requests) { readLists(wallet) }
+                    verifyBlocking(wallet) { flush() }
+                    verify(requests).notifyChanged()
+                }
+                verifyBlocking(wallet, never()) { flush() }
+            }
+        }
+    }
+
+    @Test
     fun `what a change in the app queues goes out at once and holds up nothing, whatever is being sent`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
@@ -2611,7 +2642,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val sending = CompletableDeferred<Unit>()
             whenever(wallet.flush()).doSuspendableAnswer {
                 sending.await()
-                failure?.let { throw it }
+                failure?.let { throw it } ?: false
             }
             service.sendQueued()
             runCurrent()

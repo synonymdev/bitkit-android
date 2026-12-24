@@ -1525,7 +1525,8 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching {
             withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) {
                 // Paykit only keeps the withdrawals until it is told to send, and no feed read follows.
-                if (contactLists.get().withdrawAll(wallet)) wallet.flush()
+                var isLeft = contactLists.get().withdrawAll(wallet)
+                while (isLeft) isLeft = wallet.flush()
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }
@@ -1925,9 +1926,14 @@ class PaykitWalletService @Inject constructor(
             ?.let { requests.get().onAppRemoved(it, wallet) }
     }
 
+    // One flush sends to only a few contacts, so the lists aren't held up until the last one was reached.
+    private suspend fun sendWaiting(wallet: NativeWallet) {
+        while (flush(wallet)) letListsBeRead(wallet)
+    }
+
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
-    // next read of the feed tells only of some of that.
-    private suspend fun sendWaiting(wallet: NativeWallet) = try {
+    // next read of the feed tells only of some of that. Returns whether it left something to send.
+    private suspend fun flush(wallet: NativeWallet): Boolean = try {
         wallet.flush()
     } finally {
         requests.get().notifyChanged()
