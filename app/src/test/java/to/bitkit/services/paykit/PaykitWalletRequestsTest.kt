@@ -201,7 +201,7 @@ class PaykitWalletRequestsTest {
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         clock: Clock = Clock.System,
         isPaused: () -> Boolean = { false },
-        onPaused: () -> Unit = {},
+        onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -1300,12 +1300,12 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment refused because another phone goes on with the wallet tells of that, any other doesn't`() =
         runTest {
-            var pauses = 0
-            val sut = createSut(onPaused = { pauses++ })
+            val paused = mutableListOf<NativeWallet>()
+            val sut = createSut(onPaused = { paused += it })
             val open = request(9, OneTimeRequestStatus.OPEN)
             whenever(wallet.requests()).thenReturn(requestList(open))
             for (code in listOf("alarm", "paused")) {
-                assertEquals(0, pauses)
+                assertEquals(emptyList(), paused)
                 val refused = PaymentDecision.Error(WalletException.Recovery(failure(code)))
                 whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(refused, emptyList()))
 
@@ -1313,7 +1313,7 @@ class PaykitWalletRequestsTest {
 
                 assertEquals(PaykitPayResult.Refused(code), result)
             }
-            assertEquals(1, pauses)
+            assertEquals(listOf(wallet), paused)
         }
 
     @Test

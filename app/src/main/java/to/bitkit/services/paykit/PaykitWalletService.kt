@@ -732,9 +732,9 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Paykit refused the open wallet a call because another phone goes on with it. */
-    fun onPaused() {
-        if (nativeWallet != null) _isPaused.update { true }
+    /** Paykit refused [wallet] a call because another phone goes on with it, which says nothing of one opened since. */
+    fun onPaused(wallet: NativeWallet) {
+        if (wallet === nativeWallet) _isPaused.update { true }
     }
 
     // Paykit answers from the store, without a request. When it can't, the next read finds a pause as well.
@@ -1653,7 +1653,7 @@ class PaykitWalletService @Inject constructor(
                     // A wallet shut down under the read has no feed left to read.
                     if (it is WalletException.Closed) return
                     Logger.warn("Failed to read Paykit feed: '${describe(it)}'", context = TAG)
-                    if (isPaused(it)) onPaused()
+                    if (isPaused(it)) onPaused(wallet)
                     if (isRemoved(it) && endRemoved(wallet)) return
                     delay(RETRY_DELAY)
                 }

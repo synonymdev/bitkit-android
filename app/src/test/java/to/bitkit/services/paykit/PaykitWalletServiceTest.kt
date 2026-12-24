@@ -2984,7 +2984,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
-        sut.onPaused()
+        sut.onPaused(checkNotNull(sut.nativeWallet))
         assertFailsWith<WalletException.SignerRestoreRequired> { sut.repairSigner(sut.signingWallet()) }
 
         verifyBlocking(host, never()) { restoreOwnSigner(any(), any()) }
@@ -3281,12 +3281,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         advanceTimeBy(1.seconds)
 
-        service.onPaused()
+        service.onPaused(wallet)
         advanceTimeBy(5.minutes)
 
         assertTrue(service.isPaused.value)
         verifyBlocking(wallet, times(1)) { receive() }
         verify(contactLists).forgetAll()
+    }
+
+    @Test
+    fun `a wallet replaced meanwhile doesn't pause the one that is open now`() = test {
+        val service = createSut(testDispatcher)
+        val replaced = mock<NativeWallet>()
+        val open = mock<NativeWallet>()
+        service.runWallet(replaced)
+        service.runWallet(open)
+
+        service.onPaused(replaced)
+        assertFalse(service.isPaused.value)
+
+        service.onPaused(open)
+        assertTrue(service.isPaused.value)
     }
 
     @Test
