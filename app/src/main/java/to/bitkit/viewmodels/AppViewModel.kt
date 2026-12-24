@@ -1012,6 +1012,7 @@ class AppViewModel @Inject constructor(
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observePayScreen()
+        observeOpenRequest()
         observeLdkNodeEvents()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
@@ -1106,6 +1107,18 @@ class AppViewModel @Inject constructor(
                     .collect { backupRepo.setPayScreenOpen(it) }
             } finally {
                 backupRepo.setPayScreenOpen(false)
+            }
+        }
+    }
+
+    private fun observeOpenRequest() {
+        viewModelScope.launch {
+            try {
+                _currentSheet.map { (it as? Sheet.Send)?.request?.key }
+                    .distinctUntilChanged()
+                    .collect { automaticPayments.setOpenRequest(it) }
+            } finally {
+                automaticPayments.setOpenRequest(null)
             }
         }
     }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retry
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,7 +56,7 @@ sealed interface PaykitAllowanceEvent {
 data class PaykitCoveredRequests(
     /** Paid now, or waiting a moment for the payee's payment details, so there is nothing to show. */
     val beingPaid: Set<String> = emptySet(),
-    /** Shown while they can't be paid yet, but still paid without asking once they can. */
+    /** Shown while they can't be paid yet or their payment sheet is open, but still paid without asking after that. */
     val waiting: Set<String> = emptySet(),
 )
 
@@ -160,6 +162,14 @@ class PaykitAutomaticPayments internal constructor(
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
     )
 
+    private val openRequest = MutableStateFlow<String?>(null)
+
+    /**
+     * Leaves the request with the key [key] to the user for as long as its payment sheet is open, null once none is.
+     * One they close without paying is paid then, if an Allowance still covers it.
+     */
+    fun setOpenRequest(key: String?) = openRequest.update { key }
+
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
     private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
 
@@ -179,8 +189,8 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Pays whenever the feed was read to its end, an Allowance changed, the node can pay, Allowances were turned on or
-     * off, or the app is back on screen. It runs beside the feed for as long as the wallet is open, also when one of
-     * those can't be read for a while.
+     * off, a payment sheet closed, or the app is back on screen. It runs beside the feed for as long as the wallet is
+     * open, also when one of those can't be read for a while.
      */
     suspend fun follow() = merge(
         reads.receiveAsFlow(),
@@ -188,6 +198,7 @@ class PaykitAutomaticPayments internal constructor(
         lightning.becameReady,
         isEnabled.distinctUntilChanged(),
         isAppOnScreen.filter { it },
+        openRequest,
     ).retry {
         Logger.warn("Failed to follow what starts automatic payments", it, context = TAG)
         delay(RETRY_DELAY)
@@ -350,7 +361,7 @@ class PaykitAutomaticPayments internal constructor(
         val ready = covering.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
             isPaying && !request.isUnread && request.sats?.let(::canPay) == true && ready.anyCovers(request) &&
-                !hasWaitedLong(request)
+                !hasWaitedLong(request) && request.key != openRequest.value
         }
         return PaykitCoveredRequests(
             beingPaid = beingPaid.map { it.key }.toSet(),
@@ -384,7 +395,10 @@ class PaykitAutomaticPayments internal constructor(
         return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs) }
     }
 
-    /** Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. */
+    /**
+     * Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. One
+     * whose payment sheet is open is theirs.
+     */
     private suspend fun isStillUnanswered(request: PaykitIncomingRequest, paying: List<PaykitAllowance>): Boolean {
         val received = requests().receivedRequests(isShared = false)
         val current = received.firstOrNull { it.key == request.key } ?: return false
@@ -392,7 +406,7 @@ class PaykitAutomaticPayments internal constructor(
         val isHeld = current.status == PaykitIncomingRequest.Status.BEING_PAID &&
             requests().isPayingAutomatically(current.key)
         val answerable = if (isHeld) current.copy(status = PaykitIncomingRequest.Status.PAYABLE) else current
-        return unanswered(listOf(answerable), paying).isNotEmpty()
+        return unanswered(listOf(answerable), paying).isNotEmpty() && request.key != openRequest.value
     }
 
     private val List<PaykitAllowance>.ids: Set<String> get() = map { it.id }.toSet()

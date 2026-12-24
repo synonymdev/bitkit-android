@@ -16114,6 +16114,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request is the user's to pay while its sheet is prepared and open, however that ends`() = test {
+        val request = incomingRequest(PaykitBitcoin.amount(20_000u))
+        val endings = listOf<Pair<String, () -> Unit>>(
+            "closed" to { sut.hideSheet() },
+            "replaced" to { sut.showSheet(Sheet.Receive()) },
+        )
+        stubDestinations { emptyList() }
+        sut.setIsAuthenticated(true)
+        for ((case, end) in endings) {
+            val prepared = CompletableDeferred<List<PaykitDestination>>()
+            whenever { paykitRequests.destinations(any(), anyOrNull()) }.doSuspendableAnswer { prepared.await() }
+            clearInvocations(automaticPayments)
+            sut.openPaymentRequest(request)
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(request.key)
+
+            prepared.complete(listOf(onchainDestination(20_000u)))
+            advanceUntilIdle()
+            verify(automaticPayments, never().description(case)).setOpenRequest(null)
+
+            end()
+            advanceUntilIdle()
+            verify(automaticPayments, Mockito.description(case)).setOpenRequest(null)
+        }
+    }
+
+    @Test
     fun `hardware funded request keeps its amount when the speed changes`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
 
