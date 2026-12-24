@@ -1307,10 +1307,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a shop ring didn't approve opens nothing and says what to do, unless the user cancelled`() = test {
         whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
         whenever(context.getString(R.string.profile__auth_approval_service_sign_in_again)).thenReturn("Start again")
+        whenever(context.getString(R.string.pubky_auth__service_label_taken)).thenReturn("Disconnect the other")
         val messages = mapOf(
             PaykitRingShopEnding.CANCELLED to null,
             PaykitRingShopEnding.FAILED to "Try again",
             PaykitRingShopEnding.REFUSED to "Start again",
+            PaykitRingShopEnding.LABEL_TAKEN to "Disconnect the other",
             PaykitRingShopEnding.TIMED_OUT to "Start again",
         )
         for ((ending, message) in messages) {
@@ -1372,6 +1374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PaykitRingShopEnding.CANCELLED to sheet,
             PaykitRingShopEnding.FAILED to sheet,
             PaykitRingShopEnding.REFUSED to null,
+            PaykitRingShopEnding.LABEL_TAKEN to null,
             PaykitRingShopEnding.TIMED_OUT to null,
         )
         for ((ending, shown) in shownAfter) {

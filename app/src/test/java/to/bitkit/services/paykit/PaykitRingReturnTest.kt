@@ -91,6 +91,7 @@ class PaykitRingReturnTest {
             "dispatch-refused/encryption" to REFUSED,
             "dispatch-refused/other-signer" to REFUSED,
             "dispatch-refused/of-a-later-ring" to REFUSED,
+            "dispatch-refused/label-taken" to PaykitRingReturn.LABEL_TAKEN,
             "dispatch-refused/first-enrollment-held" to OPEN,
             "dispatch-pending/retry" to OPEN,
             "dispatch-pending/clock" to OPEN,

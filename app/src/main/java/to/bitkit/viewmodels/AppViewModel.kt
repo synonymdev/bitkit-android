@@ -8380,6 +8380,7 @@ class AppViewModel @Inject constructor(
 
             PaykitRingShopEnding.CANCELLED -> return
             PaykitRingShopEnding.FAILED -> R.string.authorized_apps__try_again
+            PaykitRingShopEnding.LABEL_TAKEN -> R.string.pubky_auth__service_label_taken
             PaykitRingShopEnding.REFUSED, PaykitRingShopEnding.TIMED_OUT ->
                 R.string.profile__auth_approval_service_sign_in_again
         }

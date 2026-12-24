@@ -92,14 +92,20 @@ class PaykitRingShopApprovalTest : BaseUnitTest() {
 
     @Test
     fun `a refusal forgets the request, also one that comes too late`() = test {
+        val refusals = mapOf(
+            "dispatch-refused/origin" to REFUSED,
+            "dispatch-refused/label-taken" to PaykitRingShopEnding.LABEL_TAKEN,
+        )
         for (minutes in listOf(0, 5)) {
-            val opened = open()
-            nowMs += minutes.minutes.inWholeMilliseconds
+            for ((code, ending) in refusals) {
+                val opened = open()
+                nowMs += minutes.minutes.inWholeMilliseconds
 
-            assertEquals(REFUSED, onReturn(opened.errorBack("dispatch-refused/label-taken")))
+                assertEquals(ending, onReturn(opened.errorBack(code)))
 
-            assertTrue(saved.isEmpty())
-            assertNull(onReturn(opened.wayBack("x-success")))
+                assertTrue(saved.isEmpty())
+                assertNull(onReturn(opened.wayBack("x-success")))
+            }
         }
     }
 

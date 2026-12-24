@@ -223,7 +223,8 @@ class PaykitRingSignIn<W>(
         when (PaykitRingReturn.parse(link, state.nonce)) {
             null, PaykitRingReturn.OPEN -> Unit
             PaykitRingReturn.CANCELLED -> end(state.nonce, PaykitRingSignInResult.Cancelled)
-            PaykitRingReturn.REFUSED -> end(state.nonce, PaykitRingSignInResult.Refused)
+            PaykitRingReturn.REFUSED, PaykitRingReturn.LABEL_TAKEN ->
+                end(state.nonce, PaykitRingSignInResult.Refused)
             PaykitRingReturn.SENT, PaykitRingReturn.UNCONFIRMED -> {
                 val sentUntilMs = clock.nowMs() + RELAY_LIFETIME.inWholeMilliseconds
                 change(state) { saved ->

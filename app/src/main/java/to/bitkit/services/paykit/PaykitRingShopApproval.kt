@@ -71,6 +71,9 @@ enum class PaykitRingShopEnding {
     /** Ring won't approve it, so its link is used up. */
     REFUSED,
 
+    /** As [REFUSED], because another app is connected under the shop's label. */
+    LABEL_TAKEN,
+
     /** It went wrong in Ring, which can be asked again. */
     FAILED,
 
@@ -173,13 +176,15 @@ class PaykitRingShopApproval(
         val isOver = state.isOver()
         // What Ring approved stays approved, and what it wasn't sure of can only become certain.
         if (state.isApproved && !isOver && returned != PaykitRingReturn.SENT) return null
-        if (returned == PaykitRingReturn.CANCELLED || returned == PaykitRingReturn.REFUSED) {
+        val ending = when (returned) {
+            PaykitRingReturn.CANCELLED -> PaykitRingShopEnding.CANCELLED
+            PaykitRingReturn.REFUSED -> PaykitRingShopEnding.REFUSED
+            PaykitRingReturn.LABEL_TAKEN -> PaykitRingShopEnding.LABEL_TAKEN
+            else -> null
+        }
+        if (ending != null) {
             delete()
-            return if (returned == PaykitRingReturn.REFUSED) {
-                PaykitRingShopEnding.REFUSED
-            } else {
-                PaykitRingShopEnding.CANCELLED
-            }
+            return ending
         }
         if (isOver) {
             delete()
