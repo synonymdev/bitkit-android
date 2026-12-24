@@ -152,7 +152,9 @@ class PaykitAppOutcomeEffects internal constructor(
                 checks.save(
                     PaykitPaymentCheck.of(attemptId, payment?.requestHash, payment?.period, attempt?.let(::activityOf)),
                 )
-                if (!isShown) notify(Notice.NEEDS_CHECK, null)
+                // The request of one a restore brought back says that it may be paid, and nothing happened to it here.
+                val isLeftToRequest = payment?.restored == true && payment.requestHash != null
+                if (!isShown && !isLeftToRequest) notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit
