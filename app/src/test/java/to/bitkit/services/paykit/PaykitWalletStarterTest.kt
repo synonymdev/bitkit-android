@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -437,6 +438,27 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             verifyBlocking(paykitWalletService) { close() }
             verifyBlocking(paykitWalletService, never()) { shutdown() }
         }
+    }
+
+    @Test
+    fun `the paykit wallet stays open until a profile deletion ended, as its app leaves with it open`() = test {
+        val deletion = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitProfileDeletion()).doSuspendableAnswer { deletion.await() }
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { close() }
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+        deletion.complete(Unit)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { close() }
     }
 
     @Test
