@@ -1348,7 +1348,7 @@ class PaykitWalletSubscriptionsTest {
             )
             val payment = paymentEntry(day(0), PaymentStage.PAYING)
             whenever(wallet.payments()).thenReturn(listOf(payment))
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
             assertEquals(listOf(true, true, true), retry.answers(send))
 
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
@@ -1356,13 +1356,14 @@ class PaykitWalletSubscriptionsTest {
             val blocked =
                 listOf(RecurringRequestStatus.BLOCKED, RecurringRequestStatus.ENDED, RecurringRequestStatus.HELD)
             for (status in blocked) {
-                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(status = status)))
+                whenever(wallet.recurringRequests())
+                    .thenReturn(recurringRequestList(subscription().copy(status = status)))
                 assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
                 assertEquals(listOf(false, false, false), retry.answers(send), "$status")
             }
 
             whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
-            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
             assertEquals(listOf(true, true, true), retry.answers(send))
         }
     }

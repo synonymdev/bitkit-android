@@ -688,7 +688,7 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment offered again stays here once its payee is blocked`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
         val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
         val send = refusedPaykitSend("attempt")
         paysInDoubt(request(1, OneTimeRequestStatus.MAY_BE_PAID))
@@ -718,7 +718,7 @@ class PaykitWalletRequestsTest {
     // A payment from savings for [request] that may have gone out.
     private suspend fun paysInDoubt(request: OneTimeRequest) {
         whenever(wallet.payments()).thenReturn(emptyList())
-        whenever(wallet.requests()).thenReturn(listOf(request))
+        whenever(wallet.requests()).thenReturn(requestList(request))
         sut.journal.begin(
             onchainAttempt("attempt", viaSpending = false)
                 .copy(paysFor = PaykitIncomingRequest.key(request.id), state = PaykitMethodAttempt.State.SUBMITTING)
