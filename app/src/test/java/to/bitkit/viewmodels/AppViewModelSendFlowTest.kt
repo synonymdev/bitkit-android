@@ -56,6 +56,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -384,6 +385,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val keepContactPaymentsOn = mock<KeepContactPaymentsOnUseCase>()
     private val clipboardManager = mock<ClipboardManager>()
     private val toastManager = mock<ToastQueueManager>()
+    private var replacedSendState: MutableStateFlow<SendUiState>? = null
     private val toastState = MutableStateFlow<Toast?>(null)
     private val pinVerifier = mock<PinVerifier>()
     private val wipeCoordinator = mock<WipeCoordinator>()
@@ -27113,9 +27115,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private suspend fun acceptWithTerms(request: PaykitPaymentRequest, terms: PaykitRequestPayment) {
         whenever(paykitPaymentRequestRepo.accept(request)).thenAnswer {
-            val field = AppViewModel::class.java.getDeclaredField("paykitPaymentTerms")
-            field.isAccessible = true
-            field.set(sut, terms)
+            setPaymentTerms(terms)
             Result.success(Unit)
         }
     }
@@ -27817,6 +27817,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a swiped request is paid while a link opened meanwhile is still read`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        val bolt11 = "lnbcrt1swipedrequest"
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).thenReturn(Result.success("010203"))
+        for (openedAt in listOf("proof", "acceptance")) {
+            val reached = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink()
+            reviewLightningRequest(request, privateContext, bolt11)
+            whenever { paykitPaymentRequestRepo.syncPaymentProofs() }.doSuspendableAnswer {
+                if (openedAt == "proof") reached.await()
+            }
+            whenever { paykitPaymentRequestRepo.accept(request) }.doSuspendableAnswer {
+                reached.await()
+                Result.success(Unit)
+            }
+            whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { awaitCancellation() }
+            clearInvocations(lightningRepo, paykitPaymentProofRepo)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            sut.onScanResult(link)
+            advanceUntilIdle()
+            assertNull(activeContactPaymentContext(), openedAt)
+
+            reached.complete(Unit)
+            advanceUntilIdle()
+
+            verify(paykitPaymentProofRepo)
+                .associateLightningPayment(request, "010203", MethodId.Bolt11.rawValue, "bitkit")
+            verify(lightningRepo)
+                .payInvoiceRecheckedAtSubmission(eq(bolt11), anyOrNull(), anyOrNull(), anyOrNull(), any())
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, openedAt)
+        }
+    }
+
+    @Test
     fun `a request being signed stays under way when the payment before it ends`() = test {
         val request = paymentRequest()
         val ended = CompletableDeferred<Unit>()
@@ -27846,6 +27882,113 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             expectNoEvents()
         }
+    }
+
+    @Test
+    fun `a link opened right as a swap payment starts changes nothing of what is paid`() = test {
+        val privateContext = privatePaymentContext(7uL)
+        val endpoint = PaykitEndpoint(MethodId.P2wpkh.rawValue, "bcrt1qswapped")
+        var commits = 0
+        val savedTags = mutableListOf<Pair<String, List<String>>>()
+        whenever { pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID) }.doSuspendableAnswer {
+            commits++
+            Result.success(swapRoutePayment())
+        }
+        whenever(coreService.decode(SWAP_HOLD_INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(SWAP_HOLD_INVOICE, amountSats = SWAP_DEBIT_SATS)))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.success(SWAP_CLAIM_TXID))
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever {
+            preActivityMetadataRepo.savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }.doSuspendableAnswer {
+            savedTags += it.getArgument<String>(3) to it.getArgument<List<String>>(5)
+            Result.success(Unit)
+        }
+        for (read in 1..REPLACED_SEND_READS) {
+            sut.showSheet(Sheet.Send(SendRoute.Confirm))
+            advanceUntilIdle()
+            setActiveContactPaymentContext(testPublicKey, privateContext)
+            setSendState(
+                SendUiState(
+                    address = endpoint.value,
+                    amount = SWAP_DELIVERED_SATS,
+                    payMethod = SendMethod.LIGHTNING,
+                    selectedTags = persistentListOf("rent"),
+                    paykitSwapRoute = PaykitSwapRouteUi(endpoint, swapRouteQuote()),
+                ),
+            )
+            whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)).thenAnswer {
+                replaceSendAtRead(read)
+                Result.success(Unit)
+            }
+
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            restoreSendState()
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+
+        assertTrue(commits > 0)
+        assertEquals(List(commits) { endpoint.value to listOf("rent") }, savedTags)
+    }
+
+    @Test
+    fun `a link opened right as a spark payment of a request starts changes nothing of what is paid`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val privateContext = privatePaymentContext(7uL)
+        val deadline = Clock.System.now() + 1.days
+        val terms = PaykitRequestPayment(request.amount, "quote", validFrom = null, expiresAt = deadline)
+        val paid = mutableListOf<Pair<List<String>, Instant?>>()
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever {
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            paid += it.getArgument<List<String>>(2) to it.getArgument<Instant?>(3)
+            Result.success("txid-${paid.size}")
+        }
+        for (read in 1..REPLACED_SEND_READS) {
+            sut.showSheet(Sheet.Send(SendRoute.Confirm))
+            advanceUntilIdle()
+            setPaymentTerms(null)
+            setActiveContactPaymentContext(testPublicKey, privateContext, request)
+            setSendState(
+                SendUiState(
+                    address = leg.endpoint.value,
+                    amount = leg.deliveredSat,
+                    payMethod = SendMethod.LIGHTNING,
+                    isPaymentRequest = true,
+                    selectedTags = persistentListOf("rent"),
+                    paykitRoute = PaykitRouteUi(
+                        persistentListOf(leg.endpoint),
+                        offersSparkLeg = true,
+                        serviceLeg = leg,
+                    ),
+                ),
+            )
+            whenever(paykitPaymentRequestRepo.accept(request)).thenAnswer {
+                setPaymentTerms(terms)
+                replaceSendAtRead(read)
+                Result.success(Unit)
+            }
+
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            restoreSendState()
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+
+        assertTrue(paid.isNotEmpty())
+        assertEquals(setOf(listOf("rent") to deadline), paid.toSet())
     }
 
     @Test
@@ -28110,10 +28253,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Suppress("UNCHECKED_CAST")
     private fun setSendState(state: SendUiState) {
-        val field = AppViewModel::class.java.getDeclaredField("_sendUiState")
-        field.isAccessible = true
-        (field.get(sut) as MutableStateFlow<SendUiState>).value = state.copy(session = sendSessionField().getLong(sut))
+        val sendState = sendStateField().get(sut) as MutableStateFlow<SendUiState>
+        sendState.value = state.copy(session = sendSessionField().getLong(sut))
     }
+
+    /** Opens another send right before the one being paid reads its state for the [read]th time from now. */
+    @Suppress("UNCHECKED_CAST")
+    private fun replaceSendAtRead(read: Int) {
+        val state = sendStateField().get(sut) as MutableStateFlow<SendUiState>
+        replacedSendState = state
+        sendStateField().set(
+            sut,
+            InterruptedSendState(state, read) {
+                restoreSendState()
+                sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
+                setPaymentTerms(null)
+                setSendState(SendUiState(address = REGTEST_ADDRESS, amount = 30_000u))
+            },
+        )
+    }
+
+    private fun restoreSendState() {
+        replacedSendState?.let { sendStateField().set(sut, it) }
+        replacedSendState = null
+    }
+
+    private fun setPaymentTerms(terms: PaykitRequestPayment?) = AppViewModel::class.java
+        .getDeclaredField("paykitPaymentTerms").apply { isAccessible = true }.set(sut, terms)
+
+    private fun sendStateField() =
+        AppViewModel::class.java.getDeclaredField("_sendUiState").apply { isAccessible = true }
 
     private fun sendSessionField() =
         AppViewModel::class.java.getDeclaredField("sendSession").apply { isAccessible = true }
@@ -29601,6 +29770,28 @@ private const val SWAP_HOLD_HASH = "010203"
 private const val SWAP_CLAIM_TXID = "claimtxid"
 private const val SWAP_DELIVERED_SATS = 20_000uL
 private const val SWAP_DEBIT_SATS = 20_100uL
+
+/** More than the reads of its state a payment makes until it goes out. */
+private const val REPLACED_SEND_READS = 12
 private const val SWAP_NEXT_CONTACT_PUBLIC_KEY = "pubky8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo"
 private const val OWN_NODE_ID = "02abababababababababababababababababababababababababababababababab"
 private const val FOREIGN_NODE_ID = "03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+
+/** The send state that calls [onRead] right before it is read for the [read]th time. */
+@OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+private class InterruptedSendState(
+    private val state: MutableStateFlow<SendUiState>,
+    private val read: Int,
+    private val onRead: () -> Unit,
+) : MutableStateFlow<SendUiState> by state {
+    private var reads = 0
+
+    override var value: SendUiState
+        get() {
+            if (++reads == read) onRead()
+            return state.value
+        }
+        set(value) {
+            state.value = value
+        }
+}
