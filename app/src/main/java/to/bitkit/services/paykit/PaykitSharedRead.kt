@@ -1,6 +1,8 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -9,6 +11,8 @@ import kotlinx.coroutines.sync.withLock
  * and each change makes several screens, the reminders and the automatic payments ask for the same.
  */
 internal class PaykitSharedRead<T>(
+    /** The reads run in it, not in who asks. */
+    private val scope: CoroutineScope,
     /** Counts the news: what was read before the last one may be out of date. */
     private val news: () -> Long,
     private val read: suspend (NativeWallet) -> T,
@@ -18,10 +22,15 @@ internal class PaykitSharedRead<T>(
     private val mutex = Mutex()
     private var last: Result<T>? = null
 
-    /** What [wallet] lists since the last news. Who asks during a read waits for it, and reads anew if it fails. */
-    suspend fun of(wallet: NativeWallet): T = mutex.withLock {
-        val current = news()
-        last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.value }
-        read(wallet).also { last = Result(wallet, current, it) }
-    }
+    /**
+     * What [wallet] lists since the last news. Who asks during a read waits for it, and reads anew if it fails. It goes
+     * on when who began it stops waiting, or the others would lose its turn in the wallet.
+     */
+    suspend fun of(wallet: NativeWallet): T = scope.async {
+        mutex.withLock {
+            val current = news()
+            last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.value }
+            read(wallet).also { last = Result(wallet, current, it) }
+        }
+    }.await()
 }

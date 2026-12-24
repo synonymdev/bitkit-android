@@ -48,6 +48,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -2936,6 +2937,27 @@ class PaykitWalletRequestsTest {
         sut.expireReads()
         sut.receivedRequests()
         verify(wallet, times(6)).requests()
+    }
+
+    @Test
+    fun `a read of the lists goes on for the others when who began it stops waiting`() = runTest {
+        val reading = CompletableDeferred<Unit>()
+        whenever(wallet.requests()).doSuspendableAnswer {
+            reading.await()
+            requestList(request(1, OneTimeRequestStatus.OPEN))
+        }
+        // As a sending pass does, which lets the lists be read first, but not for long.
+        val pass = launch { sut.readLists(wallet) }
+        runCurrent()
+        val badge = async { sut.incomingRequests() }
+        runCurrent()
+
+        pass.cancelAndJoin()
+        runCurrent()
+        reading.complete(Unit)
+
+        assertEquals(1, badge.await().size)
+        verify(wallet, times(1)).requests()
     }
 
     @Test

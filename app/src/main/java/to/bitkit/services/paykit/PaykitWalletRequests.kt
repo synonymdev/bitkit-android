@@ -382,10 +382,10 @@ class PaykitWalletRequests internal constructor(
 
     // Moves on with everything that can change what the wallet lists.
     private val news = AtomicLong()
-    private val oneTimeRead = PaykitSharedRead(news::get) { it.requests() }
-    private val recurringRead = PaykitSharedRead(news::get) { it.recurringRequests() }
-    private val paymentsRead = PaykitSharedRead(news::get) { it.payments() }
-    private val blockedRead = PaykitSharedRead(news::get) { blockedPeers(it) }
+    private val oneTimeRead = PaykitSharedRead(scope, news::get) { it.requests() }
+    private val recurringRead = PaykitSharedRead(scope, news::get) { it.recurringRequests() }
+    private val paymentsRead = PaykitSharedRead(scope, news::get) { it.payments() }
+    private val blockedRead = PaykitSharedRead(scope, news::get) { blockedPeers(it) }
 
     private val listedRequests = PaykitLastListed<OneTimeRequest> { PaykitIncomingRequest.key(it.id) }
     private val listedRecurring = PaykitLastListed<RecurringRequest> { PaykitIncomingRequest.key(it.id) }
