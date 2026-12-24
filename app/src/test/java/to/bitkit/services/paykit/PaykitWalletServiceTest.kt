@@ -325,6 +325,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an opened wallet's lists are read before its first read of the feed, but not for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque())
+        val lists = CompletableDeferred<Unit>()
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { lists.await() }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        verifyBlocking(requests) { readLists(wallet) }
+        verifyBlocking(wallet, never()) { receive() }
+
+        advanceTimeBy(3.seconds)
+        verifyBlocking(wallet) { receive() }
+    }
+
+    @Test
     fun `the wallet stays closed until a pending wallet restore ended`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
@@ -1883,9 +1900,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         val event = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other)
-        stubReads(wallet, ArrayDeque(List(2) { report(events = listOf(event)) }))
+        val reports = ArrayDeque(List(2) { report(events = listOf(event)) })
+        stubReads(wallet, reports)
         val lists = CompletableDeferred<Unit>()
-        whenever(requests.readLists(wallet)).doSuspendableAnswer { lists.await() }
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { if (reports.size < 2) lists.await() }
 
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()

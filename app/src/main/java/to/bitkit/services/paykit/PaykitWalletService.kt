@@ -1651,6 +1651,8 @@ class PaykitWalletService @Inject constructor(
             }
             launch { reads.filterNotNull().collect { besideFeed("publish endpoints") { publish(wallet, it) } } }
         }
+        // The wallet takes one call at a time, and the first read of the feed can take long.
+        withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         readFeed(wallet, passes) {
             handedRead = it.number
             reads.value = it
