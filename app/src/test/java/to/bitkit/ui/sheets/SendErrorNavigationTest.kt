@@ -134,6 +134,19 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `back from an amount opened over the review of another send never returns there`() {
+        setContent(SendRoute.Recipient)
+
+        composeRule.runOnUiThread { navController.navigateToSendAmount(SendRoute.Recipient) }
+        composeRule.waitForIdle()
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
+        composeRule.runOnUiThread { navController.popBackStack() }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Recipient>() == true)
+    }
+
+    @Test
     fun `another send's screen stays open when the swipe before it is refused`() {
         setContent()
         composeRule.runOnUiThread { navController.navigateTo(SendRoute.WithdrawConfirm) }

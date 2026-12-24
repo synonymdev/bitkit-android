@@ -305,13 +305,13 @@ internal fun NavController.returnToSendConfirm() {
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    val coversApproval = currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true
+    val coversReview = currentDestination?.isPaymentReview() == true
     navigateTo(SendRoute.Amount) {
         if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
             // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
             popUpTo(graph.id)
-        } else if (coversApproval) {
-            // Another send's PIN or signing, which Back never returns to.
+        } else if (coversReview) {
+            // Another send's review, which Back never returns to.
             popUpTo<SendRoute.Confirm> { inclusive = true }
         }
     }
