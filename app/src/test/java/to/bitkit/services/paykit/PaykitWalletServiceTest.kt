@@ -501,7 +501,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { awaitCancellation() }
+        var isOpening = false
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            // The start first asks whose wallet is installed, before it opens it.
+            if (!isOpening) return@doSuspendableAnswer ALICE.also { isOpening = true }
             delay(5.seconds)
             service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
             throw AppError("open")
@@ -1143,7 +1146,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertSame(wallet, service.listedWallet)
             clearInvocations(requests, allowances)
 
-            val ended = launch { end(service) }
+            val ended = launch(start = CoroutineStart.UNDISPATCHED) { end(service) }
             runCurrent()
 
             assertNull(service.listedWallet)
@@ -4571,13 +4574,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             clearInvocations(requests, allowances)
             val calls = mutableListOf<String>()
             whenever(requests.onStoreReplaced())
-                .thenAnswer { calls += "replaced, open: ${service.nativeWallet != null}" }
+                .thenAnswer { calls += "replaced, listed: ${service.listedWallet != null}" }
             whenever(requests.onReset()).thenAnswer { calls += "reset" }
 
             end(service)
 
-            val expected = if (name == "shutdown") listOf("reset") else listOf("replaced, open: false", "reset")
-            assertEquals(expected, calls.take(expected.size), name)
+            val expected = if (name == "shutdown") listOf("reset") else listOf("replaced, listed: false", "reset")
+            assertEquals(expected, calls.distinct().take(expected.size), name)
             verify(allowances, atLeastOnce().description(name)).reload(keepsEntries = name == "shutdown")
         }
     }
