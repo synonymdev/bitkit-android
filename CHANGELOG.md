@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-17
+
+### Added
+- You can now add a Blockstream Jade by scanning its QR code, then check addresses and sign payments with it by QR codes, with no Bluetooth or USB link. #2308
+- USDT addresses can now be paid from Spending as well as from the USDT wallet. #2313
+
+### Changed
+- The app download is about a third smaller. #1183
+- Paykit Server accounts and other extra wallets sync on their own schedule, so they no longer slow down wallet sync. #2255
+- Large display titles now scale down automatically to respect explicit line breaks instead of wrapping unexpectedly on narrow screens, larger font sizes, or longer translations. #2285
+- Bitkit removes stored Lightning routing data it no longer uses the first time the wallet starts after the update. #2360
+
+### Removed
+- Bitkit no longer checks Blocktank for channel orders or backs them up, and the Connection Receipts backup row is gone; past orders still show in connection details. #2281
+
+### Fixed
+- Unnamed contacts now show a shortened public key without the pubky prefix. #1456
+- Force Transfer screens now let their content scroll behind the translucent top bar. #2068
+- Fixed paying an invoice that your own wallet created through Spark, which Bitkit now refuses like its other own invoices. #2105
+- Re-approving a Paykit server now offers to share an existing server account instead of always creating a new one. #2237
+- Fixed the Send sheet waiting for the Lightning node before you can pick a recipient, and before you can enter the amount of an invoice your spending balance can pay. #2244
+- Phones reading a payment request from an Android phone over Bluetooth no longer time out until Bluetooth is turned off and on. #2257
+- Fixed the Jade transfer to spending sign button reading "Open Trezor Connect", and matched the Found and Paired hardware wallet steps to the design. #2259
+- Matched the side padding of the hardware wallet connect sheets to the design. #2261
+- Replaced the Jade artwork with the design's, tilted 45° on every screen that shows it. #2262
+- Showed the design's four-device illustration on the hardware wallet intro. #2263
+- Fixed the Edit Profile fields turning grey and underlined while a profile is saved, unlinked or deleted. #2264
+- Fixed contact payments refusing on Continue an amount Spark's balance covers while the node is stopped, payment codes that carry only a Lightning invoice or LNURL, such as Numo's, not opening when scanned or pasted, and payments going through for payment codes with a required parameter Bitkit does not support. #2266
+- Hardware wallet screens now show the design's angled Trezor. #2268
+- Backups no longer upload every time exchange rates or balances refresh. #2270
+- Tags and payment notes added on two devices with the same wallet are now kept in the backup instead of one device overwriting the other. #2272
+- Deleting a contact now shows progress, and a failed delete shows an error. #2274
+- Receiving over Lightning no longer waits for the Lightning node to start when Spark can receive the payment. #2283
+- The hardware wallet Paired step no longer says funds were found when the balance is 0. #2293
+- The Hardware Wallets empty state scrolls in short windows, so its text is no longer cut off. #2294
+- Send from a hardware wallet screen enables Continue right after a valid address is typed. #2295
+- Addresses no longer show an x between two digits as a multiplication sign. #2296
+- Empty-state display titles now wrap multi-word phrases at full size matching Figma and lay out below the wallet balance cards and transfer button without overlapping them. #2300
+- The Paired step no longer says no funds were found while a hardware wallet's balance is still loading. #2303
+- Fixed the wallet reopening slowly or restarting after a short time in the background on Android 17, and a failed start that could leave it unable to load until the app was restarted. #2305
+- A Spark invoice already shared stays on Receive when the Lightning node starts, and Paykit no longer publishes an invoice that cannot be paid while the node is down. #2306
+- Fixed the balance briefly dropping by a closed channel's amount while its funds are on their way to your savings. #2310
+- Sending from Savings before a new or restored wallet's first sync waits for that sync before it shows the fee, a late LNURL withdrawal no longer closes or replaces another send, and scanning the code of a Quick Pay payment in progress again shows its status right away. #2344
+- Force Transfer screens keep their content and buttons below the header when a long title wraps or the window is short. #2355
+- Force Transfer step rows grow with a two-line label and Cancel and Continue stack when their labels would not fit side by side, at large font sizes. #2357
+- A wallet created or restored right after a reset no longer risks using the previous wallet's backup storage. #2361
+- Tags added on two devices with the same wallet no longer move onto an earlier payment to a reused address. #2373
+- Localized Jade QR mode, Bitcoin account selection, and USDT payments from Spending. #2383
+- Fixed the Pubky profile and contacts failing to load on some 32-bit ARM Android devices. #2389
+- The on-chain send review no longer waits for the wallet to finish syncing before Swipe to Pay is ready. #2392
+- A wallet used on two phones keeps both phones' transfers, Paykit spends and receipts in its backup, instead of the last phone's copy replacing the other. #2404
+
 ## [3.2.0] - 2026-12-04
 
 ### Added
@@ -560,7 +612,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - About screen (content merged into Support) #857
 - Standalone General, Security, and Advanced settings screens (merged into tabs) #857
 
-[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0-rc4...HEAD
+[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.1...HEAD
+[3.2.1]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0-rc4...v3.2.1
 [3.2.0]: https://github.com/synonymdev/bitkit-android/compare/v3.1.1...v3.2.0-rc4
 [3.1.1]: https://github.com/synonymdev/bitkit-android/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-android/compare/v3.0.1...v3.1.0

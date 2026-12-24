@@ -39,7 +39,7 @@ updates:
         update-types:
           - major
 
-  # These PRs need gradle/verification-metadata.xml regenerated with `just deps`; see docs/dependency-verification.md.
+  # dependabot-verification-metadata.yml regenerates gradle/verification-metadata.xml for these PRs.
   - package-ecosystem: gradle
     directory: /
     schedule:
@@ -62,6 +62,9 @@ updates:
       # Navigation 2.10 breaks predictive back transitions (wrong pair, then a snap); stay on 2.9.x.
       - dependency-name: "androidx.navigation:*"
         versions: [">= 2.10.0"]
+      # compose-rules 0.5.0 and later need detekt 2; on detekt 1 they silently report nothing.
+      - dependency-name: "io.nlopez.compose.rules:*"
+        versions: [">= 0.5.0"]
     groups:
       gradle:
         patterns:
