@@ -3351,11 +3351,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 starts += service.takenBack to service.mayRestoreSigner { true }
                 if (isRestored || starts.size == 2) service.runIfCurrent(opened, isCurrent = true)
             }
+            val shown = service.nativeWallet
+            service.shutdown()
 
             assertEquals(isRestored, result.isSuccess)
-            assertSame(opened, service.nativeWallet)
+            assertSame(opened, shown)
             assertEquals(listOfNotNull(copy to true, (null to false).takeUnless { isRestored }), starts)
-            service.shutdown()
         }
     }
 
