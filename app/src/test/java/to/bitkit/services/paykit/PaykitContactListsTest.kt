@@ -96,7 +96,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val sparkState = MutableStateFlow(SparkState(isReady = true))
     private val activitiesChanged = MutableStateFlow(0L)
     private val isWiping = MutableStateFlow(false)
-    private val nodeChannel = createChannelDetails().copy(channelId = "channel", inboundScidAlias = SCID)
+    private val nodeChannel = createChannelDetails()
+        .copy(channelId = "channel", inboundScidAlias = SCID, isChannelReady = true)
 
     /** What the wallet did, in order. */
     private val steps = mutableListOf<String>()
@@ -124,6 +125,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
     private var channels: List<String>? = listOf("channel")
+
+    /** Whether an invoice for a contact goes to Spark now; null while that can't be told. */
+    private var goesToSpark: Boolean? = null
+
     private var isInvoiceFailing = false
     private var isUsdtEnabled = false
     private var isRestoring = false
@@ -151,6 +156,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val backupRepo = mock<BackupRepo>()
     private val sparkRepo = mock<SparkRepo> {
         on { state } doReturn sparkState
+        on { canReceive() } doAnswer { sparkState.value.run { isReady && !isExiting } }
         on { madeInvoice(any(), any()) } doAnswer { isMadeBySpark }
     }
     private val requests = mock<PaykitWalletRequests> {
@@ -186,6 +192,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.lastOnchainSyncAt).thenAnswer { lastSync() }
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenAnswer { goesToSpark }
         whenever(lightningRepo.getChannels())
             .thenAnswer { channels?.map { id -> nodeChannel.copy(channelId = id) } }
         whenever(lightningRepo.createInvoice(anyOrNull(), eq(""), eq(EXPIRY_SECONDS.toUInt()), eq(true)))
@@ -278,6 +285,19 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private fun refuse(code: String): Nothing =
         throw WalletException.NotSent(mock<WalletFailure> { on { code() } doReturn code })
+
+    // Such an invoice names no channel.
+    private fun makeOnSpark() {
+        goesToSpark = true
+        isMadeBySpark = true
+        hasRouteHints = false
+    }
+
+    private fun makeOnChannel() {
+        goesToSpark = false
+        isMadeBySpark = false
+        hasRouteHints = true
+    }
 
     /** Opens the wallet and reads its feed whole once. */
     private suspend fun TestScope.open(
@@ -410,6 +430,92 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sparkState.update { SparkState(isExiting = true) }
         read()
         assertEquals(listOf(ALICE to listOf(onchain(2))), seen())
+    }
+
+    @Test
+    fun `an invoice spark made is replaced at once when a channel came that takes it, and still names its contact`() =
+        test {
+            channels = emptyList()
+            makeOnSpark()
+            open()
+            assertEquals(listOf(ALICE to list(1)), seen())
+
+            channels = listOf("channel")
+            read()
+            assertEquals(emptyList(), seen(), "Its inbound is too small")
+
+            makeOnChannel()
+            read()
+            assertEquals(listOf(ALICE to list(2)), seen())
+            assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), sut.contactsByPaymentHash())
+            read()
+            assertEquals(emptyList(), seen())
+        }
+
+    @Test
+    fun `an invoice of the channels is replaced at once when spark became ready to take it`() = test {
+        sparkState.update { SparkState(hasStartFailed = true) }
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        sparkState.update { SparkState(isReady = true) }
+        makeOnSpark()
+        read()
+        assertEquals(listOf(ALICE to list(2)), seen())
+        read()
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `an inbound that moves around the limit replaces a list at most once a day`() = test {
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+
+        for ((number, makeOnOther) in listOf(2 to ::makeOnSpark, 3 to ::makeOnChannel)) {
+            makeOnOther()
+            now += 1.days - 1.seconds
+            read()
+            assertEquals(emptyList(), seen())
+
+            now += 1.seconds
+            read()
+            assertEquals(listOf(ALICE to list(number)), seen())
+        }
+    }
+
+    @Test
+    fun `a list still unsent gets the other invoice and keeps its address`() = test {
+        channels = emptyList()
+        makeOnSpark()
+        refusals += "transport"
+        open()
+        assertEquals(emptyList(), seen())
+
+        channels = listOf("channel")
+        makeOnChannel()
+        now += 1.minutes
+        read()
+
+        val invoice = PrivateListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "invoice2", singleUse = true)
+        assertEquals(listOf(ALICE to listOf(invoice, onchain(1))), seen())
+        assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `an invoice spark made stays while the channel that is to take it names no way to it`() = test {
+        channels = emptyList()
+        makeOnSpark()
+        open()
+        seen()
+
+        channels = listOf("channel")
+        makeOnChannel()
+        hasRouteHints = false
+        repeat(2) { read() }
+
+        assertEquals(emptyList(), seen())
+        assertEquals(1, addresses)
+        assertEquals(2, invoices)
     }
 
     @Test

@@ -107,8 +107,16 @@ class PaykitContactLists internal constructor(
         /** Paykit kept the withdrawal, and can't tell whether the contact got it. */
         private const val WITHDRAWN_BEFORE = "list_delivery_unknown"
 
-        // The one reason that doesn't replace a list unless the new one has an invoice.
         private const val LIGHTNING_READY = "lightning_ready"
+        private const val RAIL_CHANGED = "rail_changed"
+
+        // The list can still be paid, so it is only replaced by one with a new invoice.
+        private val STILL_PAYABLE = setOf(LIGHTNING_READY, RAIL_CHANGED)
+
+        /** How long an invoice stays on Spark or the channels when only their inbound moved past the limit. */
+        private val RAIL_PAUSE = 1.days
+
+        private const val SPARK = "spark"
     }
 
     @Inject
@@ -351,15 +359,14 @@ class PaykitContactLists internal constructor(
         val paid = if (checksPayments) paidLists(lists) else PaidLists()
         val dueHere = dueContacts(open, contacts, lists, paid.reasons, waiting(lists))
         // The server isn't asked about a list that is replaced anyway.
-        val kept = lists.filterKeys { (dueHere[it] ?: LIGHTNING_READY) == LIGHTNING_READY }
+        val kept = lists.filterKeys { (dueHere[it] ?: LIGHTNING_READY) in STILL_PAYABLE }
         val funded = if (checksPayments) fundedLists(kept) else PaidLists()
         val due = dueHere + funded.reasons
         val left = makeLists(open, due, isCurrent)
-        // A list that can't be used any more doesn't go out, nor does one that may be paid already. One that only lacks
-        // an invoice can be paid as it is.
+        // A list that can't be used any more doesn't go out, nor does one that may be paid already.
         val replaced = due.keys - left
         return Renewal(
-            held = left.filter { due[it] != LIGHTNING_READY }.toSet() + (paid.unchecked - replaced),
+            held = left.filter { due[it] !in STILL_PAYABLE }.toSet() + (paid.unchecked - replaced),
             isChecked = left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty(),
         )
     }
@@ -502,6 +509,7 @@ class PaykitContactLists internal constructor(
         val unwatched = addressReservationRepo.get().unwatchedAddresses(lists.values.map { it.address })
         val usdt = usdtAddress()
         val canAddLightning = lightningRepo.get().canReceive() && open.routesWithoutHints != routes()
+        val goesToSpark = lightningRepo.get().contactEndpointGoesToSpark()
         return contacts.mapNotNull { contact ->
             val list = lists[contact]
             val reason = when {
@@ -513,6 +521,7 @@ class PaykitContactLists internal constructor(
                 usdt.getOrDefault(list.usdtAddress) != list.usdtAddress -> "usdt_changed"
                 contact in waiting -> "waiting_${waiting.getValue(contact).name.lowercase()}"
                 list.invoice == null && canAddLightning -> LIGHTNING_READY
+                canAddLightning && isOnOtherRail(list, goesToSpark) -> RAIL_CHANGED
                 else -> null
             }
             reason?.let { contact to it }
@@ -597,6 +606,17 @@ class PaykitContactLists internal constructor(
         return channels.any { it.channelId in invoice.channelIds }
     }
 
+    // At once when Spark or a channel became ready since. The channels' inbound can move around the limit all the time.
+    private fun isOnOtherRail(list: PaykitContactList, goesToSpark: Boolean?): Boolean {
+        val invoice = list.invoice ?: return false
+        if (goesToSpark == null || goesToSpark == invoice.channelIds.isEmpty()) return false
+        return !invoice.rails.containsAll(rails()) ||
+            clock.nowMs() - list.madeAtMs >= RAIL_PAUSE.inWholeMilliseconds
+    }
+
+    private fun rails(): List<String> = listOfNotNull(SPARK.takeIf { sparkRepo.get().canReceive() }) +
+        lightningRepo.get().getChannels().orEmpty().filter { it.isChannelReady }.map { it.channelId }
+
     // Null when USDT is off, a failure while the USDT wallet can't tell.
     private suspend fun usdtAddress(): Result<String?> = runSuspendCatching {
         if (requests.get().isUsdtEnabled()) requests.get().usdtEndpoint().payload else null
@@ -630,7 +650,13 @@ class PaykitContactLists internal constructor(
         if (!isCurrent(contact) || isHalted()) return@withLock false
         // The invoice first: one that fails takes no address.
         val invoice = newInvoice(open)
-        if (invoice == null && reason == LIGHTNING_READY) return@withLock false
+        if (invoice == null && reason in STILL_PAYABLE) return@withLock false
+        val unsent = record().lists[contact]?.takeIf { reason == RAIL_CHANGED && !it.isSent && !it.isHeld }
+        if (unsent != null) {
+            give(contact, unsent.copy(invoice = invoice, madeAtMs = clock.nowMs()))
+            return@withLock true
+        }
+        // Paykit takes no list with an address it was given before, also when nobody paid there.
         val address = addressReservationRepo.get().newContactAddress(contact, isForList = true).getOrThrow()
         val list = PaykitContactList(
             address = address,
@@ -656,6 +682,7 @@ class PaykitContactLists internal constructor(
     private suspend fun newInvoice(open: OpenWallet): PaykitListInvoice? {
         val lightning = lightningRepo.get()
         val routes = routes()
+        val rails = rails()
         if (!lightning.canReceive() || open.routesWithoutHints == routes) return null
         val bolt11 = lightning.createInvoice(
             description = "",
@@ -678,6 +705,7 @@ class PaykitContactLists internal constructor(
             paymentHash = paymentHash,
             expiresAtMs = expiresAt.inWholeMilliseconds,
             channelIds = channels.map { it.channelId },
+            rails = rails,
         )
     }
 
@@ -770,6 +798,8 @@ data class PaykitListInvoice(
     val expiresAtMs: Long,
     /** The node's channels it can be paid through; none for an invoice Spark made. */
     val channelIds: List<String> = emptyList(),
+    /** The ready channels when it was made, and Spark if it was ready. */
+    val rails: List<String> = emptyList(),
 )
 
 /** Whom this identity keeps as a contact and hasn't blocked, by public key. */
