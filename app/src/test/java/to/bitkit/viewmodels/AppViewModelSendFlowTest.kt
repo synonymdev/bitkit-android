@@ -15590,8 +15590,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `the end of a payment nothing reports to its pending screen is told only once that is closed`() = test {
         val pending = usePendingPayments()
+        val outcomes = listOf(PaymentOutcome.Paid("attempt", null), PaymentOutcome.Failed("attempt", "no route"))
         for (way in PendingWay.entries) {
-            for (outcome in listOf(PaymentOutcome.Paid("attempt", null), PaymentOutcome.Failed("attempt", "no route"))) {
+            for (outcome in outcomes) {
                 val name = if (outcome is PaymentOutcome.Paid) "PAID" else "FAILED"
                 for (isOpen in listOf(true, false)) {
                     val told = mutableListOf<String>()

@@ -1109,7 +1109,7 @@ class PaykitWalletRequestsTest {
                     stage.began("attempt")
                     sut.handleOutcomes(listOf(paid, another), wallet)
                     isShown = isShownAtAnswer
-                    PaymentResult(answer ?: throw IllegalStateException("the call ended early"), emptyList())
+                    PaymentResult(answer ?: error("the call ended early"), emptyList())
                 }
 
                 sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING), reviewed) {
