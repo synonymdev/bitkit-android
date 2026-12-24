@@ -142,6 +142,8 @@ class PaykitWalletRequests internal constructor(
     private val isListSender: (String) -> Boolean = { false },
     /** The open [wallet] while its lists are shown and the user can act on them. */
     private val listedWallet: () -> NativeWallet? = wallet,
+    /** Whether this is the open wallet, be it only for a withdrawal, or null while none is. */
+    private val isOpen: (NativeWallet?) -> Boolean = { it === wallet() },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -312,6 +314,7 @@ class PaykitWalletRequests internal constructor(
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
         isListSender = { contactLists.get().hasSentList(it) },
         listedWallet = { walletService.get().listedWallet },
+        isOpen = { walletService.get().isOpen(it) },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -1781,18 +1784,21 @@ class PaykitWalletRequests internal constructor(
         if (order(id)?.record == null && follow(ownActivity(wallet), wallet)) notifyChanged()
         val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()
         var isKept = false
-        ending(
-            onKept = {
-                isKept = true
-                synchronized(keptEndsLock) { keptCancels += id }
-            },
-        ) { wallet.cancelSentRequest(record.fromHex(), null) }
-        onStoreChanged()
-        mutateOrders(wallet) { orders ->
+        fun markCancelled() = mutateOrders(wallet) { orders ->
             orders.map {
                 if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED, isCancelKept = isKept) else it
             }
         }
+        ending(
+            onKept = {
+                isKept = true
+                synchronized(keptEndsLock) { keptCancels += id }
+                // Before the read that follows, which can already find it refused.
+                markCancelled()
+            },
+        ) { wallet.cancelSentRequest(record.fromHex(), null) }
+        onStoreChanged()
+        if (!isKept) markCancelled()
         notifyChanged()
     }
 
@@ -1801,16 +1807,23 @@ class PaykitWalletRequests internal constructor(
      * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
      * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
      * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
+     * Without [endsSent] only those end that never went out: the app may still be there, so the payer can pay the rest.
      */
-    fun onAppRemoved(appId: String, wallet: NativeWallet?, endsUnknown: Boolean = false) {
+    fun onAppRemoved(
+        appId: String,
+        wallet: NativeWallet?,
+        endsUnknown: Boolean = false,
+        endsSent: Boolean = true,
+    ) {
         val nowMs = clock.nowMs()
-        fun isOpen(order: PaykitSentRequest) =
-            order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
+        fun isEnding(order: PaykitSentRequest) =
+            (order.status == PaykitSentRequest.Status.SENDING || endsSent && order.isUnanswered) &&
+                order.expiresAtMs?.let { it <= nowMs } != true
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
                     val isOfApp = it.appId == appId || endsUnknown && it.appId == null
-                    if (isOfApp && isOpen(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
+                    if (isOfApp && isEnding(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
         }.onFailure {
@@ -2355,7 +2368,7 @@ class PaykitWalletRequests internal constructor(
         val changed = change(current)
         // Only while [wallet] is still the open one, or none is when it is null, checked under the lock the store's
         // deletion takes.
-        (changed != current).also { if (it) save(current, changed) { wallet() === wallet } }
+        (changed != current).also { if (it) save(current, changed) { isOpen(wallet) } }
     }
 
     private fun save(current: List<PaykitSentRequest>, changed: List<PaykitSentRequest>, canWrite: () -> Boolean) {

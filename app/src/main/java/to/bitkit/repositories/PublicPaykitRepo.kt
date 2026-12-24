@@ -249,13 +249,8 @@ class PublicPaykitRepo @Inject constructor(
      * with the next receive. What fails stays owed, so that one tries it again.
      */
     internal suspend fun followSharing(wallet: NativeWallet) {
-        combine(
-            settingsStore.data,
-            settingsStore.isPubkyProfileSetupPending,
-            settingsStore.isPubkyProfileUnread,
-            settingsStore.deletedPubkyProfile,
-        ) { settings, isSetupPending, isUnread, deleted ->
-            settings.sharesPublicPaykitEndpoints && !isSetupPending && !isUnread && deleted == null
+        combine(settingsStore.data, settingsStore.isPubkyProfileMissing) { settings, isProfileMissing ->
+            settings.sharesPublicPaykitEndpoints && !isProfileMissing
         }.distinctUntilChanged().drop(1).collect {
             runSuspendCatching { syncIfOwed(wallet) }.onFailure {
                 Logger.warn(
@@ -298,13 +293,11 @@ class PublicPaykitRepo @Inject constructor(
         // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
         val wasOwed = isSyncOwed.getAndSet(false)
         val settings = settingsStore.data.first()
-        // A profile this wallet deleted shares nothing, as one still being set up, or not known to be there yet.
-        val isSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
-            settingsStore.isPubkyProfileUnread.first() || settingsStore.deletedPubkyProfile.first() != null
         val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
         val inputs = readInputs(settings)
-        // A profile still being set up shares nothing yet: its owner hasn't chosen to.
-        val shares = settings.sharesPublicPaykitEndpoints && !isSetupPending
+        // A profile still being set up shares nothing yet: its owner hasn't chosen to. Nor does one this wallet
+        // deleted, or one not known to be there yet.
+        val shares = settings.sharesPublicPaykitEndpoints && !settingsStore.isPubkyProfileMissing.first()
         // An invoice comes due only while it is shared: a withdrawn offer leaves its stale one alone.
         val isDue = wasOwed || shares != publishedShares ||
             (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
@@ -438,10 +431,12 @@ class PublicPaykitRepo @Inject constructor(
         return used.takeIf { publish(wallet, desired) }
     }
 
-    // An option switched off or an invoice paid while the offer was made isn't published once more.
+    // An option switched off or an invoice paid while the offer was made isn't published once more, nor is anything
+    // for a profile found missing meanwhile.
     private suspend fun stillShared(offer: List<PublicEndpoint>): List<PublicEndpoint> {
         val settings = settingsStore.data.first()
-        if (!settings.sharesPublicPaykitEndpoints || !isPaykitUiEnabled()) return emptyList()
+        if (!settings.sharesPublicPaykitEndpoints || settingsStore.isPubkyProfileMissing.first()) return emptyList()
+        if (!isPaykitUiEnabled()) return emptyList()
         return offer.filter {
             when (it.identifier) {
                 PaykitBitcoin.LIGHTNING_BOLT11 ->

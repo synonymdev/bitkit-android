@@ -217,6 +217,7 @@ class PaykitWalletRequestsTest {
         isPaused: () -> Boolean = { false },
         onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
+        isOpen: (NativeWallet?) -> Boolean = { it === openWallet() },
         listedWallet: () -> NativeWallet? = openWallet,
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -245,6 +246,7 @@ class PaykitWalletRequestsTest {
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
+        isOpen = isOpen,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -3074,6 +3076,17 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a request that a wallet opened for a withdrawal alone delivers counts as sent`() = runTest {
+        val sut = createSut(openWallet = { null }, isOpen = { it === wallet })
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, msgId = "msg")))
+        whenever(wallet.messageDelivery("msg")).thenReturn(MessageDelivery.Accepted(2uL))
+
+        sut.followDeliveries(wallet)
+
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+    }
+
+    @Test
     fun `a receipt a later try delivers shows as sent without a read of the feed`() = runTest {
         receipts.add("receipt", listOf("txid"))
         whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Queued(1uL, null))
@@ -3723,6 +3736,26 @@ class PaykitWalletRequestsTest {
                 ended,
                 sut.backup().filterValues { it.status == PaykitBackedUpRequest.Status.CANCELLED }.keys,
                 "Kept in the backup, the whole profile: $endsUnknown",
+            )
+        }
+    }
+
+    // The identity still lists the app then. What waits to be sent goes with the store.
+    @Test
+    fun `an app that may not have left with its profile ends only the requests that never went out`() = runTest {
+        val sending = PaykitSentRequest("sending", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        val sent = sending.copy(id = "sent", status = PaykitSentRequest.Status.REQUESTED)
+        val all = listOf(sent, sending).flatMap { listOf(it, it.copy(id = "unknown app's ${it.id}", appId = null)) }
+        for ((endsSent, ended) in listOf(false to all.filter { it.status == sending.status }, true to all)) {
+            orders.save(all)
+
+            sut.onAppRemoved("0102", wallet, endsUnknown = true, endsSent = endsSent)
+
+            assertEquals(
+                all.map { if (it in ended) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it },
+                orders.load(),
+                "The app left: $endsSent",
             )
         }
     }

@@ -510,6 +510,9 @@ class PaykitWalletService @Inject constructor(
     /** Whether the wallet the contacts' payment lists belong to is open, be it only to withdraw them. */
     internal val canWriteLists: Boolean get() = nativeWallet != null || withdrawingWallet != null
 
+    /** Whether [wallet] is the open one, be it only for a withdrawal, or null while none is. */
+    internal fun isOpen(wallet: NativeWallet?): Boolean = wallet === (nativeWallet ?: withdrawingWallet)
+
     private val takeBackMutex = Mutex()
 
     // The other phone's backup, which the open that [useThisPhone] starts restores over the store it finds.
@@ -629,9 +632,15 @@ class PaykitWalletService @Inject constructor(
         startsUnderway.update { it + 1 }
         isOpenRefused = false
         var failure: Throwable? = null
+        var isOvertaken = false
         try {
-            // One that was cancelled, as when its caller goes away, tells nothing.
-            startLocked(dispatchOrigin) { failure = it }.also { signer ->
+            // One that was cancelled, as when its caller goes away, tells nothing. Nor does the failure of one that a
+            // stop, a sign-out or another start overtook.
+            startLocked(dispatchOrigin) { error, isCurrent ->
+                failure = error
+                isOvertaken = !isCurrent
+            }.also { signer ->
+                if (isOvertaken) return@also
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
@@ -647,11 +656,16 @@ class PaykitWalletService @Inject constructor(
     // sign-in opens the wallet while the screen asks who manages it.
     private val ringManagedAnswers = AtomicLong(0L)
 
-    private suspend fun startLocked(dispatchOrigin: String, onFailure: (Throwable) -> Unit): OtherSigner? {
+    // [firstStartedAt] is the generation the first run began with, when this is the second.
+    private suspend fun startLocked(
+        dispatchOrigin: String,
+        firstStartedAt: Long? = null,
+        onFailure: (error: Throwable, isCurrent: Boolean) -> Unit,
+    ): OtherSigner? {
         val answered = ringManagedAnswers.get()
         closeOfAnotherKey()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
-        val startedAt = generation.get()
+        val startedAt = firstStartedAt ?: generation.get()
         if (!isInUse || isTearingDown) return null
         // Under the lock, so a wallet that is being closed doesn't count as open: this start opens the next one.
         mutex.withLock { nativeWallet }?.let {
@@ -672,18 +686,19 @@ class PaykitWalletService @Inject constructor(
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onFailure(it)
+                onFailure(it, isCurrent() && (nativeWallet == null || awaitsSessionCheck))
                 return null
             }
         }
-        return mutex.withLock {
+        var isAppDropped = false
+        val otherSigner = mutex.withLock {
             // A stop, sign-out or switch since this start began wins, as does leaving the app: the wallet stays closed.
             if (!isCurrent() || nativeWallet != null) return@withLock null
             if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
             if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                onFailure(it)
+                onFailure(it, isCurrent())
                 val signer = when {
                     it is WalletException.UpdateRequired -> OtherSigner.NEWER
                     !isManagedElsewhere(it) -> null
@@ -693,10 +708,15 @@ class PaykitWalletService @Inject constructor(
                 if (signer == OtherSigner.RING && isCurrent()) ringManagedAnswers.incrementAndGet()
                 return@withLock signer
             }
+            isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
-            runIfCurrent(wallet, isCurrent(), openedWith = key.secretKeyHex.takeIf { isBeforeSignIn })
+            wallet?.let { runIfCurrent(it, isCurrent(), openedWith = key.secretKeyHex.takeIf { isBeforeSignIn }) }
             null
         }
+        if (!isAppDropped || firstStartedAt != null) return otherSigner
+        // Once more, as the identity's own session can't be ensured under the lock. A stop or sign-out since the first
+        // run began still wins.
+        return startLocked(dispatchOrigin, startedAt, onFailure)
     }
 
     // At launch the wallet this device enrolled doesn't wait for the identity's session, which takes the homeserver a
@@ -734,14 +754,15 @@ class PaykitWalletService @Inject constructor(
 
     // Closes a wallet that opened before its session once that is known to be of no use to it. Without an answer, as
     // with no connection, it stays open, and the next start asks again.
-    private suspend fun checkSession(wallet: NativeWallet, onFailure: (Throwable) -> Unit) {
+    private suspend fun checkSession(wallet: NativeWallet, onFailure: (error: Throwable, isCurrent: Boolean) -> Unit) {
         if (uncheckedOpen?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
         val key = identityKey() ?: return
-        ensureSession(key) { nativeWallet === wallet && !isTearingDown }.onSuccess {
+        val isCurrent = { nativeWallet === wallet && !isTearingDown }
+        ensureSession(key, isCurrent).onSuccess {
             if (uncheckedOpen?.wallet === wallet) uncheckedOpen = null
         }.onFailure {
             Logger.warn("Failed to extend the Pubky session of the open Paykit wallet", it, context = TAG)
-            onFailure(it)
+            onFailure(it, isCurrent())
             if (!it.isPubkySessionRefused()) return
             stop { if (nativeWallet === wallet) shutdownLocked(opensAgain = true) }
         }
@@ -1334,7 +1355,7 @@ class PaykitWalletService @Inject constructor(
         }
         val hasLeft = closeLocked(leaving = state)
         // Only now, as the leave can be the first to find another phone, which goes on with the open requests.
-        if (state != null && !isPaused.value) endRequests(state)
+        if (state != null && !isPaused.value) endRequests(state, hasLeft)
         state?.ringSession?.let { ringSignIn.revoke(it) }
         forgetWallet()
         allowSignerRestore()
@@ -1346,11 +1367,12 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
     }
 
-    // What the backup carries doesn't say which app sent a request, so it is kept again once they ended.
-    private suspend fun endRequests(state: PaykitEnrollmentState) {
+    // What the backup carries doesn't say which app sent a request, so it is kept again once they ended. While the app
+    // may not have left, only what never went out ends: it goes with the store.
+    private suspend fun endRequests(state: PaykitEnrollmentState, hasLeft: Boolean) {
         val identity = state.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
         val appId = state.appId ?: return
-        requests.get().onAppRemoved(appId, wallet = null, endsUnknown = true)
+        requests.get().onAppRemoved(appId, wallet = null, endsUnknown = true, endsSent = hasLeft)
         keepRecords(identity)
     }
 
@@ -1759,11 +1781,13 @@ class PaykitWalletService @Inject constructor(
         WalletConfig(publishesRecord = true),
     )
 
+    // Null when it only dropped an app Ring approved. The next one writes with the identity's own session, which this
+    // start didn't ensure.
     private suspend fun open(
         key: IdentityKey,
         dispatchOrigin: String,
         isCurrent: () -> Boolean,
-    ): NativeWallet {
+    ): NativeWallet? {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
@@ -1793,7 +1817,11 @@ class PaykitWalletService @Inject constructor(
             return installed
         }
         // The app of [state] was dropped, and [host] still answers with the session Ring granted it, which ended.
-        if (installed != null && state?.ringSession != null) return open(key, dispatchOrigin, isCurrent)
+        if (installed != null && state?.ringSession != null) {
+            // As an enrollment does first, so no open takes the identity for new and restores that app from its backup.
+            stateStore.save(PaykitEnrollmentState.fresh(identity))
+            return null
+        }
 
         val identitySecret = key.secretKeyHex.fromHex()
         try {

@@ -39,8 +39,7 @@ class KeepContactPaymentsOnUseCase @Inject constructor(
             isPaykitUiEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first()),
             // A profile this wallet deleted is set up again before anything is shared, and one that isn't known to be
             // there yet is looked up first.
-            isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
-                settingsStore.isPubkyProfileUnread.first() || settingsStore.deletedPubkyProfile.first() != null,
+            isProfileSetupPending = settingsStore.isPubkyProfileMissing.first(),
             isPublicOn = settingsStore.data.first().sharesPublicPaykitEndpoints,
         )
         if (!decideContactPayments(state).enablePublic) return@withContext
