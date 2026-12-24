@@ -1892,7 +1892,8 @@ class AppViewModel @Inject constructor(
                     type = NewTransactionSheetType.LIGHTNING,
                     direction = NewTransactionSheetDirection.SENT,
                     paymentHashOrTxId = event.paymentHash,
-                    sats = activity.totalValue().toLong(),
+                    // A payment made for Paykit shows what was paid, as the answer to it does, without the routing fee.
+                    sats = (paykitRequests.lightningAmountSats(paymentHash) ?: activity.totalValue()).toLong(),
                 ),
             )
         }.onFailure {

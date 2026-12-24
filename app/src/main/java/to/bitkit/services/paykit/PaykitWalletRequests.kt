@@ -580,6 +580,16 @@ class PaykitWalletRequests internal constructor(
     suspend fun triedRequests(): Set<String> =
         withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + answeredByHand }
 
+    /** What a Lightning payment made for Paykit pays, without its routing fee; null for any other payment. */
+    suspend fun lightningAmountSats(paymentHash: String): ULong? = withContext(ioDispatcher) {
+        runSuspendCatching {
+            journal.attempts().lastOrNull {
+                it.paymentHash == paymentHash && it.rail == PaykitMethodAttempt.Rail.LIGHTNING &&
+                    it.state != PaykitMethodAttempt.State.FAILED
+            }?.sats
+        }.onFailure { Logger.warn("Failed to read what '$paymentHash' pays", it, context = TAG) }.getOrNull()
+    }
+
     /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
     suspend fun duePayments(): List<PaykitIncomingRequest> =
         recurringRequests().filter { it.isSubscribed }.flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
