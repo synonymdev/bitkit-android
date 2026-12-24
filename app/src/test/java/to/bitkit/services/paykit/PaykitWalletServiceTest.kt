@@ -1076,6 +1076,88 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out empties the lists at once, however long the wallet takes to close`() = feedTest {
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave(ALICE) })
+        whenever(publicEndpoints.withdraw(any())).doSuspendableAnswer { delay(90.seconds) }
+        for (end in ends) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { awaitCancellation() }
+            whenever(wallet.shutdown()).doSuspendableAnswer { delay(90.seconds) }
+            service.runWallet(wallet)
+            runCurrent()
+            assertSame(wallet, service.listedWallet)
+            clearInvocations(requests, allowances)
+
+            val ended = launch { end(service) }
+            runCurrent()
+
+            assertNull(service.listedWallet)
+            verify(requests, atLeastOnce()).onStoreReplaced()
+            verify(requests, atLeastOnce()).notifyChanged()
+            verify(allowances, atLeastOnce()).reload()
+            assertFalse(ended.isCompleted)
+            ended.join()
+        }
+    }
+
+    @Test
+    fun `a sign-out empties the lists also while something else still holds the wallet`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        whenever(publicEndpoints.withdraw(any())).doSuspendableAnswer { delay(10.seconds) }
+        service.runWallet(wallet)
+        // It holds the wallet for as long as it takes.
+        val deletion = launch { service.withdrawPublicEndpoints() }
+        runCurrent()
+        clearInvocations(requests)
+
+        val signOut = launch { service.signOut() }
+        runCurrent()
+
+        verify(requests).onStoreReplaced()
+        // A payment that ends meanwhile is still written down.
+        assertSame(wallet, service.nativeWallet)
+        deletion.join()
+        signOut.join()
+    }
+
+    @Test
+    fun `a sign-out waits only shortly to hear whether another phone goes on with the wallet`() = feedTest {
+        val opened = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        opened.runWallet(wallet)
+        runCurrent()
+        whenever(wallet.paused()).doSuspendableAnswer {
+            delay(90.seconds)
+            null
+        }
+        var start = testScheduler.currentTime
+
+        opened.signOut()
+
+        assertEquals(1.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        verify(wallet).shutdown()
+
+        val closed = createSut(StandardTestDispatcher(testScheduler))
+        val installed = installedWallet(closed)
+        var isAskedAgain = false
+        whenever(installed.paused()).doSuspendableAnswer {
+            if (isAskedAgain) delay(90.seconds)
+            null
+        }
+        whenever(publicEndpoints.withdraw(installed)).doSuspendableAnswer { isAskedAgain = true }
+        start = testScheduler.currentTime
+
+        closed.signOut()
+
+        assertEquals(1.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        verify(installed).shutdown()
+    }
+
+    @Test
     fun `a sign-out sends the withdrawn lists before it closes the wallet, in the same few seconds`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
@@ -4205,6 +4287,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verifyBlocking(wallet, never()) { leaveDispatch(any()) }
+        verifyBlocking(storeBackups, never()) { remove(any(), any()) }
+    }
+
+    @Test
+    fun `a profile deletion that can't learn of a pause in time leaves the backup another phone may need`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        service.runIfCurrent(wallet, isCurrent = true)
+        advanceTimeBy(1.seconds)
+        whenever(wallet.paused()).doSuspendableAnswer {
+            delay(90.seconds)
+            null
+        }
+
+        service.leave(ALICE)
+
+        verifyBlocking(wallet) { leaveDispatch(any()) }
         verifyBlocking(storeBackups, never()) { remove(any(), any()) }
     }
 

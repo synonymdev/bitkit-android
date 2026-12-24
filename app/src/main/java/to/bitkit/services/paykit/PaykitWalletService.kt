@@ -146,6 +146,9 @@ class PaykitWalletService @Inject constructor(
         /** How long the end of a sign-in and a wipe wait for the contacts' payment lists to be withdrawn. */
         private val WITHDRAW_LISTS_TIMEOUT = 3.seconds
 
+        /** How long a wallet that closes may take to say whether another phone goes on with it. */
+        private val PAUSE_TIMEOUT = 1.seconds
+
         /** How long the app may take to leave the Dispatch, the most Paykit waits. */
         private val LEAVE_LIMIT = 5.seconds
 
@@ -461,6 +464,12 @@ class PaykitWalletService @Inject constructor(
      * withdraws nothing until the user goes on here with [useThisPhone]. It stays so while the wallet is closed.
      */
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    /**
+     * The open wallet, for what shows its records and lets the user act on them. None from the end of the sign-in on,
+     * though the wallet closes only once it finished its call and took back what the identity shares.
+     */
+    val listedWallet: NativeWallet? get() = nativeWallet.takeUnless { hasSignedOut }
 
     /** The open wallet while it may pay. */
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
@@ -1354,12 +1363,12 @@ class PaykitWalletService @Inject constructor(
         if (wallet === nativeWallet) {
             withdraw(wallet)
             // Its first write after an open may be what finds the other phone.
-            return askForPause(wallet) != false
+            return withTimeoutOrNull(PAUSE_TIMEOUT) { askForPause(wallet) } != false
         }
         withdrawingWallet = wallet
         return try {
             withdraw(wallet)
-            askForPause(wallet) != false
+            withTimeoutOrNull(PAUSE_TIMEOUT) { askForPause(wallet) } != false
         } finally {
             withdrawingWallet = null
             withContext(NonCancellable) {
@@ -1479,6 +1488,10 @@ class PaykitWalletService @Inject constructor(
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.
         openSigningWallet?.close()
+        // So do the lists, as the wallet finishes its call and takes back what the identity shares before it closes.
+        requests.get().onStoreReplaced()
+        requests.get().notifyChanged()
+        allowances.get().reload()
         stop(block)
     }
 

@@ -207,6 +207,7 @@ class PaykitWalletRequestsTest {
         isPaused: () -> Boolean = { false },
         onPaused: (NativeWallet) -> Unit = {},
         openWallet: () -> NativeWallet? = { wallet },
+        listedWallet: () -> NativeWallet? = openWallet,
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -230,6 +231,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
+        listedWallet = listedWallet,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -3037,6 +3039,19 @@ class PaykitWalletRequestsTest {
         sut.handleOutcomes(emptyList(), wallet)
 
         verify(wallet, never()).payments()
+    }
+
+    @Test
+    fun `a wallet whose identity signed out lists nothing, but still takes the outcomes it brings`() = runTest {
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val sut = createSut(listedWallet = { null })
+
+        assertFailsWith<PaykitWalletClosedError> { sut.receivedRequests() }
+        assertFailsWith<PaykitWalletClosedError> { sut.recurringRequests() }
+        sut.handleOutcomes(listOf(outcome), wallet)
+
+        verify(wallet).acknowledgePaymentOutcome(outcome)
     }
 
     @Test
