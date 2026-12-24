@@ -1462,13 +1462,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { throw WalletException.Storage(StorageException.Unavailable()) },
         )
         for (answer in answers) {
-            clearInvocations(store, storeBackups, keychain, allowances)
+            clearInvocations(requests, store, storeBackups, keychain, allowances)
             stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
             val wallet = runningWallet { whenever(it.leaveDispatch(any())).thenAnswer { answer() } }
 
             sut.leave(ALICE)
 
-            inOrder(backedUpRecords, keychain, contactLists, wallet, store, storeBackups) {
+            inOrder(requests, backedUpRecords, keychain, contactLists, wallet, store, storeBackups) {
+                // The backup doesn't say which app sent one, and the same pubky can sign in again.
+                verify(requests).onAppRemoved("0102", wallet)
                 verifyBlocking(backedUpRecords) { keep() }
                 verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
                 verifyBlocking(contactLists) { withdrawAll(wallet) }
@@ -1502,6 +1504,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verify(store).delete()
             }
             assertNull(service.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a profile deletion leaves the open requests to another phone that goes on with the wallet`() = test {
+        for (isPaused in listOf(false, true)) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+            whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL).takeIf { isPaused })
+            // Known from an open before, and none is open now.
+            service.runIfCurrent(wallet, isCurrent = false)
+            clearInvocations(requests, backedUpRecords)
+
+            service.leave(ALICE)
+
+            verify(requests, times(if (isPaused) 0 else 1)).onAppRemoved("0102", wallet = null)
+            verifyBlocking(backedUpRecords) { keep() }
         }
     }
 

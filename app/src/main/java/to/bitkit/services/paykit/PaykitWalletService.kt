@@ -1318,6 +1318,9 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { PubkyPublicKeyFormat.matches(it.identity, identity) }
         if (state != null) {
+            // Before the backup keeps them, which doesn't say which app sent one. Another phone that took the wallet
+            // over goes on with its requests.
+            if (!isPaused.value) state.appId?.let { requests.get().onAppRemoved(it, nativeWallet) }
             // While the marker still says whose the records are.
             keepRecords()
             // Before the rest, so a leave cut short leaves only a store that no identity opens.

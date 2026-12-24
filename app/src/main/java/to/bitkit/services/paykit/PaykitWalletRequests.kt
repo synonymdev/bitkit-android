@@ -1741,10 +1741,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
-     * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it. The feed
-     * still decides one whose send is unclear, which fails when it never went out. [wallet] is the open one, null while
-     * none is.
+     * Ends the open requests of the app [appId], which was removed from its identity or leaves it, as nobody can pay
+     * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
+     * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
+     * one, null while none is.
      */
     fun onAppRemoved(appId: String, wallet: NativeWallet?) {
         val nowMs = clock.nowMs()
