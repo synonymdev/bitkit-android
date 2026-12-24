@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
@@ -43,6 +44,7 @@ import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletReconciliation
+import com.synonym.vssclient.VssException
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1122,6 +1124,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
             assertEquals(OtherSigner.UNKNOWN.takeIf { isManagedElsewhere }, sut.tryStart(DISPATCH_ORIGIN), "$error")
         }
+    }
+
+    @Test
+    fun `a wallet may open later only when something couldn't be reached`() = test {
+        val failures = listOf(
+            WalletException.RetryLater(failure("transport")) to true,
+            WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
+            VssException.ConnectionException("offline") to true,
+            WalletException.UpdateRequired() to false,
+            WalletException.NotSigner() to false,
+            WalletException.Recovery(failure("certificate_refused")) to false,
+            pausedWalletError() to false,
+            WalletException.OutcomeUnknown(failure("invalid_response")) to false,
+            WalletException.Storage(StorageException.Corrupt()) to false,
+        )
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var answer: Exception? = null
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw checkNotNull(answer) }
+        for ((error, mayOpenLater) in failures) {
+            answer = error
+            sut.start(DISPATCH_ORIGIN)
+            assertEquals(mayOpenLater, sut.mayOpenLater, "$error")
+        }
+
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
+            .thenReturn(Result.failure(PubkyException.Transport("offline")))
+        sut.start(DISPATCH_ORIGIN)
+        assertTrue(sut.mayOpenLater)
+
+        // Nothing is there to open any more.
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        sut.start(DISPATCH_ORIGIN)
+        assertFalse(sut.mayOpenLater)
     }
 
     @Test
