@@ -77,6 +77,31 @@ class PaykitWalletStore internal constructor(
 
         /** How long a write waits for another namespace's or process's commit before it fails as busy. */
         private const val BUSY_TIMEOUT_MS = 5000
+
+        internal fun scanSql(prefix: ByteArray, after: ByteArray?): String =
+            "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND ${keyRange(prefix, after)} ORDER BY key LIMIT ?"
+
+        internal fun deletePrefixSql(prefix: ByteArray): String =
+            "DELETE FROM $ENTRIES WHERE namespace = ? AND ${keyRange(prefix)}"
+
+        /**
+         * The keys that start with [prefix], only those after [after] when it is given. SQLite finds these bounds in
+         * the primary key, while a condition on a function of the key makes it read every key of the namespace.
+         */
+        private fun keyRange(prefix: ByteArray, after: ByteArray? = null): String {
+            // Only one lower bound: beside a second one SQLite would start at the prefix again for every page. Hex
+            // compares as the unsigned bytes do.
+            val lower = if (after != null && after.toHexKey() >= prefix.toHexKey()) {
+                "key > ${after.toBlobLiteral()}"
+            } else {
+                "key >= ${prefix.toBlobLiteral()}"
+            }
+            // The first key behind them. Without one, every later key starts with the prefix.
+            val next = prefix.dropLastWhile { it == 0xFF.toByte() }.toByteArray()
+            if (next.isEmpty()) return lower
+            next[next.lastIndex]++
+            return "$lower AND key < ${next.toBlobLiteral()}"
+        }
     }
 
     @Inject
@@ -119,14 +144,9 @@ class PaykitWalletStore internal constructor(
     @Synchronized
     override fun scan(namespace: String, prefix: ByteArray, after: ByteArray?, limit: UInt): List<StoreEntry> =
         storageCall {
-            val prefixHex = prefix.toHexKey()
-            // Without a start key every key counts, the empty key too.
-            val afterClause = if (after == null) "" else "AND hex(key) > ? "
-            val args = listOfNotNull(namespace, prefixHex.length.toString(), prefixHex, after?.toHexKey(), "$limit")
             database().rawQuery(
-                "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ? " +
-                    "${afterClause}ORDER BY key LIMIT ?",
-                args.toTypedArray(),
+                scanSql(prefix, after),
+                arrayOf(namespace, "$limit"),
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
@@ -306,10 +326,7 @@ class PaykitWalletStore internal constructor(
                 arrayOf(namespace),
             )
 
-            is StoreWrite.DeletePrefix -> db.execSQL(
-                "DELETE FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ?",
-                arrayOf<Any>(namespace, write.prefix.size * 2, write.prefix.toHexKey()),
-            )
+            is StoreWrite.DeletePrefix -> db.execSQL(deletePrefixSql(write.prefix), arrayOf(namespace))
         }
     }
 

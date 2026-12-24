@@ -10,6 +10,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.ext.toHex
 import to.bitkit.services.paykit.PaykitJsonFile
 import java.io.File
 import java.nio.ByteBuffer
@@ -77,6 +78,60 @@ class PaykitWalletStoreTest {
         sut.commitIf(NAMESPACE, owner, listOf(StoreWrite.Delete(key("b/1")), StoreWrite.DeletePrefix(key("a/"))))
 
         assertTrue(sut.scan(NAMESPACE, ByteArray(0), null, 10u).isEmpty())
+    }
+
+    @Test
+    fun `scans and prefix deletes find the keys a filter over all keys finds`() {
+        // Every key of up to three of these bytes, the empty one too, as text with one character for each byte.
+        val bytes = listOf(0x00, 0x7F, 0x80, 0xFE, 0xFF).map { it.toChar().toString() }
+        val short = listOf("") + bytes + bytes.flatMap { first -> bytes.map { first + it } }
+        val keys = (short + short.filter { it.length == 2 }.flatMap { key -> bytes.map { key + it } }).sorted()
+        val sut = newStore()
+        fun putAll(namespace: String) =
+            assertTrue(sut.commitIf(namespace, owner, keys.shuffled().map { StoreWrite.Put(it.raw(), it.raw()) }))
+        fun scan(prefix: String, after: String? = null, limit: UInt = 1_000u, namespace: String = NAMESPACE) =
+            sut.scan(namespace, prefix.raw(), after?.raw(), limit).map { it.key.decodeToRaw() }
+        listOf(NAMESPACE, "$NAMESPACE-2").forEach {
+            assertTrue(sut.acquire(it, owner))
+            putAll(it)
+        }
+
+        for (prefix in short + "\u00FF\u00FF\u00FF" + "\u0001") {
+            for (after in listOf(null, "\u007F\u00FF\u00FF", "\u0001") + short) {
+                val expected = keys.filter { it.startsWith(prefix) && (after == null || it > after) }
+                assertEquals(expected, scan(prefix, after), "'${prefix.hex()}' after '${after?.hex()}'")
+            }
+
+            val paged = generateSequence(scan(prefix, limit = 2u)) { scan(prefix, after = it.last(), limit = 2u) }
+                .takeWhile { it.isNotEmpty() }.flatten().toList()
+            assertEquals(keys.filter { it.startsWith(prefix) }, paged, "'${prefix.hex()}' in pages")
+
+            assertTrue(sut.commitIf(NAMESPACE, owner, listOf(StoreWrite.DeletePrefix(prefix.raw()))))
+            assertEquals(keys.filterNot { it.startsWith(prefix) }, scan(""), "'${prefix.hex()}' deleted")
+            putAll(NAMESPACE)
+        }
+        assertEquals(keys, scan("", namespace = "$NAMESPACE-2"))
+    }
+
+    // A search that reads every key gets slower with each payment.
+    @Test
+    fun `scans and prefix deletes look their keys up in the primary key`() {
+        newStore().get(NAMESPACE, key("a"))
+        val database = File(tempFolder.root, "paykit.sqlite").path
+        val range = listOf("(namespace=? AND key>? AND key<?)")
+
+        SQLiteDatabase.openDatabase(database, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            // What each step of the search looks up, without how this SQLite words the rest.
+            fun lookups(sql: String) = db.rawQuery("EXPLAIN QUERY PLAN $sql", null).use { cursor ->
+                generateSequence { if (cursor.moveToNext()) cursor.getString(3) else null }
+                    .map { "(${it.substringAfter("(", "")}" }.toList()
+            }
+
+            for (after in listOf(null, "b", "b/1")) {
+                assertEquals(range, lookups(PaykitWalletStore.scanSql(key("b/"), after?.let(::key))), "after '$after'")
+            }
+            assertEquals(range, lookups(PaykitWalletStore.deletePrefixSql(key("b/"))))
+        }
     }
 
     @Test
@@ -481,6 +536,12 @@ class PaykitWalletStoreTest {
     private fun dataKeys(directory: File) = texts(directory, "SELECT hex(sealed) FROM data_key")
 
     private fun key(value: String) = value.encodeToByteArray()
+
+    private fun String.raw() = toByteArray(Charsets.ISO_8859_1)
+
+    private fun ByteArray.decodeToRaw() = toString(Charsets.ISO_8859_1)
+
+    private fun String.hex() = raw().toHex()
 
     private fun put(key: String, value: String) = StoreWrite.Put(key(key), value.encodeToByteArray())
 
