@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -1811,13 +1812,13 @@ class PaykitWalletService @Inject constructor(
                 reads.first { it?.isRead == true }
                 besideFeed(wallet, "resume payments") { followPayments(wallet) }
             }
-            launch { reads.filterNotNull().collect { besideFeed(wallet, "publish endpoints") { publish(wallet, it) } } }
             // An offer made without the node lacks what only the node knows, and the next read can be a while off.
             launch {
                 nodeReceives().filter { reads.value?.isRead == true }.collect {
                     besideFeed(wallet, "publish endpoints for the node") { publicEndpoints.get().syncIfOwed(wallet) }
                 }
             }
+            launch { reads.filterNotNull().collect { besideFeed(wallet, "publish endpoints") { publish(wallet, it) } } }
         }
         // The wallet takes one call at a time, and the first read of the feed can take long. At launch the contacts are
         // read with the sign-in, which is on its way when there is a connection.
@@ -1832,13 +1833,15 @@ class PaykitWalletService @Inject constructor(
         beside.cancel()
     }
 
-    // Emits as the node starts to run, and as a channel gets ready to receive.
+    // Emits as the node starts to run, and as a channel gets ready to receive, but not for what is so already.
     private fun nodeReceives(): Flow<Unit> {
         val isRunning = lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() }
         val canReceive = lightningRepo.get().lightningState.map { state ->
             state.nodeLifecycleState.isRunning() && state.channels.any { it.isUsable }
         }
-        return merge(isRunning.distinctUntilChanged(), canReceive.distinctUntilChanged()).filter { it }.map {}
+        return merge(isRunning.distinctUntilChanged().drop(1), canReceive.distinctUntilChanged().drop(1))
+            .filter { it }
+            .map {}
     }
 
     // A wallet that opened at launch shows what it has and reads its feed meanwhile. All that acts for the identity
