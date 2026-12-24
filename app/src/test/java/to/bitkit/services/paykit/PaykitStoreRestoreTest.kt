@@ -10,7 +10,11 @@ import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.doReturn
@@ -37,6 +41,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     companion object {
         private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private val IDENTITY_BYTES = checkNotNull(PubkyPublicKeyFormat.toBytes(IDENTITY))
+        private val OTHER_IDENTITY = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }))
         private val APP_ID = ByteArray(16) { 7 }
         private val SIGNER_ID = byteArrayOf(1)
         private val COPY = PaykitStoreCopy(APP_ID, 1uL, 2uL, byteArrayOf(5))
@@ -152,7 +157,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         var marked: PaykitEnrollmentState? = null
         steps.onRestore = { marked = stateStore.state }
 
-        assertEquals("wallet", sut.takeBack(state, COPY))
+        assertEquals("wallet", sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)))
 
         assertEquals(listOf(COPY), steps.restored)
         val saved = assertNotNull(stateStore.state)
@@ -168,8 +173,23 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an app that can't be taken back keeps its store, whatever stopped it`() = test {
+    fun `the backup of another identity or app is never taken over the store here`() = test {
+        val copy = PaykitStoreCopy(ByteArray(16) { 8 }, 1uL, 2uL, byteArrayOf(5))
         val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        stateStore.state = state
+
+        for (back in listOf(PaykitTakenBack(OTHER_IDENTITY, COPY), PaykitTakenBack(IDENTITY, copy))) {
+            assertNull(sut.takeBack(state, back))
+        }
+
+        assertTrue(steps.restored.isEmpty())
+        assertSame(state, stateStore.state)
+    }
+
+    @Test
+    fun `an app that can't be taken back keeps its store and its marker, whatever stopped it`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        stateStore.state = state
         val errors = listOf(
             WalletException.NeedsUser(failure("backup_unusable")),
             WalletException.RetryLater(failure("not_now")),
@@ -177,10 +197,17 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         for (error in errors) {
             steps.restoreError = error
 
-            assertFailsWith<WalletException> { sut.takeBack(state, COPY) }
+            assertFailsWith<WalletException> { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
 
-            assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+            assertSame(state, stateStore.state)
         }
+        steps.restoreError = null
+        lateinit var takingBack: Job
+        steps.onRestore = { takingBack.cancel() }
+        takingBack = launch(start = CoroutineStart.LAZY) { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
+        takingBack.join()
+        assertSame(state, stateStore.state)
+        assertEquals(3, steps.restored.size)
         assertTrue(markersAtDeletion.isEmpty())
     }
 
@@ -425,6 +452,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         }
 
         override suspend fun save(state: PaykitEnrollmentState) {
+            currentCoroutineContext().ensureActive()
             saveError?.let { throw it }
             this.state = state
         }
@@ -447,6 +475,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         override suspend fun restore(copy: PaykitStoreCopy): String {
             restored += copy
             onRestore()
+            currentCoroutineContext().ensureActive()
             restoreError?.let { throw it }
             return "wallet"
         }

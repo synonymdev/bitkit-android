@@ -3372,7 +3372,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             val result = service.useThisPhone {
                 // The open takes both: the backup, and the one restore of the signer, which the other phone has.
-                starts += service.takenBack to service.mayRestoreSigner { true }
+                starts += service.takenBack?.copy to service.mayRestoreSigner { true }
                 if (isRestored || starts.size == 2) service.runIfCurrent(opened, isCurrent = true)
             }
             val shown = service.nativeWallet
@@ -3382,6 +3382,65 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertSame(opened, shown)
             assertEquals(listOfNotNull(copy to true, (null to false).takeUnless { isRestored }), starts)
         }
+    }
+
+    @Test
+    fun `going on here is off once the wallet it was asked for changed while the backup loaded`() = test {
+        val marker = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE)
+        val another = PaykitEnrollmentState("01", "01", "01", "0102", PaykitEnrollmentState.SCOPES, BOB)
+        val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
+        val changes = listOf<Pair<String, suspend (PaykitWalletService) -> Unit>>(
+            "Another sign-in" to {
+                it.signOut()
+                it.runIfCurrent(pausedWallet(), isCurrent = true)
+            },
+            "Another enrollment" to { stubEnrollment(another) },
+            "No pause any more" to {
+                it.shutdown()
+                val wallet = mock<NativeWallet>()
+                stubReads(wallet, ArrayDeque(listOf(report())))
+                it.runIfCurrent(wallet, isCurrent = true)
+            },
+        )
+        for ((name, change) in changes) {
+            stubEnrollment(marker)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runIfCurrent(pausedWallet(), isCurrent = true)
+            val loaded = CompletableDeferred<PaykitStoreCopy?>()
+            whenever(storeBackupStore.load(any())).doSuspendableAnswer { loaded.await() }
+            clearInvocations(storeBackupStore)
+            var starts = 0
+            // At once, so that it has asked for the backup before the change.
+            val goingOn = async(start = CoroutineStart.UNDISPATCHED) { service.useThisPhone { starts++ } }
+            runCurrent()
+            verifyBlocking(storeBackupStore, times(1).description(name)) { load(ALICE_BYTES) }
+            change(service)
+            runCurrent()
+            val wallet = checkNotNull(service.nativeWallet)
+
+            loaded.complete(copy)
+
+            assertTrue(goingOn.await().isFailure, name)
+            assertSame(wallet, service.nativeWallet, name)
+            verifyBlocking(wallet, never().description(name)) { shutdown() }
+            assertEquals(0, starts, name)
+            assertNull(service.takenBack, name)
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `going on here is off while the identity's state goes`() = test {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = pausedWallet()
+        service.runIfCurrent(wallet, isCurrent = true)
+        whenever(storeBackupStore.load(any())).thenReturn(PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)))
+
+        service.tearingDown { assertTrue(service.useThisPhone { error("Nothing may open") }.isFailure) }
+
+        verifyBlocking(wallet, never()) { shutdown() }
+        assertSame(wallet, service.nativeWallet)
     }
 
     @Test

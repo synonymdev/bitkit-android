@@ -449,7 +449,7 @@ class PaykitWalletService @Inject constructor(
     // The other phone's backup, which the open that [useThisPhone] starts restores over the store it finds.
     @Volatile
     @VisibleForTesting
-    internal var takenBack: PaykitStoreCopy? = null
+    internal var takenBack: PaykitTakenBack? = null
         private set
 
     private val opens = AtomicLong(0L)
@@ -744,14 +744,25 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun takeBack(start: suspend () -> Unit) {
         if (!isPaused.value) return
-        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val signIn = signInId.value
+        val state = stateStore.load()
         // The newest one, as a paused wallet makes none.
         val copy = state?.identity?.let(PubkyPublicKeyFormat::toBytes)?.let { loadStoreBackup(it) }
             ?.takeIf { it.appId.toHex() == state.appId } ?: throw PaykitNotTakenBack()
-        allowSignerRestore()
+        val back = PaykitTakenBack(checkNotNull(state.identity), copy)
+        // The load takes a while, in which the user can sign out, delete the profile or sign in with another pubky.
+        val isStillAsked = {
+            isPaused.value && !isTearingDown && signInId.value == signIn &&
+                stateStore.load()?.let { it.reference == state.reference && back.isOf(it) } == true
+        }
+        // Asked before the stop too, which would end a start of the next identity.
+        if (!isStillAsked()) throw PaykitNotTakenBack()
         stop {
+            if (!isStillAsked()) throw PaykitNotTakenBack()
+            allowSignerRestore()
             shutdownLocked()
-            takenBack = copy
+            takenBack = back
         }
         try {
             start()
@@ -1480,7 +1491,7 @@ class PaykitWalletService @Inject constructor(
         // for other scopes needs a new approval.
         val isNew = stateStore.load()?.isFor(identity) != true
         val state = resumableEnrollment(stateStore, identity)
-        val copy = takenBack
+        val back = takenBack
         takenBack = null
 
         val handle = PaykitWalletStoreHandle(store)
@@ -1497,7 +1508,7 @@ class PaykitWalletService @Inject constructor(
             signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
         val installed = state?.takeUnless { it.isRemoved }?.let { own ->
-            copy?.let { restore.takeBack(own, it) } ?: own.appId?.let { host.load(it.fromHex()) }
+            back?.let { restore.takeBack(own, it) } ?: own.appId?.let { host.load(it.fromHex()) }
         }
             ?: ringSignIn.install(identity)
             ?: if (isNew) restore.restore(identity) else null
