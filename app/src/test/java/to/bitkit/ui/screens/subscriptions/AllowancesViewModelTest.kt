@@ -42,6 +42,7 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -67,6 +68,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val walletAllowances: PaykitWalletAllowances = mock()
+    private val signInId = MutableStateFlow(0L)
+    private val paykitWalletService: PaykitWalletService = mock()
     private val pubkyRepo: PubkyRepo = mock()
     private val targetsRepo: PaykitRequestTargetsRepo = mock()
     private val currencyRepo: CurrencyRepo = mock()
@@ -89,6 +92,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(walletAllowances.entries).thenReturn(entries)
         whenever(settingsStore.data).thenReturn(settings)
+        whenever(paykitWalletService.signInId).thenReturn(signInId)
         whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
         whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
         whenever(pubkyRepo.contacts).thenReturn(contacts)
@@ -124,6 +128,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut = AllowancesViewModel(
             context = context,
             walletAllowances = walletAllowances,
+            paykitWalletService = paykitWalletService,
             pubkyRepo = pubkyRepo,
             targetsRepo = targetsRepo,
             currencyRepo = currencyRepo,
@@ -361,16 +366,29 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `a yes given after another identity signed in does nothing`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
-        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
         assertNotNull(loadedState().authorization)
-        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("bob", generation = 2L))
+        signInId.value++
 
         sut.onAuthorized()
 
         verify(walletAllowances, never()).propose(any(), any(), any())
         assertNull(loadedState().authorization)
         assertFalse(loadedState().isWorking)
+    }
+
+    @Test
+    fun `a yes given once the sign-in at launch is through does what was asked`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        entries.value = listOf(entry())
+        whenever(walletAllowances.end(any())).thenReturn(Result.success(Unit))
+        sut.end("entry-1") {}
+        assertNotNull(loadedState().authorization)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
+
+        sut.onAuthorized()
+
+        verify(walletAllowances).end("entry-1")
     }
 
     @Test
