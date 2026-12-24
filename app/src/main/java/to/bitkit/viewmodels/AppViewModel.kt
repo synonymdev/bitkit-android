@@ -306,6 +306,7 @@ import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
@@ -722,12 +723,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    @Volatile
-    private var isSoftwarePaymentSubmissionActive = false
-
-    // The confirmed send that holds the submission guard; dismissing that send releases the guard for the next one.
-    @Volatile
-    private var confirmedPaymentSubmission: Any? = null
+    // The payment going out, which holds back the next one until it ends or its send is dismissed.
+    private val paymentSubmission = AtomicReference<PaymentSubmission?>()
 
     // The prepared send whose mining fee is above the reviewed one, held until it is approved again or cancelled.
     @Volatile
@@ -3949,7 +3946,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun submitPaykitUsdt(quote: UsdtQuote) {
         val session = sendSession
-        val payment = activeContactPayment?.takeUnless { isSoftwarePaymentSubmissionActive }
+        val payment = activeContactPayment?.takeIf { paymentSubmission.get() == null }
         val destination = payment?.destination(_sendUiState.value)
         val units = destination?.usdtUnits
         if (payment == null || units == null || quote.amount != units) {
@@ -3961,7 +3958,7 @@ class AppViewModel @Inject constructor(
             usdtFeeCap = quote.maximumFee,
             usdtQuoteId = quote.id,
         )
-        isSoftwarePaymentSubmissionActive = true
+        val submission = PaymentSubmission(endsWithSend = false).also(paymentSubmission::set)
         val finishSubmission = beginPaymentSubmission()
         try {
             val (result, attempt) = payContact(payment, plan, destination, session)
@@ -3990,7 +3987,7 @@ class AppViewModel @Inject constructor(
             }
         } finally {
             finishSubmission()
-            isSoftwarePaymentSubmissionActive = false
+            paymentSubmission.compareAndSet(submission, null)
         }
     }
 
@@ -7536,7 +7533,7 @@ class AppViewModel @Inject constructor(
         endSendSession()
         cancelPreparedFeeReview()
         // A payment still running for the send this replaces must not block the next, as in hideSheet.
-        if (confirmedPaymentSubmission != null) releaseConfirmedPaymentSubmission()
+        releaseDismissedPaymentSubmission()
         addressValidationJob?.cancel()
         paykitAmountConversion = PaykitAmountConversion()
         activeContactPayment = null
@@ -7834,7 +7831,7 @@ class AppViewModel @Inject constructor(
             isContactPaymentUnderWay = false
             paymentRequestJob?.cancel()
             // A payment still running for the dismissed send, like a slow swap commit, must not block the next.
-            if (confirmedPaymentSubmission != null) releaseConfirmedPaymentSubmission()
+            releaseDismissedPaymentSubmission()
             resetQuickPay()
             quickPayRepo.detachAll()
         }
@@ -8119,10 +8116,11 @@ class AppViewModel @Inject constructor(
             if (review.isSwiped) review.answer.complete(true)
             return
         }
-        if (isSoftwarePaymentSubmissionActive || !_sendUiState.value.isHardwareReviewReady) {
+        val isPaymentSubmitting = paymentSubmission.get() != null
+        if (isPaymentSubmitting || !_sendUiState.value.isHardwareReviewReady) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
             // The payment of an earlier send still goes out, so this one can be swiped again.
-            if (isSoftwarePaymentSubmissionActive && !isSendSwipeRunning.value) setSendEffect(SendEffect.ReviewAgain)
+            if (isPaymentSubmitting && !isSendSwipeRunning.value) setSendEffect(SendEffect.ReviewAgain)
             return
         }
 
@@ -8131,10 +8129,9 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.NavigateToHardwareSign(session))
             return
         }
-        isSoftwarePaymentSubmissionActive = true
+        val submission = PaymentSubmission(endsWithSend = true).also(paymentSubmission::set)
         // Only an on-chain send: a failed Lightning one can be retried from Savings in the same session
         if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) confirmedSendSession = session
-        val submission = Any().also { confirmedPaymentSubmission = it }
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val finishSubmission = beginPaymentSubmission()
             try {
@@ -8142,14 +8139,13 @@ class AppViewModel @Inject constructor(
                 whileSendSwipeRuns(session) { proceedWithPayment() }
             } finally {
                 finishSubmission()
-                if (confirmedPaymentSubmission === submission) releaseConfirmedPaymentSubmission()
+                paymentSubmission.compareAndSet(submission, null)
             }
         }
     }
 
-    private fun releaseConfirmedPaymentSubmission() {
-        confirmedPaymentSubmission = null
-        isSoftwarePaymentSubmissionActive = false
+    private fun releaseDismissedPaymentSubmission() {
+        paymentSubmission.updateAndGet { submission -> submission?.takeUnless { it.endsWithSend } }
     }
 
     fun beginHardwarePaymentSubmission(): () -> Unit = beginPaymentSubmission()
@@ -9176,6 +9172,9 @@ private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
 
     else -> false
 }
+
+/** A payment going out; one that [endsWithSend] no longer holds back the next once its send is dismissed. */
+private class PaymentSubmission(val endsWithSend: Boolean)
 
 private class PreparedFeeReview(val feeSats: ULong) {
     val answer = CompletableDeferred<Boolean>()
