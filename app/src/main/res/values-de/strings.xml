@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Kontakt aktualisiert</string>
     <string name="contacts__edit_contact_title">Kontakt bearbeiten</string>
     <string name="contacts__edit_save_error">Kontakt konnte nicht gespeichert werden</string>
+    <string name="contacts__error_loading">Kontakte konnten nicht geladen werden</string>
+    <string name="contacts__error_unavailable">Kontakte sind gerade nicht verfügbar. Bitte versuche es später erneut.</string>
     <string name="contacts__import_all">Alle importieren</string>
     <string name="contacts__import_from_pubky">Aus Pubky importieren</string>
     <string name="contacts__import_overview_headline">Gefunden:\n&lt;accent&gt;Profil &amp; Kontakte&lt;/accent&gt;</string>

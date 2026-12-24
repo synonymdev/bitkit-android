@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contact bijgewerkt</string>
     <string name="contacts__edit_contact_title">Contact Bewerken</string>
     <string name="contacts__edit_save_error">Contact opslaan mislukt</string>
+    <string name="contacts__error_loading">Contacten laden mislukt</string>
+    <string name="contacts__error_unavailable">Contacten zijn op dit moment niet beschikbaar. Probeer het later opnieuw.</string>
     <string name="contacts__import_all">Alles importeren</string>
     <string name="contacts__import_from_pubky">Importeren uit Pubky</string>
     <string name="contacts__import_overview_headline">Gevonden:\n&lt;accent&gt;profiel &amp; contacten&lt;/accent&gt;</string>

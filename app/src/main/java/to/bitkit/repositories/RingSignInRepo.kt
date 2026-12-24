@@ -91,12 +91,17 @@ class RingSignInRepo @Inject constructor(
 
     /**
      * Opens the wallet of the signed-in Ring identity again, on the user's tap. When Ring manages the identity, it is
-     * asked as in [signIn], and the identity stays signed in meanwhile.
+     * asked as in [signIn], and the identity stays signed in meanwhile. False when the wallet couldn't open, though
+     * Ring needn't be asked.
      */
-    suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun retryPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            requestWallet()
-            Unit
+            var isOpening = false
+            val isApproved = requestWallet {
+                isOpening = true
+                paykitWalletService.startIfInUse()
+            }
+            !isApproved || isOpening || paykitWalletService.nativeWallet != null
         }
     }
 
@@ -119,9 +124,7 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
-    private suspend fun requestWallet(
-        open: suspend () -> Unit = { paykitWalletService.startIfInUse() },
-    ): Boolean = signInMutex.withLock {
+    private suspend fun requestWallet(open: suspend () -> Unit): Boolean = signInMutex.withLock {
         resuming?.cancelAndJoin()
         val pubky = paykitWalletService.ringPubky() ?: return@withLock true
         val mustAsk = paykitWalletService.ringSignIn.isOpenFor(pubky) || isManagedByRing()

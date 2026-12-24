@@ -104,6 +104,12 @@ class CreatePaymentRequestViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            receivingMethods.lightningInboundSats.collect { sats ->
+                _uiState.first { !it.isSending }
+                _uiState.update { it.copy(lightningInboundSats = sats) }
+            }
+        }
+        viewModelScope.launch {
             currencyRepo.currencyState.map { it.paykitRate }.distinctUntilChanged().collect { rate ->
                 _uiState.first { !it.isSending }
                 _uiState.update { it.copy(rate = rate) }
@@ -135,6 +141,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
             note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
             receivingMethods = it.receivingMethods,
+            lightningInboundSats = it.lightningInboundSats,
             rate = it.rate,
             hasPrefilledAmount = true,
         )
@@ -142,7 +149,11 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     /** Starts a request from Receive's contacts, with nothing kept from an invoice edited before. */
     fun startFromContacts() = _uiState.update {
-        CreatePaymentRequestUiState(receivingMethods = it.receivingMethods, rate = it.rate)
+        CreatePaymentRequestUiState(
+            receivingMethods = it.receivingMethods,
+            lightningInboundSats = it.lightningInboundSats,
+            rate = it.rate,
+        )
     }
 
     /** Reads the contacts again for the recipient step when they weren't loaded yet. */
@@ -264,6 +275,8 @@ data class CreatePaymentRequestUiState(
     val expiration: PaymentRequestExpiration = PaymentRequestExpiration.Week,
     /** The endpoint identifiers this wallet can be paid by now. */
     val receivingMethods: ImmutableList<String> = persistentListOf(),
+    /** The most the channels can take in over Lightning, null when nothing limits it. */
+    val lightningInboundSats: ULong? = null,
     val excludedMethods: ImmutableSet<PaykitPaymentOption> = persistentSetOf(),
     /** The market rate a dollar amount is quoted at, null while none is known. */
     val rate: PaykitExchangeRate? = null,
@@ -274,7 +287,8 @@ data class CreatePaymentRequestUiState(
 ) {
     /** The ways this request can be paid. */
     val availableMethods: ImmutableList<String>
-        get() = PaymentRequestEndpoints.available(amount, receivingMethods, rate).toImmutableList()
+        get() = PaymentRequestEndpoints.available(amount, receivingMethods, rate, lightningInboundSats)
+            .toImmutableList()
 
     val selectedMethods: ImmutableList<String>
         get() {
@@ -306,19 +320,33 @@ object PaymentRequestEndpoints {
 
     /**
      * The ways in [methods] that a request for [amount] can be paid. On-chain needs more than the dust limit, which
-     * payers refuse; a dollar amount is held to it in the sats [rate] quotes.
+     * payers refuse, and Lightning takes no more than [lightningInboundSats]; a dollar amount is held to both in the
+     * sats [rate] quotes. A way that can't be priced without a rate is left out, unless none can: then all stay, and
+     * sending says that the rate is missing.
      */
     fun available(
         amount: PaykitAmount,
         methods: List<String>,
         rate: PaykitExchangeRate? = null,
+        lightningInboundSats: ULong? = null,
     ): List<String> {
         // Only the size is asked here, so the rate's age doesn't count: sending prices the request at a fresh one.
         val sats = runCatching {
             amount.convertedTo(PaykitAsset.BTC, rate, rate?.timestampMillis ?: 0).atomic
         }.getOrNull()
         val isTooSmall = sats != null && sats <= Defaults.dustLimit.toULong()
-        return methods.filter { !isTooSmall || MethodId.fromRawValue(it)?.isOnchain != true }
+        val isTooLarge = sats != null && lightningInboundSats != null && sats > lightningInboundSats
+        val taking = methods.filter {
+            when (MethodId.fromRawValue(it)) {
+                MethodId.Bolt11 -> !isTooLarge
+                MethodId.UsdtArbitrum, null -> true
+                else -> !isTooSmall
+            }
+        }
+        val needsRate = { method: String ->
+            (method == MethodId.UsdtArbitrum.rawValue) == (amount.asset == PaykitAsset.BTC)
+        }
+        return if (rate == null) taking.filterNot(needsRate).ifEmpty { taking } else taking
     }
 
     /** An invoice for exactly [sats] that lives as long as the request, an on-chain address and USDT, for [methods]. */

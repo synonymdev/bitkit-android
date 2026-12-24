@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -19,6 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @Config(application = Application::class, sdk = [34])
@@ -42,6 +44,7 @@ class SendErrorNavigationTest {
                     isLoading = loading
                     swipe = { loading = true }
                 }
+                composable<SendRoute.UsdtReview> {}
                 composable<SendRoute.Error> {}
             }
         }
@@ -60,5 +63,21 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
 
         assertFalse(isLoading)
+    }
+
+    @Test
+    fun `trying again after a failed swipe puts no second confirmation over the error`() {
+        listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.Confirm).forEach { route ->
+            if (!::navController.isInitialized) setContent()
+            composeRule.runOnUiThread { navController.navigateToSendError(SendRoute.Error()) }
+            composeRule.waitForIdle()
+
+            composeRule.runOnUiThread { navController.replaceSendConfirmation(route) }
+            composeRule.waitForIdle()
+
+            assertFalse(isLoading)
+            assertTrue(navController.currentDestination?.hasRoute(route::class) == true)
+            assertNull(navController.previousBackStackEntry)
+        }
     }
 }

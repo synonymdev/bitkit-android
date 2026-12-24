@@ -126,6 +126,8 @@
     <string name="contacts__edit_contact_saved">Контакт обновлён</string>
     <string name="contacts__edit_contact_title">Изменить Контакт</string>
     <string name="contacts__edit_save_error">Не удалось сохранить контакт</string>
+    <string name="contacts__error_loading">Не удалось загрузить контакты</string>
+    <string name="contacts__error_unavailable">Контакты сейчас недоступны. Повторите попытку позже.</string>
     <string name="contacts__import_all">Импортировать Все</string>
     <string name="contacts__import_from_pubky">Импорт из Pubky</string>
     <string name="contacts__import_overview_headline">Найдены\n&lt;accent&gt;профиль и контакты&lt;/accent&gt;</string>

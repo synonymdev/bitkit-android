@@ -13,6 +13,8 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -33,12 +35,20 @@ class PaykitErrorMessageTest : BaseUnitTest() {
             HomeserverException.Timeout(),
             InternalException("panicked"),
             PubkyException.Transport("lost"),
+            PaykitWalletClosedError(),
         )
 
         for (error in errors) {
             assertEquals("Please try again.", error.toastDescription(context), "$error")
             assertEquals("Please try again.", AppError("Failed", error).toastDescription(context), "$error")
         }
+    }
+
+    @Test
+    fun `a request that can't be paid any more says so`() {
+        whenever(context.getString(R.string.wallet__payment_request_unavailable)).thenReturn("Not available any more.")
+
+        assertEquals("Not available any more.", PaykitRequestsError.Unavailable().toastDescription(context))
     }
 
     @Test

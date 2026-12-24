@@ -69,7 +69,6 @@ import to.bitkit.R
 import to.bitkit.ext.UiDateStyle
 import to.bitkit.ext.dateTimeFormatterOf
 import to.bitkit.ext.nowMillis
-import to.bitkit.models.MethodId
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
@@ -81,6 +80,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.AllowanceRoute
@@ -570,11 +570,10 @@ internal fun PaykitSubscription.payments(): List<PaykitBillingPeriod> =
 
 @Composable
 private fun SubscriptionPaymentCard(subscription: PaykitSubscription, period: PaykitBillingPeriod) {
-    val method = subscription.paymentMethods[period]
-    val (iconColor, backgroundColor) = when {
-        method == MethodId.UsdtArbitrum -> Colors.Usdt to Colors.Usdt16
-        method?.isOnchain == false -> Colors.Purple to Colors.Purple16
-        else -> Colors.Brand to Colors.Brand16
+    val (iconColor, backgroundColor) = when (subscription.paidWith[period]) {
+        PaykitMethodAttempt.Rail.USDT -> Colors.Usdt to Colors.Usdt16
+        PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple to Colors.Purple16
+        PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand to Colors.Brand16
     }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
@@ -783,6 +782,7 @@ fun SubscriptionSheet(
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     var isAccepting by remember(initialRoute) { mutableStateOf(false) }
+    var isCancelling by remember(initialRoute) { mutableStateOf(false) }
     // The payment's sheet takes this one's place, and closing this one would stop it from opening.
     var isOpeningPayment by remember(initialRoute) { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -790,7 +790,7 @@ fun SubscriptionSheet(
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
 
-    LaunchedEffect(isAccepting) { onLockChange(isAccepting) }
+    LaunchedEffect(isAccepting, isCancelling) { onLockChange(isAccepting || isCancelling) }
     LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
@@ -822,17 +822,18 @@ fun SubscriptionSheet(
                 onSubscribe = {
                     requestNotifications()
                     isAccepting = true
-                    val result = viewModel.subscribe(subscription)
-                    result.onSuccess { due ->
-                        if (due != null) {
-                            isOpeningPayment = true
-                            onPay(due)
-                        } else {
-                            route = SubscriptionRoute.Success(subscription.id)
-                        }
+                    try {
+                        viewModel.subscribe(subscription).onSuccess { due ->
+                            if (due != null) {
+                                isOpeningPayment = true
+                                onPay(due)
+                            } else {
+                                route = SubscriptionRoute.Success(subscription.id)
+                            }
+                        }.isSuccess
+                    } finally {
+                        isAccepting = false
                     }
-                    isAccepting = false
-                    result.isSuccess
                 },
             )
             is SubscriptionRoute.Success -> SubscriptionSuccess(onClose = onClose, paymentType = null)
@@ -848,10 +849,21 @@ fun SubscriptionSheet(
                 subscription = subscription,
                 contact = contacts.contactFor(subscription),
                 onDetails = {
-                    previousRoute = route
-                    route = SubscriptionRoute.Details(subscription.id)
+                    if (!isCancelling) {
+                        previousRoute = route
+                        route = SubscriptionRoute.Details(subscription.id)
+                    }
                 },
-                onCancel = { viewModel.cancel(subscription).onSuccess { onClose() }.isSuccess },
+                onCancel = {
+                    isCancelling = true
+                    // Leaving this step ends the call before it returns.
+                    val result = try {
+                        viewModel.cancel(subscription)
+                    } finally {
+                        isCancelling = false
+                    }
+                    result.onSuccess { onClose() }.isSuccess
+                },
             )
         }
     }

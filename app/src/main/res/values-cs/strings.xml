@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Kontakt aktualizován</string>
     <string name="contacts__edit_contact_title">Upravit kontakt</string>
     <string name="contacts__edit_save_error">Kontakt se nepodařilo uložit</string>
+    <string name="contacts__error_loading">Kontakty se nepodařilo načíst</string>
+    <string name="contacts__error_unavailable">Kontakty teď nejsou k dispozici. Zkuste to prosím později.</string>
     <string name="contacts__import_all">Importovat vše</string>
     <string name="contacts__import_from_pubky">Importovat z Pubky</string>
     <string name="contacts__import_overview_headline">Nalezen\n&lt;accent&gt;profil a kontakty&lt;/accent&gt;</string>

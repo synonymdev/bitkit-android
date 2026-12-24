@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contacte actualitzat</string>
     <string name="contacts__edit_contact_title">Editar contacte</string>
     <string name="contacts__edit_save_error">No s\'ha pogut desar el contacte</string>
+    <string name="contacts__error_loading">No s\'han pogut carregar els contactes</string>
+    <string name="contacts__error_unavailable">Els contactes no estan disponibles ara mateix. Torna-ho a provar més tard.</string>
     <string name="contacts__import_all">Importar-ho tot</string>
     <string name="contacts__import_from_pubky">Importa des de Pubky</string>
     <string name="contacts__import_overview_headline">Perfil i contactes\n&lt;accent&gt;trobats&lt;/accent&gt;</string>
