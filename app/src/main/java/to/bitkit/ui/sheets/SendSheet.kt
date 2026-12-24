@@ -275,8 +275,8 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
     send.hardwareWalletId.takeIf { send.session == session }
 
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
-internal fun NavController.navigateToSendConfirm() {
-    leaveSendApproval()
+internal fun NavController.navigateToSendConfirm(isUsdtBusy: Boolean = false) {
+    leaveSendApproval(isUsdtBusy)
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
@@ -304,15 +304,14 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
+internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    leaveSendApproval()
-    val coversReview = currentDestination?.hasRoute<SendRoute.Confirm>() == true
+    leaveSendApproval(isUsdtBusy)
     navigateTo(SendRoute.Amount) {
         if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
             // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
             popUpTo(graph.id)
-        } else if (coversReview) {
+        } else {
             // Another send's review, which Back never returns to.
             popUpTo<SendRoute.Confirm> { inclusive = true }
         }
@@ -320,8 +319,8 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
 }
 
 /** Shows [route] in place of the review, PIN or signing of the send before it. */
-internal fun NavController.navigateOverSendApproval(route: SendRoute) {
-    leaveSendApproval()
+internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
+    leaveSendApproval(isUsdtBusy)
     // QuickPay that is shown takes the next payment itself.
     if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
     if (route == SendRoute.QuickPay) leavePayableScreens()
@@ -335,7 +334,7 @@ private fun NavController.leavePayableScreens() {
     while (popBackStack<SendRoute.Error>(inclusive = true)) Unit
 }
 
-private fun NavController.leaveSendApproval() {
+private fun NavController.leaveSendApproval(isUsdtBusy: Boolean) {
     val shown = currentDestination ?: return
     when {
         // Every other Savings payment waits for as long as a pending one asks for an approval.
@@ -344,6 +343,11 @@ private fun NavController.leaveSendApproval() {
 
         shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
         shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+        shown.hasRoute<SendRoute.FeeRate>() || shown.hasRoute<SendRoute.FeeCustom>() ||
+            shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
+
+        // A payment under way ends with its review, which then stays to show the result.
+        shown.hasRoute<SendRoute.UsdtReview>() && !isUsdtBusy -> popBackStack()
     }
 }
 
@@ -585,14 +589,19 @@ fun SendSheet(
             }
             LaunchedEffect(appViewModel, navController) {
                 appViewModel.sendEffect.collect {
+                    val isUsdtBusy = appViewModel.isPaykitUsdtBusy
                     when (it) {
-                        is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(startDestination)
+                        is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(
+                            startDestination,
+                            isUsdtBusy,
+                        )
                         is SendEffect.NavigateToAddress -> navController.navigateTo(SendRoute.Address)
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
-                        is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm()
+                        is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm(isUsdtBusy)
                         is SendEffect.NavigateToUsdtReview -> navController.navigateOverSendApproval(
-                            SendRoute.UsdtReview
+                            SendRoute.UsdtReview,
+                            isUsdtBusy,
                         )
                         is SendEffect.ShowPaykitConfirmation -> {
                             // Replace the other asset's confirmation, so Back never returns to its stale terms.
@@ -626,9 +635,13 @@ fun SendSheet(
                             }
                         }
 
-                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
+                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(
+                            SendRoute.QuickPay,
+                            isUsdtBusy,
+                        )
                         is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
-                            SendRoute.WithdrawConfirm
+                            SendRoute.WithdrawConfirm,
+                            isUsdtBusy,
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
