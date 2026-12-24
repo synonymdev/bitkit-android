@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -558,7 +559,7 @@ class PaykitWalletService @Inject constructor(
 
     // The open that counts as a start until its contacts are read, 0 for none, so no screen shows none while Ring
     // contacts move first.
-    private val unreadOpen = AtomicLong(0L)
+    private val unreadOpen = MutableStateFlow(0L)
 
     /** Ends the start [open] counts until [PubkyRepo] has read its contacts; a closed or later open keeps its own. */
     fun markContactsRead(open: Long) {
@@ -960,7 +961,7 @@ class PaykitWalletService @Inject constructor(
         listingPauses.reset()
         reconciliationPauses.reset()
         val open = opens.incrementAndGet()
-        if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
+        if (unreadOpen.getAndUpdate { open } == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
         allowances.get().reload()
@@ -1454,7 +1455,7 @@ class PaykitWalletService @Inject constructor(
         openSigningWallet = null
         signingWallet?.close()
         _openToken.update { 0L }
-        if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
+        if (unreadOpen.getAndUpdate { 0L } != 0L) startsUnderway.update { it - 1 }
         // Open lists and allowance screens drop what the closed wallet showed, unless the same store opens again.
         if (!opensAgain) requests.get().onStoreReplaced()
         requests.get().onReset()
@@ -1732,8 +1733,12 @@ class PaykitWalletService @Inject constructor(
             }
             launch { reads.filterNotNull().collect { besideFeed("publish endpoints") { publish(wallet, it) } } }
         }
-        // The wallet takes one call at a time, and the first read of the feed can take long.
-        withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
+        // The wallet takes one call at a time, and the first read of the feed can take long. At launch the contacts are
+        // read with the sign-in, which is on its way when there is a connection.
+        withTimeoutOrNull(LISTS_FIRST) {
+            readLists(wallet)
+            if (pubkyRepo.get().publicKey.value == null) unreadOpen.first { it == 0L }
+        }
         readFeed(wallet, passes) {
             handedRead = it.number
             reads.value = it

@@ -519,6 +519,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubReads(wallet, ArrayDeque(listOf(report())))
 
         service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        service.markContactsRead(service.openToken.value)
         runCurrent()
 
         verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
@@ -573,6 +574,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         advanceTimeBy(3.seconds)
         verifyBlocking(wallet) { receive() }
+    }
+
+    @Test
+    fun `at launch the contacts are read before the first read of the feed, but not for good`() = feedTest {
+        publicKey.value = null
+        for (areRead in listOf(true, false)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque())
+            service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+            runCurrent()
+            verifyBlocking(wallet, never()) { receive() }
+
+            if (areRead) service.markContactsRead(service.openToken.value) else advanceTimeBy(3.seconds)
+            runCurrent()
+            verifyBlocking(wallet) { receive() }
+            service.shutdown()
+        }
     }
 
     // The first answer tells whose enrollment it is, the second one is the open's.
