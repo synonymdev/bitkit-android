@@ -2013,11 +2013,26 @@ class LightningRepo @Inject constructor(
      * Receives on Spark when no ready channel has the inbound capacity for [amountSats]. An amountless contact endpoint
      * stays on the node only when its inbound covers [AMOUNTLESS_NODE_INBOUND_SATS].
      */
-    private fun shouldReceiveWithSpark(amountSats: ULong?, isContactEndpoint: Boolean = false): Boolean {
-        if (!sparkRepo.canReceive()) return false
-        val readyChannels = _lightningState.value.channels.filter { it.isChannelReady }
+    private fun shouldReceiveWithSpark(amountSats: ULong?, isContactEndpoint: Boolean = false): Boolean =
+        sparkRepo.canReceive() && !canChannelsReceive(amountSats, isContactEndpoint)
+
+    /**
+     * Whether a contact endpoint's invoice made now goes to Spark. Null while that can't be told: before the node runs,
+     * and while Spark isn't ready, unless the channels take it whatever Spark's state.
+     */
+    fun contactEndpointGoesToSpark(): Boolean? = when {
+        getChannels() == null -> null
+        canChannelsReceive(amountSats = null, isContactEndpoint = true) -> false
+        sparkRepo.canReceive() -> true
+        else -> null
+    }
+
+    private fun canChannelsReceive(amountSats: ULong?, isContactEndpoint: Boolean): Boolean {
+        // A contact endpoint is kept for weeks, so it goes by what the channels hold now, not at the last sync.
+        val channels = if (isContactEndpoint) getChannels().orEmpty() else _lightningState.value.channels
+        val readyChannels = channels.filter { it.isChannelReady }
         val neededSats = amountSats?.takeIf { it > 0uL } ?: AMOUNTLESS_NODE_INBOUND_SATS.takeIf { isContactEndpoint }
-        return !ReceiveLiquidityDecision.canCreateLightningInvoice(
+        return ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels = readyChannels.isNotEmpty(),
             inboundCapacitySats = readyChannels.calculateRemoteBalance(),
             invoiceAmountSats = neededSats,

@@ -140,6 +140,11 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { walletAllowances.refresh() }
     }
 
+    /** Reads the contacts again for a new Allowance when they weren't loaded yet. */
+    fun loadContactsIfNeeded() {
+        viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
+    }
+
     fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
         val terms = terms(perPaymentUsd, monthlyUsd)
         if (terms == null) {
@@ -404,7 +409,7 @@ internal object AllowanceAmountText {
 
     fun formatted(usd: BigDecimal): String = DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US)).format(usd)
 
-    fun short(usd: Int): String = USD_SYMBOL + DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US)).format(usd)
+    fun short(usd: Int): String = wholeDollars(BigDecimal(usd))
 
     /**
      * A limit set in whole dollars on the other wallet, shown back from its BTC terms at today's rate:
@@ -415,7 +420,12 @@ internal object AllowanceAmountText {
 
     /** [limit] in the payer's short form: whole dollars without cents once it rounds to a dollar or more. */
     fun shortLimit(usd: BigDecimal): String =
-        if (usd >= BigDecimal.ONE) short(usd.setScale(0, RoundingMode.HALF_UP).toInt()) else USD_SYMBOL + formatted(usd)
+        if (usd >= BigDecimal.ONE) wholeDollars(usd) else USD_SYMBOL + formatted(usd)
+
+    private fun wholeDollars(usd: BigDecimal): String {
+        val rounded = usd.setScale(0, RoundingMode.HALF_UP)
+        return USD_SYMBOL + DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US)).format(rounded)
+    }
 }
 
 private fun ULong.toDisplaySats(): Long = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()

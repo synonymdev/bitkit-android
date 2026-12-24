@@ -25,7 +25,7 @@ Older settings without a seen flag remain eligible when undecided, including aft
 
 ## App Update
 
-The App Update sheet is eligible when the release service reports a newer Android build that is not marked critical. Critical updates are handled separately.
+The App Update sheet is eligible when the installed build is at least `platforms.android.minimumSupportedBuild` and below `platforms.android.buildNumber` in the shared v2 manifest. A build below the minimum gets the blocking update screen at startup.
 
 - `Cancel` dismisses the sheet. No persisted dismissal state is written.
 - `Update` opens the app's Play Store page.

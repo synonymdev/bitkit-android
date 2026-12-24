@@ -1,17 +1,24 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.bitkitcore.LegacyPaykitBackupException
 import com.synonym.bitkitcore.LegacyPaykitContact
 import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
 import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
 import com.synonym.bitkitcore.LegacyPaykitReceipt
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -31,6 +38,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.json
+import to.bitkit.ext.create
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
@@ -40,6 +48,9 @@ import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPeers
+import to.bitkit.services.paykit.PaykitReceipt
+import to.bitkit.services.paykit.PaykitReceiptStatus
+import to.bitkit.services.paykit.PaykitReceipts
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
@@ -86,6 +97,30 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         const val NOW = "2026-07-20T12:00:00Z"
         val JUNE = "2026-06-01T00:00:00Z" to "2026-07-01T00:00:00Z"
 
+        val LIGHTNING = "a1".repeat(32)
+        val ONCHAIN = "b2".repeat(32)
+        val UNSENT = "c3".repeat(32)
+        val PAYEES = "d4".repeat(32)
+
+        /**
+         * With the IDs 3.2.1 gave its receipts for [LIGHTNING], [ONCHAIN] in a period, the USDT transfer `0xreceived:1`
+         * and [UNSENT]; bitkit-ios tests with the same ones. The payee's own, for [PAYEES], came in with a payment.
+         */
+        val RECEIPTS = listOf(
+            receipt("68665987-bbe1-495d-a885-0cb580c0bff4", "8d1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", isOwn = false),
+            receipt("6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67", "4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"),
+            receipt(
+                "f7d75f37-f355-477f-aac2-79438646e4bc",
+                "5a1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c",
+                "2026-06-22T12:00:00Z" to "2026-07-22T12:00:00Z",
+            ),
+            receipt("b7ebc051-e71b-41ad-8fe6-9f6d8332980b", "6b1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"),
+            receipt("cad1a392-2929-4eac-b6fc-e52574c4e869", "7c1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"),
+        )
+
+        private fun receipt(id: String, request: String, period: Pair<String, String>? = null, isOwn: Boolean = true) =
+            legacyReceipt(id, SAVED, request, period, preparedLocally = isOwn)
+
         fun contact(key: String, label: String?, displayName: String? = null) =
             LegacyPaykitContact(key.removePrefix("pubky"), label, displayName)
 
@@ -131,7 +166,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
     private val reader = Reader()
     private val list = ContactList()
+    private val activityRepo = mock<ActivityRepo>()
     private lateinit var usdtContacts: PaykitUsdtContacts
+    private lateinit var sentReceipts: PaykitReceipts
     private lateinit var sut: PaykitLegacyImport
 
     private class Reader : LegacyPaykitReader {
@@ -204,6 +241,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         keep(export = false)
         val usdtFile = PaykitJsonFile(folder.root.resolve("usdt.json"), PaykitUsdtContacts.serializer) { emptyMap() }
         usdtContacts = PaykitUsdtContacts(usdtFile, identity = { ACCOUNT })
+        val receipts = ListSerializer(PaykitReceipt.serializer())
+        sentReceipts = PaykitReceipts(PaykitJsonFile(folder.root.resolve("receipts.json"), receipts) { emptyList() })
         sut = createSut()
     }
 
@@ -212,6 +251,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         wallet = wallet,
         walletBackup = walletBackup,
         usdtContacts = usdtContacts,
+        sentReceipts = sentReceipts,
+        activityRepo = { activityRepo },
         requests = { requests },
         backupRepo = { backupRepo },
         connectivityRepo = connectivityRepo,
@@ -225,12 +266,14 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         usdt: String? = null,
         allowances: String? = null,
         subscriptions: Map<String, JsonElement> = emptyMap(),
+        sentReceipts: String? = null,
     ) {
         val sdkState = """{"sdkState":"00ff","consumedPrivatePaymentListVersions":{}}""".takeIf { export }
         val payments = PaykitPaymentStateBackup(
             subscriptions = subscriptions,
             usdt = usdt?.let(Json::parseToJsonElement),
             allowances = allowances?.let(Json::parseToJsonElement),
+            sentReceipts = sentReceipts?.let(Json::parseToJsonElement),
         )
         whenever { backupRepo.keepPaykitLegacyBackup() }
             .thenReturn(Result.success(PaykitLegacyBackup(sdkState, payments)))
@@ -1216,4 +1259,93 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             assertTrue(isDone(), usdt)
         }
     }
+
+    @Test
+    fun `a payment whose receipt was sent on 3_2 still says so`() = test {
+        keepReceipts()
+        reader.server = { state(emptyList(), receipts = RECEIPTS) }
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }
+            .thenReturn(Result.failure(AppError("database")))
+
+        assertFailsWith<AppError> { sut.run(list) }
+        assertEquals(emptyMap(), sentReceipts.statuses.first())
+
+        receivedOn32()
+        // One Paykit sent from here is still on its way.
+        sentReceipts.add("message", listOf(LIGHTNING))
+        assertTrue(sut.run(list))
+
+        val sent = PaykitReceiptStatus.SENT
+        val statuses = mapOf(LIGHTNING to PaykitReceiptStatus.SENDING, ONCHAIN to sent, "0xreceived:1" to sent)
+        assertEquals(statuses, sentReceipts.statuses.first())
+
+        val before = sentReceipts.sent()
+        openToken.value = 2
+        assertTrue(sut.run(list))
+        assertEquals(3, reader.fetches.size)
+        assertEquals(before, sentReceipts.sent())
+        assertEquals(statuses, sentReceipts.statuses.first())
+    }
+
+    @Test
+    fun `a receipt sent on 3_2 comes from the backup's copy without the homeserver`() = test {
+        keepReceipts()
+        reader.export = { state(emptyList(), receipts = RECEIPTS) }
+        reader.server = { unavailable() }
+        receivedOn32()
+
+        assertFalse(sut.run(list))
+
+        val sent = listOf(LIGHTNING, ONCHAIN, "0xreceived:1").associateWith { PaykitReceiptStatus.SENT }
+        assertEquals(sent, sentReceipts.statuses.first())
+    }
+
+    @Test
+    fun `receipts sent on 3_2 that can't be decoded don't hold the import up`() = test {
+        keep(export = false, sentReceipts = """{"$ACCOUNT":[{"id":1}]}""")
+        reader.server = { state(emptyList(), receipts = RECEIPTS) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(emptyMap(), sentReceipts.statuses.first())
+    }
+
+    /** What 3.2 kept of [RECEIPTS]: all but one were sent, and that one only by another identity. */
+    private fun keepReceipts() {
+        val transfer = """{"identity":"$ACCOUNT","transferId":"0xReceived:1","requestId":{"counterparty":"$SAVED"}}"""
+        val (ids, unsent) = RECEIPTS.map { it.receiptId }.let { it.dropLast(1) to it.takeLast(1) }
+        keep(
+            export = true,
+            usdt = """{"receipts":[$transfer]}""",
+            sentReceipts = Json.encodeToString(mapOf(ACCOUNT to ids, BLOCKED to unsent)),
+        )
+    }
+
+    private fun receivedOn32() {
+        val activities = listOf(lightning(LIGHTNING), onchain(ONCHAIN), lightning(UNSENT), lightning(PAYEES))
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.thenReturn(Result.success(activities))
+    }
+
+    private fun lightning(id: String) = Activity.Lightning(
+        LightningActivity.create(
+            id = id,
+            txType = PaymentType.RECEIVED,
+            status = PaymentState.SUCCEEDED,
+            value = 1uL,
+            invoice = "",
+            timestamp = 1uL,
+        )
+    )
+
+    private fun onchain(id: String) = Activity.Onchain(
+        OnchainActivity.create(
+            id = "activity",
+            txType = PaymentType.RECEIVED,
+            txId = id,
+            value = 1uL,
+            fee = 0uL,
+            address = "",
+            timestamp = 1uL,
+        )
+    )
 }

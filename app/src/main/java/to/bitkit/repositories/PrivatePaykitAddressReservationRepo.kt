@@ -382,7 +382,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     /**
      * The address for the next request to [contact], of the selected type and made as [newContactAddress] does. It
-     * stays the same until [takeRequestAddress], however often the user starts a request and leaves.
+     * stays the same until [takeRequestAddress], however often the user starts a request and leaves. One found paid
+     * before that stays reserved, but is no longer theirs.
      */
     suspend fun prepareRequestAddress(contact: String): Result<String> = giveAddress(contact, isForRequest = true)
 
@@ -428,9 +429,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 )
                 val given = PaykitGivenAddress(addressType.toSettingsString(), info.index, info.address)
                 persistAllocation(wipesBefore) { current ->
+                    // The contact never got one that is still unsent: whoever another phone gave it to paid it.
+                    val paidByAnother = unsent?.takeIf { it in current.unsentRequestAddresses }
+                    val known = current.contactAssignmentHistory[contactKey].orEmpty()
+                        .filter { paidByAnother == null || it.address != paidByAnother }
                     current.reserving(given.receiveIndex, given.addressType).copy(
-                        contactAssignmentHistory = current.contactAssignmentHistory +
-                            (contactKey to current.contactAssignmentHistory[contactKey].orEmpty() + given),
+                        contactAssignmentHistory = current.contactAssignmentHistory + (contactKey to known + given),
                         unsentAddresses = current.unsentAddresses + listOfNotNull(info.address.takeIf { isForList }),
                         unsentRequestAddresses = current.unsentRequestAddresses - setOfNotNull(unsent) +
                             listOfNotNull(info.address.takeIf { isForRequest }),

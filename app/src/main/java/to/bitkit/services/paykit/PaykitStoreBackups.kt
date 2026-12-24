@@ -113,11 +113,19 @@ class PaykitStoreBackups @Inject constructor(
         scope.async(currentCoroutineContext().minusKey(Job)) { uploadMutex.withLock { uploadStore() } }.await()
     }
 
-    /** The app [appId] of [identity] ended for good: its backup goes, and no upload brings it back. */
+    /**
+     * The app [appId] of [identity] ended for good: its backup goes, and no upload brings it back. One from later in
+     * the app's feed than this phone read stays, as another phone made it. So does any while it isn't known how far
+     * this phone read, as before the first read since the app started.
+     */
     suspend fun remove(identity: ByteArray, appId: ByteArray) = uploadMutex.withLock {
-        lastRead = null
-        asked = null
-        remote.remove(identity, appId)
+        val read = lastRead?.cursor?.takeIf { it.appId == appId.toHex() }
+        forgetReads()
+        if (read == null) {
+            Logger.info("Kept the backup of the Paykit store, which may be another phone's", context = TAG)
+        } else {
+            remote.remove(identity, appId, read.generation, read.sequence)
+        }
     }
 
     private suspend fun uploadStore() {

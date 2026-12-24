@@ -51,6 +51,7 @@ private fun WalletException.isInvalidAppLink() =
 fun Throwable.isRefusedAppLink() =
     this is AppLabelTakenError || isBeforeSending() || this is WalletException.ApprovalRefused ||
         this is PaykitRingShopTimedOutError || this is PaykitRingLinkError ||
+        this is PubkyAuthRequestError.InvalidBitkitClaimCapabilities ||
         this is WalletException && isInvalidAppLink()
 
 private fun Throwable.pubkyAuthMessageResource() = when (this) {

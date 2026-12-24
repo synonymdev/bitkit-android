@@ -900,8 +900,25 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertNotEquals(paid, next)
         assertEquals(setOf(next), reservationData.value.unsentRequestAddresses)
+        assertEquals(mapOf("nativeSegwit" to setOf(0, 1)), reservationData.value.reservedReceiveIndexesByAddressType)
+        // The other phone's backup, merged only now, says who paid it.
+        val given = mapOf(OTHER_CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 0, paid)))
+        sut.mergeBackup(mapOf("nativeSegwit" to 0), emptySet(), given).getOrThrow()
+        assertEquals(OTHER_CONTACT_KEY, sut.contact(forAddresses = listOf(paid)))
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(next)))
         // The server was only asked as it was made, so a request never waits for that.
         verify(lightningRepo, times(1)).getAddressBalance(paid)
+    }
+
+    @Test
+    fun `a prepared address a request takes while it is found paid stays the contact's`() = test {
+        stubDerivation()
+        val prepared = sut.prepareRequestAddress(CONTACT_KEY).getOrThrow()
+        whenever(coreService.isAddressUsed(prepared)).doSuspendableAnswer { sut.takeRequestAddress(prepared) }
+
+        assertNotEquals(prepared, sut.prepareRequestAddress(CONTACT_KEY).getOrThrow())
+
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(prepared)))
     }
 
     @Test
