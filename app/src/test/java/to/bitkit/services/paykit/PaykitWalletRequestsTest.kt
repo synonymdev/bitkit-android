@@ -2101,13 +2101,34 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a refusal the user can't confirm is reported with its code`() = runTest {
-        val error = WalletException.Permanent(failure("cancelled"))
-        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
+    fun `a request that ended before its payment is refused with how it ended, which the lists show then`() = runTest {
+        val ends = listOf(
+            Triple("cancelled", OneTimeRequestStatus.CANCELLED, PaykitIncomingRequest.Status.CANCELLED),
+            Triple("rejected", OneTimeRequestStatus.REJECTED, PaykitIncomingRequest.Status.DECLINED),
+            Triple("already_paid", OneTimeRequestStatus.PAID, PaykitIncomingRequest.Status.PAID),
+        )
+        var recorded = OneTimeRequestStatus.OPEN
+        var onPay = {}
+        var refusal: WalletException? = null
+        whenever(wallet.requests()).thenAnswer { requestList(request(1, recorded)) }
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            onPay()
+            PaymentResult(PaymentDecision.Error(checkNotNull(refusal)), emptyList())
+        }
+        for ((code, end, shown) in ends) {
+            recorded = OneTimeRequestStatus.OPEN
+            onPay = { recorded = end }
+            refusal = WalletException.Permanent(failure(code))
+            sut = createSut()
+            val changes = changesSeen()
+            val id = sut.incomingRequests().single().id
 
-        val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+            val result = sut.pay(id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-        assertEquals(PaykitPayResult.Refused("cancelled"), result)
+            assertEquals(PaykitPayResult.Refused(code), result)
+            assertTrue(changes.isNotEmpty(), code)
+            assertEquals(shown, sut.incomingRequests().single().status, code)
+        }
     }
 
     @Test
