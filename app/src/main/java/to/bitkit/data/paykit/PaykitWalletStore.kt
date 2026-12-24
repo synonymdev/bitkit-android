@@ -1,6 +1,7 @@
 package to.bitkit.data.paykit
 
 import android.content.Context
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteFullException
@@ -23,6 +24,8 @@ import javax.inject.Singleton
 
 /** Seals the store's own key to this device, so a copied store can't be read anywhere else. */
 interface PaykitStoreCipher {
+    /** Only where nothing needs the key: a lookup that fails can read as a missing one, and a new key replaces it. */
+    fun createKeyIfMissing()
     fun seal(data: ByteArray): ByteArray
     fun open(data: ByteArray): ByteArray
     fun forget()
@@ -37,12 +40,9 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
         AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
     }
 
-    // Only here, for a store that has no key of its own yet. A lookup that fails can read as a missing key, and a new
-    // one made to open a store would replace the one it needs.
-    override fun seal(data: ByteArray): ByteArray {
-        keyStore.createKeyIfMissing()
-        return keyStore.encrypt(data)
-    }
+    override fun createKeyIfMissing() = keyStore.createKeyIfMissing()
+
+    override fun seal(data: ByteArray): ByteArray = keyStore.encrypt(data)
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 
@@ -270,7 +270,11 @@ class PaykitWalletStore internal constructor(
         db.beginTransaction()
         return try {
             // Another process may have made it by now.
-            val new = savedCipher(db) ?: PaykitDataCipher.newKey().let { key ->
+            val new = savedCipher(db) ?: run {
+                // Values without the store's own key, and a store set aside, still need the Keystore key they have.
+                val isKeyNeeded = DatabaseUtils.queryNumEntries(db, ENTRIES) > 0 || asideDirectory.exists()
+                if (!isKeyNeeded) cipher.createKeyIfMissing()
+                val key = PaykitDataCipher.newKey()
                 db.execSQL("INSERT INTO $DATA_KEY (id, sealed) VALUES (1, ?)", arrayOf(cipher.seal(key)))
                 PaykitDataCipher(key).also { sealAgain(db, it) }
             }

@@ -207,20 +207,7 @@ class PaykitWalletStoreTest {
     fun `a store whose values the Keystore sealed one by one gets its own key and reads the same`() {
         val directory = tempFolder.newFolder()
         val values = (1..300).associate { "a/%03d".format(it) to "value $it" }
-        fun seal(key: String, value: String): ByteArray {
-            val header = ByteBuffer.allocate(8 + NAMESPACE.length + key.length)
-                .putInt(NAMESPACE.length).put(key(NAMESPACE)).putInt(key.length).put(key(key)).array()
-            return FakeCipher().seal(header + key(value))
-        }
-        database(directory).use { db ->
-            db.execSQL(
-                "CREATE TABLE entries " +
-                    "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
-            )
-            values.forEach { (key, value) ->
-                db.execSQL("INSERT INTO entries VALUES (?, ?, ?)", arrayOf(NAMESPACE, key(key), seal(key, value)))
-            }
-        }
+        writeKeystoreSealed(directory, values)
         fun read(sut: PaykitWalletStore) = sut.scan(NAMESPACE, key("a/"), null, 1_000u)
             .associate { it.key.decodeToString() to it.value.decodeToString() }
         val before = entries(directory)
@@ -235,6 +222,53 @@ class PaykitWalletStoreTest {
         val cipher = FakeCipher()
         assertEquals(values, read(PaykitWalletStore(directory, cipher)))
         assertEquals(1, cipher.opens)
+    }
+
+    @Test
+    fun `only a store without values gets a new Keystore key`() {
+        val directory = tempFolder.newFolder()
+        writeKeystoreSealed(directory, mapOf("a" to "x"))
+        val before = entries(directory)
+        val cipher = FakeCipher().apply { hasKey = false }
+        val sut = PaykitWalletStore(directory, cipher)
+
+        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+        assertFalse(cipher.hasKey)
+        assertEquals(before, entries(directory))
+        assertEquals(emptyList(), dataKeys(directory))
+
+        // The lookup works again.
+        cipher.hasKey = true
+        assertContentEquals(key("x"), sut.get(NAMESPACE, key("a")))
+
+        val new = FakeCipher().apply { hasKey = false }
+        assertNull(PaykitWalletStore(tempFolder.newFolder(), new).get(NAMESPACE, key("a")))
+        assertTrue(new.hasKey)
+    }
+
+    @Test
+    fun `the store after one set aside gets no new Keystore key until the wipe`() {
+        val directory = tempFolder.newFolder()
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        sut.setAside("app")
+        cipher.hasKey = false
+
+        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+        assertFalse(cipher.hasKey)
+
+        // The lookup works again.
+        cipher.hasKey = true
+        assertNull(sut.get(NAMESPACE, key("a")))
+        val aside = PaykitWalletStore(File("${directory.path}-removed/app"), cipher)
+        assertContentEquals(key("x"), aside.get(NAMESPACE, key("a")))
+
+        sut.wipe()
+        cipher.hasKey = false
+        assertNull(sut.get(NAMESPACE, key("a")))
+        assertTrue(cipher.hasKey)
     }
 
     @Test
@@ -422,6 +456,22 @@ class PaykitWalletStoreTest {
     private fun database(directory: File) =
         SQLiteDatabase.openOrCreateDatabase(File(directory, "paykit.sqlite").path, null)
 
+    /** Writes a store without a key of its own, each of whose values the Keystore sealed. */
+    private fun writeKeystoreSealed(directory: File, values: Map<String, String>) = database(directory).use { db ->
+        db.execSQL(
+            "CREATE TABLE entries " +
+                "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
+        )
+        val name = key(NAMESPACE)
+        values.forEach { (key, value) ->
+            val bytes = key(key)
+            val header = ByteBuffer.allocate(8 + name.size + bytes.size)
+                .putInt(name.size).put(name).putInt(bytes.size).put(bytes).array()
+            val sealed = FakeCipher().seal(header + key(value))
+            db.execSQL("INSERT INTO entries VALUES (?, ?, ?)", arrayOf(NAMESPACE, bytes, sealed))
+        }
+    }
+
     private fun texts(directory: File, sql: String) = database(directory).use { db ->
         db.rawQuery(sql, null).use { generateSequence { if (it.moveToNext()) it.getString(0) else null }.toList() }
     }
@@ -436,6 +486,7 @@ class PaykitWalletStoreTest {
 
     private class FakeCipher(private val mask: Int = 0x33) : PaykitStoreCipher {
         var forgotten = false
+        var hasKey = true
         var seals = 0
         var opens = 0
         var openError: Throwable? = null
@@ -443,13 +494,17 @@ class PaykitWalletStoreTest {
 
         private val tag = ByteArray(16) { mask.toByte() }
 
+        override fun createKeyIfMissing() = run { hasKey = true }
+
         override fun seal(data: ByteArray): ByteArray {
+            check(hasKey)
             seals++
             return tag + data.map { (it.toInt() xor mask).toByte() }
         }
 
         override fun open(data: ByteArray): ByteArray {
             openError?.let { throw it }
+            check(hasKey)
             if (++opens > failsAfter || !data.copyOf(tag.size).contentEquals(tag)) throw AEADBadTagException()
             return data.drop(tag.size).map { (it.toInt() xor mask).toByte() }.toByteArray()
         }
