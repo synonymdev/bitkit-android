@@ -4,10 +4,13 @@ import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -19,10 +22,13 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.PubkyStore
+import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.PaykitPaymentRequestTarget
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.PubkyFileNotFoundError
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
@@ -31,6 +37,7 @@ import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     companion object {
@@ -58,6 +65,9 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         on { isLoadingContacts } doReturn isLoading
     }
     private var contactSave = 1L
+    private var signIn = PubkySignIn("pubky$ANNA", generation = 1L)
+    private var stored = PubkyStoreData()
+    private val pubkyStore = mock<PubkyStore>()
     private val pubkyService = mock<PubkyService>()
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
@@ -65,6 +75,12 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever { pubkyRepo.hasIdentity() }.thenReturn(true)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) == signIn }
+        whenever(pubkyStore.data).thenAnswer { flowOf(stored) }
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
+        }
         whenever(pubkyRepo.contactSave(any())).thenAnswer { call ->
             contactSave.takeIf { contacts.value.any { it.publicKey == call.getArgument<String>(0) } }
         }
@@ -73,6 +89,7 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     private fun createSut(arePaymentsAvailable: Boolean = true) = PaykitRequestTargetsRepo(
         pubkyRepo = pubkyRepo,
         pubkyService = pubkyService,
+        pubkyStore = pubkyStore,
         settingsStore = settingsStore,
         ioDispatcher = testDispatcher,
         arePaymentsAvailable = arePaymentsAvailable,
@@ -84,10 +101,35 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         whenever(pubkyService.fetchFile(eq("pubky://$key/pub/pubky-dispatch/v1/identity.json"), any()))
             .thenReturn(json.encodeToByteArray())
 
+    private suspend fun noAnswer(key: String) =
+        whenever(pubkyService.fetchFile(eq("pubky://$key/pub/pubky-dispatch/v1/identity.json"), any()))
+            .doSuspendableAnswer { CompletableDeferred<ByteArray>().await() }
+
+    private suspend fun verifyLookUps(key: String, count: Int) = verify(pubkyService, times(count))
+        .fetchFile(eq("pubky://$key/pub/pubky-dispatch/v1/identity.json"), any())
+
+    private fun remember(vararg keys: String, owner: String = ANNA) {
+        val identity = checkNotNull(PubkyPublicKeyFormat.canonicalized("pubky$owner"))
+        stored = PubkyStoreData(contactsWithApp = mapOf(identity to keys.map { "pubky$it" }.toSet()))
+    }
+
+    private fun loading(vararg keys: String) =
+        PaykitPaymentRequestTargets(targets(*keys), PaykitPaymentRequestTargetsStatus.Loading)
+
+    private fun loaded(vararg keys: String) =
+        PaykitPaymentRequestTargets(targets(*keys), PaykitPaymentRequestTargetsStatus.Loaded)
+
     private fun targets(vararg keys: String) = keys.map { PaykitPaymentRequestTarget("pubky$it") }
 
     private suspend fun settled(sut: PaykitRequestTargetsRepo) =
         sut.targets.first { it.status != PaykitPaymentRequestTargetsStatus.Loading }
+
+    // The list once every check of it is through.
+    private suspend fun Flow<PaykitPaymentRequestTargets>.settledForGood(): PaykitPaymentRequestTargets? {
+        var last: PaykitPaymentRequestTargets? = null
+        withTimeoutOrNull(1.minutes) { collect { last = it } }
+        return last
+    }
 
     @Test
     fun `offers the contacts with a connected app, and leaves out the ones without`() = test {
@@ -232,6 +274,128 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         apps(ANNA, NOT_CONNECTED)
 
         assertFalse(sut.canRequest("pubky$ANNA"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `after a restart a contact that had an app is offered before any look-up has answered`() = test {
+        save(ANNA, BEN)
+        apps(BEN, CONNECTED)
+        noAnswer(ANNA)
+        settled(createSut())
+        val time = testScheduler.currentTime
+        noAnswer(BEN)
+        val sut = createSut()
+
+        assertEquals(loading(BEN), sut.targets.first())
+        assertTrue(sut.canRequest("pubky$BEN"))
+        assertEquals(time, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a look-up without an answer keeps a contact that had an app`() = test {
+        save(BEN)
+        remember(BEN)
+
+        noAnswer(BEN)
+        assertEquals(loaded(BEN), createSut().targets.settledForGood())
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { throw AppError("offline") }
+        assertEquals(loaded(BEN), createSut().targets.settledForGood())
+
+        assertEquals(loaded(BEN), createSut().targets.first())
+    }
+
+    @Test
+    fun `a contact that had an app is offered until a look-up shows none`() = test {
+        save(ANNA, BEN)
+        remember(ANNA, BEN)
+        apps(ANNA, CONNECTED)
+        apps(BEN, NOT_CONNECTED)
+
+        createSut().targets.test {
+            assertEquals(loaded(ANNA, BEN), awaitItem())
+            assertEquals(loaded(ANNA), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(loading(ANNA), createSut().targets.first())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a request to a contact that had an app is offered at once, and no more once a look-up showed none`() = test {
+        save(BEN)
+        remember(BEN)
+        apps(BEN, NOT_CONNECTED)
+        val sut = createSut()
+
+        assertTrue(sut.canRequest("pubky$BEN"))
+        runCurrent()
+
+        assertFalse(sut.canRequest("pubky$BEN"))
+    }
+
+    @Test
+    fun `a contact that had an app is checked once after a start, whether it answers or not`() = test {
+        save(ANNA, BEN)
+        remember(ANNA, BEN)
+        apps(ANNA, CONNECTED)
+        noAnswer(BEN)
+        val sut = createSut()
+
+        repeat(2) { assertEquals(loaded(ANNA, BEN), sut.targets.settledForGood()) }
+        assertTrue(sut.canRequest("pubky$BEN"))
+
+        verifyLookUps(ANNA, 1)
+        verifyLookUps(BEN, 1)
+        createSut().targets.settledForGood()
+        verifyLookUps(ANNA, 2)
+        verifyLookUps(BEN, 2)
+    }
+
+    @Test
+    fun `a list left before its check ended keeps what was found by then`() = test {
+        save(ANNA, BEN)
+        apps(ANNA, CONNECTED)
+        noAnswer(BEN)
+
+        createSut().targets.test {
+            assertEquals(loading(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(loading(ANNA), createSut().targets.first())
+    }
+
+    @Test
+    fun `another pubky sees nothing of the contacts that had an app`() = test {
+        save(BEN)
+        remember(BEN, owner = CARL)
+        noAnswer(BEN)
+
+        assertEquals(loading(), createSut().targets.first())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `nothing is remembered of a contact removed or an identity signed out during its look-up`() = test {
+        listOf<Pair<String, () -> Unit>>(
+            "removed" to { save() },
+            "saved again" to { contactSave++ },
+            "signed out" to { signIn = PubkySignIn("pubky$ANNA", generation = 2L) },
+        ).forEach { (case, change) ->
+            save(BEN)
+            val answer = CompletableDeferred<ByteArray>()
+            whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+            val check = async { createSut().canRequest("pubky$BEN") }
+            runCurrent()
+
+            change()
+            answer.complete(CONNECTED.encodeToByteArray())
+            check.await()
+
+            assertEquals(emptySet(), stored.contactsWithApp.values.flatten().toSet(), case)
+        }
     }
 
     @Test

@@ -1,10 +1,16 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
@@ -15,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -36,6 +43,7 @@ import kotlin.time.Duration.Companion.seconds
 class PaykitRequestTargetsRepo internal constructor(
     private val pubkyRepo: PubkyRepo,
     private val pubkyService: PubkyService,
+    private val pubkyStore: PubkyStore,
     settingsStore: SettingsStore,
     private val ioDispatcher: CoroutineDispatcher,
     private val arePaymentsAvailable: Boolean,
@@ -52,13 +60,10 @@ class PaykitRequestTargetsRepo internal constructor(
         /** How the document carries its signed body. */
         private val BODY_ENCODING = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 
-        /** How long one contact's document may take before the contact is offered unchecked. */
-        private val CHECK_TIMEOUT = 10.seconds
+        /** How long the look-ups of a list may take together before the contacts left are offered unchecked. */
+        private val CHECK_TIMEOUT = 5.seconds
 
-        /** How long all the checks of a list may take together before the rest are offered unchecked. */
-        private val LIST_CHECK_TIMEOUT = 5.seconds
-
-        /** How many contacts are checked at a time. */
+        /** How many contacts of a list are looked up at a time. */
         private const val CHECK_CONCURRENCY = 8
     }
 
@@ -66,18 +71,22 @@ class PaykitRequestTargetsRepo internal constructor(
     constructor(
         pubkyRepo: PubkyRepo,
         pubkyService: PubkyService,
+        pubkyStore: PubkyStore,
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
-    ) : this(pubkyRepo, pubkyService, settingsStore, ioDispatcher, PaykitFeatureFlags.arePaymentsAvailable)
+    ) : this(pubkyRepo, pubkyService, pubkyStore, settingsStore, ioDispatcher, PaykitFeatureFlags.arePaymentsAvailable)
+
+    private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Contacts seen with an app connected, each under its save then; the others are read again with the targets.
-    private val reachable = ConcurrentHashMap<String, Long>()
+    // The contacts looked up since the app started, each under its save then.
+    private val lookedUp = ConcurrentHashMap<String, Long>()
 
     /**
-     * The contacts to offer, checked again on every collection. A contact is left out only when its pubky shows no app
-     * that could receive a request; one that can't be checked is offered, as sending is what decides.
+     * The contacts to offer. Those that had an app at their last look-up come at once and are looked up again once per
+     * start of the app, the others on every collection. A contact is left out only when its pubky shows no app that
+     * could receive a request; one that can't be checked is offered, as sending is what decides.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val targets: Flow<PaykitPaymentRequestTargets> = combine(
@@ -98,9 +107,15 @@ class PaykitRequestTargetsRepo internal constructor(
         val unchecked = unchecked(saved)
         if (unchecked != null) return@transformLatest emit(unchecked)
         val keys = saved.publicKeys
-        val known = keys.filter { isKnown(it, pubkyRepo.contactSave(it)) }
+        val known = withKnownApp(keys)
         if (known.size < keys.size) emit(targets(known, PaykitPaymentRequestTargetsStatus.Loading))
-        emit(targets(checked(keys), PaykitPaymentRequestTargetsStatus.Loaded))
+        coroutineScope {
+            val outdated = async { withoutApp(known.filterNot(::isLookedUp)) }
+            val offered = keys - withoutApp(keys - known)
+            emit(targets(offered, PaykitPaymentRequestTargetsStatus.Loaded))
+            val left = offered - outdated.await()
+            if (left != offered) emit(targets(left, PaykitPaymentRequestTargetsStatus.Loaded))
+        }
     }.flowOn(ioDispatcher)
 
     /** Loads the saved contacts again when they were never loaded, which retries a failed load. */
@@ -113,7 +128,12 @@ class PaykitRequestTargetsRepo internal constructor(
     /** Whether to offer a request to [publicKey]: a saved contact that may have an app which could receive it. */
     suspend fun canRequest(publicKey: String): Boolean = withContext(ioDispatcher) {
         val contact = pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-        contact != null && canReceive(contact.publicKey)
+        if (contact == null) return@withContext false
+        val key = listOf(contact.publicKey)
+        if (withKnownApp(key).isEmpty()) return@withContext withoutApp(key).isEmpty()
+        // Offered at once, what the look-up shows counts from the next time on.
+        if (!isLookedUp(contact.publicKey)) scope.launch { withoutApp(key) }
+        true
     }
 
     private fun targets(publicKeys: List<String>, status: PaykitPaymentRequestTargetsStatus) =
@@ -133,30 +153,69 @@ class PaykitRequestTargetsRepo internal constructor(
         }
     }
 
-    private suspend fun checked(publicKeys: List<String>): List<String> {
-        val unreachable = ConcurrentHashMap.newKeySet<String>()
-        withTimeoutOrNull(LIST_CHECK_TIMEOUT) {
-            val permits = Semaphore(CHECK_CONCURRENCY)
-            publicKeys.forEach { key ->
-                launch { permits.withPermit { if (!canReceive(key)) unreachable.add(key) } }
+    // Those of [publicKeys] that had an app at their last look-up. One looked up since the app started counts only as
+    // the same save, which a contact removed and saved again isn't.
+    private suspend fun withKnownApp(publicKeys: List<String>): List<String> {
+        val signIn = pubkyRepo.currentSignIn() ?: return emptyList()
+        val known = runSuspendCatching { pubkyStore.data.first().contactsWithApp[signIn.identity()] }
+            .onFailure { Logger.warn("Failed to read which contacts have an app", it, context = TAG) }
+            .getOrNull().orEmpty()
+        return publicKeys.filter { it in known && (lookedUp[it] == null || isLookedUp(it)) }
+    }
+
+    private fun isLookedUp(publicKey: String): Boolean =
+        lookedUp[publicKey].let { it != null && it == pubkyRepo.contactSave(publicKey) }
+
+    // Looks [publicKeys] up and returns those that show no app. What they show is remembered, also when this is
+    // cancelled on the way. A look-up without an answer changes nothing.
+    private suspend fun withoutApp(publicKeys: List<String>): Set<String> {
+        val signIn = pubkyRepo.currentSignIn()
+        if (signIn == null || publicKeys.isEmpty()) return emptySet()
+        val saves = publicKeys.associateWith { pubkyRepo.contactSave(it) }
+        val begun = ConcurrentHashMap.newKeySet<String>()
+        val hasApp = ConcurrentHashMap<String, Boolean>()
+        try {
+            withTimeoutOrNull(CHECK_TIMEOUT) {
+                val permits = Semaphore(CHECK_CONCURRENCY)
+                publicKeys.forEach { key ->
+                    launch {
+                        permits.withPermit {
+                            begun.add(key)
+                            hasAppOrNull(key)?.let { hasApp[key] = it }
+                        }
+                    }
+                }
             }
+            begun.forEach { key -> saves[key]?.let { lookedUp[key] = it } }
+        } finally {
+            withContext(NonCancellable) { remember(signIn, saves, hasApp) }
         }
-        return publicKeys.filterNot { it in unreachable }
+        return hasApp.filterValues { !it }.keys
     }
 
-    private suspend fun canReceive(publicKey: String): Boolean {
-        val save = pubkyRepo.contactSave(publicKey)
-        if (isKnown(publicKey, save)) return true
-        val hasApp = withTimeoutOrNull(CHECK_TIMEOUT) { runSuspendCatching { hasApp(publicKey) } }
-            ?.onFailure {
-                val contact = PubkyPublicKeyFormat.redacted(publicKey)
-                Logger.warn("Failed to check whether '$contact' can receive a request", it, context = TAG)
-            }?.getOrNull()
-        if (hasApp == true && save != null) reachable[publicKey] = save
-        return hasApp != false
+    private suspend fun remember(signIn: PubkySignIn, saves: Map<String, Long?>, hasApp: Map<String, Boolean>) {
+        if (hasApp.isEmpty()) return
+        runSuspendCatching {
+            pubkyStore.update { data ->
+                // Checked as the store applies the write: a sign-out ends the sign-in before it resets the store.
+                if (!pubkyRepo.isCurrent(signIn)) return@update data
+                val (with, without) = hasApp.keys.filter { pubkyRepo.contactSave(it) == saves[it] }
+                    .partition { hasApp[it] == true }
+                val identity = signIn.identity()
+                val contacts = data.contactsWithApp[identity].orEmpty() + with - without.toSet()
+                val saved = contacts.filterTo(mutableSetOf()) { pubkyRepo.contactSave(it) != null }
+                data.copy(contactsWithApp = data.contactsWithApp + (identity to saved))
+            }
+        }.onFailure { Logger.warn("Failed to remember which contacts have an app", it, context = TAG) }
     }
 
-    private fun isKnown(publicKey: String, save: Long?): Boolean = save != null && reachable[publicKey] == save
+    private fun PubkySignIn.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+
+    private suspend fun hasAppOrNull(publicKey: String): Boolean? = runSuspendCatching { hasApp(publicKey) }
+        .onFailure {
+            val contact = PubkyPublicKeyFormat.redacted(publicKey)
+            Logger.warn("Failed to check whether '$contact' can receive a request", it, context = TAG)
+        }.getOrNull()
 
     private suspend fun hasApp(publicKey: String): Boolean {
         val key = PubkyPublicKeyFormat.normalized(publicKey) ?: return false

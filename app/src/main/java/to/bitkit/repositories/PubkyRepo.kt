@@ -2048,6 +2048,7 @@ class PubkyRepo @Inject constructor(
                 contactEdits = data.withEdits(key, emptyMap()),
                 contactNames = emptyMap(),
                 contactImages = emptyMap(),
+                contactsWithApp = data.contactsWithApp - key,
                 ringContacts = data.ringContacts - key,
                 deletedContacts = data.withDeleted(signIn, listed + unlisted),
             )
@@ -4446,6 +4447,7 @@ class PubkyRepo @Inject constructor(
                 contactEdits = data.withEdits(identity, data.contactEdits[identity].orEmpty() - prefixedKey),
                 contactNames = data.contactNames - prefixedKey,
                 contactImages = data.contactImages - prefixedKey,
+                contactsWithApp = data.contactsWithApp.mapValues { it.value - prefixedKey },
                 deletedContacts = data.withDeleted(signIn, listOf(prefixedKey)),
             )
         }
