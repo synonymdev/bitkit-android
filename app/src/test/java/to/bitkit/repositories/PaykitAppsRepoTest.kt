@@ -1325,6 +1325,18 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that found the signer's records damaged is made on a new review once they are restored`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+
+        verifyBlocking(walletService) { repairSigner(wallet) }
+        assertEquals(listOf(LINK, LINK), signer.reviewed)
+        assertEquals(2, signer.approved.distinctBy { System.identityHashCode(it) }.size)
+        signer.approved.forEach { verify(it).close() }
+    }
+
+    @Test
     fun `a signer that is busy when it is to be restored is waited for`() = test {
         signer.failures += WalletException.SignerRestoreRequired()
         val answers = ArrayDeque(listOf<WalletException?>(inUse(), null))

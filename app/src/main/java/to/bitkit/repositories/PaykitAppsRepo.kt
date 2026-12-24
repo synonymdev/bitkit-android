@@ -325,7 +325,10 @@ class PaykitAppsRepo @Inject constructor(
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
         saveName(wallet, appId, clientId)
         try {
-            callSigner(wallet) { it.approveApp(app) }.also { outcome ->
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one.
+            callSigner(wallet, { it.approveApp(app) }) { signer ->
+                signer.reviewApp(authUrl).use { signer.approveApp(it) }
+            }.also { outcome ->
                 updateApprovals(wallet.signInId) { it.counting(appId, link, isOpen = !outcome.isOver) }
             }
         } catch (e: WalletException.Storage) {
@@ -719,16 +722,23 @@ class PaykitAppsRepo @Inject constructor(
         }
     }
 
-    // Paykit did nothing of a call that found the signer's records damaged, and an approval's review can still be used.
-    // So the same call is made once more after their repair.
-    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
+    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
+        callSigner(wallet, block, again = block)
+
+    // Paykit did nothing of a call that found the signer's records damaged. So the call is made once more after their
+    // repair, as [again] where the first one used something up.
+    private suspend fun <T> callSigner(
+        wallet: PaykitSigningWallet,
+        block: suspend (PaykitSigner) -> T,
+        again: suspend (PaykitSigner) -> T,
+    ): T {
         try {
             return whileInUse { walletService.withSigner(wallet, block) }
         } catch (e: WalletException.SignerRestoreRequired) {
             Logger.warn("Failed to sign: '${PaykitWalletService.describe(e)}'", context = TAG)
         }
         whileInUse { walletService.repairSigner(wallet) }
-        return whileInUse { walletService.withSigner(wallet, block) }
+        return whileInUse { walletService.withSigner(wallet, again) }
     }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again for as
