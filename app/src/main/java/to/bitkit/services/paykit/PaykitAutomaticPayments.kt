@@ -517,7 +517,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
-    private fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
+    private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
+        // Its contact can be removed while the request is looked at again.
+        if (wallet()?.admitsContact(request.payee) != true) return
         settle(request)
         _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }

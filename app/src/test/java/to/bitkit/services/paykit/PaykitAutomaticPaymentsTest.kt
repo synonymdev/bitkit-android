@@ -300,6 +300,22 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `no limit is told for a request whose contact is removed while it is looked at again`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1, sats = PER_PAYMENT + 1uL)
+        var reads = 0
+        // After the feed, as the pass begins, and once more for the request before it is decided.
+        onRequests = { if (++reads == 3) isAdmitted = false }
+
+        sut.afterReceive()
+
+        assertFalse(isAdmitted)
+        assertEquals(emptyList(), events)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
         startPaying()
         val request = receive(1)
