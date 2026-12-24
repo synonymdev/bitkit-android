@@ -85,7 +85,11 @@ fun PaykitUsdtReview(
     }
     LaunchedEffect(Unit) {
         isAutomatic = app.takeInitialSubscriptionPaymentStart()
-        if (isAutomatic) payOnceQuoted(viewModel)
+        if (!isAutomatic) return@LaunchedEffect
+        payOnceQuoted(viewModel)
+        // Nothing went out once its quote is gone, and the next one is the user's.
+        viewModel.state.first { !it.hasQuote }
+        isAutomatic = false
     }
     LaunchedEffect(state.quote, state.error) {
         if (state.quote == null && state.error == R.string.usdt__error_expired && uiState.isPaymentRequest) {
