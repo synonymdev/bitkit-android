@@ -1,9 +1,17 @@
 package to.bitkit.ui.screens.wallets.usdt
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -16,11 +24,15 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.data.SettingsData
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendUiState
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -95,5 +107,61 @@ class PaykitUsdtReviewTest {
         composeRule.runOnUiThread { isShown = false }
         composeRule.waitForIdle()
         order.verify(app).onPaymentResultShown(false)
+    }
+
+    @Test
+    fun `a first payment left at its warning or PIN is the user's from then on, and no quote of it looks automatic`() {
+        val state = MutableStateFlow(UsdtSendState(busy = true))
+        val viewModel = mock<UsdtViewModel>()
+        whenever(viewModel.wallet).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever(viewModel.settings).thenReturn(MutableStateFlow(SettingsData()))
+        whenever(viewModel.state).thenReturn(state)
+        val app = mock<AppViewModel>()
+        whenever(app.takeInitialSubscriptionPaymentStart()).thenReturn(true)
+        var review by mutableStateOf(0)
+        lateinit var back: OnBackPressedDispatcher
+        composeRule.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            AppThemeSurface {
+                key(review) {
+                    PaykitUsdtReview(
+                        uiState = SendUiState(paykitUsesUsdt = true, paykitAmount = "5", usdtRecipient = "0xabc"),
+                        app = app,
+                        onBack = {},
+                        onDone = {},
+                        onLockChange = {},
+                        viewModel = viewModel,
+                        autoPayContent = { Box(Modifier.testTag("AutoPay")) },
+                    )
+                }
+            }
+        }
+        val left = listOf(
+            UsdtSendState(warning = SanityWarning.VALUE_OVER_100_USD) to {
+                ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+                composeRule.onNodeWithTag("DialogCancel").performClick()
+                verify(viewModel).dismissWarning()
+            },
+            UsdtSendState(authenticationRequired = true) to {
+                composeRule.runOnIdle { back.onBackPressed() }
+                composeRule.waitForIdle()
+                verify(viewModel).cancelAuthentication()
+            },
+        )
+        for ((asked, leave) in left) {
+            composeRule.runOnUiThread {
+                review++
+                state.value = UsdtSendState(busy = true)
+            }
+            composeRule.onNodeWithTag("AutoPay").assertExists()
+
+            composeRule.runOnUiThread { state.value = asked }
+            composeRule.waitForIdle()
+            leave()
+            // Another quote, as once the one shown ran out.
+            composeRule.runOnUiThread { state.value = UsdtSendState(busy = true) }
+
+            composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+        }
     }
 }
