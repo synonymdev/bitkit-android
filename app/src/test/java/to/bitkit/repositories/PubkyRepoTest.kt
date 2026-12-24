@@ -2894,6 +2894,31 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `checkAdoptedSource has the Paykit store backed up before the wallet closes, also when its caller stops`() =
+        test {
+            stubAdoptedRingSource()
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf()))
+            val backup = CompletableDeferred<Unit>()
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+                backup.await()
+                Result.success(Unit)
+            }
+
+            val check = launch { sut.checkAdoptedSource() }
+            verifyBlocking(paykitWalletService, never()) { signOut() }
+            check.cancel()
+            backup.complete(Unit)
+            check.join()
+
+            inOrder(backupRepo, paykitWalletService) {
+                verify(paykitWalletService).endLists()
+                verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+                verifyBlocking(paykitWalletService) { signOut() }
+            }
+            assertTrue(sut.adoptedSourceLost.value)
+        }
+
+    @Test
     fun `stale adopted source check does not clear a newly adopted identity`() = test {
         sut.awaitInitialization()
         val oldReference = SharedPubkyContract.RING_SOURCE_PREFIX + VALID_CONTACT_KEY_B.removePrefix("pubky")

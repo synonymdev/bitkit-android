@@ -1168,12 +1168,17 @@ class PubkyRepo @Inject constructor(
                 if (currentReference != reference) return@withLock
 
                 Logger.warn("Adopted ring identity '${redacted(reference)}' is gone, clearing session", context = TAG)
-                tearingDown {
-                    stopPaykitWallet()
-                    runSuspendCatching { pubkyService.clearSessionAccess() }
-                        .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
-                    endRingRequests()
-                    clearLocalState(isPaykitWalletStopped = true)
+                // Whole: the backup ends the wallet's lists first, and a stop after that would leave an identity still
+                // signed in without them.
+                withContext(NonCancellable) {
+                    finishPaykitStoreBackup()
+                    tearingDown {
+                        stopPaykitWallet()
+                        runSuspendCatching { pubkyService.clearSessionAccess() }
+                            .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
+                        endRingRequests()
+                        clearLocalState(isPaykitWalletStopped = true)
+                    }
                 }
                 _adoptedSourceLost.update { true }
             }
