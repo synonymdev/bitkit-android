@@ -3607,6 +3607,8 @@ class AppViewModel @Inject constructor(
             isPaymentResultShown.first { it }
             if (session != sendSession) return@launch
             val isPaid = ended.state == PaykitMethodAttempt.State.PAID
+            // The USDT review shows how its transfer goes, which a payment that sent nothing doesn't have.
+            if (ended.rail == PaykitMethodAttempt.Rail.USDT && (isPaid || sentUsdtTransfer() != null)) return@launch
             pendingPaymentRepo.showedEnd(attemptId, isPaid)
             if (!isPaid) {
                 isContactPaymentUnderWay = false
@@ -3873,16 +3875,16 @@ class AppViewModel @Inject constructor(
                 if (session == sendSession) isContactPaymentUnderWay = false
                 throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
             }
-            if (attempt != null && session == sendSession) {
-                usdtPayment = attempt.attemptId to quote.id
-                pendingPaymentRepo.follow(attempt.attemptId)
-            }
-            val outcome = (result as? PaykitPayResult.Outcome)?.outcome ?: return
-            if (PaykitOutcomeRank.of(outcome) == PaykitOutcomeRank.FAILED) {
+            val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
+            if (rank == PaykitOutcomeRank.FAILED) {
                 if (session == sendSession) isContactPaymentUnderWay = false
                 throw PaykitPaymentRefusedError(
                     attempt?.failure?.description ?: R.string.wallet__payment_request_failed
                 )
+            }
+            if (attempt != null && session == sendSession) {
+                usdtPayment = attempt.attemptId to quote.id
+                followToEnd(attempt.attemptId, _sendUiState.value.amount, session)
             }
         } finally {
             finishSubmission()
@@ -7358,9 +7360,9 @@ class AppViewModel @Inject constructor(
     private fun endSendSession() {
         sendSession++
         refreshSendSwipeRunning()
-        usdtPayment?.let { (attemptId, transferId) ->
+        usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
-            when (usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }?.status) {
+            when (sentUsdtTransfer()?.status) {
                 UsdtTransferStatus.CONFIRMED -> pendingPaymentRepo.showedEnd(attemptId, isPaid = true)
                 UsdtTransferStatus.FAILED, UsdtTransferStatus.REPLACED, UsdtTransferStatus.BRIDGE_REFUNDED ->
                     pendingPaymentRepo.showedEnd(attemptId, isPaid = false)
@@ -7372,6 +7374,11 @@ class AppViewModel @Inject constructor(
         pendingPaymentRepo.leaveScreen().forEach { isPaid ->
             if (isPaid) notifyPendingPaymentSucceeded() else notifyPendingPaymentFailed()
         }
+    }
+
+    /** The transfer of the USDT payment this send made, once there is one. */
+    private fun sentUsdtTransfer() = usdtPayment?.let { (_, transferId) ->
+        usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }
     }
 
     suspend fun resetSendState(

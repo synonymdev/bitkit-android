@@ -15907,6 +15907,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a USDT payment that failed without a transfer shows the error in place of its review`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (transfer in listOf(null, UsdtTransferStatus.FAILED)) {
+            val end = CompletableDeferred<PaykitMethodAttempt?>()
+            whenever { paykitRequests.endOf("attempt") }.doSuspendableAnswer { end.await() }
+            openPending(PendingWay.USDT)
+            transfer?.let { showUsdtTransfer(it) }
+            told.clear()
+
+            sut.sendEffect.test {
+                sut.onPaymentResultShown(true)
+                end.complete(
+                    paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(state = PaykitMethodAttempt.State.FAILED),
+                )
+                advanceUntilIdle()
+                if (transfer == null) assertIs<SendEffect.NavigateToError>(awaitItem()) else expectNoEvents()
+            }
+            outcomeEffects(pending, told)
+                .apply(PaymentOutcome.Failed("attempt", "expired"), payment = null, attempt = null)
+            sut.onPaymentResultShown(false)
+            sut.hideSheet()
+            advanceUntilIdle()
+
+            assertEquals(emptyList(), told, "Transfer: $transfer")
+        }
+    }
+
+    @Test
+    fun `a refused USDT payment opens no error over the next one`() = test {
+        usePendingPayments()
+        val failed = PaymentOutcome.Failed("attempt", "no funds")
+        whenever { paykitRequests.endOf("attempt") }
+            .thenReturn(paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(state = PaykitMethodAttempt.State.FAILED))
+        openPending(PendingWay.USDT, PaykitPayResult.Outcome(failed))
+
+        sut.sendEffect.test {
+            val another = paykitAttempt(PaykitMethodAttempt.Rail.USDT).copy(attemptId = "another")
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, another))
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            sut.onPaymentResultShown(true)
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+    }
+
     /** How a payment can end, with the message that tells it once its screen is gone. */
     private val endToasts: Map<PaymentOutcome, String> = mapOf(
         PaymentOutcome.Paid("attempt", null) to "PendingPaymentSucceededToast",
