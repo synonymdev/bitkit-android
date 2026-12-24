@@ -31,6 +31,7 @@ import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -142,7 +143,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     fun `nothing counts as loaded until the wallet gave its subscriptions`() = test {
         whenever(requests.isWalletExpected()).thenReturn(true)
         whenever(requests.sentRequests()).thenReturn(emptyList())
-        val notListed = WalletException.RetryLater(mock<WalletFailure>())
+        val notListed = notListedError()
         var error: Throwable? = PaykitWalletClosedError()
         whenever(requests.recurringRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
         val sut = createSut()
@@ -179,6 +180,18 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         requestChanges.emit(Unit)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.hasLoaded, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `a load that fails for another reason ends the loading`() = test {
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.recurringRequests())
+            .doSuspendableAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.hasLoaded)
     }
 
     @Test

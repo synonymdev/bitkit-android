@@ -1344,6 +1344,43 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that found the signer's records damaged is made on a new review once they are restored`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+
+        verifyBlocking(walletService) { repairSigner(wallet) }
+        assertEquals(listOf(LINK, LINK), signer.reviewed)
+        assertEquals(2, signer.approved.distinctBy { System.identityHashCode(it) }.size)
+        signer.approved.forEach { verify(it).close() }
+    }
+
+    @Test
+    fun `an approval isn't made again under a label that the restored records name for another app`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer {
+            signer.listed = listOf(app("08", scopes = SHOP_SCOPES))
+        }
+
+        assertIs<AppLabelTakenError>(approve().exceptionOrNull())
+
+        assertEquals(1, signer.approved.size)
+    }
+
+    @Test
+    fun `the review after the records are restored refuses a link that asks for the user's files too`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer {
+            signer.grantPaths = listOf(GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null))
+        }
+
+        assertEquals(PubkyAuthRequestError.InvalidBitkitClaimCapabilities, approve().exceptionOrNull())
+
+        assertEquals(1, signer.approved.size)
+        signer.reviews.forEach { verify(it).close() }
+    }
+
+    @Test
     fun `a signer that is busy when it is to be restored is waited for`() = test {
         signer.failures += WalletException.SignerRestoreRequired()
         val answers = ArrayDeque(listOf<WalletException?>(inUse(), null))

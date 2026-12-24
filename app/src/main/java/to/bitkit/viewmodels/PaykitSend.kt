@@ -16,6 +16,7 @@ import to.bitkit.services.paykit.PaykitMethodAttempt.Rail
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
+import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.utils.AppError
 
 /** The payment to a contact that the Send sheet reviews, with the ways Paykit can make it now. */
@@ -221,7 +222,7 @@ internal enum class PaykitRefusal(
     /** Another phone goes on with the wallet, in the words of its card. */
     PAUSED(
         R.string.subscriptions__phone_paused_description,
-        "WalletPausedToast",
+        PAUSED_TOAST,
         R.string.subscriptions__phone_paused_title,
     ),
     ;

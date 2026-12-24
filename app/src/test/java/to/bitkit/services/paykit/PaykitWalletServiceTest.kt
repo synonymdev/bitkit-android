@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
@@ -43,6 +44,7 @@ import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletReconciliation
+import com.synonym.vssclient.VssException
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1193,6 +1195,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet may open later only when something couldn't be reached`() = test {
+        val failures = listOf(
+            WalletException.RetryLater(failure("transport")) to true,
+            WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
+            VssException.ConnectionException("offline") to true,
+            WalletException.UpdateRequired() to false,
+            WalletException.NotSigner() to false,
+            WalletException.Recovery(failure("certificate_refused")) to false,
+            pausedWalletError() to false,
+            WalletException.OutcomeUnknown(failure("invalid_response")) to false,
+            WalletException.Storage(StorageException.Corrupt()) to false,
+        )
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var answer: Exception? = null
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw checkNotNull(answer) }
+        for ((error, mayOpenLater) in failures) {
+            answer = error
+            sut.start(DISPATCH_ORIGIN)
+            assertEquals(mayOpenLater, sut.mayOpenLater, "$error")
+        }
+
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
+            .thenReturn(Result.failure(PubkyException.Transport("offline")))
+        sut.start(DISPATCH_ORIGIN)
+        assertTrue(sut.mayOpenLater)
+
+        // Nothing is there to open any more.
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        sut.start(DISPATCH_ORIGIN)
+        assertFalse(sut.mayOpenLater)
+    }
+
+    @Test
     fun `a wallet a newer version signed for asks for an update, whoever holds the key`() = test {
         whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
         whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.UpdateRequired() }
@@ -1986,7 +2022,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
 
-        service.onPaused()
+        service.onPaused(wallet)
         runCurrent()
 
         verify(contactLists).forgetAll()
@@ -3326,7 +3362,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
-        sut.onPaused()
+        sut.onPaused(checkNotNull(sut.nativeWallet))
         assertFailsWith<WalletException.SignerRestoreRequired> { sut.repairSigner(sut.signingWallet()) }
 
         verifyBlocking(host, never()) { restoreOwnSigner(any(), any()) }
@@ -3696,12 +3732,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         advanceTimeBy(1.seconds)
 
-        service.onPaused()
+        service.onPaused(wallet)
         advanceTimeBy(5.minutes)
 
         assertTrue(service.isPaused.value)
         verifyBlocking(wallet, times(1)) { receive() }
         verify(contactLists).forgetAll()
+    }
+
+    @Test
+    fun `a wallet replaced meanwhile doesn't pause the one that is open now`() = feedTest {
+        val service = createSut(testDispatcher)
+        val replaced = mock<NativeWallet>()
+        val open = mock<NativeWallet>()
+        service.runWallet(replaced)
+        service.runWallet(open)
+
+        service.onPaused(replaced)
+        assertFalse(service.isPaused.value)
+
+        service.onPaused(open)
+        assertTrue(service.isPaused.value)
+    }
+
+    @Test
+    fun `once a screen told of a pause, the open wallet says whether it is the one that stands still`() = feedTest {
+        val service = createSut(testDispatcher)
+        val wallet = mock<NativeWallet>()
+        service.onPauseTold()
+        assertFalse(service.isPaused.value)
+
+        service.runWallet(wallet)
+        service.onPauseTold()
+        assertFalse(service.isPaused.value)
+
+        whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL))
+        service.onPauseTold()
+        assertTrue(service.isPaused.value)
+        assertSame(wallet, service.nativeWallet)
     }
 
     @Test

@@ -1029,6 +1029,23 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `a request is paid once its allowance can be read, though after a restart only an ended one was`() = runTest {
+        val ended = allowance().copy(id = "0404", lifecycle = AllowanceStatus.ENDED, isReadyToPay = false)
+        entries.value = listOf(ended, allowance())
+        startPaying()
+        entries.value = listOf(ended)
+        val restarted = createSut()
+        val request = receive(1)
+        restarted.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        entries.value = listOf(ended, allowance())
+        restarted.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a request that is the user's stays theirs when it couldn't be read for a while`() = runTest {
         val request = receive(1, createdAtMs = 0L)
         startPaying()

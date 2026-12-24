@@ -675,7 +675,7 @@ class PaykitWalletAllowancesTest {
         assertNull(sut.entries.value)
 
         openWallet = wallet
-        doAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }.whenever(wallet).allowances()
+        doAnswer { throw notListedError() }.whenever(wallet).allowances()
         sut.refresh()
         assertNull(sut.entries.value)
 
@@ -697,6 +697,16 @@ class PaykitWalletAllowancesTest {
 
         sut.reset()
         assertEquals(emptyList(), sut.entries.value, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `a read of the allowances that fails for another reason ends the loading`() = runTest {
+        isWalletExpected = true
+        doAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }.whenever(wallet).allowances()
+
+        sut.refresh()
+
+        assertEquals(emptyList(), sut.entries.value)
     }
 
     @Test

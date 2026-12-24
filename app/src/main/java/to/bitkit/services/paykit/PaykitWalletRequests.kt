@@ -124,7 +124,7 @@ class PaykitWalletRequests internal constructor(
     /** Whether another phone goes on with the wallet, so nothing can be paid or dismissed here. */
     private val isPaused: () -> Boolean = { false },
     /** Paykit refused a payment because another phone goes on with the wallet. */
-    private val onPaused: () -> Unit = {},
+    private val onPaused: (NativeWallet) -> Unit = {},
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
@@ -294,7 +294,7 @@ class PaykitWalletRequests internal constructor(
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         isPaused = { walletService.get().isPaused.value },
-        onPaused = { walletService.get().onPaused() },
+        onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
@@ -863,7 +863,7 @@ class PaykitWalletRequests internal constructor(
             keepIfSentOut(key, payment)
             automaticResult(payment.result)
         } catch (error: WalletException) {
-            automaticResult(refusedResult(error, hasBegun = false))
+            automaticResult(refusedResult(error, wallet, hasBegun = false))
         } catch (error: NotBegun) {
             error.result
         } finally {
@@ -1128,7 +1128,7 @@ class PaykitWalletRequests internal constructor(
                 answer
             }
 
-            is PaymentDecision.Error -> refusedResult(decision.error, hasBegun = payment.attemptId != null)
+            is PaymentDecision.Error -> refusedResult(decision.error, wallet, hasBegun = payment.attemptId != null)
         }
     }
 
@@ -1190,7 +1190,7 @@ class PaykitWalletRequests internal constructor(
             null
         }
 
-    private fun refusedResult(error: WalletException, hasBegun: Boolean): PaykitPayResult {
+    private fun refusedResult(error: WalletException, wallet: NativeWallet, hasBegun: Boolean): PaykitPayResult {
         if (mayHavePaid(error, hasBegun)) {
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             return PaykitPayResult.Pending
@@ -1198,7 +1198,7 @@ class PaykitWalletRequests internal constructor(
         val failure = failure(error)
         val code = failure?.code() ?: PaykitWalletService.describe(error)
         Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
-        if (PaykitWalletService.isPaused(error)) onPaused()
+        if (PaykitWalletService.isPaused(error)) onPaused(wallet)
         val refusal = failure?.refusal()
         val attempted = refusal?.attemptedFailure()
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
@@ -2239,6 +2239,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
+    class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 
