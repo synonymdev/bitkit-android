@@ -28,6 +28,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -7135,6 +7136,49 @@ class BackupRepoTest : BaseUnitTest() {
             repo.reset()
         }
     }
+
+    @Test
+    fun `an address whose backup was started before waits only for that one`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+        val stored = Result.success(VssItem(BackupCategory.WALLET.name, byteArrayOf(), 1))
+        var attempts = 0
+        whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any())).doSuspendableAnswer {
+            attempts++
+            delay(2.seconds)
+            stored
+        }
+        val started = sut.startWalletBackup()
+        advanceTimeBy(500)
+
+        // Still running: the rest of it is waited for.
+        assertTrue(sut.backUpWalletBeforeSending(started))
+        assertEquals(2_000, currentTime)
+        // Done: nothing is.
+        assertTrue(sut.backUpWalletBeforeSending(started))
+        assertEquals(2_000, currentTime)
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `an address whose backup failed before is backed up again as it goes out, for no longer than a new one`() =
+        test {
+            stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+            val stored = Result.success(VssItem(BackupCategory.WALLET.name, byteArrayOf(), 1))
+            val offline = Result.failure<VssItem>(VssException.NetworkException("offline"))
+            whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any()))
+                .thenReturn(offline, stored)
+            assertTrue(sut.backUpWalletBeforeSending(sut.startWalletBackup()))
+            verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), any()) }
+
+            whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any())).doSuspendableAnswer {
+                delay(2.seconds)
+                offline
+            }
+            val sent = currentTime
+            assertFalse(sut.backUpWalletBeforeSending(sut.startWalletBackup()))
+            assertEquals(3_000, currentTime - sent)
+            sut.reset()
+        }
 
     @Test
     fun `wallet backup waits while a request payment's guard has no matching Paykit v0 1 proof`() = test {
