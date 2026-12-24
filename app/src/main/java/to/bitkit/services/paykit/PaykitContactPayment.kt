@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.utils.Logger
 import kotlin.time.Duration.Companion.seconds
 
 private const val WAITING_FOR_LIST = "waiting_for_list"
@@ -27,6 +28,8 @@ sealed interface PaykitContactPayment {
     data class Failure(@StringRes val message: Int) : PaykitContactPayment
 
     companion object {
+        private const val TAG = "PaykitContactPayment"
+
         /** How long 3.2 waited for the details a contact keeps for this wallet. */
         private val LIST_WAIT = 12.seconds
 
@@ -37,7 +40,7 @@ sealed interface PaykitContactPayment {
                 }
             }.fold(
                 onSuccess = { Open(it) },
-                onFailure = { Failure(requests.failureMessage(it)) },
+                onFailure = { failure(requests, it) },
             )
 
         /** Paykit asks the contact for a list itself, so [ask] runs again only once one arrives. */
@@ -85,6 +88,11 @@ sealed interface PaykitContactPayment {
                 in WITHOUT_DETAILS -> !requests.isContact(publicKey)
                 else -> false
             }
+
+        private fun failure(requests: PaykitWalletRequests, error: Throwable): Failure {
+            Logger.warn("A contact can't be paid now: '${PaykitWalletService.describe(error)}'", context = TAG)
+            return Failure(requests.failureMessage(error))
+        }
 
         /** Whether [publicKey] lists public details this wallet may pay. */
         suspend fun hasPublicDestinations(requests: PaykitWalletRequests, publicKey: String): Boolean =

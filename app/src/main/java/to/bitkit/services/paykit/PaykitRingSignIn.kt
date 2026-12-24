@@ -268,6 +268,7 @@ class PaykitRingSignIn<W>(
     suspend fun install(identity: String): W? {
         val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
         val approved = state.enrollment.withRingSession(state.sessionSecret ?: return null)
+            .after(enrollmentStore.load())
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
         return try {
             steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))

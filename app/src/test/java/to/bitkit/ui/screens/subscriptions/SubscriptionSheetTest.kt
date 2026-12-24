@@ -5,6 +5,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import com.synonym.paykit.RequestId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -14,10 +16,12 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.stub
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
@@ -25,6 +29,7 @@ import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -45,45 +50,84 @@ class SubscriptionSheetTest {
     )
     private val running = proposal.copy(isSubscribed = true)
 
-    private var received = proposal
+    private var received: PaykitIncomingRequest? = proposal
+    private val requestChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val requests = mock<PaykitWalletRequests> {
-        on { changes } doReturn MutableSharedFlow()
-        onBlocking { recurringRequests() } doSuspendableAnswer { listOf(received) }
+        on { changes } doReturn requestChanges
+        on { storeVersion } doReturn MutableStateFlow(0L)
+        onBlocking { recurringRequests() } doSuspendableAnswer { listOfNotNull(received) }
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
-            running
+            PaykitFirstPayment(running)
         }
     }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
 
-    private val opened = mutableListOf<PaykitIncomingRequest>()
+    private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
     private var isLocked = false
 
     @Test
     fun `subscribing opens the payment due now, and the review doesn't close before its sheet is there`() {
-        showReview()
+        show(SubscriptionRoute.Review(proposal.key))
 
+        swipe()
+
+        assertEquals(listOf(PaykitFirstPayment(running)), opened)
+        assertEquals(0, closed)
+        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `its sheet stays while a subscription is being canceled`() {
+        received = running
+        val answer = CompletableDeferred<Unit>()
+        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { answer.await() } }
+        show(SubscriptionRoute.Cancel(running.key))
+
+        swipe()
+        assertTrue(isLocked)
+        assertEquals(0, closed)
+
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+        assertFalse(isLocked)
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `its sheet can be closed once the subscription being canceled is gone`() {
+        received = running
+        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { awaitCancellation() } }
+        show(SubscriptionRoute.Cancel(running.key))
+        swipe()
+        assertTrue(isLocked)
+
+        received = null
+        requestChanges.tryEmit(Unit)
+        composeRule.waitForIdle()
+
+        assertFalse(isLocked)
+        assertEquals(0, closed)
+    }
+
+    private fun swipe() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
             repeat(20) { moveBy(Offset(x = width * 0.25f, y = 0f)) }
             up()
         }
         composeRule.waitForIdle()
-
-        assertEquals(listOf(running), opened)
-        assertEquals(0, closed)
-        assertFalse(isLocked)
     }
 
-    private fun showReview() {
-        val viewModel = SubscriptionsViewModel(requests, pubkyRepo)
+    private fun show(route: SubscriptionRoute) {
+        val viewModel = SubscriptionsViewModel(mock(), requests, pubkyRepo)
         composeRule.setContent {
             AppThemeSurface {
                 SubscriptionSheet(
                     viewModel = viewModel,
-                    initialRoute = SubscriptionRoute.Review(proposal.key),
+                    initialRoute = route,
                     onClose = { closed++ },
                     onPay = { opened += it },
                     onLockChange = { isLocked = it },

@@ -49,6 +49,7 @@ import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
+import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -76,6 +77,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val CLIENT_ID = "shop.example"
         private const val RECORD_PATH = "/pub/paykit/v0/apps/07"
+        private val SIGNER_ID = ByteArray(16) { 9 }
         private val SHOP = PubkyAuthShop(appId = "07", label = "shop-1", requestHash = "0a")
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
         private val SHOP_SCOPES = scopes(SHOP.label)
@@ -367,6 +369,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     fun `a failed save tells how other approvals ended`() = test {
         signer.failures += WalletException.Storage(StorageException.Full())
         signer.resumed = ResumedAppApprovals(
+            SIGNER_ID,
             listOf(ResumedAppApproval("08".fromHex(), AppApprovalOutcome.COMPLETED)),
             periodicWorkError = null,
         )
@@ -417,7 +420,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val ends = mapOf(
             AppApprovalOutcome.COMPLETED to resumedApprovals(AppApprovalOutcome.COMPLETED),
             AppApprovalOutcome.DROPPED to resumedApprovals(AppApprovalOutcome.DROPPED),
-            AppApprovalOutcome.UNCONFIRMED to ResumedAppApprovals(emptyList(), null),
+            AppApprovalOutcome.UNCONFIRMED to ResumedAppApprovals(SIGNER_ID, emptyList(), null),
         )
         signer.outcome = AppApprovalOutcome.PENDING
         sut.untoldOutcomes.test {
@@ -1009,7 +1012,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             resume(AppApprovalOutcome.COMPLETED)
             awaitItem()
 
-            signer.resumed = ResumedAppApprovals(emptyList(), null)
+            signer.resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
             signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
             sut.resumeOnce()
             awaitItem()
@@ -1290,7 +1293,94 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             assertIsSameKind(error, sut.disconnect(SHOP.appId).exceptionOrNull())
         }
 
-        assertEquals(listOf("revoke 07", "revoke 07"), signer.disconnects)
+        // Once more after the signer's records were restored.
+        assertEquals(List(3) { "revoke 07" }, signer.disconnects)
+    }
+
+    @Test
+    fun `a disconnect whose signer can't be restored again is not finished by what another device did`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        signer.revokeFailure = WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw PaykitSignerRestoreUsed() }
+
+        assertIsSameKind(PaykitSignerRestoreUsed(), sut.disconnect(SHOP.appId).exceptionOrNull())
+
+        assertEquals(listOf("revoke 07"), signer.disconnects)
+        assertTrue(stored.value.disconnectedApps.isEmpty())
+    }
+
+    @Test
+    fun `a call that finds the signer's records damaged is made again once they are restored`() = test {
+        val damaged = WalletException.SignerRestoreRequired()
+        signer.listed = listOf(app(SHOP.appId))
+        signer.failures += damaged
+        assertEquals(listOf(SHOP.appId), sut.loadApps().getOrThrow().map { it.appId })
+        verifyBlocking(walletService, times(1)) { repairSigner(wallet) }
+
+        signer.reviewFailures += damaged
+        signer.approveFailures += damaged
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+        verifyBlocking(walletService, times(3)) { repairSigner(wallet) }
+        assertEquals(2, signer.approved.size)
+    }
+
+    @Test
+    fun `a signer that is busy when it is to be restored is waited for`() = test {
+        signer.failures += WalletException.SignerRestoreRequired()
+        val answers = ArrayDeque(listOf<WalletException?>(inUse(), null))
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { answers.removeFirst()?.let { throw it } }
+
+        assertTrue(sut.loadApps().isSuccess)
+
+        assertTrue(answers.isEmpty())
+    }
+
+    @Test
+    fun `a signer that can't be restored fails the call, which isn't made again`() = test {
+        val errors = listOf(PaykitSignerRestoreUsed(), WalletException.NotSigner(), WalletException.UpdateRequired())
+        for (error in errors) {
+            signer.failures += WalletException.SignerRestoreRequired()
+            doSuspendableAnswer { throw error }.whenever(walletService).repairSigner(wallet)
+
+            assertIsSameKind(error, sut.loadApps().exceptionOrNull())
+        }
+        assertTrue(signer.failures.isEmpty())
+    }
+
+    @Test
+    fun `the signer id a resume names is kept`() = test {
+        resume()
+
+        verifyBlocking(walletService) { keepSignerId(wallet, SIGNER_ID) }
+    }
+
+    @Test
+    fun `periodic work that finds the signer's records damaged restores them and resumes again`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve()
+        val damaged = WalletException.SignerRestoreRequired()
+        signer.resumedFirst += resumedApprovals(AppApprovalOutcome.COMPLETED, periodicWorkError = damaged)
+
+        // What the first resume ended isn't named again.
+        resume()
+
+        assertEquals(2, signer.resumes)
+        verifyBlocking(walletService, times(1)) { repairSigner(wallet) }
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes)
+        assertFalse(sut.isResumeDue())
+    }
+
+    @Test
+    fun `what a resume answered counts also when the signer's records can't be restored`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        approve()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw PaykitSignerRestoreUsed() }
+
+        resume(AppApprovalOutcome.COMPLETED, periodicWorkError = WalletException.SignerRestoreRequired())
+
+        verifyBlocking(walletService) { repairSigner(wallet) }
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes)
+        assertTrue(sut.isResumeDue())
     }
 
     @Test
@@ -1492,7 +1582,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         backgroundScope.launch { sut.followPendingApprovals() }
         approve()
 
-        signer.resumed = ResumedAppApprovals(emptyList(), null)
+        signer.resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
         sut.untoldOutcomes.test {
             advanceTimeBy(10.minutes)
             assertEquals(AppApprovalOutcome.UNCONFIRMED, awaitItem())
@@ -1512,7 +1602,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     private fun resumedApprovals(vararg outcomes: AppApprovalOutcome, periodicWorkError: WalletException? = null) =
-        ResumedAppApprovals(outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
+        ResumedAppApprovals(SIGNER_ID, outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
 
@@ -1523,7 +1613,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val approveFailures = ArrayDeque<WalletException>()
         val failures = ArrayDeque<WalletException>()
         var outcome = AppApprovalOutcome.COMPLETED
-        var resumed = ResumedAppApprovals(emptyList(), null)
+        var resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
+        val resumedFirst = ArrayDeque<ResumedAppApprovals>()
         var approveGate: CompletableDeferred<Unit>? = null
         var resumeGate: CompletableDeferred<Unit>? = null
         var resumes = 0
@@ -1575,7 +1666,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             resumes++
             resumeGate?.await()
             failures.removeFirstOrNull()?.let { throw it }
-            return resumed
+            return resumedFirst.removeFirstOrNull() ?: resumed
         }
     }
 }

@@ -52,10 +52,8 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.CoreService
 import to.bitkit.services.paykit.PaykitBitcoin
-import to.bitkit.services.paykit.PaykitFeedReadEnd
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
-import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -105,7 +103,6 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     private val usdtRail = mock<PaykitUsdtLiveRail>()
     private val wallet = mock<NativeWallet>()
     private val backupRepo = mock<BackupRepo>()
-    private val walletRequests = mock<PaykitWalletRequests>()
     private var held = listOf<PublicEndpoint>()
     private val isSetupPending = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
@@ -122,7 +119,6 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         pubkyStore = pubkyStore,
         pubkyRepo = Lazy { pubkyRepo },
         backupRepo = Lazy { backupRepo },
-        walletRequests = Lazy { walletRequests },
         clock = clock,
     )
 
@@ -324,37 +320,52 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `retries an edit refused while a record read is owed after a receive the requests handle`() = test {
-        var calls = 0
-        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
-            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            PublicationState.Published
-        }
+    fun `an edit refused until the signer renews the app stays owed until after a later receive`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_renewal_refused")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
 
-        sut.syncIfOwed(wallet)
+        repeat(2) { sut.syncIfOwed(wallet) }
 
-        val order = inOrder(wallet, walletRequests)
-        order.verify(wallet).setPublicEndpoints(any(), anyOrNull())
-        order.verify(walletRequests).readFeed(wallet)
-        order.verify(wallet).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isNotEmpty())
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
         verify(wallet, never()).receive()
     }
 
     @Test
-    fun `retries a withdrawal refused while a record read is owed after a receive the requests handle`() = test {
-        var calls = 0
-        whenever { wallet.removePublicEndpoint(any()) }.thenAnswer {
-            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            PublicationState.Published
-        }
+    fun `an edit refused while a record read is owed stays owed until after a later receive`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
 
-        assertTrue(sut.handleNotice(wallet, notice(withdrawn = listOf(ONCHAIN))))
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isEmpty())
 
-        val order = inOrder(wallet, walletRequests)
-        order.verify(wallet).removePublicEndpoint(ONCHAIN)
-        order.verify(walletRequests).readFeed(wallet)
-        order.verify(wallet).removePublicEndpoint(ONCHAIN)
-        order.verify(wallet).acknowledgeNotice("notice-1")
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+        verify(wallet, never()).receive()
+    }
+
+    @Test
+    fun `a notice whose withdrawal is refused while a record read is owed waits for a later receive`() = test {
+        whenever { wallet.removePublicEndpoint(any()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }
+            .thenReturn(PublicationState.Published)
+        val notice = notice(withdrawn = listOf(ONCHAIN))
+
+        assertFailsWith<WalletException.RetryLater> { sut.handleNotice(wallet, notice) }
+        verify(wallet, times(1)).removePublicEndpoint(ONCHAIN)
+        verify(wallet, never()).acknowledgeNotice(any())
+
+        assertTrue(sut.handleNotice(wallet, notice))
+        verify(wallet).acknowledgeNotice("notice-1")
         verify(wallet, never()).receive()
     }
 
@@ -367,8 +378,9 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
 
         verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
-        val recovery = WalletException.Recovery(failure("public_endpoint_change_pending"))
-        assertTrue(PublicPaykitRepo.isChangePending(recovery))
+        val pending = failure("public_endpoint_change_pending")
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.Recovery(pending)))
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.RetryLater(pending)))
         assertFalse(PublicPaykitRepo.isChangePending(WalletException.NeedsUser(failure("not_now"))))
     }
 
@@ -401,7 +413,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
             }
         sut.syncIfOwed(wallet)
 
-        sut.withdraw(wallet, isRunning = false)
+        sut.withdraw(wallet)
 
         assertTrue(held.isEmpty())
         assertTrue(sut.isTakenDown)
@@ -629,23 +641,20 @@ class PublicPaykitRepoTest : BaseUnitTest() {
 
     @Test
     fun `a withdrawal waits for a pass that is still ending after its feed was stopped`() = test {
-        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
-        val making = CompletableDeferred<Unit>()
+        val publishing = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<Unit>()
-        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
-            withContext(NonCancellable) {
-                making.complete(Unit)
-                ended.await()
-            }
-            Result.success(INVOICE)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer {
+            if (publishing.complete(Unit)) withContext(NonCancellable) { ended.await() }
+            held = it.getArgument(0)
+            PublicationState.Published
         }
         val feed = launch { sut.syncIfOwed(wallet) }
-        making.await()
+        publishing.await()
         feed.cancel()
         val withdrawal = launch { sut.withdraw(wallet) }
         yield()
         try {
-            verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
+            verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
         } finally {
             ended.complete(Unit)
         }
@@ -655,13 +664,81 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal doesn't wait for a call the node is held up in`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        val calling = CompletableDeferred<Unit>()
+        val synced = CompletableDeferred<Unit>()
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            withContext(NonCancellable) {
+                calling.complete(Unit)
+                synced.await()
+            }
+            Result.success(INVOICE)
+        }
+        val pass = launch { sut.syncIfOwed(wallet) }
+        calling.await()
+
+        val withdrawn = withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) }
+        synced.complete(Unit)
+        pass.join()
+
+        assertNotNull(withdrawn)
+        assertTrue(held.isEmpty())
+        assertEquals("", settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `an option switched off or an invoice paid while the offer is made isn't published once more`() = test {
+        val lightning = PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val onchain = PublicEndpoint(ONCHAIN, ADDRESS)
+        val cases = listOf<Triple<String, (SettingsData) -> SettingsData, List<PublicEndpoint>>>(
+            Triple("on-chain off", { it.copy(publicPaykitOnchainEnabled = false) }, listOf(lightning)),
+            Triple("lightning off", { it.copy(publicPaykitLightningEnabled = false) }, listOf(onchain)),
+            Triple("sharing off", { it.copy(sharesPublicPaykitEndpoints = false) }, emptyList()),
+            Triple("invoice paid", { it.copy(publicPaykitBolt11 = "") }, listOf(onchain)),
+        )
+        for ((name, change, expected) in cases) {
+            settings.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitUsdtEnabled = false)
+            whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+                .thenReturn(Result.success(INVOICE))
+            whenever { reservations.currentOrRotatedPublicAddress(any()) }.doSuspendableAnswer {
+                settings.update(change)
+                Result.success(ADDRESS)
+            }
+            sut.requestSync()
+
+            sut.syncIfOwed(wallet)
+
+            assertEquals(expected, held, name)
+        }
+    }
+
+    @Test
+    fun `an invoice spark made goes down once spark is exiting, with a new one in its place if there can be`() = test {
+        whenever { lightningRepo.isSparkInvoice(INVOICE, PAYMENT_HASH.toHex()) }.thenReturn(true)
+        sut.syncIfOwed(wallet)
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE) in held)
+
+        whenever(lightningRepo.isSparkExiting()).thenReturn(true)
+        sut.syncIfOwed(wallet)
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE) in held)
+
+        whenever { lightningRepo.isSparkInvoice(eq(NEW_INVOICE), any()) }.thenReturn(true)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")))
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(PublicEndpoint(ONCHAIN, ADDRESS)), held)
+    }
+
+    @Test
     fun `a withdrawal whose time ran out before it began still drops the invoice`() = test {
         sut.syncIfOwed(wallet)
         val published = held
         val opened = CompletableDeferred<Unit>()
         val teardown = launch {
             withContext(NonCancellable) { opened.await() }
-            sut.withdraw(wallet, isRunning = false)
+            sut.withdraw(wallet)
         }
         yield()
         teardown.cancel()
@@ -942,33 +1019,22 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an offer of another phone that the read before the withdrawal brings goes down too`() = test {
+    fun `an offer of another phone that a read after the refused withdrawal brings goes down too`() = test {
         sut.syncIfOwed(wallet)
-        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
-            held = it.getArgument(0)
-            PublicationState.Owed("connect")
-        }
-        sut.withdraw(wallet)
-        assertTrue(held.isEmpty())
         var isReadOwed = true
-        whenever { walletRequests.readFeed(any()) }.thenAnswer {
-            isReadOwed = false
-            held = listOf(PublicEndpoint(ONCHAIN, NEW_ADDRESS))
-            PaykitFeedReadEnd.COMPLETE
-        }
-        whenever { wallet.updateOwnRecord() }.thenAnswer {
-            if (isReadOwed) throw WalletException.RetryLater(failure("record_read_owed"))
-            PublicationState.Published
-        }
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
             if (isReadOwed) throw WalletException.RetryLater(failure("record_read_owed"))
             held = it.getArgument(0)
             PublicationState.Published
         }
 
-        sut.withdraw(wallet)
+        assertFailsWith<WalletException.RetryLater> { sut.withdraw(wallet) }
+        assertFalse(sut.isTakenDown)
 
-        assertFalse(isReadOwed)
+        isReadOwed = false
+        held = listOf(PublicEndpoint(ONCHAIN, NEW_ADDRESS))
+        sut.syncIfOwed(wallet)
+
         assertTrue(held.isEmpty())
         assertTrue(sut.isTakenDown)
     }
@@ -1012,6 +1078,21 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.resume()
         sut.syncIfOwed(wallet)
         assertTrue(held.isNotEmpty())
+    }
+
+    @Test
+    fun `a published usdt address stays while it cannot be read`() = test {
+        assumeTrue(Env.isUsdtEnabled)
+        settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
+        whenever { usdtRail.ownAddress() }.thenReturn(USDT_ADDRESS)
+        sut.syncIfOwed(wallet)
+        val published = held
+
+        whenever { usdtRail.ownAddress() }.thenAnswer { throw IllegalStateException("locked") }
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+
+        assertEquals(published, held)
     }
 
     @Test

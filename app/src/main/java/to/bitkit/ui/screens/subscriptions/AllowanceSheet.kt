@@ -84,7 +84,8 @@ fun AllowanceSheet(
     LaunchedEffect(viewModel) { viewModel.refresh() }
     LaunchedEffect(uiState.isWorking) { onLockChange(uiState.isWorking) }
 
-    if (!uiState.isLoaded) {
+    // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
+    if (!uiState.isLoaded && route != AllowanceRoute.Set) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()

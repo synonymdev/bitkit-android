@@ -10,6 +10,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
@@ -69,6 +70,7 @@ import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -123,6 +125,12 @@ class WalletRepo @Inject constructor(
     private var receiveCacheValidationFailed = false
     private var pendingReceiveValidation: String? = null
     private var committedReceiveBip21 = ""
+
+    // Held while an address is prepared, so a request sent meanwhile gets that one and joins its backup.
+    private val requestAddressMutex = Mutex()
+
+    /** The backup started for each address of a request that wasn't sent yet, by the address. */
+    private val requestAddressUploads = ConcurrentHashMap<String, Deferred<Boolean>>()
 
     init {
         repoScope.launch {
@@ -928,6 +936,7 @@ class WalletRepo @Inject constructor(
 
     fun resetState() {
         resetRequestTags()
+        requestAddressUploads.clear()
         _walletState.update {
             WalletState(walletExists = it.walletExists, walletResetRecovery = it.walletResetRecovery)
         }
@@ -954,11 +963,35 @@ class WalletRepo @Inject constructor(
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
     }
 
+    /**
+     * Makes the address for the next request to [contact] and starts its backup, so sending the request waits for
+     * neither. The next one gets it even if the user leaves without sending this one.
+     */
+    suspend fun prepareRequestAddress(contact: String): Result<String> = runSuspendCatching {
+        requestAddressMutex.withLock {
+            // An import of another phone's reservations comes first, so both never give out the same address.
+            backupRepo.awaitReservationImport()
+            val address = privatePaykitAddressReservationRepo.prepareRequestAddress(contact).getOrThrow()
+            val upload = requestAddressUploads[address]
+            if (upload == null || (upload.isCompleted && !upload.await())) {
+                requestAddressUploads[address] = backupRepo.startWalletBackup()
+            }
+            address
+        }
+    }
+
     /** An address for one payment request to [contact], which Receive never shows, to be sent once this returns. */
-    suspend fun newRequestAddress(contact: String): Result<String> {
-        backupRepo.awaitReservationImport()
-        return privatePaykitAddressReservationRepo.newContactAddress(contact)
-            .onSuccess { backupRepo.backUpWalletBeforeSending() }
+    suspend fun newRequestAddress(contact: String): Result<String> = runSuspendCatching { takeRequestAddress(contact) }
+
+    private suspend fun takeRequestAddress(contact: String): String {
+        while (true) {
+            val address = prepareRequestAddress(contact).getOrThrow()
+            backupRepo.backUpWalletBeforeSending(requestAddressUploads[address])
+            // Only now, as the backup can show that another phone reserved it too.
+            val isTaken = privatePaykitAddressReservationRepo.takeRequestAddress(address)
+            requestAddressUploads.remove(address)
+            if (isTaken) return address
+        }
     }
 
     /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */

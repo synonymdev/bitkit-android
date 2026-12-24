@@ -139,6 +139,7 @@ class PubkyChoiceViewModel @Inject constructor(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.profile__auth_error_title),
         description = error.toastDescription(context),
+        waitsForUnlock = true,
     )
 
     fun clearProfileNavigation() {

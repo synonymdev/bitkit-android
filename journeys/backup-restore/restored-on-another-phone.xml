@@ -1,0 +1,28 @@
+<journey name="Restored On Another Phone">
+  <description>
+    A wallet restored on a second phone pauses requests, subscriptions and automatic payments on the first one, which
+    keeps its lists readable and pays nothing until the user taps Use This Phone. That pauses the second phone in its
+    turn. Ordinary Bitcoin payments go on. Needs three instances built with
+    `PaykitFeatureFlags.arePaymentsAvailable` set to true: "first" with a Pubky profile, a contact and savings above
+    50,000 sats, "contact", which is that contact and has "first" saved, and "second", a fresh install. Use a disposable
+    regtest wallet without Lightning channels, as "first" and "second" share one recovery phrase.
+  </description>
+  <actions>
+    <action>Launch the E2E Bitkit app on "first" and "contact"; on "contact" open the drawer menu, tap Subscriptions, tap the Payments tab (id "Tab-payments") and send "first" a one-time Payment Request for $2 with the note "Before"</action>
+    <action>On "first", close the confirmation without paying, then open Settings, the "Security" tab (id "Tab-security") and "Data Backups" (id "BackupSettings"), and wait on the list (id "BackupScrollView") until no row reports a backup that is still running</action>
+    <action>On "first", open Settings, the "Security" tab, "Back Up Your Money" (id "BackupWallet"), continue past the intro (id "BackupIntroViewContinue"), tap to reveal the phrase (id "TapToReveal") and record the phrase from the word grid (id "SeedContainer")</action>
+    <action>On "second", tap "Restore" (id "RestoreWallet"), then "MultipleDevices-button", enter the recorded words into the word inputs (id "Word-0" onwards), tap Restore (id "RestoreButton"), wait for the restore to finish and tap "Get Started" (id "GetStartedButton")</action>
+    <action>On "second", open the drawer menu, tap Subscriptions, tap the Payments tab and verify the "Before" row (id "PaymentRequestRow-&lt;requestHash&gt;") is listed and no card "Payments paused on this phone" shows</action>
+    <action>On "first", open the drawer menu, tap Subscriptions and wait up to two minutes for the card "Payments paused on this phone" (id "WalletPaused") above the list</action>
+    <action>On "first", tap the Payments tab, open the "Before" row and verify its details show without a Pay or Dismiss button</action>
+    <action>On "contact", send "first" a one-time Payment Request for $2 with the note "After"; verify its confirmation (id "PaymentRequestConfirm") opens on "second" and nothing opens on "first"</action>
+    <action>On "second", complete Swipe To Pay and verify Bitcoin Sent shows about $2.00</action>
+    <action>Terminate and relaunch Bitkit on "first", open the drawer menu, tap Subscriptions and verify the card is still there</action>
+    <action>On "second", open "Data Backups" and wait until no row reports a backup that is still running</action>
+    <action>On "first", tap "Use This Phone" (id "WalletPausedUseThisPhone") and wait up to one minute until the card is gone</action>
+    <action>On "first", tap the Payments tab and verify the "After" row is listed as paid and the "Before" row can be paid</action>
+    <action>On "second", open the drawer menu, tap Subscriptions and wait up to two minutes for the card "Payments paused on this phone"</action>
+    <action>On "first", open the "Before" row, pay it and verify Bitcoin Sent shows about $2.00</action>
+    <action>On "contact", tap the Payments tab and verify "Before" and "After" are each listed as paid once</action>
+  </actions>
+</journey>

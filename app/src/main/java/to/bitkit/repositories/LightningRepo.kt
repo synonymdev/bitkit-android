@@ -1635,7 +1635,7 @@ class LightningRepo @Inject constructor(
     }
 
     // The node takes a change before the settings do, so one it refuses leaves them alone, with the types a merged
-    // backup adds meanwhile. Both are done also when the screen that asked is closed by then.
+    // backup adds meanwhile. Both are done, and announced, also when the screen that asked is closed by then.
     private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> =
         runSuspendCatching {
             withContext(NonCancellable) {
@@ -1648,8 +1648,8 @@ class LightningRepo @Inject constructor(
                         addressTypesToMonitor = (watched + selectedType + DEFAULT_ADDRESS_TYPE_STRING).distinct(),
                     )
                 }
+                _monitoredTypesVersion.update { it + 1 }
             }
-            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
         }.onFailure { Logger.error("updateAddressType failed", it, context = TAG) }
@@ -1700,8 +1700,10 @@ class LightningRepo @Inject constructor(
                 ?.let { return Result.failure(it) }
         }
         return runSuspendCatching {
-            withContext(NonCancellable) { if (enabled) startMonitoring(addressType) else stopMonitoring(addressType) }
-            _monitoredTypesVersion.update { it + 1 }
+            withContext(NonCancellable) {
+                if (enabled) startMonitoring(addressType) else stopMonitoring(addressType)
+                _monitoredTypesVersion.update { it + 1 }
+            }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
         }.onFailure { Logger.error("setMonitoring failed", it, context = TAG) }
@@ -1723,6 +1725,9 @@ class LightningRepo @Inject constructor(
             updateMonitoredTypes { types -> types + addressType.toSettingsString() }
             throw it
         }
+        // The node lets go of it only after a sync, and until then the merge finds it watched.
+        val isBack = addressType.toSettingsString() in settingsStore.data.first().addressTypesToMonitor
+        if (isBack) startMonitoring(addressType)
     }
 
     private suspend fun updateMonitoredTypes(change: (List<String>) -> List<String>) = settingsStore.update {
@@ -1991,7 +1996,10 @@ class LightningRepo @Inject constructor(
 
     /** While Spark receives in the node's place, an invoice the node made can't be paid and needs one from Spark. */
     suspend fun needsSparkInvoice(bolt11: String, paymentHash: String): Boolean =
-        isReceivedOnSparkBeforeNodeRuns() && !sparkRepo.madeInvoice(bolt11, paymentHash)
+        isReceivedOnSparkBeforeNodeRuns() && !isSparkInvoice(bolt11, paymentHash)
+
+    suspend fun isSparkInvoice(bolt11: String, paymentHash: String): Boolean =
+        sparkRepo.madeInvoice(bolt11, paymentHash)
 
     private suspend fun <T> executeWithoutNode(
         operationName: String,
@@ -3365,6 +3373,10 @@ class LightningRepo @Inject constructor(
         Result.success(payments)
     }
 
+    /** When the node last synced its on-chain wallet, also by itself, in this run or an earlier one. */
+    val lastOnchainSyncAt: Instant?
+        get() = lightningService.status?.latestOnchainWalletSyncTimestamp?.let { Instant.fromEpochSeconds(it.toLong()) }
+
     suspend fun getAddressBalance(address: String): Result<ULong> = executeWhenNodeRunning("getAddressBalance") {
         runCatching {
             lightningService.getAddressBalance(address)
@@ -3616,6 +3628,9 @@ class LightningRepo @Inject constructor(
 
     /** Whether Spark can receive, which it does without the node. */
     fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
+
+    /** Whether Spark is being left for good, so that its invoices can't be paid any more. */
+    fun isSparkExiting(): Boolean = sparkRepo.state.value.isExiting
 
     /**
      * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs while it is starting, stopping or has a start queued,

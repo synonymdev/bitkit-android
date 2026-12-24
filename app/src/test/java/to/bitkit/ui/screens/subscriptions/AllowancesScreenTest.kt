@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.subscriptions
 import android.app.Application
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,17 +73,19 @@ class AllowancesScreenTest {
     private val currencyRepo: CurrencyRepo = mock()
     private val settingsStore: SettingsStore = mock()
 
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry()))
     private val pause = MutableStateFlow<PaykitAllowancePause?>(PaykitAllowancePause.LEDGER_BEHIND)
     private val hasLedgerAlarm = MutableStateFlow(false)
     private var isHostShown by mutableStateOf(true)
     private var allowanceClicks = 0
+    private var pausedCard by mutableStateOf<(@Composable () -> Unit)?>(null)
     private lateinit var viewModel: AllowancesViewModel
 
     @Before
     fun setUp() {
         whenever(app.pinAttemptsRemaining).thenReturn(MutableStateFlow(Env.PIN_ATTEMPTS))
         whenever { app.validatePin(any()) }.thenReturn(true)
-        whenever(walletAllowances.entries).thenReturn(MutableStateFlow(listOf(entry())))
+        whenever(walletAllowances.entries).thenReturn(entries)
         whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
         whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
         whenever { walletAllowances.refresh() }.thenReturn(Result.success(Unit))
@@ -115,6 +118,7 @@ class AllowancesScreenTest {
                                 topPadding = 0.dp,
                                 onClickAdd = {},
                                 onClickAllowance = { allowanceClicks++ },
+                                walletPausedCard = pausedCard,
                                 viewModel = viewModel,
                             )
                         }
@@ -201,6 +205,26 @@ class AllowancesScreenTest {
                 composeRule.onNodeWithTag("AllowancesResume").assertExists()
             }
         }
+    }
+
+    @Test
+    fun `while another phone goes on with the wallet its card stands alone and only its tap goes on here`() {
+        var taps = 0
+        pausedCard = { WalletPausedCard(isWorking = false, onClickUseThisPhone = { taps++ }) }
+
+        composeRule.onNodeWithTag("WalletPaused").assertExists()
+        composeRule.onNodeWithTag("AllowancesPaused").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowancesResume").assertDoesNotExist()
+        assertEquals(0, taps)
+
+        click("WalletPausedUseThisPhone")
+
+        assertEquals(1, taps)
+
+        // Also while the wallet closes and opens again, and when it paused before it gave its first list.
+        entries.value = null
+        composeRule.onNodeWithTag("WalletPaused").assertExists()
+        composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
     }
 
     @Test

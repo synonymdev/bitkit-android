@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -49,6 +48,7 @@ import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -91,13 +91,13 @@ class AllowancesViewModel @Inject constructor(
         }
     }
 
-    private val allowances: Flow<ImmutableList<AllowanceUi>> = combine(
-        walletAllowances.entries.filterNotNull(),
+    private val allowances: Flow<ImmutableList<AllowanceUi>?> = combine(
+        walletAllowances.entries,
         pubkyRepo.contacts,
         currencyRepo.currencyState,
         now,
     ) { entries, contacts, _, now ->
-        entries.map { it.toUi(contacts, now) }.toImmutableList()
+        entries?.map { it.toUi(contacts, now) }?.toImmutableList()
     }
 
     // Who can be asked is checked over the network, which the Allowances never wait for.
@@ -122,8 +122,8 @@ class AllowancesViewModel @Inject constructor(
         },
     ) { allowances, contacts, (isWorking, failures), authorization, pause ->
         AllowancesUiState(
-            isLoaded = true,
-            allowances = allowances,
+            isLoaded = allowances != null,
+            allowances = allowances ?: persistentListOf(),
             contacts = contacts,
             isWorking = isWorking,
             authorization = authorization,
@@ -209,7 +209,8 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
             val result = withContext(NonCancellable) {
-                action().onFailure { toastError(errorDescription(it)) }.also { isWorking.update { false } }
+                action().onFailure { if (!ToastEventBus.sendPaused(it, context)) toastError(errorDescription(it)) }
+                    .also { isWorking.update { false } }
             }
             // With its sheet gone, closing would close the one open now.
             ensureActive()

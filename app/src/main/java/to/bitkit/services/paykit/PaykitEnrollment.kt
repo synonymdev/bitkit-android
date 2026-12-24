@@ -2,8 +2,10 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
@@ -27,7 +29,9 @@ import java.security.SecureRandom
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
  * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
- * Pubky Ring granted the app it approved, null for one approved with the identity's key.
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key. [removedAppId] is
+ * the App ID whose approval was taken back: that app never opens again, and Ring, or for an identity made in Bitkit its
+ * own key, approves a new one. The next app's marker still names it, as the store holds what it left.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -45,6 +49,9 @@ class PaykitEnrollmentState(
      * backup had of it then. One it has later can be of another device, which signs since.
      */
     val missingSignerId: String? = null,
+    val removedAppId: String? = null,
+    /** Enrolled, and the feed not read whole since: until then the new store doesn't know whom the user blocked. */
+    val isEnrolledUnread: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -63,22 +70,29 @@ class PaykitEnrollmentState(
         fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
     }
 
-    fun installed(appId: ByteArray) = changed(appId = appId.toHex())
+    fun installed(appId: ByteArray) = changed(appId = appId.toHex(), isEnrolledUnread = true)
 
     fun restored(appId: ByteArray, missingSignerId: ByteArray?) =
         changed(appId = appId.toHex(), isRestoredUnread = true, missingSignerId = missingSignerId?.toHex())
 
-    fun read() = changed(isRestoredUnread = false)
+    fun read() = changed(isRestoredUnread = false, isEnrolledUnread = false)
 
     fun withSigner() = changed(missingSignerId = null)
 
     fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret)
+
+    fun removed() = changed(removedAppId = appId)
+
+    /** This enrollment in the store of [earlier], which may hold what a removed app left. */
+    fun after(earlier: PaykitEnrollmentState?) = changed(removedAppId = earlier?.removedAppId)
 
     private fun changed(
         appId: String? = this.appId,
         ringSession: String? = this.ringSession,
         isRestoredUnread: Boolean = this.isRestoredUnread,
         missingSignerId: String? = this.missingSignerId,
+        removedAppId: String? = this.removedAppId,
+        isEnrolledUnread: Boolean = this.isEnrolledUnread,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -89,7 +103,11 @@ class PaykitEnrollmentState(
         ringSession,
         isRestoredUnread,
         missingSignerId,
+        removedAppId,
+        isEnrolledUnread,
     )
+
+    val isRemoved: Boolean get() = appId != null && removedAppId == appId
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 
@@ -151,8 +169,8 @@ interface PaykitEnrollmentSteps<W> {
         authSecret: ByteArray,
     ): SelfEnrollmentApproval
 
-    /** Signs again as [signerId], and returns the signer ID this device has from now on. */
-    suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray
+    /** Signs again as [signerId], and returns the signer this device is from now on. */
+    suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner
     suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
     suspend fun complete(reference: ByteArray): W
 
@@ -266,8 +284,10 @@ class PaykitEnrollmentFlow<W>(
         giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ): W {
-        val state = stateStore.loadFor(identity)
-            ?: PaykitEnrollmentState.fresh(identity, random).also { stateStore.save(it) }
+        val saved = stateStore.loadFor(identity)
+        // The reference of a removed app would open that one again.
+        val state = saved?.takeUnless { it.isRemoved }
+            ?: PaykitEnrollmentState.fresh(identity, random).after(saved).also { stateStore.save(it) }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val reference = state.reference.fromHex()
         val clientKey = state.clientKey.fromHex()
@@ -321,8 +341,27 @@ class PaykitEnrollmentFlow<W>(
             if (it !is WalletException.NotSigner) throw it
             Logger.info("Left the signer of a restored Paykit app to another installation", context = TAG)
         }
-        // The marker of a wallet closed meanwhile may be gone, or another identity's.
-        if (stateStore.load()?.reference == state.reference) stateStore.save(state.withSigner())
+        // Read again: the marker of a wallet closed meanwhile may be gone, or a newer enrollment's.
+        val current = stateStore.load()?.takeIf { it.reference == state.reference } ?: return
+        stateStore.save(current.withSigner())
+    }
+
+    /**
+     * Restores the signer of [identity] after Paykit found its records here damaged, as [enroll] does. Without a saved
+     * signer ID it takes nothing over and fails with [WalletException.SignerRestoreRequired].
+     */
+    suspend fun repairSigner(
+        identity: String,
+        identitySecret: ByteArray,
+        giveBackSignerRestore: () -> Unit = {},
+        mayRestoreSigner: () -> Boolean,
+    ) {
+        if (stateStore.load()?.takeIf { it.isFor(identity) }?.missingSignerId != null) {
+            return restoreMissingSigner(identity, identitySecret, giveBackSignerRestore, mayRestoreSigner)
+        }
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        val signerId = walletBackup.load().signerId(publicKey) ?: throw WalletException.SignerRestoreRequired()
+        restoreSigner(publicKey, identitySecret, signerId, giveBackSignerRestore, mayRestoreSigner)
     }
 
     private suspend fun restoreSigner(
@@ -335,13 +374,23 @@ class PaykitEnrollmentFlow<W>(
         if (!mayRestoreSigner()) throw PaykitSignerRestoreUsed()
         // None of these errors proves that Paykit sent nothing. Repeating the restore is safe all the same: Paykit
         // finishes one that took effect, and answers NotSigner, changing nothing, while another installation signs.
-        val restoredId = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
+        val signer = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
             when (it) {
                 is WalletException.NotSent, is WalletException.RetryLater, is WalletException.NotSigner ->
                     giveBackSignerRestore()
+
+                // Another signer call was under way, so this one did nothing.
+                is WalletException.Storage -> if (it.failure is StorageException.InUse) giveBackSignerRestore()
             }
         }.getOrThrow()
-        saveSignerId(publicKey, restoredId)
+        saveSignerId(publicKey, signer.signerId)
+        // An app that was cut off learns it from its own feed, Bitkit's too, which is then enrolled again.
+        if (signer.cutOff.isNotEmpty() || signer.recordsReplaced) {
+            Logger.info(
+                "Restored signer cut off '${signer.cutOff.size}' apps, replaced records '${signer.recordsReplaced}'",
+                context = TAG,
+            )
+        }
     }
 
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =

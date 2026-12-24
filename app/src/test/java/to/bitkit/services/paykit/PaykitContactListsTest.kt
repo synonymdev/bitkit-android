@@ -45,6 +45,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.ext.createChannelDetails
@@ -65,6 +66,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
@@ -110,6 +112,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
     private var canAskServer = true
+    private var answerTime = Duration.ZERO
+
+    /** When the node last synced, which it does all the time while the server answers. */
+    private var lastSync: () -> Instant? = { now }
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
@@ -134,6 +140,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val withdrawalRefusals = ArrayDeque<String>()
     private var addresses = 0
     private var invoices = 0
+
+    // How often Paykit was asked to send what waits.
+    private var queued = 0
 
     private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val lightningRepo = mock<LightningRepo>()
@@ -161,10 +170,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(addressReservationRepo.areUsed(any())).thenAnswer {
             (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
         }
-        whenever(addressReservationRepo.areFunded(any())).thenAnswer {
-            val asked = it.getArgument<Collection<String>>(0)
+        whenever(addressReservationRepo.isFunded(any())).thenAnswer {
+            val asked = it.getArgument<String>(0)
             askedAddresses += asked
-            if (canAskServer) asked.associateWith(fundedAddresses::contains) else emptyMap()
+            now += answerTime
+            if (canAskServer) asked in fundedAddresses else null
         }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
@@ -173,6 +183,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             address !in givenElsewhere && (it.getArgument<Boolean>(2) || address !in reservedElsewhere)
         }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
+        whenever(lightningRepo.lastOnchainSyncAt).thenAnswer { lastSync() }
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
         whenever(lightningRepo.getChannels())
             .thenAnswer { channels?.map { id -> nodeChannel.copy(channelId = id) } }
@@ -212,6 +223,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         requests = Lazy { requests },
         parseInvoice = ::invoice,
         isOpen = { openWallet == null || it === openWallet },
+        onQueued = { queued++ },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
         },
@@ -650,10 +662,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     // Paykit counts the 30 days of a list from when it takes it.
     @Test
-    fun `a list that waited more than an hour goes out with a fresh invoice`() = test {
+    fun `a list that waited more than a day goes out with a fresh invoice`() = test {
         refusals += listOf("transport", "transport")
         close(open())
-        now += 1.hours
+        now += 1.days
         close(open(createSut()))
         assertEquals(1, invoices)
         now += 1.seconds
@@ -663,7 +675,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to listOf(list(2).first(), onchain(1))), seen())
         assertEquals(1, steps.count { it == "backup" }, "A backup holds the address already")
-        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
+        assertEquals(mapOf("hash2" to ALICE), lists.contactsByPaymentHash(), "Paykit never held the first one")
 
         paidInvoices += "hash2"
         activitiesChanged.value++
@@ -671,12 +683,33 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(onchain(2), seen().single().second.last(), "A payment to the fresh invoice counts")
     }
 
+    @Test
+    fun `an invoice sent before still names the contact however long the next list can't be sent`() = test {
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+        waiting[ALICE] = ListWaitReason.USED
+        refusals += "transport"
+        read()
+        waiting.clear()
+
+        repeat(29 * 24) {
+            refusals.clear()
+            refusals += "transport"
+            now += 1.hours + 1.seconds
+            read()
+        }
+
+        assertEquals(emptyList(), seen())
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash1"])
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash2"], "Paykit may hold it although the call failed")
+    }
+
     // It kept the list although the call failed. It takes a changed one only with another address.
     @Test
     fun `a list paykit holds already goes out unchanged however long it waited`() = test {
         refusals += listOf("transport", "endpoint_reused")
         open()
-        now += 1.hours + 1.seconds
+        now += 1.days + 1.seconds
 
         read()
         read()
@@ -709,7 +742,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         test {
             refusals += listOf("transport", "transport")
             close(open())
-            now += 1.hours + 1.seconds
+            now += 1.days + 1.seconds
             // The app ends before Paykit answers.
             close(open(createSut()))
             held = list(1)
@@ -735,7 +768,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             close(open(createSut()))
             val held = listOf(list(invoices).first(), onchain(addresses))
             change()
-            now += 1.hours + 1.seconds
+            now += 1.days + 1.seconds
 
             close(open(createSut()))
 
@@ -883,11 +916,71 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         canAskServer = false
         activitiesChanged.update { it + 1 }
         runCurrent()
+        read()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
         assertEquals(emptyList(), seen())
         canAskServer = true
 
         activitiesChanged.update { it + 1 }
         runCurrent()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    // The node says "no money" when the server doesn't answer. Its own syncs then fail too, without an error here.
+    @Test
+    fun `no address is asked about while the node doesn't sync, and each once it does again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        listOf(now, null).forEach { syncedAt ->
+            lastSync = { syncedAt }
+            now += 61.seconds
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+        }
+        assertEquals(emptyList(), askedAddresses)
+        lastSync = { now }
+
+        repeat(2) { read() }
+
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+    }
+
+    @Test
+    fun `an address asked about when the server just went away is asked about again once it answers`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        seen()
+        val syncedAt = now
+        lastSync = { syncedAt }
+        now += 55.seconds
+        answerTime = 10.seconds
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
+        askedAddresses.clear()
+        lastSync = { now }
+        fundedAddresses += "bcrt1qaddress1"
+
+        read()
+
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+        assertEquals(listOf(ALICE to list(3)), seen())
+    }
+
+    @Test
+    fun `a sync from before the clock was set back doesn't count`() = test {
+        open()
+        seen()
+        val syncedAt = now
+        lastSync = { syncedAt }
+        now -= 1.seconds
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        lastSync = { now }
+        fundedAddresses += "bcrt1qaddress1"
+
+        read()
 
         assertEquals(listOf(ALICE to list(2)), seen())
     }
@@ -1228,6 +1321,57 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to list(2)), seen())
         assertEquals(setOf("hash1", "hash2"), sut.contactsByPaymentHash().keys)
+    }
+
+    @Test
+    fun `only a pass that gave paykit lists or withdrawals to send asks for them to go out, once for all`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(2, seen().size)
+        assertEquals(1, queued)
+
+        read()
+        assertEquals(1, queued, "Nothing was due")
+
+        peers += AllowedPeer(CAROL_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        runCurrent()
+        val carol = seen().single().first
+        assertEquals(checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES)), carol)
+        assertEquals(2, queued, "A new contact's list")
+
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, carol) { peers.removeAt(2) }
+        assertEquals(2, queued, "Paykit refused the withdrawal")
+        read()
+        assertEquals(3, queued, "The next pass repeats it")
+
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        sut.removing(wallet, bob) { peers.removeAt(1) }
+        assertEquals(4, queued, "A removed contact's withdrawal goes out at once")
+        read()
+        assertEquals(4, queued)
+
+        waiting[ALICE] = ListWaitReason.USED
+        refusals += "transport"
+        read()
+        assertEquals(emptyList(), seen())
+        assertEquals(4, queued, "Paykit took nothing")
+    }
+
+    @Test
+    fun `forgetting all lists takes none back, and each contact gets a new one at the next open`() = test {
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        seen()
+
+        sut.forgetAll()
+
+        verifyBlocking(wallet, never()) { withdrawListFrom(any()) }
+        assertEquals("hash1", sut.contactsByPaymentHash().keys.single())
+        open()
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test

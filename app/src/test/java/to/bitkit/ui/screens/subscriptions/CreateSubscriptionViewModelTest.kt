@@ -46,6 +46,7 @@ import to.bitkit.services.paykit.PaykitSubscriptionDraft
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import java.io.OutputStream
@@ -294,6 +295,23 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
             assertEquals(Toast.ToastType.ERROR, awaitItem().type)
         }
         assertTrue(created.isEmpty())
+        assertFalse(sut.uiState.value.isCreating)
+    }
+
+    @Test
+    fun `a proposal refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        val paused = pausedWalletError()
+        whenever(requests.sendSubscription(any(), any(), any())).thenAnswer { throw paused }
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
         assertFalse(sut.uiState.value.isCreating)
     }
 }

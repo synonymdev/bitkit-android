@@ -35,18 +35,32 @@ class PaykitStoreBackupStore @Inject constructor(
 
     /**
      * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
-     * of a later version or from later in the app's feed, or when this one is too large: trying again changes none of
-     * that, so it is no failure.
+     * of a later version or from later in the app's feed: trying again changes none of that, so it is no failure. A
+     * [copy] too large for the server is one, as nothing holds what this one adds.
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
         client.ensureSetupForUpload()
+        replace(fetch()) { build(it, identity, copy) }
+    }
+
+    /** Removes [identity]'s copy when it is of the app [appId], which ended. Another phone's app keeps its own. */
+    suspend fun remove(identity: ByteArray, appId: ByteArray) {
+        client.ensureSetupForUpload()
         val item = fetch()
+        if (PaykitStoreBackup.decode(item?.value).without(identity, appId) == null) return
+        replace(item) {
+            PaykitStoreBackup.decode(it).without(identity, appId)?.encode(clock.now().toEpochMilliseconds())
+                ?: throw PaykitStoreNotReplaced("It holds another app's store")
+        }
+    }
+
+    private suspend fun replace(item: VssItem?, build: (stored: ByteArray?) -> ByteArray) {
         var stored = item?.value
         client.putMerged(
             key = PaykitStoreBackup.KEY,
             seen = item?.let { MergedCopy.of(it.value, it.version) } ?: MergedCopy(version = 0),
             merge = { stored = it },
-            build = { build(stored, identity, copy) },
+            build = { build(stored) },
         ).onFailure {
             if (it !is PaykitStoreNotReplaced) throw it
             Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)
@@ -66,9 +80,11 @@ class PaykitStoreBackupStore @Inject constructor(
         if (backup.isFromLaterVersion) throw PaykitStoreNotReplaced("A later version stored it")
         if (backup.isAheadOf(identity, copy)) throw PaykitStoreNotReplaced("It is from later in the app's feed")
         val bytes = backup.with(identity, copy).encode(clock.now().toEpochMilliseconds())
-        if (bytes.size > MAX_BYTES) throw PaykitStoreNotReplaced("The new one is too large: '${bytes.size}' bytes")
+        if (bytes.size > MAX_BYTES) throw PaykitStoreTooLarge(bytes.size)
         return bytes
     }
 }
 
 private class PaykitStoreNotReplaced(message: String) : AppError(message)
+
+class PaykitStoreTooLarge(size: Int) : AppError("The backup of the Paykit store is too large: '$size' bytes")

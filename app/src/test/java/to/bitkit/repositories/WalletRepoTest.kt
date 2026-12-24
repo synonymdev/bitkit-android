@@ -130,6 +130,8 @@ class WalletRepoTest : BaseUnitTest() {
         const val INVOICE = "testInvoice"
         const val INVOICE_REPLACEMENT = "replacementInvoice"
         const val SATS = 1000uL
+        const val PAYER = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        const val OTHER_PAYER = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val error = RuntimeException("Test Error")
         val channels = listOf(
             mock<ChannelDetails> {
@@ -2658,19 +2660,175 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `a request address waits for the reservation import and is backed up before it goes out`() = test {
-        whenever(privatePaykitAddressReservationRepo.newContactAddress("payer"))
+        whenever(privatePaykitAddressReservationRepo.prepareRequestAddress("payer"))
             .thenReturn(Result.success(ADDRESS), Result.failure(AppError("none left")))
+        whenever(privatePaykitAddressReservationRepo.takeRequestAddress(ADDRESS)).thenReturn(true)
+        val upload = CompletableDeferred(true)
+        whenever(backupRepo.startWalletBackup()).thenReturn(upload)
 
         assertEquals(ADDRESS, sut.newRequestAddress("payer").getOrThrow())
         // An import of the other device's reservations is waited for first, so both never give out the same address.
         inOrder(backupRepo, privatePaykitAddressReservationRepo) {
             verifyBlocking(backupRepo) { awaitReservationImport() }
-            verifyBlocking(privatePaykitAddressReservationRepo) { newContactAddress("payer") }
-            verifyBlocking(backupRepo) { backUpWalletBeforeSending() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { prepareRequestAddress("payer") }
+            verify(backupRepo).startWalletBackup()
+            verifyBlocking(backupRepo) { backUpWalletBeforeSending(upload) }
+            verifyBlocking(privatePaykitAddressReservationRepo) { takeRequestAddress(ADDRESS) }
         }
 
         assertTrue(sut.newRequestAddress("payer").isFailure)
-        verifyBlocking(backupRepo, times(1)) { backUpWalletBeforeSending() }
+        verifyBlocking(backupRepo, times(1)) { backUpWalletBeforeSending(anyOrNull()) }
+    }
+
+    @Test
+    fun `a request goes out with the address and the backup its screen started`() = test {
+        val request = requestAddresses()
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        val upload = request.uploads.single()
+        upload.complete(true)
+
+        assertEquals("bcrt1q0", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(1, request.uploads.size)
+        assertEquals(upload, request.awaited.single())
+
+        // It went out, or could have, so the next request has its own.
+        request.backsUpAtOnce = true
+        assertEquals("bcrt1q1", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(2, request.uploads.size)
+    }
+
+    @Test
+    fun `starting requests and leaving uses up one address and one backup`() = test {
+        val request = requestAddresses()
+
+        repeat(3) { sut.prepareRequestAddress(PAYER).getOrThrow() }
+        request.uploads.single().complete(true)
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(1, request.uploads.size)
+
+        // Closed and opened again, the app doesn't know whether the address was backed up.
+        sut = createSut(reservationRepo = request.reservationRepo())
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(2, request.uploads.size)
+        // A failed backup is made again.
+        request.uploads.last().complete(false)
+        request.backsUpAtOnce = true
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(3, request.uploads.size)
+
+        assertEquals("bcrt1q1", sut.newRequestAddress(OTHER_PAYER).getOrThrow())
+        assertEquals("bcrt1q0", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(4, request.uploads.size)
+    }
+
+    @Test
+    fun `a request sent while its address is prepared takes that one`() = test {
+        val request = requestAddresses()
+        val import = CompletableDeferred<Unit>()
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer { import.await() }
+        launch { sut.prepareRequestAddress(PAYER) }
+        val sent = async { sut.newRequestAddress(PAYER).getOrThrow() }
+
+        import.complete(Unit)
+        assertFalse(sent.isCompleted)
+        request.uploads.single().complete(true)
+
+        assertEquals("bcrt1q0", sent.await())
+        assertEquals(1, request.nextIndex)
+    }
+
+    @Test
+    fun `an address another phone reserved, as the backup shows, doesn't go out with a request`() = test {
+        for (isPrepared in listOf(true, false)) {
+            val request = requestAddresses()
+            if (isPrepared) sut.prepareRequestAddress(PAYER).getOrThrow()
+            val sent = async { sut.newRequestAddress(PAYER).getOrThrow() }
+
+            request.reservations.mergeBackup(mapOf("nativeSegwit" to 0), emptySet(), emptyMap()).getOrThrow()
+            request.backsUpAtOnce = true
+            request.uploads.single().complete(true)
+
+            assertEquals("bcrt1q1", sent.await(), "$isPrepared")
+            assertEquals(2, request.uploads.size, "$isPrepared")
+        }
+    }
+
+    @Test
+    fun `two requests sent at once never share the prepared address`() = test {
+        val request = requestAddresses()
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        val sent = List(2) { async { sut.newRequestAddress(PAYER).getOrThrow() } }
+
+        request.backsUpAtOnce = true
+        request.uploads.single().complete(true)
+
+        assertEquals(setOf("bcrt1q0", "bcrt1q1"), sent.map { it.await() }.toSet())
+    }
+
+    @Test
+    fun `an address prepared after a wipe is backed up for the new wallet`() = test {
+        val request = requestAddresses()
+        request.backsUpAtOnce = true
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+
+        request.reservations.clear()
+        request.nextIndex = 0
+        sut.resetState()
+
+        assertEquals("bcrt1q0", sut.prepareRequestAddress(PAYER).getOrThrow())
+        assertEquals(2, request.uploads.size)
+    }
+
+    /** Real reservations of addresses "bcrt1q0", "bcrt1q1" and so on, with wallet backups that end when told to. */
+    private inner class RequestAddresses(private val store: PrivatePaykitReservationStore) {
+        val uploads = mutableListOf<CompletableDeferred<Boolean>>()
+        val awaited = mutableListOf<Any?>()
+        var backsUpAtOnce = false
+        var nextIndex = 0
+        val reservations = reservationRepo()
+
+        fun reservationRepo() = PrivatePaykitAddressReservationRepo(
+            testDispatcher,
+            store,
+            settingsStore,
+            coreService,
+            lightningRepo,
+            cacheStore,
+            keychain,
+            backupRepo = { backupRepo },
+        )
+    }
+
+    private suspend fun requestAddresses(): RequestAddresses {
+        val data = MutableStateFlow(PrivatePaykitReservationData())
+        val store = mock<PrivatePaykitReservationStore> { on { this.data } doReturn data }
+        whenever(store.update(any())).doSuspendableAnswer {
+            data.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
+        }
+        whenever(store.reset()).doSuspendableAnswer { data.value = PrivatePaykitReservationData() }
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        val request = RequestAddresses(store)
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            val index = request.nextIndex++
+            Result.success(AddressDerivationInfo("bcrt1q$index", index))
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
+        whenever(backupRepo.startWalletBackup()).thenAnswer {
+            CompletableDeferred<Boolean>().also {
+                request.uploads += it
+                if (request.backsUpAtOnce) it.complete(true)
+            }
+        }
+        whenever(backupRepo.backUpWalletBeforeSending(anyOrNull())).doSuspendableAnswer {
+            val started = it.getArgument<CompletableDeferred<Boolean>?>(0)
+            request.awaited += started
+            started?.await() ?: true
+        }
+        sut = createSut(reservationRepo = request.reservations)
+        return request
     }
 
     @Test

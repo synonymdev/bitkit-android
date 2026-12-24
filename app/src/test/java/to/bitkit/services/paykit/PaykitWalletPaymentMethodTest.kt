@@ -12,11 +12,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
@@ -53,10 +57,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletPaymentMethodTest {
     companion object {
         private const val INVOICE = "lnbcrt1invoice"
@@ -172,7 +178,7 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertEquals(listOf(2u, 1u, 0u), selected.payable)
-        assertTrue(selected.failures.isEmpty())
+        assertTrue(selected.undecided.isEmpty())
     }
 
     @Test
@@ -190,7 +196,7 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertEquals(listOf(3u), selected.payable)
-        assertTrue(selected.failures.isEmpty())
+        assertTrue(selected.undecided.isEmpty())
     }
 
     @Test
@@ -210,7 +216,7 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertTrue(selected.payable.isEmpty())
-        assertEquals(listOf(0u), selected.failures.map { it.id })
+        assertEquals(listOf(0u), selected.undecided.map { it.id })
     }
 
     @Test
@@ -249,7 +255,7 @@ class PaykitWalletPaymentMethodTest {
 
         cases.forEach { (case, selected) ->
             assertTrue(selected.payable.isEmpty(), case)
-            assertTrue(selected.failures.isEmpty(), case)
+            assertTrue(selected.undecided.isEmpty(), case)
         }
     }
 
@@ -280,7 +286,7 @@ class PaykitWalletPaymentMethodTest {
 
         cases.forEach { (case, selected) ->
             assertTrue(selected.payable.isEmpty(), case)
-            assertEquals(listOf(0u), selected.failures.map { it.id }, case)
+            assertEquals(listOf(0u), selected.undecided.map { it.id }, case)
         }
     }
 
@@ -301,7 +307,7 @@ class PaykitWalletPaymentMethodTest {
         assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
 
         rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 0uL)
-        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).failures.map { it.id })
+        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).undecided.map { it.id })
 
         rails.plan = usdtPlan(feeCap = 100uL)
         assertEquals(listOf(1u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).payable)
@@ -321,7 +327,7 @@ class PaykitWalletPaymentMethodTest {
             assertTrue(sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable.isEmpty())
             assertEquals(
                 listOf(0u, 1u),
-                sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).failures.map { it.id },
+                sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).undecided.map { it.id },
             )
             listOf(
                 payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "lightning$index"),
@@ -387,7 +393,7 @@ class PaykitWalletPaymentMethodTest {
 
         // Not a failure either, which would keep Paykit from asking the payee for newer endpoints.
         assertEquals(listOf(2u), selected.payable)
-        assertTrue(selected.failures.isEmpty())
+        assertTrue(selected.undecided.isEmpty())
         assertEquals(listOf(2u), preview.payable)
         assertFailsWith<MethodException.NotSubmitted> {
             sut.transfer(PaykitBitcoin.LIGHTNING_BOLT11, "expired", PaykitBitcoin.amount(1_000uL))
@@ -932,6 +938,28 @@ class PaykitWalletPaymentMethodTest {
 
         assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
         assertEquals(PaykitMethodAttempt.State.PAID, journal().attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `an open attempt is looked up when a payment changed, else less and less often, until it ended`() = runTest {
+        rails.payError = IllegalStateException("timeout")
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        val lookedUpAt = mutableListOf<Long>()
+        rails.onRead = { lookedUpAt += testScheduler.currentTime / 1_000 }
+        val following = launch { sut.followOpenAttempts(journal.open) }
+        advanceTimeBy(40.seconds)
+        assertEquals(listOf(5L, 15, 35), lookedUpAt)
+        assertEquals(emptyMap(), journal.news.value.results)
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        rails.paymentChanges.emit(Unit)
+        runCurrent()
+        assertEquals(40L, lookedUpAt.last())
+        assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
+
+        advanceTimeBy(1.hours)
+        assertEquals(4, lookedUpAt.size)
+        following.cancel()
     }
 
     @Test
@@ -1598,7 +1626,7 @@ class PaykitWalletPaymentMethodTest {
         rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 0uL)
         assertEquals(listOf(0u, 2u, 1u), offered().payable)
         // A failure would keep Paykit from asking the payee for endpoints this wallet can pay.
-        assertTrue(offered().failures.isEmpty())
+        assertTrue(offered().undecided.isEmpty())
     }
 
     @Test
@@ -1695,19 +1723,19 @@ class PaykitWalletPaymentMethodTest {
         rails.plan = usdtPlan(feeCap = 20uL)
         val covered = sut.selectEndpoints(candidates, price)
         assertEquals(listOf(0u), covered.payable)
-        assertTrue(covered.failures.isEmpty())
+        assertTrue(covered.undecided.isEmpty())
 
         usdt.spendable = 1_000_019uL
         val short = sut.selectEndpoints(candidates, price)
         assertTrue(short.payable.isEmpty())
-        assertEquals(listOf(0u), short.failures.map { it.id })
+        assertEquals(listOf(0u), short.undecided.map { it.id })
 
         usdt.spendable = 1_000_020uL
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_500uL)
         assertEquals(listOf(1u), sut.selectEndpoints(candidates, price).payable)
         // Nobody approved an amount in USDT.
         rails.plan = null
-        assertTrue(sut.selectEndpoints(listOf(inUsdt), price).failures.isEmpty())
+        assertTrue(sut.selectEndpoints(listOf(inUsdt), price).undecided.isEmpty())
     }
 
     @Test
@@ -1732,7 +1760,7 @@ class PaykitWalletPaymentMethodTest {
             for (amount in zeros) {
                 val selected = sut.selectEndpoints(candidates, amount)
                 assertTrue(selected.payable.isEmpty(), "$amount")
-                assertTrue(selected.failures.isEmpty(), "$amount")
+                assertTrue(selected.undecided.isEmpty(), "$amount")
             }
         }
 
@@ -2177,7 +2205,7 @@ class PaykitWalletPaymentMethodTest {
             val candidates = listOf(EndpointCandidate(1u, payment.endpoint, payment.payload))
             val selected = sut.selectEndpoints(candidates, payment.amount)
             assertTrue(selected.payable.isEmpty(), payment.endpoint)
-            assertIs<MethodException.NotSubmitted>(selected.failures.single().error, payment.endpoint)
+            assertIs<MethodException.NotSubmitted>(selected.undecided.single().error, payment.endpoint)
             assertFailsWith<MethodException.NotSubmitted>(payment.endpoint) { sut.pay(payment) }
         }
 
@@ -2203,7 +2231,7 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertEquals(setOf(1u, 2u), selected.payable.toSet())
-        assertTrue(selected.failures.isEmpty())
+        assertTrue(selected.undecided.isEmpty())
     }
 
     @Test
@@ -2407,6 +2435,7 @@ class PaykitWalletPaymentMethodTest {
         val paidAddresses = mutableSetOf<String>()
         var historyError: Throwable? = null
         var onRead: suspend () -> Unit = {}
+        override val paymentChanges = MutableSharedFlow<Unit>()
 
         override fun isNodeRunning() = nodeRuns
         override fun spendableSats() = spendable

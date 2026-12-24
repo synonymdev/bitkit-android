@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contato atualizado</string>
     <string name="contacts__edit_contact_title">Editar Contato</string>
     <string name="contacts__edit_save_error">Falha ao salvar contato</string>
+    <string name="contacts__error_loading">Falha ao carregar contatos</string>
+    <string name="contacts__error_unavailable">Os contatos não estão disponíveis no momento. Tente novamente mais tarde.</string>
     <string name="contacts__import_all">Importar Todos</string>
     <string name="contacts__import_from_pubky">Importar do Pubky</string>
     <string name="contacts__import_overview_headline">Perfil e contatos\n&lt;accent&gt;encontrados&lt;/accent&gt;</string>
@@ -1132,6 +1134,8 @@
     <string name="subscriptions__expired">Expirada</string>
     <string name="subscriptions__expires">Expira</string>
     <string name="subscriptions__expires_date">Expira em %1$s</string>
+    <string name="subscriptions__first_payment_failed">Falha no Primeiro Pagamento</string>
+    <string name="subscriptions__first_payment_failed_description">Você assinou, mas seu primeiro pagamento não foi enviado.</string>
     <string name="subscriptions__frequency">Frequência</string>
     <string name="subscriptions__icon_error">Não foi possível carregar esta imagem. Escolha outra imagem e tente novamente.</string>
     <string name="subscriptions__monthly">Mensal</string>
@@ -1160,6 +1164,7 @@
     <string name="subscriptions__propose_subscription">Propor Assinatura</string>
     <string name="subscriptions__renews">Renova</string>
     <string name="subscriptions__renews_date">Renova em %1$s</string>
+    <string name="subscriptions__retry_payment">Tentar Pagamento Novamente</string>
     <string name="subscriptions__status">Status</string>
     <string name="subscriptions__subscribed">Assinadas</string>
     <string name="subscriptions__subscribers">Assinantes</string>
@@ -1910,6 +1915,7 @@
     <string name="profile__sign_out_description">Isso desconectará seu perfil Pubky da Bitkit. Você pode reconectar a qualquer momento.</string>
     <string name="profile__sign_out_title">Desconectar Perfil</string>
     <string name="profile__source_lost">Esta pubky não está mais disponível no Pubky Ring. Seu perfil foi desconectado.</string>
+    <string name="profile__update_required">Este perfil precisa de uma versão mais recente do Bitkit. Atualize o app para usá-lo.</string>
     <string name="profile__your_pubky">Sua Pubky</string>
     <string name="pubky_auth__already_signed_in">Já conectado</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1960,6 +1966,9 @@
     <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para revisar o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de Assinatura Pendente</string>
+    <string name="subscriptions__phone_paused_description">Esta carteira foi restaurada em outro telefone, por isso as solicitações, as assinaturas e os pagamentos automáticos estão pausados aqui. Se você usar este telefone, eles serão pausados no outro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamentos pausados neste telefone</string>
+    <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Revisar e Assinar</string>
     <string name="subscriptions__subscription">Assinatura</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para Assinar e Pagar</string>

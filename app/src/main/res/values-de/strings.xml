@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Kontakt aktualisiert</string>
     <string name="contacts__edit_contact_title">Kontakt bearbeiten</string>
     <string name="contacts__edit_save_error">Kontakt konnte nicht gespeichert werden</string>
+    <string name="contacts__error_loading">Kontakte konnten nicht geladen werden</string>
+    <string name="contacts__error_unavailable">Kontakte sind gerade nicht verfügbar. Bitte versuche es später erneut.</string>
     <string name="contacts__import_all">Alle importieren</string>
     <string name="contacts__import_from_pubky">Aus Pubky importieren</string>
     <string name="contacts__import_overview_headline">Gefunden:\n&lt;accent&gt;Profil &amp; Kontakte&lt;/accent&gt;</string>
@@ -1131,6 +1133,8 @@
     <string name="subscriptions__expired">Abgelaufen</string>
     <string name="subscriptions__expires">Läuft ab</string>
     <string name="subscriptions__expires_date">Läuft ab am %1$s</string>
+    <string name="subscriptions__first_payment_failed">Erste Zahlung fehlgeschlagen</string>
+    <string name="subscriptions__first_payment_failed_description">Du hast abonniert, aber deine erste Zahlung wurde nicht gesendet.</string>
     <string name="subscriptions__frequency">Häufigkeit</string>
     <string name="subscriptions__icon_error">Dieses Bild konnte nicht geladen werden. Wähle ein anderes Bild und versuche es erneut.</string>
     <string name="subscriptions__monthly">Monatlich</string>
@@ -1159,6 +1163,7 @@
     <string name="subscriptions__propose_subscription">Abonnement vorschlagen</string>
     <string name="subscriptions__renews">Verlängert sich</string>
     <string name="subscriptions__renews_date">Verlängert sich am %1$s</string>
+    <string name="subscriptions__retry_payment">Zahlung wiederholen</string>
     <string name="subscriptions__status">Status</string>
     <string name="subscriptions__subscribed">Abonniert</string>
     <string name="subscriptions__subscribers">Abonnenten</string>
@@ -1907,6 +1912,7 @@
     <string name="profile__sign_out_title">Profil trennen</string>
     <string name="profile__source_lost">Dieser pubky ist in Pubky Ring nicht mehr verfügbar. Dein Profil wurde getrennt.</string>
     <string name="profile__suggestions_to_add">Vorschläge zum Hinzufügen</string>
+    <string name="profile__update_required">Dieses Profil benötigt eine neuere Version von Bitkit. Aktualisiere die App, um es zu verwenden.</string>
     <string name="profile__your_pubky">Dein Pubky</string>
     <string name="pubky_auth__already_signed_in">Bereits angemeldet</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1957,6 +1963,9 @@
     <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.</string>
     <string name="subscriptions__payment_due_description">Öffne Bitkit, um die Zahlung zu prüfen</string>
     <string name="subscriptions__payment_due_title">Abonnementzahlung fällig</string>
+    <string name="subscriptions__phone_paused_description">Diese Wallet wurde auf einem anderen Telefon wiederhergestellt, daher sind Anfragen, Abonnements und automatische Zahlungen hier pausiert. Wenn du dieses Telefon verwendest, werden sie auf dem anderen pausiert.</string>
+    <string name="subscriptions__phone_paused_title">Zahlungen auf diesem Telefon pausiert</string>
+    <string name="subscriptions__phone_paused_use">Dieses Telefon verwenden</string>
     <string name="subscriptions__review_and_subscribe">Prüfen &amp; abonnieren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Wischen zum Abonnieren &amp; Bezahlen</string>

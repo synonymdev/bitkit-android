@@ -200,7 +200,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(wallet.openToken).thenReturn(openToken)
         whenever { wallet.peers() }.thenAnswer { list.peers() }
-        whenever(wallet.blockedPeers).thenAnswer { list.blocked }
+        whenever { wallet.blockedPeers() }.thenAnswer { list.blocked }
         keep(export = false)
         val usdtFile = PaykitJsonFile(folder.root.resolve("usdt.json"), PaykitUsdtContacts.serializer) { emptyMap() }
         usdtContacts = PaykitUsdtContacts(usdtFile, identity = { ACCOUNT })
@@ -964,7 +964,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
 
-        whenever(wallet.blockedPeers).thenReturn(null)
+        whenever { wallet.blockedPeers() }.thenReturn(null)
         assertEquals(emptyMap(), sut.payments(ACCOUNT))
     }
 

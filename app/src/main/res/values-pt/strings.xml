@@ -118,6 +118,8 @@
     <string name="contacts__edit_contact_saved">Contacto atualizado</string>
     <string name="contacts__edit_contact_title">Editar contacto</string>
     <string name="contacts__edit_save_error">Falha ao guardar contacto</string>
+    <string name="contacts__error_loading">Falha ao carregar contactos</string>
+    <string name="contacts__error_unavailable">Os contactos não estão disponíveis de momento. Tente novamente mais tarde.</string>
     <string name="contacts__import_all">Importar tudo</string>
     <string name="contacts__import_from_pubky">Importar do Pubky</string>
     <string name="contacts__import_overview_headline">Encontrados\n&lt;accent&gt;perfil e contactos&lt;/accent&gt;</string>
@@ -1115,6 +1117,8 @@
     <string name="subscriptions__expired">Expirada</string>
     <string name="subscriptions__expires">Expira</string>
     <string name="subscriptions__expires_date">Expira a %1$s</string>
+    <string name="subscriptions__first_payment_failed">Falha no primeiro pagamento</string>
+    <string name="subscriptions__first_payment_failed_description">A subscrição está ativa, mas o primeiro pagamento não foi enviado.</string>
     <string name="subscriptions__frequency">Frequência</string>
     <string name="subscriptions__icon_error">Não foi possível carregar esta imagem. Escolha outra imagem e tente novamente.</string>
     <string name="subscriptions__monthly">Mensal</string>
@@ -1143,6 +1147,7 @@
     <string name="subscriptions__propose_subscription">Propor subscrição</string>
     <string name="subscriptions__renews">Renova</string>
     <string name="subscriptions__renews_date">Renova a %1$s</string>
+    <string name="subscriptions__retry_payment">Repetir pagamento</string>
     <string name="subscriptions__status">Estado</string>
     <string name="subscriptions__subscribed">Subscritas</string>
     <string name="subscriptions__subscribers">Subscritores</string>
@@ -1899,6 +1904,7 @@
     <string name="profile__unlink_error_title">Não foi possível desassociar o pubky</string>
     <string name="profile__unlink_pubky">Desassociar pubky</string>
     <string name="profile__unlink_success">Pubky desassociado</string>
+    <string name="profile__update_required">Este perfil precisa de uma versão mais recente da Bitkit. Atualize a app para o utilizar.</string>
     <string name="profile__your_name">O seu nome</string>
     <string name="profile__your_pubky">O seu pubky</string>
     <string name="pubky_auth__already_signed_in">Sessão já iniciada</string>
@@ -1950,6 +1956,9 @@
     <string name="subscriptions__ended_by_update">Esta atualização terminou as suas subscrições e pré-aprovações anteriores. Configure-as novamente. Os pedidos de pagamento abertos de antes já não podem ser pagos.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para rever o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de subscrição pendente</string>
+    <string name="subscriptions__phone_paused_description">Esta carteira foi restaurada noutro telefone, por isso os pedidos, as subscrições e os pagamentos automáticos estão em pausa aqui. Se usar este telefone, ficam em pausa no outro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamentos em pausa neste telefone</string>
+    <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Rever e subscrever</string>
     <string name="subscriptions__subscription">Subscrição</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para subscrever e pagar</string>

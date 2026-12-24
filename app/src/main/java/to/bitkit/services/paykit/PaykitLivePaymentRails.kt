@@ -14,8 +14,14 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -185,10 +191,12 @@ class PaykitLivePaymentRails @Inject constructor(
     // Why the node gave up on a payment, by payment hash: only its event says so, its payment list doesn't.
     private val nodeFailures = ConcurrentHashMap<String, PaykitPaymentFailure>()
     private val failureWatch = scope.launch(start = CoroutineStart.LAZY) {
-        lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentFailed>().collect {
-            val hash = it.paymentHash?.lowercase() ?: return@collect
-            nodeFailures[hash] = PaykitPaymentFailure.of(it.reason) ?: return@collect
-        }
+        lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentFailed>().collect(::noteFailure)
+    }
+
+    private fun noteFailure(event: Event.PaymentFailed) {
+        val hash = event.paymentHash?.lowercase() ?: return
+        nodeFailures[hash] = PaykitPaymentFailure.of(event.reason) ?: return
     }
 
     // The comment sent for each LNURL invoice, by payment hash, until the invoice is paid.
@@ -231,6 +239,26 @@ class PaykitLivePaymentRails @Inject constructor(
     ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
 
     override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
+
+    override val paymentChanges: Flow<Unit>
+        get() {
+            val repo = lightningRepo.get()
+            val starts = repo.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
+                .drop(1).filter { it }.map {}
+            val changes = repo.nodeEvents.filter {
+                when (it) {
+                    // Its reason is needed before the payment is looked up.
+                    is Event.PaymentFailed -> noteFailure(it).let { true }
+                    is Event.PaymentSuccessful, is Event.OnchainTransactionConfirmed,
+                    is Event.OnchainTransactionEvicted, is Event.OnchainTransactionReceived,
+                    is Event.OnchainTransactionReplaced, is Event.OnchainTransactionReorged,
+                    -> true
+
+                    else -> false
+                }
+            }.map {}
+            return merge(starts, changes)
+        }
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
@@ -440,11 +468,19 @@ class PaykitLivePaymentRails @Inject constructor(
         var checks = 0
         var refusal: Throwable? = null
         var sentOver: LightningRail? = null
+        var isPaidBySpark = false
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
             checks++
             sentOver = rail
-            // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
-            if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
+            if (checks < LAST_CHECK) {
+                // A Spark send of the invoice is another payment's. Spark answers with it, so nothing is sent for this
+                // one, and one still in doubt keeps its own retry.
+                val earlier = sparkSendStatus(paymentHash)
+                isPaidBySpark = earlier == SparkPaymentStatus.COMPLETED
+                if (isPaidBySpark || earlier == SparkPaymentStatus.PENDING) {
+                    return@payInvoiceRecheckedAtSubmission false
+                }
+            }
             val ask = { runCatching { beforeSubmit(submission(rail, paymentHash)) }.exceptionOrNull() }
             if (checks >= LAST_CHECK) refusal = ask()
             if (checks == LAST_CHECK && refusal == null) {
@@ -460,7 +496,8 @@ class PaykitLivePaymentRails @Inject constructor(
         if (checks < LAST_CHECK) {
             // The answer is that of an earlier send of the invoice, or says why this one never left.
             Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-            throw PaykitRailNotSent(reason, if (error == null) ALREADY_PAID else PaykitPaymentFailure.of(error))
+            val failure = if (error == null || isPaidBySpark) ALREADY_PAID else PaykitPaymentFailure.of(error)
+            throw PaykitRailNotSent(reason, failure)
         }
         error ?: return
         if (isRefusedByNode(error)) {
@@ -485,10 +522,8 @@ class PaykitLivePaymentRails @Inject constructor(
         throw error
     }
 
-    private suspend fun isSparkSendOpen(paymentHash: String): Boolean {
-        val send = lightningRepo.get().sparkLightningSend(paymentHash)
-        return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
-    }
+    private suspend fun sparkSendStatus(paymentHash: String): SparkPaymentStatus? =
+        (lightningRepo.get().sparkLightningSend(paymentHash) as? SparkLightningSend.Found)?.status
 
     private fun submission(rail: LightningRail, paymentHash: String) = PaykitLightningSubmission(
         rail = rail,

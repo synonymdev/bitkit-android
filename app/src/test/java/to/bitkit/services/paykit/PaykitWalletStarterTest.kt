@@ -61,15 +61,15 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val ringSignInRepo = mock<RingSignInRepo>()
-    private val isPaykitSwitchOn = MutableStateFlow(true)
-    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
-    private val signerIdMerges = MutableStateFlow(0)
-    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
     private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val backupRepo = mock<BackupRepo> {
         onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
     }
+    private val signerIdMerges = MutableStateFlow(0)
+    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
@@ -79,9 +79,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { addressReservationRepo },
             { ringSignInRepo },
             { appsRepo },
+            { wipeCoordinator },
             { settingsStore },
             { backedUpRecords },
-            { wipeCoordinator },
             { backupRepo },
             testDispatcher,
         )
@@ -104,9 +104,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("reservations", addressReservationRepo),
             lazy("ring", ringSignInRepo),
             lazy("apps", appsRepo),
+            lazy("wipe", wipeCoordinator),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
-            lazy("wipe", wipeCoordinator),
             lazy("backup", backupRepo),
             StandardTestDispatcher(testScheduler),
         )
@@ -464,6 +464,28 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         verifyBlocking(paykitWalletService, times(4)) { start() }
         // Coming back to the app takes no signing from the device that signs now; only its launch may restore it.
         verify(paykitWalletService).allowSignerRestore()
+        verify(paykitWalletService, times(3)).onReturn()
+    }
+
+    @Test
+    fun `an open paykit wallet hears each time the app comes back or the network returns`() = test {
+        started()
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verify(paykitWalletService, never()).onReturn()
+
+        sut.onForeground()
+        advanceUntilIdle()
+        verify(paykitWalletService, times(1)).onReturn()
+
+        online.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        online.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+        verify(paykitWalletService, times(2)).onReturn()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 
     @Test

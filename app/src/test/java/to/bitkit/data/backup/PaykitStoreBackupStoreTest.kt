@@ -164,12 +164,41 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a store too large for the server is not uploaded, and the last one stays`() = test {
+    fun `a store too large for the server fails, and the last one stays`() = test {
         sut.save(identity, copy(1uL))
 
-        sut.save(identity, copy(2uL, data = ByteArray(12_000_000)))
+        assertFailsWith<PaykitStoreTooLarge> { sut.save(identity, copy(2uL, data = ByteArray(12_000_000))) }
 
         assertEquals(1uL, sut.load(identity)?.sequence)
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun `the copy of an app that ended is removed, and the other identities' stay`() = test {
+        sut.save(identity, copy(1uL))
+        sut.save(other, copy(2uL))
+
+        sut.remove(identity, appId)
+
+        assertNull(sut.load(identity))
+        assertEquals(2uL, sut.load(other)?.sequence)
+        assertEquals(3, writes)
+        sut.remove(identity, appId)
+        assertEquals(3, writes, "There is nothing left to remove")
+    }
+
+    @Test
+    fun `the copy another phone's app stored stays, also when it comes right before the removal`() = test {
+        val theirs = PaykitStoreCopy(ByteArray(16), 1uL, 5uL, byteArrayOf(1))
+        sut.save(identity, copy(1uL))
+        beforeWrite = {
+            beforeWrite = {}
+            store(PaykitStoreBackup.decode(stored?.value).with(identity, theirs).encode(1))
+        }
+
+        repeat(2) { sut.remove(identity, appId) }
+
+        assertEquals(5uL, sut.load(identity)?.sequence)
         assertEquals(1, writes)
     }
 

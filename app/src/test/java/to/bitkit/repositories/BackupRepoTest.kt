@@ -28,6 +28,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -1417,6 +1418,25 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change of the paykit store in the last upload before a reset asks for none in the next wallet`() = test {
+        val statuses = stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        statuses.value = emptyMap()
+        sut.setWiping(false)
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `a last upload of the paykit store that outlasts the reset never reaches the next wallet`() = test {
         stubPaykitStoreObserving()
         paykitStoreChanges.value = 1L
@@ -2609,7 +2629,7 @@ class BackupRepoTest : BaseUnitTest() {
             "HTTP status client error (401 Unauthorized)",
             "error sending request for url (not a URL)",
             "prefix error sending request for url (https://example.com)",
-            "error sending request for url (https://example.com/deleteObject)",
+            "error sending request for url (https://example.com/other)",
             "error sending request for url (file://example.com/putObjects)",
             "error sending request for url (https:///putObjects)",
             "error sending request for url (https://example.com/putObjects) suffix",
@@ -4339,9 +4359,19 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(edits, payload.pubkyContactEdits)
         assertEquals(overrides, payload.pubkyContactProfileOverrides)
         inOrder(contactPhotos) {
-            verifyBlocking(contactPhotos) { checkAgain() }
+            verifyBlocking(contactPhotos) { checkAgain(envelope.toByteArray()) }
             verifyBlocking(contactPhotos) { backUp() }
         }
+    }
+
+    @Test
+    fun `a restore has the next backup look at the stored photos of contacts`() = test {
+        val envelope = metadataEnvelope()
+        stubMetadataRestore(envelope = envelope)
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(contactPhotos) { checkAgain(envelope.toByteArray()) }
     }
 
     @Test
@@ -5683,7 +5713,7 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
-        listOf("getObject", "listKeyVersions").forEach {
+        listOf("getObject", "listKeyVersions", "deleteObject").forEach {
             assertTrue(
                 VssException.UnknownException("error sending request for url (http://127.0.0.1:1/$it)")
                     .isTemporaryBackupFailure()
@@ -6518,6 +6548,26 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the other phone's signer comes with its stored wallet copy, which isn't replaced`() = test {
+        paykitWalletBackupStore.update { paykitWallet("me" to "01") }
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitWallet": {"signerIds": {"me": {"id": "02", "at": 9}}}}""".toByteArray()
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3)),
+            Result.failure(AppError("offline")),
+        )
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
+
+        assertTrue(sut.mergeOtherPhonesWallet().isSuccess)
+
+        val expected = json.parseToJsonElement("""{"signerIds": {"me": {"id": "02", "at": 9}}}""")
+        assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+        assertTrue(sut.mergeOtherPhonesWallet().isFailure)
+        verifyBlocking(vssBackupClient, never()) { putMerged(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `wallet merge keeps this phone's own Paykit records and adds the other phone's one by one`() = test {
         whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("me" to mapOf("shared" to "mine", "here" to "mine")))
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
@@ -7135,6 +7185,49 @@ class BackupRepoTest : BaseUnitTest() {
             repo.reset()
         }
     }
+
+    @Test
+    fun `an address whose backup was started before waits only for that one`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+        val stored = Result.success(VssItem(BackupCategory.WALLET.name, byteArrayOf(), 1))
+        var attempts = 0
+        whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any())).doSuspendableAnswer {
+            attempts++
+            delay(2.seconds)
+            stored
+        }
+        val started = sut.startWalletBackup()
+        advanceTimeBy(500)
+
+        // Still running: the rest of it is waited for.
+        assertTrue(sut.backUpWalletBeforeSending(started))
+        assertEquals(2_000, currentTime)
+        // Done: nothing is.
+        assertTrue(sut.backUpWalletBeforeSending(started))
+        assertEquals(2_000, currentTime)
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `an address whose backup failed before is backed up again as it goes out, for no longer than a new one`() =
+        test {
+            stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+            val stored = Result.success(VssItem(BackupCategory.WALLET.name, byteArrayOf(), 1))
+            val offline = Result.failure<VssItem>(VssException.NetworkException("offline"))
+            whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any()))
+                .thenReturn(offline, stored)
+            assertTrue(sut.backUpWalletBeforeSending(sut.startWalletBackup()))
+            verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), any()) }
+
+            whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any())).doSuspendableAnswer {
+                delay(2.seconds)
+                offline
+            }
+            val sent = currentTime
+            assertFalse(sut.backUpWalletBeforeSending(sut.startWalletBackup()))
+            assertEquals(3_000, currentTime - sent)
+            sut.reset()
+        }
 
     @Test
     fun `wallet backup waits while a request payment's guard has no matching Paykit v0 1 proof`() = test {

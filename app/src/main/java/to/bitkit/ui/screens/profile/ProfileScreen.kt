@@ -114,7 +114,7 @@ fun ProfileScreen(
         onClickAuthorizedApps = onAuthorizedApps,
         onDismissSignOutDialog = { viewModel.dismissSignOutDialog() },
         onConfirmSignOut = { viewModel.signOut() },
-        onClickRetry = { viewModel.loadProfile() },
+        onClickRetry = { viewModel.retry() },
         onClickAddTag = { viewModel.showAddTagSheet() },
         onRemoveTag = { viewModel.removeTag(it) },
         onDismissAddTagSheet = { viewModel.dismissAddTagSheet() },
