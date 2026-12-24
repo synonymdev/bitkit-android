@@ -98,6 +98,7 @@ import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
+import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -135,6 +136,7 @@ class PaykitWalletRequestsTest {
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private var storeChanges = 0
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
+    private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
     @Before
@@ -202,6 +204,7 @@ class PaykitWalletRequestsTest {
     private fun createSut(
         canPayWithoutRequest: Boolean = false,
         savedContacts: List<String> = emptyList(),
+        listSenders: Set<String> = emptySet(),
         effects: PaykitOutcomeEffects? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         clock: Clock = Clock.System,
@@ -232,6 +235,8 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
+        isListSender = { it in listSenders },
+        onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
     )
 
@@ -1152,7 +1157,7 @@ class PaykitWalletRequestsTest {
         assertNull(options.expectedPayloadHash)
         assertNull(options.expectedAmount)
         assertFalse(options.publicEndpointsConfirmed)
-        assertEquals(PaykitPreview(), previewed)
+        assertEquals(PaykitPreview(paysFor = PaykitIncomingRequest.key(id)), previewed)
         assertNull(stage.preview)
         verify(wallet, never()).payRequest(any(), any())
 
@@ -1162,7 +1167,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `only the preview of a request with rates says that it has them`() = runTest {
+    fun `a preview says which request it is for, and only one with rates that it has them`() = runTest {
         val rated = request(2, OneTimeRequestStatus.OPEN)
         whenever(rated.conversion).thenReturn(RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))))
         val requests = listOf(request(1, OneTimeRequestStatus.OPEN), rated)
@@ -1181,7 +1186,13 @@ class PaykitWalletRequestsTest {
         requests.forEach { sut.destinations(it.id, held = null) }
         sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
 
-        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), PaykitPreview(hasRates = true), PaykitPreview()), previews)
+        val (plain, withRates) = requests.map { PaykitIncomingRequest.key(it.id) }
+        val expected = listOf<PaykitPreview?>(
+            PaykitPreview(paysFor = plain),
+            PaykitPreview(hasRates = true, paysFor = withRates),
+            PaykitPreview(),
+        )
+        assertEquals(expected, previews)
     }
 
     @Test
@@ -3785,6 +3796,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a contact is found however its key is written`() = runTest {
+        val sut = createSut(
+            canPayWithoutRequest = true,
+            savedContacts = listOf(PAYER),
+            listSenders = setOf(PAYER),
+        )
+        // Upper case, no prefix, and unused bits set in its last symbol.
+        val written = PAYER.removePrefix("pubky").dropLast(1).uppercase() + "B"
+        assertTrue(PubkyPublicKeyFormat.matches(PAYER, written))
+
+        assertTrue(sut.isContact(written))
+        assertTrue(sut.hasSentList(written))
+        assertFalse(sut.isContact("no key"))
+        assertFalse(sut.hasSentList("no key"))
+    }
+
+    @Test
     fun `a contact saved since the review isn't paid at its public details`() = runTest {
         val sut = createSut(canPayWithoutRequest = true, savedContacts = listOf(PAYER))
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
@@ -3825,12 +3853,21 @@ class PaykitWalletRequestsTest {
                 ),
             ),
         )
+        val list = receiveReport(message("paykit.private_payment_list"))
+        val remembered = mutableListOf<Triple<NativeWallet, Set<String>, Int?>>()
+        onListsReceived = { of, senders -> remembered += Triple(of, senders, sut.receivedLists.value[PAYER]) }
         sut.onRead(wallet, receiveReport(message("paykit.payment_request")))
         assertEquals(emptyMap(), sut.receivedLists.value)
 
-        repeat(2) { sut.onRead(wallet, receiveReport(message("paykit.private_payment_list"))) }
+        repeat(2) { sut.onRead(wallet, list) }
 
         assertEquals(mapOf(PAYER to 2), sut.receivedLists.value)
+        // Before whoever waits for the list hears of it.
+        assertEquals(listOf(Triple(wallet, setOf(PAYER), null), Triple(wallet, setOf(PAYER), 1)), remembered)
+
+        onListsReceived = { _, _ -> throw AppError("disk full") }
+        assertEquals(PaykitFeedReadEnd.COMPLETE, sut.onRead(wallet, list))
+        assertEquals(mapOf(PAYER to 3), sut.receivedLists.value)
     }
 
     @Test

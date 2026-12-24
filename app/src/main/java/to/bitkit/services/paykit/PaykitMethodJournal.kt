@@ -198,6 +198,12 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         }
     }
 
+    /** Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. */
+    fun hasPaidInvoice(paymentHash: String, paysFor: String?): Boolean = attempts().any {
+        it.state == PaykitMethodAttempt.State.PAID && (it.paysFor == null || it.paysFor != paysFor) &&
+            it.paymentHash.equals(paymentHash, ignoreCase = true)
+    }
+
     /** Whether the address [attempt] pays was paid, or may have been, for another request or billing period. */
     fun hasPaidAddress(attempt: PaykitMethodAttempt): Boolean {
         val script = PaykitBitcoin.script(attempt.payload)

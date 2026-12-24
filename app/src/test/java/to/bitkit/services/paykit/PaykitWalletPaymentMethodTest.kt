@@ -402,6 +402,66 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an invoice another payment paid, as a contact can still list it, is left out of the review only`() {
+        val paid = listOf("other" to "this", null to "this", "other" to null, null to null)
+        for ((paidFor, paysFor) in paid) {
+            keepAttempt(paidFor, PaykitMethodAttempt.State.PAID)
+
+            assertEquals(listOf(2u), reviewed(paysFor), "$paidFor, $paysFor")
+            assertTrue(reviewed(paysFor, listOf(listedInvoice)).isEmpty(), "$paidFor, $paysFor")
+        }
+        // Once the user approved it, the payment says that it is paid already.
+        rails.preview = null
+        assertEquals(listOf(1u, 2u), sut.selectEndpoints(listed, PaykitBitcoin.amount(1_000uL)).payable)
+    }
+
+    @Test
+    fun `the review offers an invoice unless another payment paid it`() {
+        keepAttempt("this", PaykitMethodAttempt.State.PAID)
+        assertEquals(listOf(1u, 2u), reviewed("this"))
+
+        for (state in listOf(PaykitMethodAttempt.State.SUBMITTING, PaykitMethodAttempt.State.FAILED)) {
+            keepAttempt("other", state)
+            assertEquals(listOf(1u, 2u), reviewed("this"), "$state")
+        }
+
+        keepAttempt("other", PaykitMethodAttempt.State.PAID, paymentHash = OTHER_HASH)
+        assertEquals(listOf(1u, 2u), reviewed("this"))
+
+        // Its payment then fails, and says why.
+        file.writeText("damaged")
+        assertEquals(listOf(1u, 2u), reviewed("this"))
+    }
+
+    private val listedInvoice = EndpointCandidate(1u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+    private val listed get() = listOf(listedInvoice, candidate(2u, onchain))
+
+    private fun reviewed(paysFor: String?, candidates: List<EndpointCandidate> = listed): List<UInt> {
+        rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+        rails.preview = PaykitPreview(paysFor = paysFor)
+        return sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable
+    }
+
+    private fun keepAttempt(paysFor: String?, state: PaykitMethodAttempt.State, paymentHash: String = HASH) {
+        file.delete()
+        journal = journal()
+        sut = method()
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "attempt",
+                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                payload = INVOICE,
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 0L,
+                state = state,
+                paysFor = paysFor,
+                paymentHash = paymentHash.uppercase(),
+            )
+        )
+    }
+
+    @Test
     fun `an invoice for a price in another currency is checked against the amount paykit gives it`() {
         rails.preview = PaykitPreview()
         rails.invoiceMsats[INVOICE] = 2_000_000uL

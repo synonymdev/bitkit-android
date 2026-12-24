@@ -5695,9 +5695,38 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion goes on past a wallet that never opened here or can't open again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
+        whenever(paykitWalletService.contacts()).thenAnswer { throw PaykitWalletClosedError() }
+        walletStart = { Job().apply { complete() } }
+
+        assertTrue(sut.deleteProfile().isSuccess)
+
+        verify(paykitWalletService, never()).requireNoActiveSubscription()
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `a profile deletion changes nothing while the wallet stays closed but may open again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(true)
+        walletStart = { Job().apply { complete() } }
+
+        assertIs<PaykitWalletClosedError>(sut.deleteProfile().exceptionOrNull())
+
+        verify(paykitWalletService, never()).withdrawPublicEndpoints()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
     fun `a profile deletion fails when the wallet that can open never does`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(true)
         walletStart = { Job() }
 
         val deletion = async { sut.deleteProfile() }

@@ -90,6 +90,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -461,6 +462,23 @@ class PaykitWalletService @Inject constructor(
     var mayOpenLater = false
         private set
 
+    /** How long the server that refused the last start asked to wait before another one. */
+    @Volatile
+    var askedToWait = Duration.ZERO
+        private set
+
+    // Whether the last start failed in a way that another one would too, which isn't known while one is under way.
+    @Volatile
+    private var isOpenRefused = false
+
+    /**
+     * Whether the closed wallet of [publicKey] was set up here and may open again, so nobody knows now what it holds. A
+     * key store that can't be read fails the caller.
+     */
+    fun mayOpenAgain(publicKey: String): Boolean = !isOpenRefused &&
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.isFor(publicKey) && !it.isRemoved }?.appId != null
+
     private val _isPaused = MutableStateFlow(false)
 
     /**
@@ -602,11 +620,16 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
+        isOpenRefused = false
         var failure: Throwable? = null
         try {
-            startLocked(dispatchOrigin) { failure = it }
+            // One that was cancelled, as when its caller goes away, tells nothing.
+            startLocked(dispatchOrigin) { failure = it }.also { signer ->
+                mayOpenLater = failure?.let { couldNotReach(it) } == true
+                askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
+                isOpenRefused = signer != null || failure != null && !mayOpenLater
+            }
         } finally {
-            mayOpenLater = failure?.let { couldNotReach(it) } == true
             startsUnderway.update { it - 1 }
         }
     }
@@ -1411,8 +1434,9 @@ class PaykitWalletService @Inject constructor(
         }
 
     private fun enrollmentToWithdraw(): PaykitEnrollmentState? {
-        if (publicEndpoints.get().isTakenDown && !contactLists.get().hasListsToWithdraw) return null
         val enrollment = installedEnrollment() ?: return null
+        val hasLists = contactLists.get().hasListsToWithdraw(enrollment.appId)
+        if (publicEndpoints.get().isTakenDown && !hasLists) return null
         val identity = enrollment.identity ?: return null
         return enrollment.takeIf { isSignedIn(identity) && homeserverSession(identity, it) != null }
     }
@@ -1474,10 +1498,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun withdrawLists(wallet: NativeWallet) {
         runSuspendCatching {
             withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) {
-                val hasLists = contactLists.get().hasListsToWithdraw
-                contactLists.get().withdrawAll(wallet)
                 // Paykit only keeps the withdrawals until it is told to send, and no feed read follows.
-                if (hasLists) wallet.flush()
+                if (contactLists.get().withdrawAll(wallet)) wallet.flush()
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }
@@ -1781,6 +1803,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
         runSuspendCatching { backedUpRecords.get().restore(wallet) }
             .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
+        endRequestsOfRemovedApp(wallet)
         allowances.get().refresh()
         allowances.get().refreshLedgerAlarm(wallet)
         val passes = PaykitSendPasses().also { sendPasses = it }
@@ -1788,7 +1811,7 @@ class PaykitWalletService @Inject constructor(
         val beside = launch {
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
-                    besideFeed(wallet, "send what waits for contacts") { wallet.flush() }
+                    besideFeed(wallet, "send what waits for contacts") { sendWaiting(wallet) }
                 }
             }
             awaitSignIn()
@@ -1865,6 +1888,22 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun readLists(wallet: NativeWallet) = runSuspendCatching { requests.get().readLists(wallet) }
         .onFailure { Logger.debug("Read no Paykit lists first: '${describe(it)}'", context = TAG) }
+
+    // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
+    private fun endRequestsOfRemovedApp(wallet: NativeWallet) {
+        runCatching { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.removedAppId }
+            .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
+            .getOrNull()
+            ?.let { requests.get().onAppRemoved(it, wallet) }
+    }
+
+    // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
+    // next read of the feed tells only of some of that.
+    private suspend fun sendWaiting(wallet: NativeWallet) = try {
+        wallet.flush()
+    } finally {
+        requests.get().notifyChanged()
+    }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.
     private suspend fun besideFeed(wallet: NativeWallet, name: String, block: suspend () -> Unit) {
@@ -1970,14 +2009,15 @@ class PaykitWalletService @Inject constructor(
     private suspend fun resumePayments(wallet: NativeWallet): Boolean {
         letListsBeRead(wallet)
         return runSuspendCatching {
-            // It can leave messages to send, also when it fails.
-            val outcomes = try {
-                settling { wallet.resumePayments() }
+            try {
+                val outcomes = settling { wallet.resumePayments() }
+                Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
+                requests.get().handleOutcomes(outcomes, wallet)
             } finally {
+                // It can leave messages to send, also when it fails. They wait for the outcomes, as the wallet takes
+                // one call at a time.
                 sendQueued()
             }
-            Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
-            requests.get().handleOutcomes(outcomes, wallet)
             // The payment method tells nothing once the node stopped under it.
             isNodeRunning()
         }.onFailure {

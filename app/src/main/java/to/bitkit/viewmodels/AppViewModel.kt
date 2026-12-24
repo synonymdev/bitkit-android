@@ -2863,7 +2863,7 @@ class AppViewModel @Inject constructor(
         if (activeContactPayment !== payment) return null
         val ways = asked.getOrElse {
             Logger.warn("Failed to read where a contact is paid now", it, context = TAG)
-            toastContactFailure(paykitRequests.failureMessage(it))
+            toastContactFailure(paykitRequests.failureMessage(payment.publicKey, it))
             return null
         }
         if (_sendUiState.value.enteredAmount != amount) return null
@@ -2926,6 +2926,7 @@ class AppViewModel @Inject constructor(
         if (current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null) return
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
+        if (toastPaidRequest(current)) return
         val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
         toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
     }
@@ -2954,6 +2955,8 @@ class AppViewModel @Inject constructor(
                         toastPaykitRefusal(if (isWaiting) PaykitRefusal.UNAVAILABLE else refusal)
                     }
                 }
+                // The lists may still show it as one to pay.
+                if (refusal == PaykitRefusal.ALREADY_PAID) paykitRequests.notifyChanged()
                 return null
             }
             if (attempt == 0) toastWaitingForDetails()
@@ -2963,22 +2966,21 @@ class AppViewModel @Inject constructor(
         return null
     }
 
-    /** Says that the opened request is already paid, or that an Allowance pays it now, and whether either is so. */
+    /** Says that [request] is already paid, or that an Allowance pays it now, and whether either is so. */
     private fun toastPaidRequest(request: PaykitIncomingRequest?): Boolean {
         val isPaid = request?.status == PaykitIncomingRequest.Status.PAID
         val isBeingPaid = request?.status == PaykitIncomingRequest.Status.BEING_PAID && request.awaitsAutomaticPayment
-        if (!isPaid && !isBeingPaid) return false
-        toast(
-            type = Toast.ToastType.INFO,
-            title = context.getString(
-                if (isPaid) {
-                    R.string.subscriptions__allowance_request_already_paid
-                } else {
-                    R.string.subscriptions__allowance_payment_in_progress
-                }
-            ),
-            testTag = if (isPaid) "AllowanceRequestPaidToast" else "AllowancePaymentInProgressToast",
-        )
+        when {
+            isPaid -> toastPaykitRefusal(PaykitRefusal.ALREADY_PAID)
+
+            isBeingPaid -> toast(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.subscriptions__allowance_payment_in_progress),
+                testTag = "AllowancePaymentInProgressToast",
+            )
+
+            else -> return false
+        }
         return true
     }
 
@@ -2988,12 +2990,19 @@ class AppViewModel @Inject constructor(
         description = context.getString(R.string.wallet__payment_request_waiting_for_details),
     )
 
-    private fun toastPaykitRefusal(refusal: PaykitRefusal, isRequest: Boolean = true) = toast(
-        type = Toast.ToastType.ERROR,
-        title = context.getString(refusal.title(isRequest)),
-        description = context.getString(refusal.description(isRequest)),
-        testTag = refusal.testTag,
-    )
+    private fun toastPaykitRefusal(refusal: PaykitRefusal, isRequest: Boolean = true) {
+        val description = context.getString(refusal.description(isRequest))
+        if (refusal == PaykitRefusal.ALREADY_PAID) {
+            toast(type = Toast.ToastType.INFO, title = description, testTag = refusal.testTag)
+            return
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(refusal.title(isRequest)),
+            description = description,
+            testTag = refusal.testTag,
+        )
+    }
 
     /** Fills the review with the ways of the active request's payment and opens it on the balance that pays best. */
     private suspend fun reviewPaymentRequest(sheet: Sheet.Send, walletGeneration: Long?) {
@@ -3620,6 +3629,8 @@ class AppViewModel @Inject constructor(
             isPaymentResultShown.first { it }
             if (session != sendSession) return@launch
             val isPaid = ended.state == PaykitMethodAttempt.State.PAID
+            // The USDT review shows how its transfer goes, which a payment that sent nothing doesn't have.
+            if (ended.rail == PaykitMethodAttempt.Rail.USDT && (isPaid || sentUsdtTransfer() != null)) return@launch
             pendingPaymentRepo.showedEnd(attemptId, isPaid)
             if (!isPaid) {
                 isContactPaymentUnderWay = false
@@ -3897,16 +3908,16 @@ class AppViewModel @Inject constructor(
                 if (session == sendSession) isContactPaymentUnderWay = false
                 throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
             }
-            if (attempt != null && session == sendSession) {
-                usdtPayment = attempt.attemptId to quote.id
-                pendingPaymentRepo.follow(attempt.attemptId)
-            }
-            val outcome = (result as? PaykitPayResult.Outcome)?.outcome ?: return
-            if (PaykitOutcomeRank.of(outcome) == PaykitOutcomeRank.FAILED) {
+            val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
+            if (rank == PaykitOutcomeRank.FAILED) {
                 if (session == sendSession) isContactPaymentUnderWay = false
                 throw PaykitPaymentRefusedError(
                     attempt?.failure?.description ?: R.string.wallet__payment_request_failed
                 )
+            }
+            if (attempt != null && session == sendSession) {
+                usdtPayment = attempt.attemptId to quote.id
+                followToEnd(attempt.attemptId, _sendUiState.value.amount, session)
             }
         } finally {
             finishSubmission()
@@ -7382,9 +7393,9 @@ class AppViewModel @Inject constructor(
     private fun endSendSession() {
         sendSession++
         refreshSendSwipeRunning()
-        usdtPayment?.let { (attemptId, transferId) ->
+        usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
-            when (usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }?.status) {
+            when (sentUsdtTransfer()?.status) {
                 UsdtTransferStatus.CONFIRMED -> pendingPaymentRepo.showedEnd(attemptId, isPaid = true)
                 UsdtTransferStatus.FAILED, UsdtTransferStatus.REPLACED, UsdtTransferStatus.BRIDGE_REFUNDED ->
                     pendingPaymentRepo.showedEnd(attemptId, isPaid = false)
@@ -7396,6 +7407,11 @@ class AppViewModel @Inject constructor(
         pendingPaymentRepo.leaveScreen().forEach { isPaid ->
             if (isPaid) notifyPendingPaymentSucceeded() else notifyPendingPaymentFailed()
         }
+    }
+
+    /** The transfer of the USDT payment this send made, once there is one. */
+    private fun sentUsdtTransfer() = usdtPayment?.let { (_, transferId) ->
+        usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }
     }
 
     suspend fun resetSendState(
@@ -7663,6 +7679,8 @@ class AppViewModel @Inject constructor(
             receiveSheetContext = null
             if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
+                // A send that starts anew has ended the one before it already.
+                if (_currentSheet.value is Sheet.Send && sheetType !is Sheet.Send) endSendSession()
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
                 delay(SCREEN_TRANSITION_DELAY)
@@ -8362,6 +8380,7 @@ class AppViewModel @Inject constructor(
 
             PaykitRingShopEnding.CANCELLED -> return
             PaykitRingShopEnding.FAILED -> R.string.authorized_apps__try_again
+            PaykitRingShopEnding.LABEL_TAKEN -> R.string.pubky_auth__service_label_taken
             PaykitRingShopEnding.REFUSED, PaykitRingShopEnding.TIMED_OUT ->
                 R.string.profile__auth_approval_service_sign_in_again
         }

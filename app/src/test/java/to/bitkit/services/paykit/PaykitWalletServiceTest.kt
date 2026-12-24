@@ -79,6 +79,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
 import org.mockito.Mockito.timeout
@@ -88,6 +89,7 @@ import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.description
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -208,6 +210,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val locksReaders = mock<PaykitLocksReaders>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val contactLists = mock<PaykitContactLists> {
+        on { withdrawAll(any()) } doReturn false
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
             it.getArgument<suspend () -> Any?>(2)()
@@ -578,6 +581,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         publicKey.value = null
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
+        // What is sent has the lists read again too.
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
 
         service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
         service.markContactsRead(service.openToken.value)
@@ -860,7 +865,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val withdrawn = CompletableDeferred<Unit>()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
-        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { withdrawn.await() }
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer {
+            withdrawn.await()
+            false
+        }
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
         sut.runWallet(wallet)
@@ -1235,8 +1243,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
-        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
-        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { delay(2.seconds) }
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer {
+            delay(2.seconds)
+            true
+        }
         service.runWallet(wallet)
         runCurrent()
         whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
@@ -1301,7 +1311,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `lists still held withdraw through the installed wallet once the public endpoints are down`() = test {
         whenever(publicEndpoints.isTakenDown).thenReturn(true)
-        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
         val ends = listOf<suspend (PaykitWalletService) -> Unit>(
             { it.withdrawPublished() },
             { it.close() },
@@ -1344,37 +1354,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `the lists an installed wallet withdrew are forgotten`() = test {
-        whenever(store.file(any())).thenReturn(folder.root.resolve("lists.json"))
-        whenever(store.writeFile(any())).thenAnswer { it.getArgument<() -> Unit>(0)() }
-        val list = PaykitContactList(address = "bcrt1qaddress1", madeAtMs = 0, isSent = true)
-        folder.root.resolve("lists.json").writeText(
-            Json.encodeToString(PaykitContactListsRecord(lists = mapOf(ALICE to list)))
-        )
         lateinit var service: PaykitWalletService
-        val lists = PaykitContactLists(
-            store = store,
-            walletService = Lazy { service },
-            addressReservationRepo = Lazy { mock() },
-            lightningRepo = Lazy { mock() },
-            sparkRepo = Lazy { mock() },
-            activityRepo = Lazy { mock() },
-            backupRepo = Lazy { mock() },
-            requests = Lazy { requests },
-        )
+        val lists = keptLists(givenBy = "0102") { service }
         service = createSut(testDispatcher, lists)
         val wallet = installedWallet(service)
-        assertTrue(lists.hasListsToWithdraw)
+        assertTrue(lists.hasListsToWithdraw("0102"))
 
         service.signOut()
 
         verify(wallet).withdrawListFrom(ALICE_BYTES)
         lists.reload()
-        assertFalse(lists.hasListsToWithdraw)
+        assertFalse(lists.hasListsToWithdraw("0102"))
+    }
+
+    @Test
+    fun `no wallet opens for the lists of an app removed before`() = test {
+        whenever(publicEndpoints.isTakenDown).thenReturn(true)
+        lateinit var service: PaykitWalletService
+        service = createSut(testDispatcher, keptLists(givenBy = "09") { service })
+        val wallet = installedWallet(service)
+
+        service.signOut()
+
+        verify(wallet, never()).withdrawListFrom(any())
+        verify(wallet, never()).shutdown()
     }
 
     @Test
     fun `no wallet opens for the lists without a session to withdraw with, or at a plain close`() = test {
-        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
         val service = createSut(testDispatcher)
         val wallet = installedWallet(service, ownSession = null)
 
@@ -1675,10 +1683,105 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.start(DISPATCH_ORIGIN)
         assertTrue(sut.mayOpenLater)
 
+        // A start whose caller goes away tells nothing.
+        doSuspendableAnswer { awaitCancellation() }.whenever(pubkyRepo)
+            .ensureDispatchSession(eq(SECRET_KEY), any())
+        assertNull(withTimeoutOrNull(1.seconds) { sut.tryStart(DISPATCH_ORIGIN) })
+        assertTrue(sut.mayOpenLater)
+
         // Nothing is there to open any more.
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
         sut.start(DISPATCH_ORIGIN)
         assertFalse(sut.mayOpenLater)
+    }
+
+    @Test
+    fun `an open the server asked to wait with is not tried again by itself before that`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val limited = mock<WalletFailure> {
+            on { code() } doReturn "dispatch_rate_limited"
+            on { retryAfterMs() } doReturn 60_000uL
+        }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(PubkySignIn("pubky-key", 1)))
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.RetryLater(limited) }
+        whenever(lightningRepo.isRecoveryMode).thenReturn(MutableStateFlow(false))
+        whenever(lightningRepo.monitoredTypesVersion).thenReturn(MutableStateFlow(0L))
+        whenever(backedUpRecords.signerIdMerges).thenReturn(MutableStateFlow(0))
+        // The real service, opened as with payments on.
+        var opens = 0
+        val opened = mock<PaykitWalletService>(defaultAnswer = AdditionalAnswers.delegatesTo<Any>(service))
+        doSuspendableAnswer {
+            opens++
+            service.start(DISPATCH_ORIGIN)
+        }.whenever(opened).start()
+        val connectivity = mock<ConnectivityRepo> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+        }
+        val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn MutableStateFlow(WipeState.Idle) }
+        val starter = PaykitWalletStarter(
+            { lightningRepo },
+            { pubkyRepo },
+            { connectivity },
+            { opened },
+            { mock<PrivatePaykitAddressReservationRepo>() },
+            { mock<RingSignInRepo>() },
+            { mock<PaykitAppsRepo>() },
+            { wipeCoordinator },
+            { settingsStore },
+            { backedUpRecords },
+            { mock<BackupRepo>() },
+            StandardTestDispatcher(testScheduler),
+        )
+
+        starter.onForeground()
+        starter.start(backgroundScope)
+        runCurrent()
+        assertEquals(1, opens)
+        assertTrue(service.mayOpenLater)
+
+        advanceTimeBy(59.seconds)
+        assertEquals(1, opens, "Opens within the 60 seconds the server asked to wait")
+        advanceTimeBy(2.seconds)
+        assertEquals(2, opens)
+    }
+
+    @Test
+    fun `a wallet set up here may open again until a start fails for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val enrolled = ringEnrollment()
+        val unfinished = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+        for (state in listOf(null, unfinished, ringEnrollment(identity = "other"), enrolled.removed())) {
+            stubEnrollment(state)
+            assertFalse(service.mayOpenAgain(ALICE), "Never set up here, or removed")
+        }
+        stubEnrollment(enrolled)
+        assertTrue(service.mayOpenAgain(ALICE), "Not started yet")
+
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var answer: suspend () -> String = { throw WalletException.UpdateRequired() }
+        whenever(pubkyService.publicKeyFromSecret(any())).doSuspendableAnswer { answer() }
+        val failures = listOf(
+            WalletException.RetryLater(failure("transport")) to true,
+            VssException.ConnectionException("offline") to true,
+            WalletException.UpdateRequired() to false,
+            WalletException.NotSigner() to false,
+            WalletException.Storage(StorageException.Corrupt()) to false,
+        )
+        for ((error, mayOpenAgain) in failures) {
+            answer = { throw error }
+            service.start(DISPATCH_ORIGIN)
+            assertEquals(mayOpenAgain, service.mayOpenAgain(ALICE), "$error")
+        }
+
+        answer = { awaitCancellation() }
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertTrue(service.mayOpenAgain(ALICE), "Another start is under way")
+        start.cancelAndJoin()
+        assertTrue(service.mayOpenAgain(ALICE), "It told nothing")
     }
 
     @Test
@@ -1962,6 +2065,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests).onAppRemoved("0102", wallet)
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
         verify(store, never()).delete()
+    }
+
+    @Test
+    fun `the requests of a removed app end again when the next app opens, as saving that may have failed`() = feedTest {
+        for (removedAppId in listOf("0102", null)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            clearInvocations(requests)
+            stubEnrollment(
+                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE)
+                    .after(ringEnrollment().takeIf { removedAppId != null }?.removed()),
+            )
+
+            val wallet = runningWallet(service)
+            runCurrent()
+
+            if (removedAppId == null) {
+                verify(requests, never()).onAppRemoved(any(), any())
+            } else {
+                verify(requests).onAppRemoved(removedAppId, wallet)
+            }
+        }
     }
 
     @Test
@@ -2461,6 +2585,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the lists are read again after a sending pass, which can bring news also when it fails`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        for (failure in listOf(null, AppError("offline"))) {
+            val sending = CompletableDeferred<Unit>()
+            whenever(wallet.flush()).doSuspendableAnswer {
+                sending.await()
+                failure?.let { throw it }
+            }
+            service.sendQueued()
+            runCurrent()
+            clearInvocations(requests)
+
+            sending.complete(Unit)
+            runCurrent()
+
+            verify(requests, description("$failure")).notifyChanged()
+        }
+    }
+
+    @Test
     fun `what is refused as paused while it is sent pauses the wallet`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = pausedWallet()
@@ -2953,7 +3102,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     // and replaces them.
     @Test
     fun `a teardown leaves the lists and endpoints of an identity that signed out before alone`() = test {
-        whenever(contactLists.hasListsToWithdraw).thenReturn(true)
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
         val signIns = listOf(
             "nobody" to {},
             "bitkit's own" to { whenever(pubkyService.sessionSecret(BOB)).thenReturn("own") },
@@ -3779,6 +3928,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(listOf(7L, 67), resumedAt)
         verifyBlocking(requests) { handleOutcomes(listOf(failed), wallet) }
+    }
+
+    @Test
+    fun `what a resume left to send goes out once its outcomes are handled, also when they can't be`() = feedTest {
+        val outcome = PaymentOutcome.Pending("attempt")
+        for (error in listOf(null, AppError("storage"))) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            val resumed = CompletableDeferred<List<PaymentOutcome>>()
+            whenever(wallet.resumePayments()).doSuspendableAnswer { resumed.await() }
+            val handled = CompletableDeferred<Unit>()
+            whenever(requests.handleOutcomes(listOf(outcome), wallet)).doSuspendableAnswer {
+                handled.await()
+                error?.let { throw it }
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            verifyBlocking(wallet) { resumePayments() }
+            clearInvocations(wallet)
+
+            resumed.complete(listOf(outcome))
+            runCurrent()
+            verifyBlocking(requests) { handleOutcomes(listOf(outcome), wallet) }
+            verifyBlocking(wallet, never()) { flush() }
+
+            handled.complete(Unit)
+            runCurrent()
+            verifyBlocking(wallet, times(1)) { flush() }
+            service.shutdown()
+            service.signOut()
+        }
     }
 
     @Test
@@ -4876,6 +5057,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(method, never()) { pay(any()) }
     }
 
+    /** The lists as kept on disk, with one that the app [givenBy] gave Alice. */
+    private fun keptLists(givenBy: String, service: () -> PaykitWalletService): PaykitContactLists {
+        whenever(store.file(any())).thenReturn(folder.root.resolve("lists.json"))
+        whenever(store.writeFile(any())).thenAnswer { it.getArgument<() -> Unit>(0)() }
+        val list = PaykitContactList(address = "bcrt1qaddress1", madeAtMs = 0, isSent = true)
+        folder.root.resolve("lists.json").writeText(
+            Json.encodeToString(PaykitContactListsRecord(appId = givenBy, lists = mapOf(ALICE to list)))
+        )
+        return PaykitContactLists(
+            store = store,
+            walletService = Lazy { service() },
+            addressReservationRepo = Lazy { mock() },
+            lightningRepo = Lazy { mock() },
+            sparkRepo = Lazy { mock() },
+            activityRepo = Lazy { mock() },
+            backupRepo = Lazy { mock() },
+            requests = Lazy { requests },
+        )
+    }
+
     private suspend fun installedWallet(
         service: PaykitWalletService,
         ringSession: String? = null,
@@ -4896,6 +5097,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(store.exists).thenReturn(true)
         whenever(pubkyService.sessionSecret(ALICE)).thenReturn(ownSession)
         val wallet = mock<NativeWallet>()
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
         service.loadInstalled = { wallet }
         return wallet
     }

@@ -35,11 +35,16 @@ enum class PaykitRingReturn {
     CANCELLED,
 
     /** Ring won't approve this request. */
-    REFUSED;
+    REFUSED,
+
+    /** Ring won't approve this shop, as another app is connected under the label it asks for. */
+    LABEL_TAKEN;
 
     companion object {
         private const val ERROR_CODE = "errorCode"
         private const val REFUSED_PREFIX = "dispatch-refused/"
+
+        private const val LABEL_TAKEN_CODE = "dispatch-refused/label-taken"
 
         /** Refused by the server, not by Ring, which asks it again when the user approves again. */
         private const val ENROLLMENT_HELD = "dispatch-refused/first-enrollment-held"
@@ -71,6 +76,7 @@ enum class PaykitRingReturn {
         private fun fromErrorCode(code: String?): PaykitRingReturn = when {
             code == DELIVERY_UNCONFIRMED -> UNCONFIRMED
             code == ENROLLMENT_HELD -> OPEN
+            code == LABEL_TAKEN_CODE -> LABEL_TAKEN
             code?.startsWith(REFUSED_PREFIX) == true -> REFUSED
             else -> OPEN
         }

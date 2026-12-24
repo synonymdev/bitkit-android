@@ -1963,16 +1963,17 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * A wallet that can open for this identity holds its contacts and subscriptions: a deletion waits for it, and fails
-     * rather than leave them kept. False for one that can't open (Paykit off, no Dispatch, a session-only key, a Ring
-     * identity never set up here), which holds none.
+     * A wallet set up here holds the identity's contacts and subscriptions: a deletion waits for it, and fails rather
+     * than leave them kept while it may still open, as without a connection. False for one that can't open here (Paykit
+     * off, no Dispatch, a session-only key, never set up here, another signer), which keeps nobody from deleting.
      */
     private suspend fun awaitWallet(signIn: PubkySignIn): Boolean {
         if (!paykitWalletService.canOpen()) return false
         val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
         if (!isOpen) {
             requireCurrentAfterFailure(signIn)
-            throw PaykitWalletClosedError()
+            if (paykitWalletService.mayOpenAgain(signIn.publicKey)) throw PaykitWalletClosedError()
+            return false
         }
         requireCurrent(signIn)
         return true

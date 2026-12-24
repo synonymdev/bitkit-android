@@ -1,21 +1,19 @@
 <journey name="contact pay private link pending">
   <description>
-    A saved contact is paid through its private list first. While that list is not there yet (the
-    contact has not saved this wallet back), Pay opens Send on the contact's public payment details;
-    once both sides have saved each other it is paid privately. A payment reviewed one way is never
-    paid the other. Requires three disposable Bitkit identities; the second publishes public payment
-    endpoints and must not have the first identity saved, the third publishes none. Needs a build with
-    `PaykitFeatureFlags.canPayWithoutRequest` set to true; with it off Pay is hidden and this journey
-    doesn't apply. One 1000 sat payment is sent at the end.
+    A saved contact is paid only through the private list it sent this wallet, never at the public
+    details it publishes. While it never sent one (it has not saved this wallet back), Pay says so at
+    once; once both sides have saved each other it is paid privately. Requires two disposable Bitkit
+    identities; the second publishes public payment endpoints and must never have had the first
+    identity saved. Needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true; with it
+    off Pay is hidden and this journey doesn't apply. One 1000 sat payment is sent at the end.
   </description>
   <actions>
     <action>On the first device, open Contacts, add the second identity by its Pubky key and save it</action>
     <action>Open the saved contact and tap Pay (testTag "ContactPay"); if the Request or Pay sheet (testTag "RequestOrPaySheet") appears, tap Pay on it</action>
-    <action>Verify the send amount screen (testTag "send_amount_screen") opens with the contact's name; enter 1000 and tap Continue (testTag "ContinueAmount")</action>
-    <action>On the confirmation (testTag "SendConfirm"), tap Show Details (testTag "SendConfirmToggleDetails") and verify the recipient (testTag "ReviewContactRecipient") is the contact; close Send without paying</action>
-    <action>Add and save the third identity, tap Pay on it, and verify no amount screen opens and a toast titled "Unable To Pay Contact" says "The contact you're trying to send to hasn't enabled payments."</action>
+    <action>Verify that within a few seconds a toast titled "Unable To Pay Contact" says "Bitkit is still setting up a private connection with this contact. Make sure they've added you as a contact too, or ask them to send you a payment request.", and that no amount screen (testTag "send_amount_screen") opens within 15 seconds</action>
     <action>On the second device, open Contacts, add the first identity by its Pubky key, save it and keep Bitkit open in the foreground</action>
-    <action>On the first device, keep Bitkit in the foreground for a minute, then open the contact, tap Pay, enter 1000 and continue</action>
+    <action>On the first device, keep Bitkit in the foreground for a minute, then open the contact and tap Pay; verify the send amount screen (testTag "send_amount_screen") opens with the contact's name, enter 1000 and tap Continue (testTag "ContinueAmount")</action>
+    <action>On the confirmation (testTag "SendConfirm"), tap Show Details (testTag "SendConfirmToggleDetails") and verify the recipient (testTag "ReviewContactRecipient") is the contact</action>
     <action>Swipe to pay (testTag "GRAB") and verify the success screen (testTag "SendSuccess") appears and the second wallet shows 1000 received at an address or invoice that is not one it publishes</action>
   </actions>
 </journey>

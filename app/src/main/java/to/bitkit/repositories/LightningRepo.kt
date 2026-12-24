@@ -2020,16 +2020,22 @@ class LightningRepo @Inject constructor(
      * Whether a contact endpoint's invoice made now goes to Spark. Null while that can't be told: before the node runs,
      * and while Spark isn't ready, unless the channels take it whatever Spark's state.
      */
-    fun contactEndpointGoesToSpark(): Boolean? = when {
-        getChannels() == null -> null
-        canChannelsReceive(amountSats = null, isContactEndpoint = true) -> false
-        sparkRepo.canReceive() -> true
-        else -> null
+    fun contactEndpointGoesToSpark(): Boolean? {
+        val channels = getChannels() ?: return null
+        return when {
+            canChannelsReceive(amountSats = null, isContactEndpoint = true, channels) -> false
+            sparkRepo.canReceive() -> true
+            else -> null
+        }
     }
 
-    private fun canChannelsReceive(amountSats: ULong?, isContactEndpoint: Boolean): Boolean {
+    private fun canChannelsReceive(
+        amountSats: ULong?,
+        isContactEndpoint: Boolean,
         // A contact endpoint is kept for weeks, so it goes by what the channels hold now, not at the last sync.
-        val channels = if (isContactEndpoint) getChannels().orEmpty() else _lightningState.value.channels
+        channels: List<ChannelDetails> =
+            if (isContactEndpoint) getChannels().orEmpty() else _lightningState.value.channels,
+    ): Boolean {
         val readyChannels = channels.filter { it.isChannelReady }
         val neededSats = amountSats?.takeIf { it > 0uL } ?: AMOUNTLESS_NODE_INBOUND_SATS.takeIf { isContactEndpoint }
         return ReceiveLiquidityDecision.canCreateLightningInvoice(

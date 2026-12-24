@@ -99,10 +99,13 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         }
 
         private suspend fun ask() {
-            open = if (resume()) payments()?.open() else null
+            val entries = if (resume()) payments() else null
+            open = entries?.open()
             val now = news.value
-            // A payment that began meanwhile may be missing in what was read.
-            if (!hasOpen && now.begun == seen.begun) settled = Settled(wallet, now.payments)
+            // A payment that began meanwhile may be missing in what was read, and Paykit may lack a result that came
+            // after it asked.
+            if (hasOpen || now.begun != seen.begun || entries.orEmpty().any { it.isBehind(now.results) }) return
+            settled = Settled(wallet, now.payments)
         }
 
         private suspend fun isDue(next: PaykitPaymentNews): Boolean {

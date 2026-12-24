@@ -131,6 +131,9 @@ class PaykitWalletRequests internal constructor(
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
+    /** A read of the wallet's feed brought private payment lists of these contacts. */
+    private val onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> },
+    private val isListSender: (String) -> Boolean = { false },
     /** The open [wallet] while its lists are shown and the user can act on them. */
     private val listedWallet: () -> NativeWallet? = wallet,
 ) {
@@ -301,6 +304,8 @@ class PaykitWalletRequests internal constructor(
         isExpected = { walletService.get().isWalletExpected() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
+        onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
+        isListSender = { contactLists.get().hasSentList(it) },
         listedWallet = { walletService.get().listedWallet },
     )
 
@@ -327,6 +332,11 @@ class PaykitWalletRequests internal constructor(
 
     /** How many private payment lists each contact sent since the app started. */
     val receivedLists = _receivedLists.asStateFlow()
+
+    /** Whether [publicKey] ever sent this wallet a private payment list, which may be used up or expired by now. */
+    suspend fun hasSentList(publicKey: String): Boolean = withContext(ioDispatcher) {
+        PubkyPublicKeyFormat.canonicalized(publicKey)?.let(isListSender) ?: false
+    }
 
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
@@ -712,8 +722,8 @@ class PaykitWalletRequests internal constructor(
             val wallet = openWallet()
             val key = PaykitIncomingRequest.key(id)
             val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-            val hasRates = request?.conversion != null
-            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(held)) {
+            val review = PaykitPreview(hasRates = request?.conversion != null, paysFor = key)
+            preview(review, isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
             }
         }
@@ -727,8 +737,8 @@ class PaykitWalletRequests internal constructor(
             val period = request.period ?: throw PaykitRequestsError.NoDestination()
             val wallet = openWallet()
             readFeedUnlessFresh(wallet)
-            val hasRates = request.conversion != null
-            preview(PaykitPreview(hasRates = hasRates), isPublic = false, confirmed = listOfNotNull(request.held)) {
+            val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
+            preview(review, isPublic = false, confirmed = listOfNotNull(request.held)) {
                 wallet.periodDestinationPreview(request.id, period, it)
             }
         }
@@ -1113,7 +1123,7 @@ class PaykitWalletRequests internal constructor(
 
     /** Whether [publicKey] is saved, so its public endpoints are no substitute for its private list. */
     suspend fun isContact(publicKey: String): Boolean = withContext(ioDispatcher) {
-        PubkyPublicKeyFormat.normalized(publicKey) in savedContacts(openContactWallet())
+        PubkyPublicKeyFormat.canonicalized(publicKey) in savedContacts(openContactWallet())
     }
 
     // As when the contact was saved since the review.
@@ -1818,16 +1828,20 @@ class PaykitWalletRequests internal constructor(
         PaykitFeedReadEnd.of(report).also {
             // Also one without events can change what is listed.
             expireReads()
-            noteReceivedLists(report)
+            noteReceivedLists(wallet, report)
             lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
 
-    private fun noteReceivedLists(report: WalletReceiveReport) {
+    private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
         val senders = report.events.mapNotNull { event ->
             val message = (event.data as? WalletEventData.Inbox)?.event as? InboxEvent.MessageReceived
             message?.takeIf { it.kind == PRIVATE_LIST_KIND }?.let { PubkyPublicKeyFormat.fromBytes(it.sender) }
-        }
+        }.toSet()
         if (senders.isEmpty()) return
+        // Before whoever waits for a list hears of it.
+        runCatching { onListsReceived(wallet, senders) }.onFailure {
+            Logger.warn("Failed to remember who sent a private payment list", it, context = TAG)
+        }
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
