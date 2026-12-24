@@ -2804,13 +2804,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a contact with an active subscription or allowance stays, and others can still be deleted`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
+        var subscribed = setOf(ALICE)
+        var allowed = emptySet<String>()
+        whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
+        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        whenever(requests.activeSubscriptions()).thenReturn(setOf(ALICE))
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
-        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
-        whenever(allowances.activeCounterparties()).thenReturn(setOf(ALICE))
+        subscribed = emptySet()
+        allowed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
@@ -2820,7 +2823,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
         // Once ended, nothing pays the contact any more and it goes.
-        whenever(allowances.activeCounterparties()).thenReturn(emptySet())
+        allowed = emptySet()
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
