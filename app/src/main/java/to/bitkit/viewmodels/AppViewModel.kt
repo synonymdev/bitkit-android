@@ -229,6 +229,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PubkyService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAutomaticPayments
@@ -295,6 +296,7 @@ import to.bitkit.utils.jsonLogOf
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.AppUpdateTimedSheet
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import to.bitkit.utils.timedsheets.sheets.HighBalanceTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
@@ -352,6 +354,7 @@ class AppViewModel @Inject constructor(
     private val usdtRepo: UsdtRepo,
     private val samRockRepo: SamRockRepo,
     private val appUpdateSheet: AppUpdateTimedSheet,
+    private val contactRestartSheet: ContactRestartTimedSheet,
     private val backupSheet: BackupTimedSheet,
     private val quickPaySheet: QuickPayTimedSheet,
     private val nfcSheet: NfcTimedSheet,
@@ -732,6 +735,8 @@ class AppViewModel @Inject constructor(
     private val activePaymentSubmissions = mutableSetOf<Any>()
     private val timedSheetManager = timedSheetManagerProvider(viewModelScope).apply {
         registerSheet(appUpdateSheet)
+        // Registered before USDT at the same priority, as what the user already set up comes first.
+        registerSheet(contactRestartSheet)
         registerSheet(usdtSheet)
         registerSheet(backupSheet)
         registerSheet(notificationsSheet)
@@ -964,6 +969,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
             watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
+        }
+        viewModelScope.launch {
+            contactRestartSheet.loss.collect {
+                if (it == PaykitAccountLoss.State.None) hideContactRestart() else timedSheetManager.reevaluate()
+            }
         }
         viewModelScope.launch {
             combine(
@@ -8499,6 +8509,12 @@ class AppViewModel @Inject constructor(
         canShowSheet = ::canShowTimedSheet,
         showSheet = { tryShowTimedSheet(it) },
     )
+
+    // Contact payments work again.
+    private fun hideContactRestart() {
+        val shown = listOf(Sheet.ContactRestart, Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART))
+        if (_currentSheet.value in shown) hideSheet()
+    }
 
     private suspend fun retryUsdtIntro() {
         if (!isUsdtIntroPresented && usdtSheet.shouldShow()) timedSheetManager.reevaluate()

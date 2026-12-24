@@ -1798,6 +1798,13 @@
     <string name="onboarding__restore_seedqr_error">Aquest codi QR no conté un SeedQR de 12 paraules vàlid.</string>
     <string name="other__connection_issues_explain">Sembla que estàs desconnectat. Comprova la connexió. Bitkit intentarà tornar a connectar-se cada pocs segons.</string>
     <string name="other__connection_issues_title">Problemes de\n&lt;accent&gt;connexió&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">Reinicia</string>
+    <string name="other__contact_restart__nav_title">Reinicia els pagaments a contactes</string>
+    <string name="other__contact_restart__open_ring">Obre Pubky Ring</string>
+    <string name="other__contact_restart__success">Els pagaments a contactes tornen a funcionar</string>
+    <string name="other__contact_restart__text">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.</string>
+    <string name="other__contact_restart__text_ring">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagaments a contactes\n<accent>aturats</accent>]]></string>
     <string name="other__pay_self_invoice_description">Aquesta factura l\'ha creat la teva pròpia cartera. Comparteix-la amb una altra persona per rebre un pagament.</string>
     <string name="other__pay_self_invoice_title">No pots pagar la teva pròpia factura</string>
     <string name="other__shop__categories__apparel">Roba</string>

@@ -1782,6 +1782,13 @@
     <string name="onboarding__restore_seedqr_error">Αυτός ο κωδικός QR δεν περιέχει έγκυρο SeedQR 12 λέξεων.</string>
     <string name="other__connection_issues_explain">Φαίνεται ότι είσαι αποσυνδεδεμένος. Έλεγξε τη σύνδεσή σου. Το Bitkit θα προσπαθεί να επανασυνδεθεί κάθε λίγα δευτερόλεπτα.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Προβλήματα&lt;/accent&gt;\nσύνδεσης</string>
+    <string name="other__contact_restart__continue">Επανεκκίνηση</string>
+    <string name="other__contact_restart__nav_title">Επανεκκίνηση πληρωμών σε επαφές</string>
+    <string name="other__contact_restart__open_ring">Άνοιγμα Pubky Ring</string>
+    <string name="other__contact_restart__success">Οι πληρωμές σε επαφές λειτουργούν ξανά</string>
+    <string name="other__contact_restart__text">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.</string>
+    <string name="other__contact_restart__text_ring">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__title"><![CDATA[Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>]]></string>
     <string name="other__pay_self_invoice_description">Αυτό το τιμολόγιο δημιουργήθηκε από το δικό σου πορτοφόλι. Μοιράσου το με κάποιον άλλον για να λάβεις πληρωμή.</string>
     <string name="other__pay_self_invoice_title">Δεν μπορείς να πληρώσεις δικό σου τιμολόγιο</string>
     <string name="other__shop__categories__apparel">Ένδυση</string>

@@ -70,6 +70,12 @@ class SharedPubkyClient @Inject constructor(
         }
     }
 
+    /** Opens Pubky Ring as its icon does. */
+    fun openRingApp(): Result<Unit> = runCatching {
+        val intent = context.packageManager.getLaunchIntentForPackage(RING_PACKAGE) ?: throw RingUnavailableError()
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     internal fun readCredential(pubky: String): String? {
         if (!isRingProviderTrusted()) return null
 

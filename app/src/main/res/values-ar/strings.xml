@@ -1785,6 +1785,13 @@
     <string name="onboarding__restore_seedqr_error">لا يحتوي رمز QR هذا على SeedQR صالح من 12 كلمة.</string>
     <string name="other__connection_issues_explain">يبدو أنك غير متصل. يرجى التحقق من اتصالك. سيحاول Bitkit إعادة الاتصال كل بضع ثوانٍ.</string>
     <string name="other__connection_issues_title">مشاكل\n&lt;accent&gt;الاتصال&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">إعادة التشغيل</string>
+    <string name="other__contact_restart__nav_title">إعادة تشغيل المدفوعات لجهات الاتصال</string>
+    <string name="other__contact_restart__open_ring">فتح Pubky Ring</string>
+    <string name="other__contact_restart__success">عادت المدفوعات لجهات الاتصال إلى العمل</string>
+    <string name="other__contact_restart__text">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.</string>
+    <string name="other__contact_restart__text_ring">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__title"><![CDATA[المدفوعات لجهات الاتصال\n<accent>توقفت</accent>]]></string>
     <string name="other__pay_self_invoice_description">أُنشئت هذه الفاتورة بواسطة محفظتك. شاركها مع شخص آخر لاستلام دفعة.</string>
     <string name="other__pay_self_invoice_title">لا يمكن دفع فاتورتك الخاصة</string>
     <string name="other__shop__categories__apparel">ملابس</string>

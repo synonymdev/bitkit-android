@@ -121,6 +121,9 @@ sealed interface Sheet {
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
 
+    /** Starting contact payments again, as the settings open it. */
+    data object ContactRestart : Sheet
+
     /**
      * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [pairNodeId] the sheet opens on a
      * pairing with that connected watch, as from the prompt to pair it.
@@ -145,6 +148,7 @@ sealed interface Sheet {
 /**@param priority Priority levels for timed sheets (higher number = higher priority)*/
 enum class TimedSheetType(val priority: Int) {
     APP_UPDATE(priority = 6),
+    CONTACT_RESTART(priority = 5),
     USDT(priority = 5),
     BACKUP(priority = 4),
     NOTIFICATIONS(priority = 3),

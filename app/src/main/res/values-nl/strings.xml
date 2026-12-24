@@ -1799,6 +1799,13 @@
     <string name="onboarding__restore_seedqr_error">Deze QR-code bevat geen geldige SeedQR van 12 woorden.</string>
     <string name="other__connection_issues_explain">Het lijkt erop dat u niet verbonden bent. Controleer uw verbinding. Bitkit probeert om de paar seconden opnieuw verbinding te maken.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Verbindings&lt;/accent&gt;\nproblemen</string>
+    <string name="other__contact_restart__continue">Herstarten</string>
+    <string name="other__contact_restart__nav_title">Contactbetalingen herstarten</string>
+    <string name="other__contact_restart__open_ring">Pubky Ring openen</string>
+    <string name="other__contact_restart__success">Contactbetalingen werken weer</string>
+    <string name="other__contact_restart__text">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat.</string>
+    <string name="other__contact_restart__text_ring">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Manage this pubky in Ring”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contactbetalingen\n<accent>gestopt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Deze factuur is aangemaakt door uw eigen wallet. Deel hem met iemand anders om een betaling te ontvangen.</string>
     <string name="other__pay_self_invoice_title">Kan eigen factuur niet betalen</string>
     <string name="other__shop__categories__apparel">Kleding</string>

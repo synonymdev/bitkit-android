@@ -33,6 +33,8 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
@@ -220,6 +222,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
@@ -271,6 +274,7 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
@@ -401,6 +405,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val accountLoss = MutableStateFlow<PaykitAccountLoss.State>(PaykitAccountLoss.State.None)
+    private val contactRestartSheet = mock<ContactRestartTimedSheet> {
+        on { type } doReturn TimedSheetType.CONTACT_RESTART
+        on { priority } doReturn TimedSheetType.CONTACT_RESTART.priority
+        on { loss } doReturn accountLoss
+        onBlocking { shouldShow() } doReturn false
+    }
     private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val watchPairSheet = mock<WatchPairTimedSheet> {
         on { type } doReturn TimedSheetType.WATCH_PAIR
@@ -900,6 +911,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         usdtRepo = usdtRepo,
         samRockRepo = samRockRepo,
         appUpdateSheet = mock { on { type } doReturn TimedSheetType.APP_UPDATE },
+        contactRestartSheet = contactRestartSheet,
         backupSheet = backupSheet,
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
         nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
@@ -10146,6 +10158,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.isAuthenticated.value)
         assertEquals(Sheet.TimedSheet(TimedSheetType.BACKUP), sut.currentSheet.value)
         verify(backupSheet).onShown()
+    }
+
+    @Test
+    fun `a lost account asks on Home before the USDT intro, and the sheet closes once it started again`() = test {
+        val loss = AccountLoss("https://dispatch.example", 1uL, AccountLossReason.DATA_LOST)
+        whenever(contactRestartSheet.shouldShow()).doSuspendableAnswer {
+            accountLoss.value is PaykitAccountLoss.State.Lost
+        }
+        useRealTimedSheets()
+        accountLoss.value = PaykitAccountLoss.State.Lost(loss)
+        sut.checkTimedSheets()
+        advanceTimeBy(2100)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+        verify(contactRestartSheet).onShown()
+
+        accountLoss.value = PaykitAccountLoss.State.Running(loss)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a loss found while Home shows is asked about then, and its sheet from the settings closes as well`() = test {
+        clearInvocations(timedSheetManager)
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        runCurrent()
+        verify(timedSheetManager).reevaluate()
+
+        sut.showSheet(Sheet.ContactRestart)
+        advanceUntilIdle()
+        assertEquals(Sheet.ContactRestart, sut.currentSheet.value)
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        // Another sheet stays.
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        sut.showSheet(Sheet.ConnectionClosed)
+        advanceUntilIdle()
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertEquals(Sheet.ConnectionClosed, sut.currentSheet.value)
     }
 
     @Test

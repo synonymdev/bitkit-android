@@ -1805,6 +1805,13 @@
     <string name="onboarding__restore_seedqr_error">Tento QR kód neobsahuje platný 12slovný SeedQR.</string>
     <string name="other__connection_issues_explain">Zdá se, že jste odpojeni. Zkontrolujte prosím připojení. Bitkit se bude každých několik sekund pokoušet znovu připojit.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problémy&lt;/accent&gt;\ns připojením</string>
+    <string name="other__contact_restart__continue">Znovu spustit</string>
+    <string name="other__contact_restart__nav_title">Znovu spustit platby kontaktům</string>
+    <string name="other__contact_restart__open_ring">Otevřít Pubky Ring</string>
+    <string name="other__contact_restart__success">Platby kontaktům opět fungují</string>
+    <string name="other__contact_restart__text">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte.</string>
+    <string name="other__contact_restart__text_ring">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Manage this pubky in Ring“.</string>
+    <string name="other__contact_restart__title"><![CDATA[Platby kontaktům\n<accent>zastaveny</accent>]]></string>
     <string name="other__pay_self_invoice_description">Tuto fakturu vytvořila vaše vlastní peněženka. Sdílejte ji s někým jiným, abyste obdrželi platbu.</string>
     <string name="other__pay_self_invoice_title">Nelze zaplatit vlastní fakturu</string>
     <string name="other__shop__categories__apparel">Oblečení</string>

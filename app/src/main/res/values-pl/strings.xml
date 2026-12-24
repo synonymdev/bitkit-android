@@ -1805,6 +1805,13 @@
     <string name="onboarding__restore_seedqr_error">Ten kod QR nie zawiera prawidłowego 12-wyrazowego SeedQR.</string>
     <string name="other__connection_issues_explain">Wygląda na to, że nie masz połączenia. Sprawdź połączenie. Bitkit będzie próbował połączyć się ponownie co kilka sekund.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problemy&lt;/accent&gt;\nz połączeniem</string>
+    <string name="other__contact_restart__continue">Uruchom ponownie</string>
+    <string name="other__contact_restart__nav_title">Uruchom ponownie płatności do kontaktów</string>
+    <string name="other__contact_restart__open_ring">Otwórz Pubky Ring</string>
+    <string name="other__contact_restart__success">Płatności do kontaktów znów działają</string>
+    <string name="other__contact_restart__text">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz.</string>
+    <string name="other__contact_restart__text_ring">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Pubky Ring zarządza Twoim pubky: otwórz go tam i dotknij „Manage this pubky in Ring”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Płatności do kontaktów\n<accent>zatrzymane</accent>]]></string>
     <string name="other__pay_self_invoice_description">Ta faktura została utworzona przez Twój własny portfel. Udostępnij ją komuś innemu, aby otrzymać płatność.</string>
     <string name="other__pay_self_invoice_title">Nie można opłacić własnej faktury</string>
     <string name="other__shop__categories__apparel">Odzież</string>

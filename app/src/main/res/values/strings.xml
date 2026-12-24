@@ -689,6 +689,13 @@
     <string name="other__connection_issue_explain">It appears you’re disconnected, trying to reconnect...</string>
     <string name="other__connection_issues_explain">It appears you\’re disconnected. Please check your connection. Bitkit will try to reconnect every few seconds.</string>
     <string name="other__connection_issues_title"><![CDATA[<accent>Connection</accent>\nIssues]]></string>
+    <string name="other__contact_restart__continue">Restart</string>
+    <string name="other__contact_restart__nav_title">Restart Contact Payments</string>
+    <string name="other__contact_restart__open_ring">Open Pubky Ring</string>
+    <string name="other__contact_restart__success">Contact payments work again</string>
+    <string name="other__contact_restart__text">The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them.</string>
+    <string name="other__contact_restart__text_ring">The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Manage this pubky in Ring”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contact payments\n<accent>stopped</accent>]]></string>
     <string name="other__high_balance__cancel">Learn More</string>
     <string name="other__high_balance__continue">Understood</string>
     <string name="other__high_balance__nav_title">High Balance</string>

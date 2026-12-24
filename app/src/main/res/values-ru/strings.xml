@@ -1819,6 +1819,13 @@
     <string name="onboarding__restore_seedqr_error">Этот QR-код не содержит действительный SeedQR из 12 слов.</string>
     <string name="other__connection_issues_explain">Похоже, вы отключены. Проверьте подключение. Bitkit будет пытаться переподключиться каждые несколько секунд.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Проблемы&lt;/accent&gt;\nс подключением</string>
+    <string name="other__contact_restart__continue">Перезапустить</string>
+    <string name="other__contact_restart__nav_title">Перезапустить платежи контактам</string>
+    <string name="other__contact_restart__open_ring">Открыть Pubky Ring</string>
+    <string name="other__contact_restart__success">Платежи контактам снова работают</string>
+    <string name="other__contact_restart__text">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Перезапустите платежи, чтобы снова платить контактам и получать запросы. Автоматические платежи останутся выключенными, пока вы их не возобновите.</string>
+    <string name="other__contact_restart__text_ring">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__title"><![CDATA[Платежи контактам\n<accent>остановлены</accent>]]></string>
     <string name="other__pay_self_invoice_description">Этот счёт создан вашим собственным кошельком. Поделитесь им с кем-нибудь, чтобы получить платёж.</string>
     <string name="other__pay_self_invoice_title">Нельзя Оплатить Свой Счёт</string>
     <string name="other__shop__categories__apparel">Одежда</string>

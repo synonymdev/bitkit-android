@@ -1802,6 +1802,13 @@
     <string name="onboarding__restore_seedqr_error">Questo codice QR non contiene un SeedQR valido da 12 parole.</string>
     <string name="other__connection_issues_explain">Sembra che tu sia disconnesso. Controlla la connessione. Bitkit proverà a riconnettersi ogni pochi secondi.</string>
     <string name="other__connection_issues_title">Problemi di\n&lt;accent&gt;Connessione&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">Riavvia</string>
+    <string name="other__contact_restart__nav_title">Riavvia i pagamenti ai contatti</string>
+    <string name="other__contact_restart__open_ring">Apri Pubky Ring</string>
+    <string name="other__contact_restart__success">I pagamenti ai contatti funzionano di nuovo</string>
+    <string name="other__contact_restart__text">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi.</string>
+    <string name="other__contact_restart__text_ring">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Manage this pubky in Ring”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagamenti ai contatti\n<accent>interrotti</accent>]]></string>
     <string name="other__pay_self_invoice_description">Questa fattura è stata creata dal tuo stesso wallet. Condividila con qualcun altro per ricevere un pagamento.</string>
     <string name="other__pay_self_invoice_title">Impossibile Pagare la Propria Fattura</string>
     <string name="other__shop__categories__apparel">Abbigliamento</string>
