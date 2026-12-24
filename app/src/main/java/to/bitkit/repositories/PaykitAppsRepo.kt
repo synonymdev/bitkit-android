@@ -279,7 +279,7 @@ class PaykitAppsRepo @Inject constructor(
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.reviewApp(authUrl) }.close()
-            requireFreeLabel(wallet, shop)
+            requireFreeLabel(withSigner(wallet) { it.apps() }, shop)
             pubkyService.republishIdentityIfNeeded()
             wallet
         }
@@ -301,7 +301,7 @@ class PaykitAppsRepo @Inject constructor(
             signerTurn(wallet).withLock {
                 updateApprovals(wallet.signInId) { it.begun(shop.appId, link) }
                 val outcome = try {
-                    approveOnce(wallet, authUrl, link, shop.appId, clientId)
+                    approveOnce(wallet, authUrl, link, shop, clientId)
                 } finally {
                     watchOnlyAccountRepo.endSetup()
                     // Whatever this approval left open goes on at the next return, though a resume may just have ended.
@@ -319,21 +319,23 @@ class PaykitAppsRepo @Inject constructor(
         wallet: PaykitSigningWallet,
         authUrl: String,
         link: String,
-        appId: String,
+        shop: PubkyAuthShop,
         clientId: String,
     ): AppApprovalOutcome = callSigner(wallet) { it.reviewApp(authUrl) }.use { app ->
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
-        saveName(wallet, appId, clientId)
+        saveName(wallet, shop.appId, clientId)
         try {
-            // A signer that found its records damaged has used up the review, so the yes goes on with a new one.
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one. The
+            // restored records can name another app under the shop's label that the damaged ones didn't.
             callSigner(wallet, { it.approveApp(app) }) { signer ->
+                requireFreeLabel(signer.apps(), shop)
                 signer.reviewApp(authUrl).use { signer.approveApp(it) }
             }.also { outcome ->
-                updateApprovals(wallet.signInId) { it.counting(appId, link, isOpen = !outcome.isOver) }
+                updateApprovals(wallet.signInId) { it.counting(shop.appId, link, isOpen = !outcome.isOver) }
             }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-            resumeAfterFailedSave(wallet, appId, link) ?: throw e
+            resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
         }
     }
 
@@ -604,9 +606,9 @@ class PaykitAppsRepo @Inject constructor(
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 
     // Nothing would tell the payment requests of two shops with one label apart.
-    private suspend fun requireFreeLabel(wallet: PaykitSigningWallet, shop: PubkyAuthShop) {
+    private fun requireFreeLabel(apps: List<AppSummaryView>, shop: PubkyAuthShop) {
         val label = AppScope.RequestLabel(shop.label)
-        val isTaken = withSigner(wallet) { it.apps() }
+        val isTaken = apps
             .filter { it.standing is AppStandingView.Listed && it.appId.toHex() != shop.appId }
             .any { label in it.scopes.orEmpty() }
         if (!isTaken) return

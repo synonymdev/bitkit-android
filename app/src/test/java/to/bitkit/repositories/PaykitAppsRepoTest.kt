@@ -1337,6 +1337,18 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval isn't made again under a label that the restored records name for another app`() = test {
+        signer.approveFailures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer {
+            signer.listed = listOf(app("08", scopes = SHOP_SCOPES))
+        }
+
+        assertIs<AppLabelTakenError>(approve().exceptionOrNull())
+
+        assertEquals(1, signer.approved.size)
+    }
+
+    @Test
     fun `a signer that is busy when it is to be restored is waited for`() = test {
         signer.failures += WalletException.SignerRestoreRequired()
         val answers = ArrayDeque(listOf<WalletException?>(inUse(), null))
