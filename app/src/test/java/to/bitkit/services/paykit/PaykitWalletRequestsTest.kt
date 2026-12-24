@@ -692,6 +692,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment being prepared ends as soon as the read that cancelled its request is shown`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val payment = PaykitReviewedRequest(PaykitIncomingRequest.key(id), null)
+        sut.journal.running.start("attempt", payment)
+        val beingPaid = incoming(id, OneTimeRequestStatus.BEING_PAID_HERE)
+        whenever(wallet.requests()).thenReturn(requestList(beingPaid))
+        sut.showRead(wallet, hasEvents = true)
+        assertNull(payment.refusal)
+
+        val cancelled = incoming(id, OneTimeRequestStatus.CANCELLED)
+        whenever(wallet.requests()).thenReturn(requestList(cancelled))
+        sut.showRead(wallet, hasEvents = true)
+
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, payment.refusal)
+    }
+
+    @Test
     fun `a request cancelled, paid elsewhere or whose payee is blocked ends its payment under way`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(activityList())

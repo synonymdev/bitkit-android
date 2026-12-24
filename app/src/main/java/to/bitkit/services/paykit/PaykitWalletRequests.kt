@@ -1721,12 +1721,20 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Shows what a `receive` brought. The lists reload when it brought events, as [hasEvents] tells, which can bring
-     * incoming requests or change their status, and when someone was blocked or unblocked.
+     * incoming requests or change their status, and when someone was blocked or unblocked. A payment being prepared for
+     * a request that the read ended stops at once.
      */
     suspend fun showRead(wallet: NativeWallet, hasEvents: Boolean) {
         // What the read left unsaid, such as a restore accounted for, only shows once a list is read again.
         expireReads()
         if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
+        stopEndedPayments(wallet)
+    }
+
+    private suspend fun stopEndedPayments(wallet: NativeWallet) {
+        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
+            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
     }
 
     /** Reads what the lists show since the last news, unless one of them did already. */
@@ -1742,9 +1750,7 @@ class PaykitWalletRequests internal constructor(
      * orders' records and credits each payment that arrived. The lists reload when that changed what they show.
      */
     suspend fun afterReceive(wallet: NativeWallet) {
-        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
-            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
+        stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
