@@ -1481,13 +1481,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a profile deletion leaves the dispatch once and deletes the store, but the backup only once it left`() = test {
-        val answers = listOf<Pair<() -> LeaveOutcome, Boolean>>(
-            { LeaveOutcome.LEFT } to true,
-            { LeaveOutcome.TAKEN_OVER } to false,
-            { LeaveOutcome.PENDING } to false,
-            { throw WalletException.Storage(StorageException.Unavailable()) } to false,
+        val answers = listOf<Pair<() -> LeaveOutcome, LeaveOutcome>>(
+            { LeaveOutcome.LEFT } to LeaveOutcome.LEFT,
+            { LeaveOutcome.TAKEN_OVER } to LeaveOutcome.TAKEN_OVER,
+            { LeaveOutcome.PENDING } to LeaveOutcome.PENDING,
+            { throw WalletException.Storage(StorageException.Unavailable()) } to LeaveOutcome.PENDING,
         )
-        for ((answer, hasLeft) in answers) {
+        for ((answer, outcome) in answers) {
+            val hasLeft = outcome == LeaveOutcome.LEFT
+            // Nothing told this phone before that another one goes on with the wallet, and so with its requests.
+            val isTakenOver = outcome == LeaveOutcome.TAKEN_OVER
             clearInvocations(requests, store, storeBackups, keychain, allowances)
             stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
             val wallet = runningWallet { whenever(it.leaveDispatch(any())).thenAnswer { answer() } }
@@ -1495,18 +1498,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             sut.leave(ALICE)
 
             inOrder(requests, backedUpRecords, keychain, contactLists, wallet, store, storeBackups) {
-                // The backup doesn't say which app sent one, and the same pubky can sign in again.
-                verify(requests).onAppRemoved("0102", wallet, endsUnknown = true)
                 verifyBlocking(backedUpRecords) { keep() }
                 verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
                 verifyBlocking(contactLists) { withdrawAll(wallet) }
                 verifyBlocking(wallet) { leaveDispatch(5_000uL) }
+                if (!isTakenOver) {
+                    // The backup doesn't say which app sent one, and the same pubky can sign in again.
+                    verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true)
+                    verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
+                }
                 // While this phone still knows how far it has read.
                 if (hasLeft) verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
                 verify(store).delete()
             }
+            if (isTakenOver) verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
             // Another phone may need it while the app didn't leave.
             if (!hasLeft) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
+            assertFalse(sut.isPaused.value)
             // A leave closes the wallet itself.
             verifyBlocking(wallet, never()) { shutdown() }
             verify(allowances).reset()
@@ -1545,22 +1553,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a profile deletion leaves the open requests to another phone that goes on with the wallet`() = test {
-        for (isPaused in listOf(false, true)) {
+        // Known from the store, or only once the wallet that opens for it is told to leave.
+        val answers = listOf(
+            WalletPause(1uL, 2uL) to LeaveOutcome.LEFT,
+            null to LeaveOutcome.TAKEN_OVER,
+            null to LeaveOutcome.PENDING,
+        )
+        for ((pause, outcome) in answers) {
             val service = createSut(testDispatcher)
             val wallet = installedWallet(service)
-            whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL).takeIf { isPaused })
-            // Known from an open before, and none is open now.
-            service.runIfCurrent(wallet, isCurrent = false)
+            whenever(wallet.paused()).thenReturn(pause)
+            whenever(wallet.leaveDispatch(any())).thenReturn(outcome)
             clearInvocations(requests, backedUpRecords)
 
             service.leave(ALICE)
 
-            if (isPaused) {
-                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
-            } else {
-                verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true)
-            }
             verifyBlocking(backedUpRecords) { keep() }
+            if (outcome == LeaveOutcome.PENDING) {
+                verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true)
+                verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
+            } else {
+                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any())
+                verifyBlocking(backedUpRecords, never()) { keep(ALICE_BYTES) }
+            }
         }
     }
 

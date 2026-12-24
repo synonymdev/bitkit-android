@@ -1327,17 +1327,14 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { PubkyPublicKeyFormat.matches(it.identity, identity) }
         if (state != null) {
-            // Before the backup keeps them, which doesn't say which app sent one. Another phone that took the wallet
-            // over goes on with its requests.
-            if (!isPaused.value) {
-                state.appId?.let { requests.get().onAppRemoved(it, nativeWallet, endsUnknown = true) }
-            }
             // While the marker still says whose the records are.
             keepRecords()
             // Before the rest, so a leave cut short leaves only a store that no identity opens.
             stateStore.delete()
         }
         val hasLeft = closeLocked(leaving = state)
+        // Only now, as the leave can be the first to find another phone, which goes on with the open requests.
+        if (state != null && !isPaused.value) endRequests(state)
         state?.ringSession?.let { ringSignIn.revoke(it) }
         forgetWallet()
         allowSignerRestore()
@@ -1347,6 +1344,14 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching { removeStore { store.delete() } }
             // No identity opens what is left, and the next one to sign in deletes it.
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
+    }
+
+    // What the backup carries doesn't say which app sent a request, so it is kept again once they ended.
+    private suspend fun endRequests(state: PaykitEnrollmentState) {
+        val identity = state.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
+        val appId = state.appId ?: return
+        requests.get().onAppRemoved(appId, wallet = null, endsUnknown = true)
+        keepRecords(identity)
     }
 
     // One that stays, as while its server can't be reached, does no harm: a restore from it finds that the app left.
@@ -1403,6 +1408,8 @@ class PaykitWalletService @Inject constructor(
     // Any other answer than that it left can mean that another phone goes on with the app.
     private suspend fun leaveDispatch(wallet: NativeWallet): Boolean {
         val outcome = wallet.leaveDispatch(LEAVE_LIMIT.inWholeMilliseconds.toULong())
+        // Nothing told this phone before.
+        if (outcome == LeaveOutcome.TAKEN_OVER) _isPaused.update { true }
         Logger.info("Left the Dispatch with '$outcome'", context = TAG)
         return outcome == LeaveOutcome.LEFT
     }
@@ -1678,8 +1685,8 @@ class PaykitWalletService @Inject constructor(
         keepRecords()
     }
 
-    private suspend fun keepRecords() {
-        runSuspendCatching { backedUpRecords.get().keep() }
+    private suspend fun keepRecords(identity: ByteArray? = null) {
+        runSuspendCatching { backedUpRecords.get().keep(identity) }
             .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
     }
 
