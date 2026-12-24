@@ -2936,8 +2936,8 @@ private fun isVssAuthSendFailure(details: String) =
         it == VSS_AUTH_TIMEOUT || it == VSS_AUTH_SEND_FAILURE || isVssRequestSendFailure(it)
     }
 
-/** The VSS requests a backup upload sends: the plain store, read and list calls. */
-private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions")
+/** The VSS requests a backup upload sends: the plain store, read, list and delete calls. */
+private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions", "/deleteObject")
 
 private fun isVssRequestSendFailure(details: String, pathSuffixes: Set<String>? = null): Boolean {
     val prefix = "error sending request for url ("

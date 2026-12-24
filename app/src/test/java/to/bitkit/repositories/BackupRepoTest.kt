@@ -2609,7 +2609,7 @@ class BackupRepoTest : BaseUnitTest() {
             "HTTP status client error (401 Unauthorized)",
             "error sending request for url (not a URL)",
             "prefix error sending request for url (https://example.com)",
-            "error sending request for url (https://example.com/deleteObject)",
+            "error sending request for url (https://example.com/other)",
             "error sending request for url (file://example.com/putObjects)",
             "error sending request for url (https:///putObjects)",
             "error sending request for url (https://example.com/putObjects) suffix",
@@ -5683,7 +5683,7 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
-        listOf("getObject", "listKeyVersions").forEach {
+        listOf("getObject", "listKeyVersions", "deleteObject").forEach {
             assertTrue(
                 VssException.UnknownException("error sending request for url (http://127.0.0.1:1/$it)")
                     .isTemporaryBackupFailure()
