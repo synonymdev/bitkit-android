@@ -29,6 +29,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -231,6 +232,26 @@ class EditContactViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.isDeleting)
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         assertEquals("Failed to delete contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a delete refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val paused = pausedWalletError()
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.failure(paused))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals("Paused" to "Another phone", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isDeleting)
         collectJob.cancel()
     }
 

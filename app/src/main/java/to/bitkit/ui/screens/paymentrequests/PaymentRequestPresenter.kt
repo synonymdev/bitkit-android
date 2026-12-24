@@ -89,7 +89,8 @@ class PaymentRequestPresenter internal constructor(
          */
         fun unshown(requests: List<PaykitIncomingRequest>, presented: Set<String>): List<PaykitIncomingRequest> =
             requests.filter {
-                it.status == PaykitIncomingRequest.Status.PAYABLE && !it.awaitsAutomaticPayment && it.key !in presented
+                it.status == PaykitIncomingRequest.Status.PAYABLE && !it.isUnread && !it.awaitsAutomaticPayment &&
+                    it.key !in presented
             }
     }
 
@@ -106,7 +107,7 @@ class PaymentRequestPresenter internal constructor(
     private val checkMutex = Mutex()
     private var generation = 0
 
-    // The incoming requests the user can act on, by key, as of the last check.
+    // The incoming requests that wait for the user, by key, as of the last check.
     private val payable = MutableStateFlow<Set<String>>(emptySet())
 
     /** How many incoming requests wait for the user; one being paid waits no more. */
@@ -147,9 +148,11 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
                 return
             }
+            // While another phone goes on with the wallet none waits for an answer here.
+            val open = unpaid.filter { it.isOpen && !requests.isWalletPaused }.mapTo(mutableSetOf()) { it.key }
             val expired = synchronized(lock) {
                 if (generation != started) return
-                val waiting = payable.getAndUpdate { unpaid.filter { it.isPayable }.mapTo(mutableSetOf()) { it.key } }
+                val waiting = payable.getAndUpdate { open }
                 val unopened = waiting - requests.paying.value
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
@@ -189,7 +192,7 @@ class PaymentRequestPresenter internal constructor(
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
-        }
+        } ?: return
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
         if (gone.isNotEmpty()) saveShown(identity, started, shown - gone.toSet())
     }
@@ -255,7 +258,7 @@ class PaymentRequestPresenter internal constructor(
         present: (PaykitIncomingRequest, List<PaykitDestination>?) -> Unit,
     ): Boolean {
         val key = synchronized(lock) { requested } ?: return false
-        val request = incoming.firstOrNull { it.key == key && it.isPayable }
+        val request = incoming.firstOrNull { it.key == key && it.isOpen }
         if (request != null && !canPresent()) return true
         if (request == null && !isSynced) return true
         val isCurrent = synchronized(lock) {

@@ -1128,6 +1128,8 @@
     <string name="subscriptions__expired">Scaduto</string>
     <string name="subscriptions__expires">Scade</string>
     <string name="subscriptions__expires_date">Scade il %1$s</string>
+    <string name="subscriptions__first_payment_failed">Primo Pagamento Non Riuscito</string>
+    <string name="subscriptions__first_payment_failed_description">Sei abbonato, ma il tuo primo pagamento non è stato inviato.</string>
     <string name="subscriptions__frequency">Frequenza</string>
     <string name="subscriptions__icon_error">Impossibile caricare questa immagine. Scegline un\'altra e riprova.</string>
     <string name="subscriptions__monthly">Mensile</string>
@@ -1156,6 +1158,7 @@
     <string name="subscriptions__propose_subscription">Proponi Abbonamento</string>
     <string name="subscriptions__renews">Si rinnova</string>
     <string name="subscriptions__renews_date">Si rinnova il %1$s</string>
+    <string name="subscriptions__retry_payment">Riprova Pagamento</string>
     <string name="subscriptions__status">Stato</string>
     <string name="subscriptions__subscribed">Abbonato</string>
     <string name="subscriptions__subscribers">Abbonati</string>
@@ -1911,6 +1914,7 @@
     <string name="profile__sign_out_description">Questo disconnetterà il tuo profilo Pubky da Bitkit. Puoi ricollegarlo in qualsiasi momento.</string>
     <string name="profile__sign_out_title">Disconnetti Profilo</string>
     <string name="profile__source_lost">Questo pubky non è più disponibile in Pubky Ring. Il tuo profilo è stato disconnesso.</string>
+    <string name="profile__update_required">Questo profilo richiede una versione più recente di Bitkit. Aggiorna l\'app per usarlo.</string>
     <string name="profile__your_pubky">Il Tuo Pubky</string>
     <string name="pubky_auth__already_signed_in">Accesso già effettuato</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1961,6 +1965,9 @@
     <string name="subscriptions__ended_by_update">Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo. Le richieste di pagamento aperte in precedenza non possono più essere pagate.</string>
     <string name="subscriptions__payment_due_description">Apri Bitkit per controllare il pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento Abbonamento Dovuto</string>
+    <string name="subscriptions__phone_paused_description">Questo wallet è stato ripristinato su un altro telefono, quindi richieste, abbonamenti e pagamenti automatici sono in pausa qui. Se usi questo telefono, andranno in pausa sull\'altro.</string>
+    <string name="subscriptions__phone_paused_title">Pagamenti in pausa su questo telefono</string>
+    <string name="subscriptions__phone_paused_use">Usa questo telefono</string>
     <string name="subscriptions__review_and_subscribe">Controlla e Abbonati</string>
     <string name="subscriptions__subscription">Abbonamento</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Scorri Per Abbonarti e Pagare</string>

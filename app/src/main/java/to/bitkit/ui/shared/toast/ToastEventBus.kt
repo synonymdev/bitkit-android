@@ -34,6 +34,8 @@ object ToastEventBus {
         )
     }
 
+    suspend fun send(toast: Toast) = _events.emit(toast)
+
     suspend fun send(error: Throwable) {
         _events.emit(
             Toast(

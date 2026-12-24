@@ -26,6 +26,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -130,6 +131,7 @@ class AddContactViewModel @Inject constructor(
                         return@onFailure
                     }
                     Logger.error("Failed to save contact", it, context = TAG)
+                    if (ToastEventBus.sendPaused(it, context)) return@onFailure
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),

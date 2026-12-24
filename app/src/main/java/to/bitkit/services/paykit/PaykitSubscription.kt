@@ -104,6 +104,8 @@ data class PaykitSubscription(
     val isDelivered: Boolean = true,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
+    /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
+    val isAnswerable: Boolean = true,
     /** Whether Paykit pays nothing of it for now, though it still runs: its record needs a check first. */
     val isUnavailable: Boolean = false,
     /** Whether Bitkit can pay its amount. */
@@ -146,7 +148,7 @@ data class PaykitSubscription(
 
     /** Whether the user can subscribe: only to one Bitkit could then pay. */
     fun isProposalActionable(now: Instant): Boolean =
-        isProposalVisible(now) && isRecurrenceSupported && isAmountSupported
+        isProposalVisible(now) && isRecurrenceSupported && isAmountSupported && isAnswerable
 
     fun isActive(now: Instant): Boolean = state == State.ACTIVE && !isPast(endsAt, now)
 
@@ -206,6 +208,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
             else -> PaykitSubscription.State.PROPOSED
         },
         wasAccepted = isSubscribed || acceptedAtMs != null || paidPeriods.isNotEmpty(),
+        isAnswerable = isPayable,
         isUnavailable = isSubscribed && status == PaykitIncomingRequest.Status.UNAVAILABLE,
         isAmountSupported = isAmountSupported(isUsdtEnabled),
         isHeldAfterRestore = held != null,

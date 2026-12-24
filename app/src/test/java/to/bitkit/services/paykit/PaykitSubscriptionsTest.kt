@@ -584,6 +584,7 @@ class PaykitSubscriptionsTest {
                 metadataJson = null,
                 status = status,
                 stopReason = null,
+                stoppedBy = null,
                 held = null,
                 manualOnly = true,
                 divergent = isDivergent,

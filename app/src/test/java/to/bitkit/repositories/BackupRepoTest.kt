@@ -6548,6 +6548,26 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the other phone's signer comes with its stored wallet copy, which isn't replaced`() = test {
+        paykitWalletBackupStore.update { paykitWallet("me" to "01") }
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitWallet": {"signerIds": {"me": {"id": "02", "at": 9}}}}""".toByteArray()
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3)),
+            Result.failure(AppError("offline")),
+        )
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
+
+        assertTrue(sut.mergeOtherPhonesWallet().isSuccess)
+
+        val expected = json.parseToJsonElement("""{"signerIds": {"me": {"id": "02", "at": 9}}}""")
+        assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+        assertTrue(sut.mergeOtherPhonesWallet().isFailure)
+        verifyBlocking(vssBackupClient, never()) { putMerged(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `wallet merge keeps this phone's own Paykit records and adds the other phone's one by one`() = test {
         whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("me" to mapOf("shared" to "mine", "here" to "mine")))
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))

@@ -73,6 +73,7 @@ import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -87,7 +88,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /** The requests the sheet shows at once; the list shows the rest. */
 private const val SHEET_REQUEST_COUNT = 3
 
-/** The requests the user can answer now, opened from the bell. */
+/** The requests that wait for the user, opened from the bell. */
 @Composable
 fun PaymentRequestsSheet(
     onNotNow: () -> Unit,
@@ -98,7 +99,7 @@ fun PaymentRequestsSheet(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
-    val pending = uiState.items.filter { it.payable != null }.toImmutableList()
+    val pending = uiState.waiting
 
     val isAnswered = uiState.hasLoaded && pending.isEmpty()
     LaunchedEffect(isAnswered) { if (isAnswered) onNotNow() }
@@ -198,6 +199,7 @@ fun PaymentRequestsScreen(
         onDetails = onDetails,
         showsNavigationBar = showsNavigationBar,
         topPadding = topPadding,
+        walletPausedCard = walletPausedCard(),
     )
 }
 
@@ -213,6 +215,7 @@ internal fun PaymentRequestsContent(
     modifier: Modifier = Modifier,
     showsNavigationBar: Boolean = true,
     topPadding: Dp = 0.dp,
+    walletPausedCard: (@Composable () -> Unit)? = null,
 ) {
     val items = uiState.listed
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
@@ -235,12 +238,14 @@ internal fun PaymentRequestsContent(
             }
             when {
                 uiState.isLoadingScreen -> LoadingState(
+                    walletPausedCard = walletPausedCard,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding)
                 )
 
                 items.isEmpty() -> EmptyState(
+                    walletPausedCard = walletPausedCard,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
@@ -256,6 +261,7 @@ internal fun PaymentRequestsContent(
                         .weight(1f)
                         .padding(horizontal = 16.dp)
                 ) {
+                    walletPausedCard?.let { card -> item(key = "paused") { card() } }
                     if (sections.active.isNotEmpty()) {
                         item { SectionTitle(R.string.wallet__payment_requests_section) }
                         items(sections.active, key = { it.key }) { request ->
@@ -312,15 +318,25 @@ private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun LoadingState(modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
-            .testTag("PaymentRequestsLoading")
-    ) {
-        GradientCircularProgressIndicator()
+private fun LoadingState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
+    Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        walletPausedCard?.let {
+            VerticalSpacer(24.dp)
+            it()
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
+                .testTag("PaymentRequestsLoading")
+        ) {
+            GradientCircularProgressIndicator()
+        }
     }
 }
 
@@ -330,8 +346,15 @@ private fun SectionTitle(@StringRes titleRes: Int) {
 }
 
 @Composable
-private fun EmptyState(modifier: Modifier = Modifier) {
+private fun EmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        walletPausedCard?.let {
+            VerticalSpacer(24.dp)
+            it()
+        }
         FillHeight()
         Image(
             painter = painterResource(R.drawable.restore),

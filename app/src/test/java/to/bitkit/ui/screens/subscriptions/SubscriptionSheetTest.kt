@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
@@ -53,16 +54,17 @@ class SubscriptionSheetTest {
     private val requestChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn requestChanges
+        on { storeVersion } doReturn MutableStateFlow(0L)
         onBlocking { recurringRequests() } doSuspendableAnswer { listOfNotNull(received) }
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
-            running
+            PaykitFirstPayment(running)
         }
     }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
 
-    private val opened = mutableListOf<PaykitIncomingRequest>()
+    private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
     private var isLocked = false
 
@@ -72,7 +74,7 @@ class SubscriptionSheetTest {
 
         swipe()
 
-        assertEquals(listOf(running), opened)
+        assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
         assertFalse(isLocked)
     }
@@ -120,7 +122,7 @@ class SubscriptionSheetTest {
     }
 
     private fun show(route: SubscriptionRoute) {
-        val viewModel = SubscriptionsViewModel(requests, pubkyRepo)
+        val viewModel = SubscriptionsViewModel(mock(), requests, pubkyRepo)
         composeRule.setContent {
             AppThemeSurface {
                 SubscriptionSheet(

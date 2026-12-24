@@ -3,6 +3,8 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
@@ -15,7 +17,6 @@ import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
-import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -92,6 +93,11 @@ data class PaykitIncomingRequest(
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
+    /**
+     * Paykit can't open it right now, or another phone goes on with the wallet: it is as last read, and only shown
+     * until that changes.
+     */
+    val isUnread: Boolean = false,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
@@ -347,8 +353,11 @@ data class PaykitIncomingRequest(
             -> true
         }
 
+    /** Whether it waits for the user. */
+    val isOpen: Boolean get() = status == Status.PAYABLE || status == Status.HELD
+
     /** Whether the user can pay or dismiss it. */
-    val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.HELD
+    val isPayable: Boolean get() = isOpen && !isUnread
 
     val isRecurring: Boolean get() = recurrence != null
 
@@ -396,6 +405,26 @@ data class PaykitIncomingRequest(
         attemptedPeriods = emptySet(),
         status = status,
     )
+}
+
+/**
+ * What Paykit last listed, by [key]. A record it can't open right now is left out of its list: one listed before then
+ * stays as last read, as it would look lost otherwise. That holds until all can be opened again, or the wallet closes.
+ */
+internal class PaykitLastListed<T>(private val key: (T) -> String) {
+    data class Read<T>(val entries: List<T>, val unread: Set<String>)
+
+    private var from: NativeWallet? = null
+    private var kept = emptyMap<String, T>()
+
+    @Synchronized
+    fun complete(listed: List<T>, leftOut: ULong, wallet: NativeWallet): Read<T> {
+        val read = listed.associateBy(key)
+        val unread = if (leftOut > 0uL && from === wallet) kept - read.keys else emptyMap()
+        from = wallet
+        kept = read + unread
+        return Read(listed + unread.values, unread.keys)
+    }
 }
 
 /** By when it can be paid: the end of its proposal or its payment deadline, whichever comes first. */
@@ -491,14 +520,19 @@ enum class PaykitFeedReadEnd {
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val keepsBatches = report.events.any {
-                (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.KeptBatchesWaiting
+            val hasWaiting = report.events.any {
+                when (val data = it.data) {
+                    is WalletEventData.Delivery -> data.event is DeliveryEvent.KeptBatchesWaiting
+                    // A message that waits for another record isn't in the records yet.
+                    is WalletEventData.Inbox -> data.event is InboxEvent.ProtocolDeferred
+                    else -> false
+                }
             }
             return when {
                 // Entries a refused certificate holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                report.recordsUnlisted != null || hasWaiting -> INCOMPLETE
                 else -> COMPLETE
             }
         }
@@ -788,31 +822,5 @@ class PaykitPaymentOutcomes(
             ledger.save(ranks)
             acknowledge(outcome)
         }
-    }
-}
-
-/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
-object PaykitRecordReadOwed {
-    const val ATTEMPTS = 3
-    private const val CODE = "record_read_owed"
-
-    suspend fun <T> retrying(receive: suspend () -> Unit, call: suspend () -> T): T {
-        var attempt = 1
-        while (true) {
-            try {
-                return call()
-            } catch (error: WalletException) {
-                if (attempt >= ATTEMPTS || !isRecordReadOwed(error)) throw error
-                attempt++
-                receive()
-            }
-        }
-    }
-
-    fun isRecordReadOwed(error: Throwable): Boolean = when (error) {
-        is WalletException.RetryLater -> error.failure.code() == CODE
-        is WalletException.NeedsUser -> error.failure.code() == CODE
-        is WalletException.NotSent -> error.failure.code() == CODE
-        else -> false
     }
 }

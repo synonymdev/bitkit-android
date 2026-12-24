@@ -16,12 +16,14 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -44,6 +46,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -77,15 +80,46 @@ class PaymentRequestsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PaymentRequestsUiState())
     val uiState: StateFlow<PaymentRequestsUiState> = _uiState.asStateFlow()
 
-    // One load at a time, so one that read earlier never shows over one that read later. Above init, whose collector
-    // can load before the constructor ends on an immediate dispatcher.
-    private val loadMutex = Mutex()
+    // The parts of the list, each read for itself, so that a request paid meanwhile offers no payment while another
+    // part is still read. Above init, whose collectors can load before the constructor ends on an immediate dispatcher.
+    private val parts = listOf(
+        ListPart(
+            read = { requests.incomingRequests() to openChecks() },
+            change = { (received, checks) ->
+                copy(incoming = incoming(received, incoming.filter { it.period != null }), checks = checks)
+            },
+        ),
+        ListPart(
+            // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
+            // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
+            read = {
+                val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
+                val sent = requests.sentRequests().filter { it.frequency == null }
+                Triple(periods, sent, pubkyRepo.legacyPayments()) to openChecks()
+            },
+            change = { (lists, checks) ->
+                val (periods, sent, legacyPayments) = lists
+                copy(
+                    incoming = incoming(incoming.filter { it.period == null }, periods),
+                    sent = sent.toImmutableList(),
+                    legacyPayments = legacyPayments.toImmutableMap(),
+                    checks = checks,
+                )
+            },
+        ),
+    )
 
     init {
         viewModelScope.launch {
-            // Subscribed before the first load, so a change during it, as the wallet opening, still reloads; changes
-            // during a load fold into one more. Not `merge`: its channel drops no change, conflated or not.
-            requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
+            // Before the loads: what was read from a store that is replaced goes at once, whatever they wait for.
+            requests.storeVersion.drop(1).collect { _uiState.update { it.cleared(hasLoaded = false) } }
+        }
+        for (part in parts) {
+            viewModelScope.launch {
+                // Subscribed before the first load, so a change during it, as the wallet opening, still reloads;
+                // changes during a load fold into one more. Not `merge`: its channel drops no change, conflated or not.
+                requests.changes.onStart { emit(Unit) }.conflate().collect { part.load() }
+            }
         }
         viewModelScope.launch {
             // A load started now would wait for the payment to end, so its request changes here.
@@ -95,45 +129,65 @@ class PaymentRequestsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun load() = loadMutex.withLock {
-        runSuspendCatching {
-            // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
-            val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
-            val incoming = requests.incomingRequests() + periods
-            val sent = requests.sentRequests().filter { it.frequency == null }
-            val legacyPayments = pubkyRepo.legacyPayments().toImmutableMap()
-            val openChecks = withContext(bgDispatcher) { checks.all() }
-            _uiState.update {
-                it.copy(
-                    incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
-                    sent = sent.toImmutableList(),
-                    legacyPayments = legacyPayments,
-                    checks = openChecks.toImmutableList(),
-                    loadedAtMs = clock.nowMs(),
-                )
-            }
-        }.onFailure { error ->
-            // The wallet opens after the node; the next change notification loads it. A closed wallet, as after a
-            // sign-out or an identity switch, shows none of the requests it had.
-            if (error !is PaykitWalletClosedError) {
-                Logger.warn("Failed to load payment requests", error, context = TAG)
-                return@onFailure
-            }
-            _uiState.update {
-                it.copy(
-                    incoming = persistentListOf(),
-                    sent = persistentListOf(),
-                    legacyPayments = persistentMapOf(),
-                    checks = persistentListOf(),
-                )
+    private suspend fun load() = coroutineScope { parts.forEach { launch { it.load() } } }
+
+    private inner class ListPart<T>(
+        private val read: suspend () -> T,
+        private val change: PaymentRequestsUiState.(T) -> PaymentRequestsUiState,
+    ) {
+        // One load at a time, so one that read earlier never shows over one that read later.
+        private val mutex = Mutex()
+
+        /** The store that gave this part. Until the one that is open now did it is loading, whatever that answers. */
+        private var store: Long? = null
+
+        fun isFrom(store: Long) = this.store == store
+
+        suspend fun load() = mutex.withLock {
+            val current = requests.storeVersion.value
+            runSuspendCatching {
+                val list = read()
+                store = current
+                val readAtMs = clock.nowMs()
+                show(current) { it.change(list).copy(hasLoaded = hasLists(current), loadedAtMs = readAtMs) }
+            }.onFailure { error ->
+                // The wallet opens after the node, and has its lists once it read its feed; the next change
+                // notification loads them. Until then what it gave last stays, unless none opens any more, as after a
+                // sign-out.
+                if (error !is PaykitWalletClosedError) {
+                    Logger.warn("Failed to load payment requests", error, context = TAG)
+                } else if (!requests.isWalletExpected()) {
+                    store = null
+                    return@onFailure show(current) { it.cleared(hasLoaded = true) }
+                }
+                show(current) { it.copy(hasLoaded = hasLists(current)) }
             }
         }
-        _uiState.update { it.copy(hasLoaded = true) }
     }
+
+    // The warnings that hold a request back, so they come with the requests.
+    private suspend fun openChecks() = withContext(bgDispatcher) { checks.all() }.toImmutableList()
+
+    private fun hasLists(store: Long) = parts.all { it.isFrom(store) }
+
+    // What was read from a store that is replaced by now counts no more.
+    private fun show(store: Long, change: (PaymentRequestsUiState) -> PaymentRequestsUiState) =
+        _uiState.update { if (requests.storeVersion.value == store) change(it) else it }
+
+    private fun PaymentRequestsUiState.cleared(hasLoaded: Boolean) = copy(
+        incoming = persistentListOf(),
+        sent = persistentListOf(),
+        legacyPayments = persistentMapOf(),
+        checks = persistentListOf(),
+        hasLoaded = hasLoaded,
+    )
+
+    private fun incoming(received: List<PaykitIncomingRequest>, periods: List<PaykitIncomingRequest>) =
+        (received + periods).withPaying(requests.paying.value).toImmutableList()
 
     // Paid from the tap on: neither paid again nor dismissed.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isPayable && it.key in paying) {
+        if (it.isOpen && it.key in paying) {
             it.copy(
                 status = PaykitIncomingRequest.Status.BEING_PAID,
                 awaitsAutomaticPayment = requests.isPayingAutomatically(it.key),
@@ -155,6 +209,7 @@ class PaymentRequestsViewModel @Inject constructor(
         return try {
             val declined = runSuspendCatching { requests.dismiss(request) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
+                if (ToastEventBus.sendPaused(it, context)) return@onFailure
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),
@@ -201,4 +256,8 @@ data class PaymentRequestsUiState(
 
     /** The [items] the list shows. */
     val listed: ImmutableList<PaymentRequestItem> get() = items.filterNot { it.isUnlisted }.toImmutableList()
+
+    /** The requests that wait for the user, also one Paykit can't open right now. */
+    val waiting: ImmutableList<PaymentRequestItem>
+        get() = items.filter { it.isIncoming && it.isActive }.toImmutableList()
 }

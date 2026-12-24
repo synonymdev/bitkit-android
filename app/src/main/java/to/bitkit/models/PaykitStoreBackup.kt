@@ -80,6 +80,16 @@ class PaykitStoreBackup private constructor(
         return PaykitStoreBackup(isFromLaterVersion, stores + (identity.toHex() to Json.encodeToJsonElement(entry)))
     }
 
+    /**
+     * This without [identity]'s copy, or null when it holds none of the app [appId], or one from later in its feed than
+     * [generation] and [sequence].
+     */
+    fun without(identity: ByteArray, appId: ByteArray, generation: ULong, sequence: ULong): PaykitStoreBackup? {
+        if (copyOf(identity)?.appId?.contentEquals(appId) != true) return null
+        if (isAheadOf(identity, PaykitStoreCopy(appId, generation, sequence, ByteArray(0)))) return null
+        return PaykitStoreBackup(isFromLaterVersion, stores - identity.toHex())
+    }
+
     fun encode(createdAtMs: Long): ByteArray =
         Json.encodeToString(Stored(VERSION, createdAtMs, stores)).encodeToByteArray()
 }

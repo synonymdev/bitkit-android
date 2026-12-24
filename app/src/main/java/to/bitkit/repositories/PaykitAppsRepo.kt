@@ -7,6 +7,7 @@ import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.ResumedAppApproval
 import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
@@ -48,6 +49,7 @@ import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.models.isRevoked
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
+import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -277,7 +279,7 @@ class PaykitAppsRepo @Inject constructor(
             walletService.startSigner()
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
-            withSigner(wallet) { it.reviewApp(authUrl) }.close()
+            withSigner(wallet) { it.review(authUrl) }.close()
             requireFreeLabel(wallet, shop)
             pubkyService.republishIdentityIfNeeded()
             wallet
@@ -320,7 +322,7 @@ class PaykitAppsRepo @Inject constructor(
         link: String,
         appId: String,
         clientId: String,
-    ): AppApprovalOutcome = callSigner(wallet) { it.reviewApp(authUrl) }.use { app ->
+    ): AppApprovalOutcome = callSigner(wallet) { it.review(authUrl) }.use { app ->
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
         saveName(wallet, appId, clientId)
         try {
@@ -331,6 +333,16 @@ class PaykitAppsRepo @Inject constructor(
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
             resumeAfterFailedSave(wallet, appId, link) ?: throw e
         }
+    }
+
+    // Every review goes through here. The sheet names a shop's rights alone, so a link that asks for the user's files
+    // too is refused.
+    private suspend fun PaykitSigner.review(authUrl: String): ReviewedApp {
+        val app = reviewApp(authUrl)
+        if (app.summary().grantPaths.isEmpty()) return app
+        app.close()
+        Logger.warn("Refused an app that asks for the user's files too", context = TAG)
+        throw PubkyAuthRequestError.InvalidBitkitClaimCapabilities
     }
 
     // The pubky may have changed since the user saw it, as when they signed in with another one meanwhile.
@@ -348,7 +360,7 @@ class PaykitAppsRepo @Inject constructor(
         link: String,
     ): AppApprovalOutcome? {
         val openBefore = _approvals.value.of(wallet.signInId).openBesides(appId, link)
-        val resumed = runSuspendCatching { callSigner(wallet) { it.resumeAppApprovals() } }.getOrElse {
+        val resumed = runSuspendCatching { resumeApprovals(wallet) }.getOrElse {
             logFailure("resume app approvals", it)
             updateApprovals(wallet.signInId) { it.mayHaveKept(appId, link) }
             return null
@@ -528,10 +540,7 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishApprovals(): Boolean {
         val wallet = walletService.signingWallet()
         return signerTurn(wallet).withLock {
-            val resumed = callSigner(wallet) {
-                pubkyService.republishIdentityIfNeeded()
-                it.resumeAppApprovals()
-            }
+            val resumed = resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
             report(wallet, resumed)
             recordUnnamed(wallet, resumed)
             updateApprovals(wallet.signInId) { it.counting(resumed) }
@@ -589,7 +598,8 @@ class PaykitAppsRepo @Inject constructor(
         withSigner(wallet) { it.revokeApp(appId.fromHex()) }
     }.getOrElse { error ->
         // Paykit can keep the revocation and still fail. Unless it is this device's to make, nothing is kept.
-        val isOurs = error !is WalletException.NotSigner && error !is WalletException.SignerRestoreRequired
+        val isOurs = error !is WalletException.NotSigner && error !is WalletException.SignerRestoreRequired &&
+            error !is PaykitSignerRestoreUsed
         val app = if (isOurs) findRevoked(wallet, appId) else null
         if (app == null) throw error
         logFailure("finish removing an app", error)
@@ -697,12 +707,47 @@ class PaykitAppsRepo @Inject constructor(
 
     private fun signerTurn(wallet: PaykitSigningWallet) = signerTurns.getOrPut(wallet.signInId) { Mutex() }
 
-    // Paykit runs one signer call at a time. One that found the signer busy did nothing, and an approval's review can
-    // still be used, so the same call is made again for as long as the wallet is open.
+    // The periodic work of a resume can find the signer's records damaged after the approvals went on. It is made up
+    // for once they are repaired. The approvals that ended aren't named again then.
+    private suspend fun resumeApprovals(
+        wallet: PaykitSigningWallet,
+        prepare: suspend () -> Unit = {},
+    ): ResumedAppApprovals {
+        val resume: suspend (PaykitSigner) -> ResumedAppApprovals = {
+            prepare()
+            it.resumeAppApprovals()
+        }
+        val resumed = callSigner(wallet, resume)
+        walletService.keepSignerId(wallet, resumed.signerId)
+        if (resumed.periodicWorkError !is WalletException.SignerRestoreRequired) return resumed
+        return runSuspendCatching {
+            whileInUse { walletService.repairSigner(wallet) }
+            val again = whileInUse { walletService.withSigner(wallet, resume) }
+            again.copy(approvals = resumed.approvals.filter { it.outcome.isOver } + again.approvals)
+        }.getOrElse {
+            logFailure("repair the signer", it)
+            resumed
+        }
+    }
+
+    // Paykit did nothing of a call that found the signer's records damaged, and an approval's review can still be used.
+    // So the same call is made once more after their repair.
     private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
+        try {
+            return whileInUse { walletService.withSigner(wallet, block) }
+        } catch (e: WalletException.SignerRestoreRequired) {
+            Logger.warn("Failed to sign: '${PaykitWalletService.describe(e)}'", context = TAG)
+        }
+        whileInUse { walletService.repairSigner(wallet) }
+        return whileInUse { walletService.withSigner(wallet, block) }
+    }
+
+    // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again for as
+    // long as the wallet is open.
+    private suspend fun <T> whileInUse(call: suspend () -> T): T {
         while (true) {
             try {
-                return walletService.withSigner(wallet, block)
+                return call()
             } catch (e: WalletException.Storage) {
                 if (e.failure !is StorageException.InUse) throw e
             }

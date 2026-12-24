@@ -152,6 +152,42 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the backup of an app that ended goes after an upload under way, and no later one brings it back`() = test {
+        val order = mutableListOf<String>()
+        val uploading = CompletableDeferred<Unit>()
+        whenever { remote.save(any(), any()) }.doSuspendableAnswer {
+            uploading.await()
+            order += "saved"
+        }
+        whenever { remote.remove(IDENTITY, APP_ID, 1uL, 4uL) }.doSuspendableAnswer { order += "removed" }
+        sut.onRead(wallet(), report(4uL))
+        val upload = launch { sut.upload() }
+        runCurrent()
+
+        val removal = launch { sut.remove(IDENTITY, APP_ID) }
+        runCurrent()
+        assertEquals(emptyList(), order)
+        uploading.complete(Unit)
+        upload.join()
+        removal.join()
+        sut.upload()
+
+        assertEquals(listOf("saved", "removed"), order)
+    }
+
+    @Test
+    fun `the backup of an app that ended stays while nothing tells whether another phone made it`() = test {
+        sut.remove(IDENTITY, APP_ID)
+        sut.onRead(wallet(), report(4uL))
+        sut.forgetReads()
+        sut.remove(IDENTITY, APP_ID)
+        sut.onRead(wallet(ByteArray(16)), report(4uL))
+        sut.remove(IDENTITY, APP_ID)
+
+        verifyBlocking(remote, never()) { remove(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `an upload names the app, its identity and where its last whole read ended`() = test {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL, generation = 3uL))
@@ -209,7 +245,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL))
 
-        sut.onStoreDeleted()
+        sut.forgetReads()
 
         sut.upload()
         verifyBlocking(wallet, never()) { backup() }
@@ -228,6 +264,22 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         assertEquals(true, isAsked { sut.onRead(wallet, report(5uL)) })
         verifyBlocking(remote, never()) { save(any(), any()) }
     }
+
+    @Test
+    fun `a backup made before another phone was found to go on with the wallet isn't uploaded over that phone's`() =
+        test {
+            val wallet = wallet()
+            sut.onRead(wallet, report(4uL))
+            whenever(wallet.backup()).thenAnswer {
+                sut.forgetReads()
+                byteArrayOf(1)
+            }
+
+            sut.upload()
+
+            verifyBlocking(wallet) { backup() }
+            verifyBlocking(remote, never()) { save(any(), any()) }
+        }
 
     @Test
     fun `an upload the server didn't take fails`() = test {

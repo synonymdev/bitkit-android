@@ -2,7 +2,6 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.NativeWallet
-import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
@@ -10,9 +9,11 @@ import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.services.paykit.PaykitWalletService.Companion.isRemoved
 import to.bitkit.utils.Logger
 
 /** The calls of Paykit's `WalletHost` and `NativeWallet` that a restore makes, so it runs against fakes. */
@@ -44,20 +45,14 @@ private const val LEFT = "left"
 // As a wake, it reads a few pages at most.
 private const val FIRST_READS = 5
 
-private fun List<WalletEvent>.hasRemoval() = any {
-    val account = it.data as? WalletEventData.Account
-    account?.event is AccountEvent.Removed || account?.event is AccountEvent.Left
-}
-
 internal suspend fun NativeWallet.isAppRemoved(
     onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
 ): Boolean? {
     try {
-        // Paykit reports a removal only once, so one that an earlier read brought, such as a wake's, shows only here.
-        if (unacknowledgedEvents().hasRemoval()) return true
         repeat(FIRST_READS) {
             val report = receive()
-            if (report.events.hasRemoval()) return true
+            // Paykit tells of a removal by an event too, but only its refusal proves one.
+            if (report.events.any { (it.data as? WalletEventData.Account)?.event is AccountEvent.Left }) return true
             // It may have brought a new receive key, which no later read reports.
             onRead(this, report)
             if (report.stopped) return null
@@ -67,7 +62,15 @@ internal suspend fun NativeWallet.isAppRemoved(
     } catch (e: WalletException.Recovery) {
         if (e.failure.code() != LEFT) throw e
         return true
+    } catch (e: WalletException.NeedsUser) {
+        if (!isRemoved(e)) throw e
+        return true
     }
+}
+
+/** The backup [copy] another phone made of the app of [identity], which this phone goes on from. */
+class PaykitTakenBack(private val identity: String, val copy: PaykitStoreCopy) {
+    fun isOf(state: PaykitEnrollmentState): Boolean = state.isFor(identity) && state.appId == copy.appId.toHex()
 }
 
 /**
@@ -84,16 +87,13 @@ class PaykitStoreRestore<W>(
 ) {
     companion object {
         private const val TAG = "PaykitStoreRestore"
-        private const val INVALID_DATA = "invalid_data"
+        private const val UNUSABLE_CODE = "backup_unusable"
 
-        // Paykit checks the backup's bytes before it writes or asks anyone, so each refusal is of the bytes: no later
+        // Paykit checks the backup's bytes before it writes or asks anyone, so each of these is of the bytes: no later
         // try with them ends otherwise. A store or runtime that failed says nothing of them.
         private fun isUnusable(error: Throwable): Boolean = when (error) {
-            is WalletException.InvalidInput, is WalletException.NotSent, is WalletException.Permanent,
-            is WalletException.Recovery,
-            -> true
-
-            is WalletException.OutcomeUnknown -> error.failure.code() == INVALID_DATA
+            is WalletException.NeedsUser -> error.failure.code() == UNUSABLE_CODE
+            is WalletException.InvalidInput, is WalletException.NotSent, is WalletException.Recovery -> true
             else -> false
         }
     }
@@ -116,6 +116,26 @@ class PaykitStoreRestore<W>(
             stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId))
         }
         Logger.info("Restored the Paykit store from its backup", context = TAG)
+        return wallet
+    }
+
+    /**
+     * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [back], over the
+     * store it has here, which keeps what only this phone holds. Null for the backup of another identity or app.
+     */
+    suspend fun takeBack(state: PaykitEnrollmentState, back: PaykitTakenBack): W? {
+        if (!back.isOf(state)) return null
+        val copy = back.copy
+        val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
+        // Marked before, so a kill right after the restore still brings back the signer, which is the other phone's.
+        stateStore.save(state.restored(copy.appId, signerId(identity)))
+        val wallet = runCatching { steps.restore(copy) }.getOrElse {
+            // The app opens as before, so nothing is owed the first read after a restore.
+            withContext(NonCancellable) { runSuspendCatching { stateStore.save(state) } }
+                .onFailure { e -> Logger.error("Failed to put the Paykit enrollment back", e, context = TAG) }
+            throw it
+        }
+        Logger.info("Took the Paykit store back from its backup", context = TAG)
         return wallet
     }
 

@@ -61,15 +61,15 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val ringSignInRepo = mock<RingSignInRepo>()
-    private val isPaykitSwitchOn = MutableStateFlow(true)
-    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
-    private val signerIdMerges = MutableStateFlow(0)
-    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
     private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val backupRepo = mock<BackupRepo> {
         onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
     }
+    private val signerIdMerges = MutableStateFlow(0)
+    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
@@ -79,9 +79,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { addressReservationRepo },
             { ringSignInRepo },
             { appsRepo },
+            { wipeCoordinator },
             { settingsStore },
             { backedUpRecords },
-            { wipeCoordinator },
             { backupRepo },
             testDispatcher,
         )
@@ -104,9 +104,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("reservations", addressReservationRepo),
             lazy("ring", ringSignInRepo),
             lazy("apps", appsRepo),
+            lazy("wipe", wipeCoordinator),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
-            lazy("wipe", wipeCoordinator),
             lazy("backup", backupRepo),
             StandardTestDispatcher(testScheduler),
         )

@@ -92,8 +92,8 @@ class PaykitStoreBackups @Inject constructor(
         if (isDue) onChanged()
     }
 
-    /** The store is gone, so nothing read of it counts for the next one. */
-    fun onStoreDeleted() = synchronized(readLock) {
+    /** The store is gone or another phone goes on with it, so nothing read of it counts any more. */
+    fun forgetReads() = synchronized(readLock) {
         lastRead = null
         asked = null
     }
@@ -113,6 +113,21 @@ class PaykitStoreBackups @Inject constructor(
         scope.async(currentCoroutineContext().minusKey(Job)) { uploadMutex.withLock { uploadStore() } }.await()
     }
 
+    /**
+     * The app [appId] of [identity] ended for good: its backup goes, and no upload brings it back. One from later in
+     * the app's feed than this phone read stays, as another phone made it. So does any while it isn't known how far
+     * this phone read, as before the first read since the app started.
+     */
+    suspend fun remove(identity: ByteArray, appId: ByteArray) = uploadMutex.withLock {
+        val read = lastRead?.cursor?.takeIf { it.appId == appId.toHex() }
+        forgetReads()
+        if (read == null) {
+            Logger.info("Kept the backup of the Paykit store, which may be another phone's", context = TAG)
+        } else {
+            remote.remove(identity, appId, read.generation, read.sequence)
+        }
+    }
+
     private suspend fun uploadStore() {
         val read = lastRead ?: return
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
@@ -124,6 +139,8 @@ class PaykitStoreBackups @Inject constructor(
             }
             return
         }
+        // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
+        if (lastRead == null) return
         val (bytes, identity) = data
         remote.save(identity, PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes))
     }

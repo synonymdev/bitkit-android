@@ -1145,6 +1145,8 @@
     <string name="subscriptions__expired">Истекла</string>
     <string name="subscriptions__expires">Истекает</string>
     <string name="subscriptions__expires_date">Истекает %1$s</string>
+    <string name="subscriptions__first_payment_failed">Первый Платёж Не Удался</string>
+    <string name="subscriptions__first_payment_failed_description">Вы подписались, но ваш первый платёж не был отправлен.</string>
     <string name="subscriptions__frequency">Периодичность</string>
     <string name="subscriptions__icon_error">Не удалось загрузить это изображение. Выберите другое изображение и попробуйте снова.</string>
     <string name="subscriptions__monthly">Ежемесячно</string>
@@ -1173,6 +1175,7 @@
     <string name="subscriptions__propose_subscription">Предложить Подписку</string>
     <string name="subscriptions__renews">Продление</string>
     <string name="subscriptions__renews_date">Продление %1$s</string>
+    <string name="subscriptions__retry_payment">Повторить Платёж</string>
     <string name="subscriptions__status">Статус</string>
     <string name="subscriptions__subscribed">Подписка оформлена</string>
     <string name="subscriptions__subscribers">Подписчики</string>
@@ -1925,6 +1928,7 @@
     <string name="profile__sign_out_description">Ваш профиль Pubky будет отключён от Bitkit. Вы можете переподключиться в любое время.</string>
     <string name="profile__sign_out_title">Отключить Профиль</string>
     <string name="profile__source_lost">Этот pubky больше не доступен в Pubky Ring. Ваш профиль отключён.</string>
+    <string name="profile__update_required">Для этого профиля нужна более новая версия Bitkit. Обновите приложение, чтобы использовать его.</string>
     <string name="profile__your_pubky">Ваш Pubky</string>
     <string name="pubky_auth__already_signed_in">Вход уже выполнен</string>
     <string name="pubky_auth__homeserver">Домашний сервер</string>
@@ -1975,6 +1979,9 @@
     <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
+    <string name="subscriptions__phone_paused_description">Этот кошелёк был восстановлен на другом телефоне, поэтому запросы, подписки и автоматические платежи здесь приостановлены. Если вы будете использовать этот телефон, они приостановятся на другом.</string>
+    <string name="subscriptions__phone_paused_title">Платежи на этом телефоне приостановлены</string>
+    <string name="subscriptions__phone_paused_use">Использовать этот телефон</string>
     <string name="subscriptions__review_and_subscribe">Проверить и Подписаться</string>
     <string name="subscriptions__subscription">Подписка</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Проведите для Подписки и Оплаты</string>

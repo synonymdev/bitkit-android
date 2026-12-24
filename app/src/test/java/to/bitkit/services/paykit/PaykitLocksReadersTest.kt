@@ -323,6 +323,7 @@ class PaykitLocksReadersTest {
         attemptId = null,
         status = PayeeStatus.REQUESTED,
         stopReason = null,
+        stoppedBy = null,
         divergent = false,
         recurring = false,
         recurrence = null,

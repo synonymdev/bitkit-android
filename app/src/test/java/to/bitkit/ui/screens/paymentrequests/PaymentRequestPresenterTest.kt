@@ -286,6 +286,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `while another phone goes on with the wallet no request counts as waiting here`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val sut = presenter()
+        sut.presentNext({ true }) { _, _ -> }
+        assertEquals(1, sut.payableCount.first())
+
+        whenever(requests.isWalletPaused).thenReturn(true)
+        sut.presentNext({ true }) { _, _ -> }
+
+        assertEquals(0, sut.payableCount.first())
+    }
+
+    @Test
     fun `every read after the wallet reads its feed presents a new request, never one already shown`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         var incoming: List<PaykitIncomingRequest>? = null
@@ -471,6 +485,40 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what was shown doesn't open again after Paykit couldn't open its record for a while`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        val monthly = SubscriptionFrequency.MONTHLY.recurrence(0L)
+        val proposal = payable(seed = 2).copy(recurrence = monthly)
+        var isOpen = true
+        whenever(requests.listedKeys()).thenAnswer { setOf(payable().key, proposal.key).takeIf { isOpen } }
+        // Another of each stays listed, so what was shown is trimmed.
+        whenever(requests.incomingRequests()).thenAnswer { listOfNotNull(payable().takeIf { isOpen }) }
+        whenever(requests.recurringRequests()).thenAnswer {
+            listOfNotNull(proposal.takeIf { isOpen }, payable(seed = 3).copy(recurrence = monthly))
+        }
+        whenever(allowances.allowances()).thenAnswer { listOfNotNull(allowance("4").takeIf { isOpen }, allowance("5")) }
+        val shown = mutableListOf<String>()
+        suspend fun present() = with(presenter()) {
+            presentNext({ true }) { request, _ -> shown += request.key }
+            presentNextSubscription({ true }) { shown += it.id }
+            presentNextAllowance({ true }) { shown += it.id }
+        }
+        with(presenter()) {
+            markShown(payable())
+            listOf(proposal.key, payable(seed = 3).key).forEach { markSubscriptionShown(it) }
+            listOf("4", "5").forEach { markAllowanceShown(it) }
+        }
+
+        isOpen = false
+        present()
+        isOpen = true
+        present()
+
+        assertEquals(emptyList(), shown)
+    }
+
+    @Test
     fun `a proposal shown before a restore doesn't open by itself again, for that identity alone`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.isSynced).thenReturn(true)
@@ -630,6 +678,31 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertFalse(unrecorded.isPayable)
         assertTrue(shown.isEmpty())
         assertEquals(0, sut.payableCount.first())
+    }
+
+    @Test
+    fun `a request Paykit can't open right now stays counted, opens only from its reminder and tells its end`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        val unread = payable().copy(isUnread = true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(unread))
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertTrue(shown.isEmpty())
+        assertEquals(1, sut.payableCount.first())
+
+        sut.open(unread.key)
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(listOf(unread), shown)
+
+        val expired = unread.copy(status = PaykitIncomingRequest.Status.EXPIRED)
+        whenever(requests.incomingRequests()).thenReturn(listOf(expired))
+        sut.expired.test {
+            sut.presentNext({ false }) { _, _ -> }
+            assertEquals(listOf(expired), awaitItem())
+        }
     }
 
     private fun destination() = PaykitDestination(

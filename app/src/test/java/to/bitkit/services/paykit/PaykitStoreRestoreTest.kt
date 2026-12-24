@@ -7,9 +7,14 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.doReturn
@@ -29,12 +34,14 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PaykitStoreRestoreTest : BaseUnitTest() {
     companion object {
         private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private val IDENTITY_BYTES = checkNotNull(PubkyPublicKeyFormat.toBytes(IDENTITY))
+        private val OTHER_IDENTITY = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }))
         private val APP_ID = ByteArray(16) { 7 }
         private val SIGNER_ID = byteArrayOf(1)
         private val COPY = PaykitStoreCopy(APP_ID, 1uL, 2uL, byteArrayOf(5))
@@ -87,11 +94,10 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     @Test
     fun `with a backup paykit can't use the identity enrolls`() = test {
         val unusable = listOf(
+            WalletException.NeedsUser(failure("backup_unusable")),
             WalletException.InvalidInput("backup"),
-            WalletException.OutcomeUnknown(failure("invalid_data")),
             WalletException.Recovery(failure("backup_naming_key")),
-            WalletException.NotSent(failure("usage")),
-            WalletException.Permanent(failure("not_automatic")),
+            WalletException.NotSent(failure("client_usage")),
         )
         for (error in unusable) {
             steps.restored.clear()
@@ -121,6 +127,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             WalletException.Storage(StorageException.Unavailable()),
             WalletException.RetryLater(failure("not_now")),
             WalletException.OutcomeUnknown(failure("transport")),
+            WalletException.NeedsUser(failure("backup_outdated")),
         )
         for (error in errors) {
             steps.restoreError = error
@@ -141,6 +148,67 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         stateStore.saveError = AppError("keychain")
         assertFailsWith<AppError> { sut.restore(IDENTITY) }
         assertEquals(listOf("wallet"), steps.closed)
+    }
+
+    @Test
+    fun `an app taken back opens from the other phone's backup over the store it has here`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID).withRingSession("ring")
+        stateStore.state = state
+        var marked: PaykitEnrollmentState? = null
+        steps.onRestore = { marked = stateStore.state }
+
+        assertEquals("wallet", sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)))
+
+        assertEquals(listOf(COPY), steps.restored)
+        val saved = assertNotNull(stateStore.state)
+        assertEquals(state.reference, saved.reference)
+        assertEquals(APP_ID.toHex(), saved.appId)
+        assertEquals("ring", saved.ringSessionOf(IDENTITY))
+        // As after any restore: whether the app is still there is read first, and its signer is on the other phone.
+        assertTrue(saved.isRestoredUnread)
+        assertEquals(SIGNER_ID.toHex(), saved.missingSignerId)
+        // Before the restore, so a kill right after it forgets neither.
+        assertSame(saved, marked)
+        assertTrue(markersAtDeletion.isEmpty())
+    }
+
+    @Test
+    fun `the backup of another identity or app is never taken over the store here`() = test {
+        val copy = PaykitStoreCopy(ByteArray(16) { 8 }, 1uL, 2uL, byteArrayOf(5))
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        stateStore.state = state
+
+        for (back in listOf(PaykitTakenBack(OTHER_IDENTITY, COPY), PaykitTakenBack(IDENTITY, copy))) {
+            assertNull(sut.takeBack(state, back))
+        }
+
+        assertTrue(steps.restored.isEmpty())
+        assertSame(state, stateStore.state)
+    }
+
+    @Test
+    fun `an app that can't be taken back keeps its store and its marker, whatever stopped it`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        stateStore.state = state
+        val errors = listOf(
+            WalletException.NeedsUser(failure("backup_unusable")),
+            WalletException.RetryLater(failure("not_now")),
+        )
+        for (error in errors) {
+            steps.restoreError = error
+
+            assertFailsWith<WalletException> { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
+
+            assertSame(state, stateStore.state)
+        }
+        steps.restoreError = null
+        lateinit var takingBack: Job
+        steps.onRestore = { takingBack.cancel() }
+        takingBack = launch(start = CoroutineStart.LAZY) { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
+        takingBack.join()
+        assertSame(state, stateStore.state)
+        assertEquals(3, steps.restored.size)
+        assertTrue(markersAtDeletion.isEmpty())
     }
 
     @Test
@@ -183,6 +251,20 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         steps.isRemoved = true
         assertFalse(sut.isStillInstalled("wallet"))
         assertEquals(2, steps.reads)
+    }
+
+    @Test
+    fun `the app of a deleted profile, restored from a backup that stayed, is dropped once its leave shows`() = test {
+        sut.restore(IDENTITY)
+        // Until the identity's signer ran again, Paykit only knows that the app isn't current.
+        steps.readError = WalletException.Recovery(failure("dispatch_not_current"))
+        assertTrue(sut.isStillInstalled("wallet"))
+        assertEquals(true, stateStore.state?.isRestoredUnread)
+
+        steps.readError = null
+        steps.isRemoved = true
+        assertFalse(sut.isStillInstalled("wallet"))
+        assertNull(stateStore.state)
     }
 
     @Test
@@ -232,15 +314,15 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an app is gone when it left or the feed says it was removed, not when its account is lost`() = test {
+    fun `an app is gone when it left or paykit refuses it as removed, not when the feed or account stops`() = test {
         val events = listOf(
-            AccountEvent.Removed to true,
+            AccountEvent.Removed to false,
             AccountEvent.Left to true,
             AccountEvent.AccountGone to false,
             AccountEvent.AccountBack to false,
         )
         for ((event, isRemoved) in events) {
-            val wallet = walletThatRead()
+            val wallet = mock<NativeWallet>()
             val report = mock<WalletReceiveReport> {
                 on { this.events } doReturn
                     listOf(WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event)))
@@ -251,13 +333,80 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             assertEquals(isRemoved.takeIf { it }, wallet.isAppRemoved { _, _ -> }, "$event, with more to come")
         }
 
-        val left = walletThatRead()
-        whenever(left.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
-        assertEquals(true, left.isAppRemoved { _, _ -> })
+        val refusals = listOf(
+            WalletException.Recovery(failure("left")),
+            WalletException.NeedsUser(failure("app_removed")),
+        )
+        for (refusal in refusals) {
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.receive()).thenAnswer { throw refusal }
+            assertEquals(true, wallet.isAppRemoved { _, _ -> }, "$refusal")
+        }
 
-        val gone = walletThatRead()
-        whenever(gone.receive()).thenAnswer { throw WalletException.Recovery(failure("gone")) }
-        assertFailsWith<WalletException.Recovery> { gone.isAppRemoved { _, _ -> } }
+        for (code in listOf("gone", "dispatch_not_current")) {
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure(code)) }
+            assertFailsWith<WalletException.Recovery>(code) { wallet.isAppRemoved { _, _ -> } }
+        }
+    }
+
+    @Test
+    fun `a restored app that was removed is dropped however its first read went`() = test {
+        val more = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { more } doReturn true
+        }
+        // Each with the times it happens before Paykit tells of the removal.
+        val firstReads = mapOf<String, Pair<Int, () -> WalletReceiveReport>>(
+            "The removal comes after more pages than it takes" to Pair(5) { more },
+            "It fails" to Pair(1) { throw WalletException.RetryLater(failure("offline")) },
+        )
+        for ((case, firstRead) in firstReads) {
+            val (times, read) = firstRead
+            val wallet = mock<NativeWallet>()
+            val host = mock<WalletHost>()
+            whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+            val restore = PaykitStoreRestore(
+                steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+                stateStore = stateStore,
+                deleteStore = { markersAtDeletion += stateStore.state },
+                load = { COPY },
+                signerId = { null },
+            )
+            var reads = 0
+            whenever(wallet.receive()).thenAnswer {
+                if (reads++ < times) read() else throw WalletException.NeedsUser(failure("app_removed"))
+            }
+
+            assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))), case)
+            assertEquals(true, stateStore.state?.isRestoredUnread, case)
+
+            assertFalse(restore.isStillInstalled(wallet), case)
+            assertNull(stateStore.state, case)
+        }
+        assertEquals(2, markersAtDeletion.size)
+    }
+
+    // What a deleted profile leaves in the wallet backup when its copy there isn't removed.
+    @Test
+    fun `a restore from the backup of an app that left drops it, so the identity enrolls`() = test {
+        val wallet = mock<NativeWallet>()
+        val host = mock<WalletHost>()
+        whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+        whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
+        val restore = PaykitStoreRestore(
+            steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+            stateStore = stateStore,
+            deleteStore = { markersAtDeletion += stateStore.state },
+            load = { COPY },
+            signerId = { null },
+        )
+
+        assertFalse(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))))
+
+        verifyBlocking(wallet) { shutdown() }
+        assertEquals(APP_ID.toHex(), markersAtDeletion.single()?.appId)
+        assertNull(stateStore.state)
     }
 
     @Test
@@ -267,38 +416,24 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             on { this.more } doReturn true
         }
         val last = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
-        val removed = mock<WalletReceiveReport> {
-            on { events } doReturn
-                listOf(WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(AccountEvent.Removed)))
-        }
-        for ((end, isRemoved) in listOf(last to false, removed to true)) {
-            val wallet = walletThatRead()
-            whenever(wallet.receive()).thenReturn(more, more, end)
-            assertEquals(isRemoved, wallet.isAppRemoved { _, _ -> })
-        }
+        val read = mock<NativeWallet>()
+        whenever(read.receive()).thenReturn(more, more, last)
+        assertEquals(false, read.isAppRemoved { _, _ -> })
 
-        val long = walletThatRead()
+        val removed = mock<NativeWallet>()
+        whenever(removed.receive()).thenReturn(more, more)
+            .thenAnswer { throw WalletException.NeedsUser(failure("app_removed")) }
+        assertEquals(true, removed.isAppRemoved { _, _ -> })
+
+        val long = mock<NativeWallet>()
         whenever(long.receive()).thenReturn(more)
         assertNull(long.isAppRemoved { _, _ -> })
         verifyBlocking(long, times(5)) { receive() }
     }
 
     @Test
-    fun `a removal an earlier read brought still counts, as paykit reports it only once`() = test {
-        val removed = WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Account(AccountEvent.Removed))
-        val other = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(AccountEvent.AccountBack))
-        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
-        for ((events, isRemoved) in listOf(listOf(other, removed) to true, listOf(other) to false)) {
-            val wallet = walletThatRead(events)
-            whenever(wallet.receive()).thenReturn(report)
-
-            assertEquals(isRemoved, wallet.isAppRemoved { _, _ -> })
-        }
-    }
-
-    @Test
     fun `the first read after a restore tells the store's backup where it ended`() = test {
-        val wallet = walletThatRead()
+        val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
         whenever(wallet.receive()).thenReturn(report)
         val reads = mutableListOf<WalletReceiveReport>()
@@ -314,10 +449,11 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
 
         val state = json.decodeFromString<PaykitEnrollmentState>(saved)
 
-        assertFalse(state.isRestoredUnread)
+        assertFalse(state.isRestoredUnread || state.isEnrolledUnread)
         assertNull(state.missingSignerId)
         val restored = state.restored(APP_ID, SIGNER_ID).withRingSession("session")
         assertTrue(restored.isRestoredUnread)
+        assertFalse(restored.isEnrolledUnread, "The backup holds whom the user blocked")
         assertEquals(SIGNER_ID.toHex(), restored.missingSignerId)
         assertNull(restored.withSigner().missingSignerId)
     }
@@ -325,12 +461,6 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     private fun failure(code: String) = mock<WalletFailure> {
         on { code() } doReturn code
         on { context() } doReturn "test"
-    }
-
-    private suspend fun walletThatRead(events: List<WalletEvent> = emptyList()): NativeWallet {
-        val wallet = mock<NativeWallet>()
-        whenever(wallet.unacknowledgedEvents()).thenReturn(events)
-        return wallet
     }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {
@@ -344,6 +474,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         }
 
         override suspend fun save(state: PaykitEnrollmentState) {
+            currentCoroutineContext().ensureActive()
             saveError?.let { throw it }
             this.state = state
         }
@@ -361,9 +492,12 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         var isRemoved: Boolean? = false
         var reads = 0
         var onRead: suspend () -> Unit = {}
+        var onRestore: () -> Unit = {}
 
         override suspend fun restore(copy: PaykitStoreCopy): String {
             restored += copy
+            onRestore()
+            currentCoroutineContext().ensureActive()
             restoreError?.let { throw it }
             return "wallet"
         }

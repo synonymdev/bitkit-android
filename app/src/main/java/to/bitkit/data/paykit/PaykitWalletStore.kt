@@ -102,6 +102,9 @@ class PaykitWalletStore internal constructor(
     private val writers = mutableMapOf<String, Writer>()
     private var openDatabase: SQLiteDatabase? = null
 
+    /** The stores of apps that ended, each under its App ID. */
+    private val asideDirectory = File("${directory.path}-removed")
+
     /** A host file kept next to the store, so it goes with the store when the store is deleted. */
     fun file(name: String): File = File(directory, name)
 
@@ -189,18 +192,48 @@ class PaykitWalletStore internal constructor(
     }
 
     /**
-     * Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. Fails when some of
-     * it is left, which nothing can read without the key.
+     * Deletes the store, and its key unless a store set aside needs it, for one this installation did not enroll. Fails
+     * when some of it is left, which nothing opens any more.
      */
     @Synchronized
     fun delete() = synchronized(filesLock) {
+        close()
+        val isDeleted = directory.deleteRecursively()
+        if (!asideDirectory.exists()) cipher.forget()
+        check(isDeleted) { "Failed to delete the Paykit store" }
+    }
+
+    /**
+     * Moves the store out of the way of the next one. It stays under [appId], with its files and its key, until the
+     * wallet is wiped. Without a store, or once one is there under [appId], nothing is moved.
+     */
+    @Synchronized
+    fun setAside(appId: String) = synchronized(filesLock) {
+        val target = File(asideDirectory, appId)
+        if (exists && !target.exists()) {
+            close()
+            asideDirectory.mkdirs()
+            check(directory.renameTo(target)) { "Failed to set the Paykit store of a removed app aside" }
+        }
+    }
+
+    /**
+     * Deletes every store and the key, for a wallet wipe. Fails when some of it is left, which nothing can read without
+     * the key.
+     */
+    @Synchronized
+    fun wipe() = synchronized(filesLock) {
+        close()
+        val areDeleted = listOf(asideDirectory, directory).map { it.deleteRecursively() }
+        cipher.forget()
+        check(areDeleted.all { it }) { "Failed to delete the Paykit stores" }
+    }
+
+    private fun close() {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
         openDatabase?.close()
         openDatabase = null
-        val isDeleted = directory.deleteRecursively()
-        cipher.forget()
-        check(isDeleted) { "Failed to delete the Paykit store" }
     }
 
     /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */

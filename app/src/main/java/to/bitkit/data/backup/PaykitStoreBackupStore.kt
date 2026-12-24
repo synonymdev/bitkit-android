@@ -40,13 +40,31 @@ class PaykitStoreBackupStore @Inject constructor(
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
         client.ensureSetupForUpload()
+        replace(fetch()) { build(it, identity, copy) }
+    }
+
+    /**
+     * Removes [identity]'s copy when it is of the app [appId], which ended. Another phone's app keeps its own, and one
+     * from later in the app's feed than [generation] and [sequence] stays, as another phone made it.
+     */
+    suspend fun remove(identity: ByteArray, appId: ByteArray, generation: ULong, sequence: ULong) {
+        client.ensureSetupForUpload()
         val item = fetch()
+        if (PaykitStoreBackup.decode(item?.value).without(identity, appId, generation, sequence) == null) return
+        replace(item) {
+            PaykitStoreBackup.decode(it).without(identity, appId, generation, sequence)
+                ?.encode(clock.now().toEpochMilliseconds())
+                ?: throw PaykitStoreNotReplaced("It holds another phone's store")
+        }
+    }
+
+    private suspend fun replace(item: VssItem?, build: (stored: ByteArray?) -> ByteArray) {
         var stored = item?.value
         client.putMerged(
             key = PaykitStoreBackup.KEY,
             seen = item?.let { MergedCopy.of(it.value, it.version) } ?: MergedCopy(version = 0),
             merge = { stored = it },
-            build = { build(stored, identity, copy) },
+            build = { build(stored) },
         ).onFailure {
             if (it !is PaykitStoreNotReplaced) throw it
             Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)

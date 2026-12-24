@@ -1117,6 +1117,8 @@
     <string name="subscriptions__expired">منتهي الصلاحية</string>
     <string name="subscriptions__expires">ينتهي</string>
     <string name="subscriptions__expires_date">ينتهي في %1$s</string>
+    <string name="subscriptions__first_payment_failed">فشلت الدفعة الأولى</string>
+    <string name="subscriptions__first_payment_failed_description">أنت مشترك، لكن لم يتم إرسال دفعتك الأولى.</string>
     <string name="subscriptions__frequency">التكرار</string>
     <string name="subscriptions__icon_error">تعذر تحميل هذه الصورة. اختر صورة أخرى وحاول مرة أخرى.</string>
     <string name="subscriptions__monthly">شهري</string>
@@ -1145,6 +1147,7 @@
     <string name="subscriptions__propose_subscription">اقتراح اشتراك</string>
     <string name="subscriptions__renews">يتجدد</string>
     <string name="subscriptions__renews_date">يتجدد في %1$s</string>
+    <string name="subscriptions__retry_payment">إعادة محاولة الدفع</string>
     <string name="subscriptions__status">الحالة</string>
     <string name="subscriptions__subscribed">مشترك</string>
     <string name="subscriptions__subscribers">المشتركون</string>
@@ -1905,6 +1908,7 @@
     <string name="profile__unlink_error_title">تعذر إلغاء ربط الـ pubky</string>
     <string name="profile__unlink_pubky">إلغاء ربط الـ pubky</string>
     <string name="profile__unlink_success">تم إلغاء ربط الـ pubky</string>
+    <string name="profile__update_required">يحتاج هذا الملف الشخصي إلى إصدار أحدث من Bitkit. حدّث التطبيق لاستخدامه.</string>
     <string name="profile__your_name">اسمك</string>
     <string name="profile__your_pubky">Pubky الخاص بك</string>
     <string name="pubky_auth__already_signed_in">تم تسجيل الدخول بالفعل</string>
@@ -1956,6 +1960,9 @@
     <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.</string>
     <string name="subscriptions__payment_due_description">افتح Bitkit لمراجعة الدفعة</string>
     <string name="subscriptions__payment_due_title">دفعة اشتراك مستحقة</string>
+    <string name="subscriptions__phone_paused_description">تمت استعادة هذه المحفظة على هاتف آخر، لذلك تم إيقاف الطلبات والاشتراكات والدفعات التلقائية مؤقتًا هنا. إذا استخدمت هذا الهاتف، فستتوقف مؤقتًا على الهاتف الآخر.</string>
+    <string name="subscriptions__phone_paused_title">تم إيقاف الدفعات مؤقتًا على هذا الهاتف</string>
+    <string name="subscriptions__phone_paused_use">استخدام هذا الهاتف</string>
     <string name="subscriptions__review_and_subscribe">المراجعة والاشتراك</string>
     <string name="subscriptions__subscription">الاشتراك</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">اسحب للاشتراك والدفع</string>

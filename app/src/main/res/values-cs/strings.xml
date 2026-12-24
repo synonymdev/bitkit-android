@@ -1132,6 +1132,8 @@
     <string name="subscriptions__expired">Vypršelo</string>
     <string name="subscriptions__expires">Vyprší</string>
     <string name="subscriptions__expires_date">Vyprší %1$s</string>
+    <string name="subscriptions__first_payment_failed">První platba se nezdařila</string>
+    <string name="subscriptions__first_payment_failed_description">Předplatné je aktivní, ale vaše první platba nebyla odeslána.</string>
     <string name="subscriptions__frequency">Frekvence</string>
     <string name="subscriptions__icon_error">Tento obrázek se nepodařilo načíst. Vyberte jiný obrázek a zkuste to znovu.</string>
     <string name="subscriptions__monthly">Měsíčně</string>
@@ -1160,6 +1162,7 @@
     <string name="subscriptions__propose_subscription">Navrhnout předplatné</string>
     <string name="subscriptions__renews">Obnovuje se</string>
     <string name="subscriptions__renews_date">Obnoví se %1$s</string>
+    <string name="subscriptions__retry_payment">Zopakovat platbu</string>
     <string name="subscriptions__status">Stav</string>
     <string name="subscriptions__subscribed">Předplaceno</string>
     <string name="subscriptions__subscribers">Předplatitelé</string>
@@ -1913,6 +1916,7 @@
     <string name="profile__sign_out_title">Odpojit profil</string>
     <string name="profile__source_lost">Tento pubky již není v Pubky Ring k dispozici. Váš profil byl odpojen.</string>
     <string name="profile__suggestions_to_add">Návrhy k přidání</string>
+    <string name="profile__update_required">Tento profil vyžaduje novější verzi Bitkitu. Aktualizujte aplikaci, abyste ho mohli používat.</string>
     <string name="profile__your_pubky">Váš pubky</string>
     <string name="pubky_auth__already_signed_in">Již přihlášeno</string>
     <string name="pubky_auth__homeserver">Homeserver</string>
@@ -1963,6 +1967,9 @@
     <string name="subscriptions__ended_by_update">Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu. Dřívější otevřené žádosti o platbu už nelze zaplatit.</string>
     <string name="subscriptions__payment_due_description">Otevřete Bitkit a zkontrolujte platbu</string>
     <string name="subscriptions__payment_due_title">Splatná platba předplatného</string>
+    <string name="subscriptions__phone_paused_description">Tato peněženka byla obnovena na jiném telefonu, proto jsou zde požadavky, předplatná a automatické platby pozastaveny. Pokud použijete tento telefon, pozastaví se na tom druhém.</string>
+    <string name="subscriptions__phone_paused_title">Platby na tomto telefonu pozastaveny</string>
+    <string name="subscriptions__phone_paused_use">Použít tento telefon</string>
     <string name="subscriptions__review_and_subscribe">Zkontrolovat a předplatit</string>
     <string name="subscriptions__subscription">Předplatné</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Přejeďte pro předplacení a platbu</string>

@@ -9,6 +9,7 @@ import com.synonym.paykit.DispatchApprovalException
 import com.synonym.paykit.DispatchApprovalReceipt
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
@@ -291,6 +292,21 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertEquals("wallet", sut.install(IDENTITY))
         assertEquals(1, steps.completed.toSet().size)
         assertEquals(steps.appId.toHex(), enrollmentStore.state?.appId)
+    }
+
+    @Test
+    fun `an app approved after a removal still names the removed one, and is open itself`() = test {
+        enrollmentStore.state = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY).removed()
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+
+        sut.install(IDENTITY)
+
+        val installed = checkNotNull(enrollmentStore.state)
+        assertEquals("0f", installed.removedAppId)
+        assertEquals(steps.appId.toHex(), installed.appId)
+        assertFalse(installed.isRemoved)
     }
 
     @Test
@@ -1034,7 +1050,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray,
         ): SelfEnrollmentApproval = error("Bitkit signed for a Ring identity")
 
-        override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray =
+        override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner =
             error("Bitkit took over a Ring identity")
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {

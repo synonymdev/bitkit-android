@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.wallets.usdt
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,9 +24,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtTransferStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import to.bitkit.R
 import to.bitkit.ui.components.PaymentAuthentication
 import to.bitkit.ui.scaffold.AppAlertDialog
+import to.bitkit.ui.screens.subscriptions.SubscriptionSuccess
+import to.bitkit.ui.screens.wallets.send.AutoPayOverlay
 import to.bitkit.ui.screens.wallets.send.SendFundingSourceButton
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.Colors
@@ -42,6 +46,7 @@ fun PaykitUsdtReview(
     onDone: () -> Unit,
     onLockChange: (Boolean) -> Unit,
     viewModel: UsdtViewModel = hiltViewModel(),
+    autoPayContent: (@Composable () -> Unit)? = null,
 ) {
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -58,6 +63,7 @@ fun PaykitUsdtReview(
         onDispose { if (isResultShown) app.onPaymentResultShown(false) }
     }
     var details by remember { mutableStateOf(false) }
+    var isAutomatic by remember { mutableStateOf(false) }
     val back = {
         if (!paymentActive) {
             if (state.submitted) onDone() else onBack()
@@ -76,6 +82,10 @@ fun PaykitUsdtReview(
     val needsQuote = recipient != null && !state.hasQuote && state.error == null && state.canQuote
     LaunchedEffect(needsQuote) {
         if (needsQuote) viewModel.quote(recipient, uiState.paykitAmount, UsdtDestination.ARBITRUM)
+    }
+    LaunchedEffect(Unit) {
+        isAutomatic = app.takeInitialSubscriptionPaymentStart()
+        if (isAutomatic) payOnceQuoted(viewModel)
     }
     LaunchedEffect(state.quote, state.error) {
         if (state.quote == null && state.error == R.string.usdt__error_expired && uiState.isPaymentRequest) {
@@ -99,64 +109,81 @@ fun PaykitUsdtReview(
         )
     }
     val transfer = wallet.transfers.firstOrNull { it.id == state.quote?.id }
-    if (details && transfer != null) {
+    val isFirstPaymentPaid = uiState.isInitialSubscriptionPayment && state.submitted && !state.busy &&
+        transfer?.status == UsdtTransferStatus.CONFIRMED
+    if (isFirstPaymentPaid) {
+        SubscriptionSuccess(onClose = onDone, paymentType = null, usdtAmount = transfer.amount)
+    } else if (details && transfer != null) {
         UsdtActivityDetail(transfer, settings.hideBalance, wallet.address) { details = false }
     } else {
-        Column(
-            Modifier.sheetHeight().background(Colors.Gray7)
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp)
-        ) {
-            if (state.authenticationRequired) {
-                PaymentAuthentication(
-                    settings.isBiometricEnabled,
-                    viewModel::cancelAuthentication,
-                    viewModel::authenticationVerified,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            } else {
-                UsdtPaymentContent(
-                    wallet, state, UsdtPage.AMOUNT,
-                    uiState.usdtRecipient.orEmpty(), uiState.paykitAmount, UsdtDestination.ARBITRUM,
-                    onRecipientChange = {},
-                    onAmountChange = {},
-                    onRecipientContinue = {},
-                    onPageChange = { back() },
-                    onBack = back,
-                    onReview = {
-                        viewModel.quote(
-                            requireNotNull(uiState.usdtRecipient),
-                            uiState.paykitAmount,
-                            UsdtDestination.ARBITRUM
-                        )
-                    },
-                    onConfirm = { viewModel.confirm() },
-                    onDone = onDone,
-                    onDetails = { details = true },
-                    onRetryRecovery = { viewModel.retryRecovery() },
-                    hideBalance = settings.hideBalance,
-                    amountEditable = false,
-                    isPaymentRequest = uiState.isPaymentRequest,
-                    paymentRequestNote = uiState.paymentRequestNote,
-                    isRequestHeldAfterRestore = uiState.isRequestHeldAfterRestore,
-                    isMerchantRequest = uiState.isMerchantPaymentRequest,
-                    contact = uiState.contactPaymentProfile,
-                    fundingSource = if (uiState.canSwitchConfirmFundingSource) {
-                        {
-                            SendFundingSourceButton(
-                                uiState = uiState,
-                                onClick = { app.setSendEvent(SendEvent.PaymentMethodSelect(it)) },
-                                interactionsEnabled = !paymentActive && !state.submitted,
-                                confirmation = true,
+        Box {
+            Column(
+                Modifier.sheetHeight().background(Colors.Gray7)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
+            ) {
+                if (state.authenticationRequired) {
+                    PaymentAuthentication(
+                        settings.isBiometricEnabled,
+                        viewModel::cancelAuthentication,
+                        viewModel::authenticationVerified,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                } else {
+                    UsdtPaymentContent(
+                        wallet, state, UsdtPage.AMOUNT,
+                        uiState.usdtRecipient.orEmpty(), uiState.paykitAmount, UsdtDestination.ARBITRUM,
+                        onRecipientChange = {},
+                        onAmountChange = {},
+                        onRecipientContinue = {},
+                        onPageChange = { back() },
+                        onBack = back,
+                        onReview = {
+                            isAutomatic = false
+                            viewModel.quote(
+                                requireNotNull(uiState.usdtRecipient),
+                                uiState.paykitAmount,
+                                UsdtDestination.ARBITRUM
                             )
-                        }
-                    } else {
-                        null
-                    },
-                )
+                        },
+                        onConfirm = {
+                            isAutomatic = false
+                            viewModel.confirm()
+                        },
+                        onDone = onDone,
+                        onDetails = { details = true },
+                        onRetryRecovery = { viewModel.retryRecovery() },
+                        hideBalance = settings.hideBalance,
+                        amountEditable = false,
+                        isPaymentRequest = uiState.isPaymentRequest,
+                        paymentRequestNote = uiState.paymentRequestNote,
+                        isRequestHeldAfterRestore = uiState.isRequestHeldAfterRestore,
+                        isMerchantRequest = uiState.isMerchantPaymentRequest,
+                        contact = uiState.contactPaymentProfile,
+                        fundingSource = if (uiState.canSwitchConfirmFundingSource) {
+                            {
+                                SendFundingSourceButton(
+                                    uiState = uiState,
+                                    onClick = { app.setSendEvent(SendEvent.PaymentMethodSelect(it)) },
+                                    interactionsEnabled = !paymentActive && !state.submitted,
+                                    confirmation = true,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
+            AutoPayOverlay(isVisible = isAutomatic && (state.busy || needsQuote), content = autoPayContent)
         }
     }
+}
+
+/** Pays the reviewed USDT by itself once it is quoted. One that can't be, or not from USDT, is left to the user. */
+internal suspend fun payOnceQuoted(viewModel: UsdtViewModel) {
+    val quoted = viewModel.state.first { it.hasQuote || it.error != null }
+    if (quoted.quote != null) viewModel.confirm()
 }
 
 private suspend fun followSubmittedPayment(viewModel: UsdtViewModel) {
