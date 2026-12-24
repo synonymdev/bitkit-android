@@ -1,0 +1,144 @@
+package to.bitkit.ui.screens.subscriptions
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.synonym.paykit.AllowanceStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.stub
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.R
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.ui.components.AllowanceRoute
+import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.test.assertEquals
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.time.toJavaDuration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
+class AllowanceSheetTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private val offer = PaykitAllowance(
+        id = "offer",
+        counterparty = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+        role = PaykitAllowance.Role.ALLOWER,
+        lifecycle = AllowanceStatus.PROPOSED,
+        isProposedByMe = false,
+        perPaymentMaxSats = 5_000uL,
+        monthlyLimitSats = 50_000uL,
+    )
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(offer))
+    private val walletAllowances = mock<PaykitWalletAllowances> {
+        on { entries } doReturn entries
+        on { automaticPaymentPause } doReturn MutableStateFlow(null)
+        on { hasLedgerAlarm } doReturn MutableStateFlow(false)
+        onBlocking { refresh() } doReturn Result.success(Unit)
+    }
+    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
+    private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn MutableStateFlow(CurrencyState()) }
+    private val settingsStore = mock<SettingsStore> { on { data } doReturn MutableStateFlow(SettingsData()) }
+
+    private var closed = 0
+
+    @Test
+    fun `an offer withdrawn while it is reviewed can only be closed`() {
+        show(AllowanceRoute.Review(offer.id))
+        composeRule.onNodeWithTag("AllowanceAccept").assertExists()
+
+        entries.value = listOf(offer.copy(lifecycle = AllowanceStatus.ENDED))
+
+        composeRule.onNodeWithTag("AllowanceAccept").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowanceDecline").assertDoesNotExist()
+        composeRule.onNodeWithText(string(R.string.subscriptions__allowance_error_unavailable)).assertExists()
+
+        click(string(R.string.common__close))
+
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `the user's own answer closes the review and never shows the offer as gone`() {
+        val answered = CompletableDeferred<Unit>()
+        walletAllowances.stub {
+            onBlocking { accept(any()) } doSuspendableAnswer {
+                entries.value = listOf(offer.copy(lifecycle = AllowanceStatus.ACCEPTED))
+                answered.await()
+                Result.success(Unit)
+            }
+        }
+        show(AllowanceRoute.Review(offer.id))
+
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag("AllowanceAccept").performClick()
+
+        composeRule.onNodeWithTag("AllowanceAccept").assertExists()
+        composeRule.onNodeWithText(string(R.string.subscriptions__allowance_error_unavailable)).assertDoesNotExist()
+        assertEquals(0, closed)
+
+        answered.complete(Unit)
+        composeRule.waitForIdle()
+
+        assertEquals(1, closed)
+    }
+
+    private fun string(id: Int) = composeRule.activity.getString(id)
+
+    // Buttons drop clicks closer together than their debounce, which a fresh test clock always is.
+    private fun click(text: String) {
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithText(text).performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun show(route: AllowanceRoute) {
+        val viewModel = AllowancesViewModel(
+            context = mock<Context> { on { getString(any()) } doReturn "" },
+            walletAllowances = walletAllowances,
+            pubkyRepo = pubkyRepo,
+            targetsRepo = targetsRepo,
+            currencyRepo = currencyRepo,
+            settingsStore = settingsStore,
+            clock = object : Clock {
+                override fun now() = Instant.parse("2027-01-15T08:00:00Z")
+            },
+        )
+        composeRule.setContent {
+            AppThemeSurface {
+                AllowanceSheet(
+                    route = route,
+                    onClose = { closed++ },
+                    viewModel = viewModel,
+                    requestNotifications = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+}
