@@ -1863,10 +1863,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for (isOpen in listOf(false, true)) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             if (isOpen) service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+            val asked = CompletableDeferred<Unit>()
             val answer = CompletableDeferred<Result<Unit>>()
-            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answer.await() }
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+                asked.complete(Unit)
+                answer.await()
+            }
             val overtaken = launch { service.start(DISPATCH_ORIGIN) }
-            runCurrent()
+            asked.await()
 
             service.signOut()
             answer.complete(Result.failure(PubkyException.Transport("offline")))
@@ -1884,11 +1888,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubReads(wallet) { awaitCancellation() }
         for (isOpened in listOf(false, true)) {
             val service = createSut(StandardTestDispatcher(testScheduler))
+            val asked = CompletableDeferred<Unit>()
             val refusal = CompletableDeferred<Result<Unit>>()
             var answer = refusal
-            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answer.await() }
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+                asked.complete(Unit)
+                answer.await()
+            }
             val overtaken = launch { service.start(DISPATCH_ORIGIN) }
-            runCurrent()
+            asked.await()
 
             if (isOpened) {
                 service.runIfCurrent(wallet, isCurrent = true)
