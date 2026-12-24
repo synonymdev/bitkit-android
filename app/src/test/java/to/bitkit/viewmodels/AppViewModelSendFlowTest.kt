@@ -17000,6 +17000,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT request that is over closes its review and says so, and the next opening can pay`() = test {
+        val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        for ((code, testTag) in requestEnded) {
+            openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            clearInvocations(toastManager)
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertFailsWith<PaykitPaymentChangedError>(code) { sut.sendPaykitUsdt(quote) }
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag, code) })
+            // The opening that was refused is over, though nothing was sent.
+            assertFailsWith<PaykitPaymentRefusedError>(code) { sut.sendPaykitUsdt(quote) }
+        }
+
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        sut.sendPaykitUsdt(quote)
+
+        verifyBlocking(paykitRequests, times(requestEnded.size + 1)) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `a USDT request that can still be paid keeps its review once refused`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        for (code in listOf("no_destination", "transfer", "waiting_for_list", "message_too_large")) {
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertFailsWith<PaykitPaymentRefusedError>(code) {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+
+            assertIs<Sheet.Send>(sut.currentSheet.value, code)
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `an earlier savings payment still open is shown before any coin of a request is picked`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         openRequest(incomingRequest(), onchainDestination(2_000u))
@@ -18079,6 +18122,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val paidBefore = mapOf(
         "already_paid" to "AllowanceRequestPaidToast",
         "being_handled_by_other_wallet" to "PaymentRequestPendingToast",
+    )
+
+    /** What Paykit answers for a request that is over without a payment, with the message for it. */
+    private val requestEnded = mapOf(
+        "deadline_passed" to "PaymentRequestExpiredToast",
+        "cancelled" to "PaymentRequestUnavailableToast",
+        "rejected" to "PaymentRequestUnavailableToast",
+        "not_found" to "PaymentRequestUnavailableToast",
     )
 
     private class Refusal(val code: String) : AppError("refused")

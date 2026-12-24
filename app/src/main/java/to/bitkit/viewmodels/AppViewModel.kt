@@ -3910,11 +3910,12 @@ class AppViewModel @Inject constructor(
             val (result, attempt) = payContact(payment, plan, destination, session)
                 .onFailure { if (session == sendSession) isContactPaymentUnderWay = false }
                 .getOrThrow()
-            when (val refusal = result.refusal(payment)) {
-                null -> Unit
+            val refusal = result.refusal(payment)
+            when {
+                refusal == null -> Unit
 
                 // Shown as for the other ways to pay: the review neither calls it submitted nor offers it again.
-                PaykitRefusal.CHANGED, PaykitRefusal.ALREADY_PAID, PaykitRefusal.UNDER_WAY -> {
+                refusal.endsUsdtReview(isRequest = payment.request != null) -> {
                     // USDT has no amount in bitcoin.
                     val state = _sendUiState.value.copy(amount = 0uL)
                     showContactPayment(PaykitPayment(result, attempt = null), payment, state, session)
