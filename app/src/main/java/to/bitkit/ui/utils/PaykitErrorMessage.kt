@@ -36,6 +36,17 @@ suspend fun ToastEventBus.sendPaused(error: Throwable, context: Context): Boolea
     return true
 }
 
+/** Shows the [pausedToast] of [error], or else an error toast with its [toastDescription]. */
+suspend fun ToastEventBus.sendDescribed(error: Throwable, context: Context) {
+    if (sendPaused(error, context)) return
+    send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = error.toastDescription(context)?.takeIf(String::isNotBlank)
+            ?: context.getString(R.string.common__error_body),
+    )
+}
+
 /** What a toast says about this error: a retry hint for one of Paykit or Pubky, whose own text is a raw SDK detail. */
 fun Throwable.toastDescription(context: Context): String? {
     if (this is PaykitRequestsError.Unavailable) return context.getString(R.string.wallet__payment_request_unavailable)
