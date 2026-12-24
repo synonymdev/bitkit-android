@@ -1431,13 +1431,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion leaves the dispatch once, then deletes the store, its enrollment and its backup`() = test {
-        val answers = listOf<() -> LeaveOutcome>(
-            { LeaveOutcome.LEFT },
-            { LeaveOutcome.PENDING },
-            { throw WalletException.Storage(StorageException.Unavailable()) },
+    fun `a profile deletion leaves the dispatch once and deletes the store, but the backup only once it left`() = test {
+        val answers = listOf<Pair<() -> LeaveOutcome, Boolean>>(
+            { LeaveOutcome.LEFT } to true,
+            { LeaveOutcome.PENDING } to false,
+            { throw WalletException.Storage(StorageException.Unavailable()) } to false,
         )
-        for (answer in answers) {
+        for ((answer, hasLeft) in answers) {
             clearInvocations(store, storeBackups, keychain, allowances)
             stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
             val wallet = runningWallet { whenever(it.leaveDispatch(any())).thenAnswer { answer() } }
@@ -1450,9 +1450,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verifyBlocking(contactLists) { withdrawAll(wallet) }
                 verifyBlocking(wallet) { leaveDispatch(5_000uL) }
                 // While this phone still knows how far it has read.
-                verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                if (hasLeft) verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
                 verify(store).delete()
             }
+            // Another phone may need it while the app didn't leave.
+            if (!hasLeft) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
             // A leave closes the wallet itself.
             verifyBlocking(wallet, never()) { shutdown() }
             verify(allowances).reset()
@@ -1464,19 +1466,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `with no wallet open a profile deletion leaves the dispatch, also with nothing to withdraw`() = test {
         whenever(publicEndpoints.isTakenDown).thenReturn(true)
         // Without a homeserver session there is nothing to withdraw with either.
-        for (session in listOf("own", null)) {
+        for ((session, answer) in listOf(
+            "own" to LeaveOutcome.LEFT,
+            null to LeaveOutcome.LEFT,
+            "own" to LeaveOutcome.PENDING,
+        )) {
             clearInvocations(store, storeBackups)
             val service = createSut(testDispatcher)
             val wallet = installedWallet(service, ownSession = session)
+            whenever(wallet.leaveDispatch(any())).thenReturn(answer)
 
             service.leave(ALICE)
 
             inOrder(wallet, store, storeBackups) {
                 verifyBlocking(wallet, atLeastOnce()) { paused() }
                 verifyBlocking(wallet) { leaveDispatch(5_000uL) }
-                verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                if (answer == LeaveOutcome.LEFT) {
+                    verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                }
                 verify(store).delete()
             }
+            if (answer != LeaveOutcome.LEFT) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
             assertNull(service.nativeWallet)
         }
     }
@@ -1488,6 +1498,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val installed = installedWallet(service)
             val wallet = if (isOpen) runningWallet(service) else installed
             whenever(wallet.paused()).thenAnswer { throw WalletException.Storage(StorageException.Unavailable()) }
+            whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
 
             service.leave(ALICE)
 
@@ -1498,14 +1509,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion whose wallet can't open leaves it to the backup's own place in the feed`() = test {
+    fun `a profile deletion whose wallet can't open deletes the store and leaves its backup`() = test {
         val service = createSut(testDispatcher)
         installedWallet(service)
         service.loadInstalled = { throw StorageException.InUse() }
 
         service.leave(ALICE)
 
-        verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+        verifyBlocking(storeBackups, never()) { remove(any(), any()) }
         verify(store).delete()
     }
 
@@ -1548,9 +1559,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a profile deletion ends also when the store's backup can't be removed`() = test {
-        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val service = createSut(StandardTestDispatcher(testScheduler))
         for (answer in listOf<suspend () -> Unit>({ throw AppError("offline") }, { awaitCancellation() })) {
+            val wallet = installedWallet(service)
+            whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
             whenever(storeBackups.remove(any(), any())).doSuspendableAnswer { answer() }
             val startedAt = testScheduler.currentTime
 
@@ -1558,12 +1570,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertTrue(testScheduler.currentTime - startedAt <= 5.seconds.inWholeMilliseconds)
         }
+        verifyBlocking(storeBackups, times(2)) { remove(any(), any()) }
         verify(store, times(2)).delete()
     }
 
     @Test
     fun `a profile deletion ends also when the store can't be deleted, and still removes its backup`() = test {
-        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        whenever(installedWallet(sut).leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
         whenever(store.delete()).thenThrow(IllegalStateException("disk"))
 
         sut.leave(ALICE)
@@ -4722,6 +4735,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             delay(90.seconds)
             null
         }
+        whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
 
         service.leave(ALICE)
 
