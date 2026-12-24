@@ -203,6 +203,7 @@ class PaykitWalletRequestsTest {
     private fun createSut(
         canPayWithoutRequest: Boolean = false,
         savedContacts: List<String> = emptyList(),
+        listSenders: Set<String> = emptySet(),
         effects: PaykitOutcomeEffects? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         clock: Clock = Clock.System,
@@ -232,6 +233,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
+        isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
     )
 
@@ -3569,6 +3571,23 @@ class PaykitWalletRequestsTest {
             sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
         }
         verifyNoInteractions(wallet)
+    }
+
+    @Test
+    fun `a contact is found however its key is written`() = runTest {
+        val sut = createSut(
+            canPayWithoutRequest = true,
+            savedContacts = listOf(PAYER),
+            listSenders = setOf(PAYER),
+        )
+        // Upper case, no prefix, and unused bits set in its last symbol.
+        val written = PAYER.removePrefix("pubky").dropLast(1).uppercase() + "B"
+        assertTrue(PubkyPublicKeyFormat.matches(PAYER, written))
+
+        assertTrue(sut.isContact(written))
+        assertTrue(sut.hasSentList(written))
+        assertFalse(sut.isContact("no key"))
+        assertFalse(sut.hasSentList("no key"))
     }
 
     @Test

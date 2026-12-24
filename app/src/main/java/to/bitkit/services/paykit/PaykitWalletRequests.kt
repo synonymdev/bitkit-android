@@ -330,7 +330,9 @@ class PaykitWalletRequests internal constructor(
     val receivedLists = _receivedLists.asStateFlow()
 
     /** Whether [publicKey] ever sent this wallet a private payment list, which may be used up or expired by now. */
-    suspend fun hasSentList(publicKey: String): Boolean = withContext(ioDispatcher) { isListSender(publicKey) }
+    suspend fun hasSentList(publicKey: String): Boolean = withContext(ioDispatcher) {
+        PubkyPublicKeyFormat.canonicalized(publicKey)?.let(isListSender) ?: false
+    }
 
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
@@ -1108,7 +1110,7 @@ class PaykitWalletRequests internal constructor(
 
     /** Whether [publicKey] is saved, so its public endpoints are no substitute for its private list. */
     suspend fun isContact(publicKey: String): Boolean = withContext(ioDispatcher) {
-        PubkyPublicKeyFormat.normalized(publicKey) in savedContacts(openContactWallet())
+        PubkyPublicKeyFormat.canonicalized(publicKey) in savedContacts(openContactWallet())
     }
 
     // As when the contact was saved since the review.

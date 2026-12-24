@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.takeWhile
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.Logger
 import kotlin.time.Duration.Companion.seconds
 
@@ -53,12 +54,13 @@ sealed interface PaykitContactPayment {
             ask: suspend () -> List<PaykitDestination>,
         ): List<PaykitDestination> {
             fun Result<*>.isWaiting() = exceptionOrNull()?.let(requests::refusalCode) == WAITING_FOR_LIST
+            val contact = PubkyPublicKeyFormat.canonicalized(publicKey)
             // From before the first ask, so none arrives unseen.
-            val known = requests.receivedLists.value[publicKey]
+            val known = requests.receivedLists.value[contact]
             val first = runSuspendCatching { ask() }
             // One who never sent a list may not have added this wallet back. A later tap finds the one asked for now.
             if (!first.isWaiting() || !requests.hasSentList(publicKey)) return first.getOrThrow()
-            val arrivals = requests.receivedLists.map { it[publicKey] }.distinctUntilChanged().filter { it != known }
+            val arrivals = requests.receivedLists.map { it[contact] }.distinctUntilChanged().filter { it != known }
             val end = flow {
                 delay(LIST_WAIT)
                 emit(null)

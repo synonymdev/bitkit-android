@@ -117,6 +117,25 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact's next list is noticed however its key is written`() = test {
+        // Unused bits set in its last symbol.
+        val written = CONTACT.dropLast(1) + "b"
+        whenever { requests.isContact(written) }.thenReturn(true)
+        whenever { requests.hasSentList(written) }.thenReturn(true)
+        val kept = destination(isPublic = false)
+        var hasUsableList = false
+        stub(private = { if (hasUsableList) listOf(kept) else throw Refusal("waiting_for_list") })
+        val opening = async { PaykitContactPayment.resolve(requests, written) }
+        runCurrent()
+
+        hasUsableList = true
+        receivedLists.update { it + (CONTACT to 1) }
+
+        assertEquals(PaykitContactPayment.Open(listOf(kept)), opening.await())
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
     fun `a list that arrives just before the wait ends still opens the contact`() = test {
         isSaved = true
         hasSentList = true
