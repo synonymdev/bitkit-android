@@ -356,6 +356,8 @@ private fun NavController.leaveSendApproval() {
 
         shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
         shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+        shown.hasRoute<SendRoute.FeeRate>() || shown.hasRoute<SendRoute.FeeCustom>() ||
+            shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
     }
 }
 

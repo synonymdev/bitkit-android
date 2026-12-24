@@ -57,6 +57,10 @@ class SendErrorNavigationTest {
                 composable<SendRoute.HardwareSign> {}
                 composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
+                composable<SendRoute.FeeRate> {}
+                composable<SendRoute.FeeCustom> {}
+                composable<SendRoute.AddTag> {}
+                composable<SendRoute.CoinSelection> {}
             }
         }
         if (startDestination != SendRoute.Confirm) {
@@ -255,6 +259,35 @@ class SendErrorNavigationTest {
 
                 assertFalse(navController.currentDestination?.hasRoute(earlier::class) == true, "$payment, $earlier")
                 assertNull(navController.previousBackStackEntry, "$payment over $earlier")
+            }
+        }
+    }
+
+    @Test
+    fun `back never returns to the fee, the tags or the coins of another send`() {
+        setContent(SendRoute.Recipient)
+        val payments = mapOf<String, NavHostController.() -> Unit>(
+            "review" to { navigateToSendConfirm() },
+            "amount" to { navigateToSendAmount(SendRoute.Recipient) },
+            "quickpay" to { navigateOverSendApproval(SendRoute.QuickPay) },
+            "withdraw" to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
+        )
+        val screens = mapOf(
+            SendRoute.FeeRate to payments,
+            SendRoute.FeeCustom to payments,
+            SendRoute.AddTag to payments,
+            // The coins picked over a review lead to the review of the same send.
+            SendRoute.CoinSelection to payments - "review",
+        )
+        for ((screen, opened) in screens) {
+            for ((payment, open) in opened) {
+                show(listOf(SendRoute.Recipient, SendRoute.Confirm, screen))
+
+                composeRule.runOnUiThread { navController.open() }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$payment over $screen")
             }
         }
     }
