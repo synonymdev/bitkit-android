@@ -1977,7 +1977,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a removal is kept, ends its requests, closes the wallet and disconnects the identity once`() = test {
+    fun `a removal is kept, ends its requests and session, closes the wallet and disconnects once`() = test {
         stubRingIdentity()
         stubEnrollment(ringEnrollment())
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
@@ -1992,9 +1992,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             upsertString(
                 eq(Keychain.Key.PAYKIT_ENROLLMENT.name),
                 argThat {
-                    Json.decodeFromString<PaykitEnrollmentState>(this).let { it.isRemoved && it.appId == "0102" }
+                    val kept = Json.decodeFromString<PaykitEnrollmentState>(this)
+                    kept.isRemoved && kept.appId == "0102" && kept.isRingApproved && kept.ringSession == null
                 },
             )
+        }
+        // The wallet still writes with the session until it closed. Revoking it sets the client up first.
+        inOrder(wallet, pubkyService) {
+            verifyBlocking(wallet) { shutdown() }
+            verifyBlocking(pubkyService, times(1)) { initialize() }
         }
         verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
         verify(requests, times(1)).onAppRemoved("0102", wallet)
@@ -2015,6 +2021,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name) }
             verifyBlocking(keychain) { upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
         }
+        verifyBlocking(pubkyService, times(1).description("Revoked once")) { initialize() }
     }
 
     @Test
