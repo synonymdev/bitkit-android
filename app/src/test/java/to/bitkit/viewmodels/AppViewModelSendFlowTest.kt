@@ -15730,6 +15730,161 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an end that Send closed on before its screen showed it is told then`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, toast) in endToasts) {
+                openPending(way)
+                told.clear()
+
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null)
+                advanceUntilIdle()
+                assertEquals(emptyList(), told, "$way, $outcome")
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(listOf(toast), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `an end that came while the payment was still being made is told once Send closes`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, toast) in endToasts) {
+                openPending(way) {
+                    told.clear()
+                    outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                }
+                assertEquals(emptyList(), told, "$way, $outcome")
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(listOf(toast), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `an end that came while a lightning payment was still being made is shown by its pending screen`() = test {
+        val bolt11 = "lnbcrt1endedearly"
+        val told = toldByToasts()
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+        for ((outcome, _) in endToasts) {
+            val pending = usePendingPayments()
+            whenever { payReviewedRequest() }.doSuspendableAnswer {
+                told.clear()
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = attempt, isShown = true)
+                PaykitPayment(PaykitPayResult.Pending, attempt)
+            }
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+            confirmCurrentPayment()
+            advanceUntilIdle()
+
+            val shown = pending.consumeResolution("010203")
+            if (outcome is PaymentOutcome.Paid) {
+                assertIs<PendingPaymentResolution.Success>(shown)
+            } else {
+                assertIs<PendingPaymentResolution.Failure>(shown)
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+            assertEquals(emptyList(), told, "$outcome")
+        }
+    }
+
+    @Test
+    fun `the end a payment answers with is told by its screen alone`() = test {
+        val told = toldByToasts()
+        for (way in PendingWay.entries) {
+            for ((outcome, _) in endToasts) {
+                val pending = usePendingPayments()
+                openPending(way, PaykitPayResult.Outcome(outcome)) {
+                    told.clear()
+                    outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                }
+                if (way == PendingWay.USDT && outcome is PaymentOutcome.Paid) {
+                    showUsdtTransfer(UsdtTransferStatus.CONFIRMED)
+                }
+                sut.hideSheet()
+                advanceUntilIdle()
+
+                assertEquals(emptyList(), told, "$way, $outcome")
+            }
+        }
+    }
+
+    @Test
+    fun `the end a payment answers with is told otherwise when Send closed just before`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((outcome, toast) in endToasts) {
+            whenever { payReviewedRequest() }.doSuspendableAnswer {
+                told.clear()
+                outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
+                sut.hideSheet()
+                val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)
+                PaykitPayment(PaykitPayResult.Outcome(outcome), attempt)
+            }
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            confirmCurrentPayment()
+            advanceUntilIdle()
+
+            assertEquals(listOf(toast), told, "$outcome")
+        }
+    }
+
+    @Test
+    fun `a payment that was refused isn't told again as failed, but is once it went out after all`() = test {
+        val told = toldByToasts()
+        for (way in listOf(PendingWay.SAVINGS, PendingWay.HARDWARE, PendingWay.USDT)) {
+            for (isEndFirst in listOf(true, false)) {
+                val pending = usePendingPayments()
+                val effects = outcomeEffects(pending, told)
+                val failed = PaymentOutcome.Failed("attempt", "no route")
+                openPending(way, PaykitPayResult.Refused("not_sent")) {
+                    if (isEndFirst) effects.apply(failed, payment = null, attempt = null, isShown = true)
+                }
+                told.clear()
+                if (!isEndFirst) effects.apply(failed, payment = null, attempt = null)
+                sut.hideSheet()
+                advanceUntilIdle()
+                assertEquals(emptyList(), told, "$way, end first: $isEndFirst")
+
+                effects.apply(PaymentOutcome.Paid("attempt", null), payment = null, attempt = null)
+                assertEquals(listOf("PAID"), told, "$way, end first: $isEndFirst")
+            }
+        }
+    }
+
+    /** How a payment can end, with the message that tells it once its screen is gone. */
+    private val endToasts: Map<PaymentOutcome, String> = mapOf(
+        PaymentOutcome.Paid("attempt", null) to "PendingPaymentSucceededToast",
+        PaymentOutcome.Failed("attempt", "no route") to "PendingPaymentFailedToast",
+    )
+
+    /** The test tags of the messages shown from now on. */
+    private fun toldByToasts(): MutableList<String> {
+        val told = mutableListOf<String>()
+        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0).testTag.orEmpty() }
+        return told
+    }
+
+    private fun showUsdtTransfer(status: UsdtTransferStatus) {
+        val transfer = mock<UsdtTransfer> {
+            on { id } doReturn "quote"
+            on { this.status } doReturn status
+        }
+        usdtState.update { it.copy(transfers = persistentListOf(transfer)) }
+    }
+
+    @Test
     fun `a USDT payment isn't told again once its screen showed how the transfer ended`() = test {
         val pending = usePendingPayments()
         val cases = mapOf(
@@ -15739,11 +15894,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         for ((status, told) in cases) {
             openPending(PendingWay.USDT)
-            val transfer = mock<UsdtTransfer> {
-                on { id } doReturn "quote"
-                on { this.status } doReturn status
-            }
-            usdtState.update { it.copy(transfers = persistentListOf(transfer)) }
+            showUsdtTransfer(status)
 
             sut.hideSheet()
 
@@ -15770,14 +15921,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return pending
     }
 
-    /** Pays a request that Paykit doesn't know the end of yet, and that nothing but Paykit tells the app of. */
-    private suspend fun TestScope.openPending(way: PendingWay) {
+    /**
+     * Pays a request that Paykit doesn't know the end of yet, unless [result] says it, and that nothing but Paykit
+     * tells the app of.
+     */
+    private suspend fun TestScope.openPending(
+        way: PendingWay,
+        result: PaykitPayResult = PaykitPayResult.Pending,
+        whilePaying: suspend () -> Unit = {},
+    ) {
         val rail = when (way) {
             PendingWay.SAVINGS, PendingWay.HARDWARE -> PaykitMethodAttempt.Rail.ONCHAIN
             PendingWay.USDT -> PaykitMethodAttempt.Rail.USDT
             PendingWay.UNKNOWN_INVOICE -> PaykitMethodAttempt.Rail.LIGHTNING
         }
-        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, paykitAttempt(rail)))
+        whenever { payReviewedRequest() }.doSuspendableAnswer {
+            whilePaying()
+            PaykitPayment(result, paykitAttempt(rail))
+        }
         when (way) {
             PendingWay.SAVINGS -> {
                 balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -15788,13 +15949,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PendingWay.HARDWARE -> {
                 openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
                 val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
-                assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed))
+                val payment = sut.payRequestWithHardware(signed)
+                if (result is PaykitPayResult.Pending) assertIs<HwRequestPayment.Sent>(payment)
             }
 
             PendingWay.USDT -> {
                 usdtState.value = UsdtWalletState(balance = 50_000_000u)
                 openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
-                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+                val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
+                val payment = runCatching { sut.sendPaykitUsdt(quote) }
+                if (result is PaykitPayResult.Pending) payment.getOrThrow()
             }
 
             PendingWay.UNKNOWN_INVOICE -> {
@@ -15805,7 +15969,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 confirmCurrentPayment()
             }
         }
-        assertIs<Sheet.Send>(sut.currentSheet.value)
+        // A refusal closes the review with its message.
+        if (result !is PaykitPayResult.Refused) assertIs<Sheet.Send>(sut.currentSheet.value)
         advanceUntilIdle()
     }
 
