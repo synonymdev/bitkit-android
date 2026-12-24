@@ -1,11 +1,14 @@
 package to.bitkit.nearby
 
 import com.synonym.bitkitcore.validateBitcoinAddress
+import to.bitkit.async.ServiceQueue
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.toLdkNetwork
+import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.hasRequiredParam
-import to.bitkit.nfc.scannedPaymentRequest
 import to.bitkit.utils.NetworkValidationHelper
+import com.synonym.bitkitcore.decode as decodeWithCore
 
 private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 private val BECH32_GENERATOR = intArrayOf(0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
@@ -59,22 +62,31 @@ private fun hasPayableAddress(uri: String): Boolean {
 
 /**
  * Whether [request], read from a nearby device over Bluetooth, is a payment request Bitkit serves:
- * a BIP21 `bitcoin:` URI with an address, a `lightning:` BOLT11 invoice, or a USDT `ethereum:` request.
+ * a BIP21 `bitcoin:` URI with an address, a BIP 321 `bitcoin:` URI without one that carries a BOLT11 invoice
+ * (`bitcoin:?lightning=<invoice>`, as Numo sends), a `lightning:` BOLT11 invoice, or a USDT `ethereum:` request.
  *
  * Any device in range can answer a scan, so everything else the scanner understands (Pubky auth,
  * LNURL-auth/withdraw/channel, wallet connection setups, contact keys) is refused for this source.
- * So is what the scanner cannot pay, such as a BOLT12 offer or a `bitcoin:` URI left without an address,
+ * So is what the scanner cannot pay, such as a BOLT12 offer or a `bitcoin:` URI without an address or invoice,
  * since accepting it would close the scanner on an error, and a `bitcoin:` URI whose Lightning request is not a
- * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose.
+ * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose. A URI without an address and
+ * with a segwit fallback (`bc`, `tb`, `bcrt`) is refused too, since its address is not checked against the network
+ * here. What else bitkit-core refuses, such as a repeated `label` or an amount the invoice does not state, is left to
+ * [payableNearbyRequest].
  */
 fun isNearbyPaymentRequest(request: String): Boolean {
     val trimmed = request.trim()
     val lowercase = trimmed.lowercase()
     return when {
-        // No Bitkit flow fulfils a required (`req-`) parameter, and the decoder ignores one next to an address.
+        // No Bitkit flow fulfils a required (`req-`) parameter, and the decoder refuses one.
         hasRequiredParam(lowercase) -> false
         // The app decodes a unified URI's Lightning request, and decoding an LNURL contacts its server.
-        // Every Lightning value is checked, since the decoder keeps the last one.
+        // Every Lightning value is checked, since the decoder keeps the last one with an address and the first without.
+        lowercase.startsWith(BITCOIN_WITHOUT_ADDRESS) -> {
+            val lightning = lightningParams(lowercase)
+            lightning.isNotEmpty() && lightning.all(::isBolt11Invoice) && !hasSegwitFallback(lowercase)
+        }
+
         lowercase.startsWith("bitcoin:") ->
             hasPayableAddress(trimmed) && lightningParams(lowercase).all(::isBolt11Invoice)
 
@@ -85,15 +97,43 @@ fun isNearbyPaymentRequest(request: String): Boolean {
     }
 }
 
-private fun lightningParams(uri: String): List<String> = uri.substringAfter('?', missingDelimiterValue = "")
-    .split('&')
+/**
+ * Whether [uri], as the decoder receives it, is a `bitcoin:` URI without an address whose Lightning request, the first
+ * non-empty `lightning` value as bitkit-core reads it, is missing or not a BOLT11 invoice. The decoder would resolve an
+ * LNURL there over the network. A URI with a segwit fallback (`bc`, `tb`, `bcrt`) does not count: the decoder reads it
+ * as that address, locally.
+ */
+fun isAddresslessWithoutInvoice(uri: String): Boolean {
+    val request = decoderInput(uri).lowercase()
+    if (!request.startsWith(BITCOIN_WITHOUT_ADDRESS) || hasSegwitFallback(request)) return false
+    return lightningParams(request).firstOrNull { it.isNotEmpty() }?.let(::isBolt11Invoice) != true
+}
+
+private fun lightningParams(uri: String): List<String> = queryParams(uri)
     .filter { it.startsWith("lightning=") }
     .map { it.substringAfter('=') }
 
+private fun hasSegwitFallback(uri: String): Boolean = queryParams(uri).any { param ->
+    SEGWIT_FALLBACK_KEYS.any { param.startsWith("$it=") && param.length > it.length + 1 }
+}
+
+private fun queryParams(uri: String): List<String> = uri.substringAfter('?', missingDelimiterValue = "").split('&')
+
+private const val BITCOIN_WITHOUT_ADDRESS = "bitcoin:?"
+private val SEGWIT_FALLBACK_KEYS = listOf("bc", "tb", "bcrt")
+
+/** The payment request to hand to the scanner for [request] read over Bluetooth, or null when it is refused. */
+fun nearbyPaymentRequest(request: String): String? = request.trim().takeIf(::isNearbyPaymentRequest)
+
 /**
- * The payment request to hand to the scanner for [request] read over Bluetooth, or null when it is refused.
- * The request is rewritten before the check, so a wrapped value such as `bitcoin:?lightning=<LNURL-auth>`
- * is judged by what the scanner will actually receive.
+ * [nearbyPaymentRequest], and null too when [decode] refuses it, since handing it over closes the scanner. The filter
+ * leaves only what bitkit-core decodes locally. A USDT `ethereum:` request is not decoded, since the app parses it.
  */
-fun nearbyPaymentRequest(request: String): String? =
-    scannedPaymentRequest(request).takeIf(::isNearbyPaymentRequest)
+suspend fun payableNearbyRequest(
+    request: String,
+    decode: suspend (String) -> Unit = { uri -> ServiceQueue.CORE.background { decodeWithCore(uri) } },
+): String? {
+    val payment = nearbyPaymentRequest(request) ?: return null
+    if (payment.startsWith("ethereum:", ignoreCase = true)) return payment
+    return payment.takeIf { runSuspendCatching { decode(it) }.isSuccess }
+}

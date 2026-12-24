@@ -718,8 +718,11 @@ class PaykitAppsRepo @Inject constructor(
             it.resumeAppApprovals()
         }
         val resumed = callSigner(wallet, resume)
-        walletService.keepSignerId(wallet, resumed.signerId)
-        if (resumed.periodicWorkError !is WalletException.SignerRestoreRequired) return resumed
+        val isDamaged = resumed.periodicWorkError is WalletException.SignerRestoreRequired
+        // After any other error, as without a network, another phone may be the signer by now, whose ID the backup
+        // may hold already.
+        if (isDamaged || resumed.periodicWorkError == null) walletService.keepSignerId(wallet, resumed.signerId)
+        if (!isDamaged) return resumed
         return runSuspendCatching {
             whileInUse { walletService.repairSigner(wallet) }
             val again = whileInUse { walletService.withSigner(wallet, resume) }

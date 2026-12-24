@@ -375,7 +375,7 @@ class PubkyRepo @Inject constructor(
     private val teardowns = AtomicInteger(0)
 
     // Sign-ins whose profile deletion is under way: a contact written meanwhile would outlive the deleted profile.
-    private val profileDeletions = mutableListOf<PubkySignIn?>()
+    private val profileDeletions = MutableStateFlow<List<PubkySignIn?>>(emptyList())
     private val storedIdentityRevision = AtomicLong(0L)
     private val readOnlyProfileGeneration = AtomicLong(0L)
     private val readOnlyProfileLock = Any()
@@ -1790,11 +1790,11 @@ class PubkyRepo @Inject constructor(
         signIn: PubkySignIn?,
         isProfileDeleted: AtomicBoolean,
     ): Result<Unit> = identityChange {
-        synchronized(profileDeletions) { profileDeletions += signIn }
+        profileDeletions.update { it.plusElement(signIn) }
         try {
             deleteProfileAndSignOut(signIn, isProfileDeleted)
         } finally {
-            synchronized(profileDeletions) { profileDeletions -= signIn }
+            profileDeletions.update { it.minusElement(signIn) }
         }
     }.fold(
         onSuccess = { Result.success(it) },
@@ -1853,7 +1853,12 @@ class PubkyRepo @Inject constructor(
     }
 
     /** Whether a profile deletion is under way, its sign-out included. */
-    fun isDeletingProfile(): Boolean = synchronized(profileDeletions) { profileDeletions.isNotEmpty() }
+    fun isDeletingProfile(): Boolean = profileDeletions.value.isNotEmpty()
+
+    /** Waits for a profile deletion under way, its sign-out included. */
+    suspend fun awaitProfileDeletion() {
+        profileDeletions.first { it.isEmpty() }
+    }
 
     private fun profileDeletionGeneration(signIn: PubkySignIn?): Long =
         synchronized(profileDeletionGenerations) { profileDeletionGenerations[signIn] ?: 0L }
@@ -4248,7 +4253,7 @@ class PubkyRepo @Inject constructor(
     // Under contactWriteMutex: a profile deletion ends in a sign-out, so a write during one is that sign-out's.
     private fun requireContactWritable(signIn: PubkySignIn) {
         requireCurrent(signIn)
-        if (synchronized(profileDeletions) { signIn in profileDeletions }) throw PubkyContactError.SignInChanged
+        if (signIn in profileDeletions.value) throw PubkyContactError.SignInChanged
     }
 
     private suspend fun updateStoreWhile(signIn: PubkySignIn?, transform: (PubkyStoreData) -> PubkyStoreData) {
