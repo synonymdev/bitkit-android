@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -327,7 +328,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.isWalletExpected()).thenReturn(true)
-        val notListed = WalletException.RetryLater(mock<WalletFailure>())
+        val notListed = notListedError()
         var error: Throwable? = PaykitWalletClosedError()
         whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
         whenever(requests.recurringRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
@@ -367,6 +368,27 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         changes.emit(Unit)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoadingScreen, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `a load that fails for another reason ends the loading, and the next change loads again`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        var error: Throwable? = WalletException.RetryLater(mock<WalletFailure>())
+        whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: listOf(OPEN) }
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.items.isEmpty())
+
+        error = null
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(1, sut.uiState.value.incoming.size)
     }
 
     @Test

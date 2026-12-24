@@ -45,6 +45,7 @@ import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
@@ -138,7 +139,7 @@ class PaymentRequestsViewModel @Inject constructor(
         // One load at a time, so one that read earlier never shows over one that read later.
         private val mutex = Mutex()
 
-        /** The store that gave this part. Until the one that is open now did it is loading, whatever that answers. */
+        /** The store that gave this part, or failed to. Until the one that is open now did it is loading. */
         private var store: Long? = null
 
         fun isFrom(store: Long) = this.store == store
@@ -156,6 +157,8 @@ class PaymentRequestsViewModel @Inject constructor(
                 // sign-out.
                 if (error !is PaykitWalletClosedError) {
                     Logger.warn("Failed to load payment requests", error, context = TAG)
+                    // Any other failure ends the loading.
+                    if (!error.isRecordsNotListed()) store = current
                 } else if (!requests.isWalletExpected()) {
                     store = null
                     return@onFailure show(current) { it.cleared(hasLoaded = true) }
