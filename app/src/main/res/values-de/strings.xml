@@ -1807,7 +1807,7 @@
     <string name="other__contact_restart__open_ring">Pubky Ring öffnen</string>
     <string name="other__contact_restart__success">Kontaktzahlungen funktionieren wieder</string>
     <string name="other__contact_restart__text">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte neu, um wieder Kontakte zu bezahlen und Anforderungen zu erhalten. Automatische Zahlungen bleiben aus, bis du sie fortsetzt.</string>
-    <string name="other__contact_restart__text_ring">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Manage this pubky in Ring“.</string>
+    <string name="other__contact_restart__text_ring">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Set up again“.</string>
     <string name="other__contact_restart__title"><![CDATA[Kontaktzahlungen\n<accent>gestoppt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Diese Rechnung wurde von deinem eigenen Wallet erstellt. Teile sie mit jemand anderem, um eine Zahlung zu erhalten.</string>
     <string name="other__pay_self_invoice_title">Eigene Rechnung nicht bezahlbar</string>

@@ -1789,7 +1789,7 @@
     <string name="other__contact_restart__open_ring">Άνοιγμα Pubky Ring</string>
     <string name="other__contact_restart__success">Οι πληρωμές σε επαφές λειτουργούν ξανά</string>
     <string name="other__contact_restart__text">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.</string>
-    <string name="other__contact_restart__text_ring">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__text_ring">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».</string>
     <string name="other__contact_restart__title"><![CDATA[Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>]]></string>
     <string name="other__pay_self_invoice_description">Αυτό το τιμολόγιο δημιουργήθηκε από το δικό σου πορτοφόλι. Μοιράσου το με κάποιον άλλον για να λάβεις πληρωμή.</string>
     <string name="other__pay_self_invoice_title">Δεν μπορείς να πληρώσεις δικό σου τιμολόγιο</string>

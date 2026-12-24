@@ -1812,7 +1812,7 @@
     <string name="other__contact_restart__open_ring">Otevřít Pubky Ring</string>
     <string name="other__contact_restart__success">Platby kontaktům opět fungují</string>
     <string name="other__contact_restart__text">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte.</string>
-    <string name="other__contact_restart__text_ring">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Manage this pubky in Ring“.</string>
+    <string name="other__contact_restart__text_ring">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Set up again“.</string>
     <string name="other__contact_restart__title"><![CDATA[Platby kontaktům\n<accent>zastaveny</accent>]]></string>
     <string name="other__pay_self_invoice_description">Tuto fakturu vytvořila vaše vlastní peněženka. Sdílejte ji s někým jiným, abyste obdrželi platbu.</string>
     <string name="other__pay_self_invoice_title">Nelze zaplatit vlastní fakturu</string>

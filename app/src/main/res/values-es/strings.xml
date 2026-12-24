@@ -1804,7 +1804,7 @@
     <string name="other__contact_restart__open_ring">Abrir Pubky Ring</string>
     <string name="other__contact_restart__success">Los pagos a contactos vuelven a funcionar</string>
     <string name="other__contact_restart__text">El servidor de sus solicitudes de pago ha perdido datos. Su dinero, sus contactos y su historial están a salvo. Reinicie para volver a pagar a sus contactos y recibir solicitudes. Los pagos automáticos seguirán desactivados hasta que los reanude.</string>
-    <string name="other__contact_restart__text_ring">El servidor de sus solicitudes de pago ha perdido datos. Su dinero, sus contactos y su historial están a salvo. Pubky Ring gestiona su pubky: ábralo allí y toque «Gestionar este pubky en Ring».</string>
+    <string name="other__contact_restart__text_ring">El servidor de sus solicitudes de pago ha perdido datos. Su dinero, sus contactos y su historial están a salvo. Pubky Ring gestiona su pubky: ábralo allí y toque «Configurar de nuevo».</string>
     <string name="other__contact_restart__title"><![CDATA[Pagos a contactos\n<accent>detenidos</accent>]]></string>
     <string name="other__pay_self_invoice_description">Esta factura la creó su propio monedero. Compártala con otra persona para recibir un pago.</string>
     <string name="other__pay_self_invoice_title">No puede pagar su propia factura</string>

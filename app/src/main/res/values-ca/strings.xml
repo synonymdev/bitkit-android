@@ -1805,7 +1805,7 @@
     <string name="other__contact_restart__open_ring">Obre Pubky Ring</string>
     <string name="other__contact_restart__success">Els pagaments a contactes tornen a funcionar</string>
     <string name="other__contact_restart__text">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.</string>
-    <string name="other__contact_restart__text_ring">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Manage this pubky in Ring».</string>
+    <string name="other__contact_restart__text_ring">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Set up again».</string>
     <string name="other__contact_restart__title"><![CDATA[Pagaments a contactes\n<accent>aturats</accent>]]></string>
     <string name="other__pay_self_invoice_description">Aquesta factura l\'ha creat la teva pròpia cartera. Comparteix-la amb una altra persona per rebre un pagament.</string>
     <string name="other__pay_self_invoice_title">No pots pagar la teva pròpia factura</string>
