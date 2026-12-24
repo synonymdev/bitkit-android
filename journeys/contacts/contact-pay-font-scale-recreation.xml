@@ -5,8 +5,9 @@
     alive and open the send amount screen exactly once, and leaving the screen must still cancel it.
     Requires a funded regtest wallet, a Pubky profile, a saved contact without an app that publishes
     public payment details, and a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true on a
-    Paykit release that carries pay-without-request (pubky/paykit-rs#956); with the flag off Pay is
-    hidden and this journey does not apply. The sheet-route steps also need a saved contact that can
+    Paykit release that carries pay-without-request (pubky/paykit-rs#956) and answers
+    `no_private_lists` for that contact, as a saved contact is paid at its public details only then;
+    with the flag off Pay is hidden and this journey does not apply. The sheet-route steps also need a saved contact that can
     receive payment requests (a second linked Bitkit identity); skip and report them without one. Resolution takes about a second: send the tap and the font-scale
     command in one `adb shell` invocation, and slow the network on an emulator when the amount screen
     opens before the change lands. A run where the amount screen was already open when the font scale

@@ -16,10 +16,10 @@ off, Contacts and its screens show Coming Soon. The import journeys need a Ring 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.
 
-`contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
-first: while the contact has not saved this wallet back, Send opens on the contact's public payment
-details, and the private list is paid once both sides have saved each other. A contact without any
-payment details says so. It requires three disposable identities.
+`contact-pay-private-link-pending.xml` checks that a saved contact is paid only through its private
+list, never at its public payment details: while the contact has not saved this wallet back, Pay says
+so at once, and the private list is paid once both sides have saved each other. It requires two
+disposable identities.
 
 `contact-pay-font-scale-recreation.xml` checks that Pay on Contact Detail survives the activity
 recreation a font-scale change causes while payment details resolve, opens the amount screen once,
@@ -34,8 +34,8 @@ every release build today, Contact Detail shows no Pay and they do not apply.
 `save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint lookup
 is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest`).
 
-A contact that shared no private details is paid at its public endpoints, and its review looks the
-same.
+A pubky that isn't saved and shared no private details is paid at its public endpoints, and its review
+looks the same. A saved contact is paid there only when its apps send no private lists.
 
 `delete-newly-saved-contact.xml` checks deletion directly from the saved contact and adding that
 contact again. Deleted contact screens must not remain in Back history.
