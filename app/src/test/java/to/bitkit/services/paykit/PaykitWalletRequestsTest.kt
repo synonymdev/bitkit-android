@@ -307,6 +307,7 @@ class PaykitWalletRequestsTest {
         var staged: PaykitReviewedRequest? = null
         whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
             staged = stage.current?.request
+            stage.began("attempt")
             throw WalletException.OutcomeUnknown(failure("unknown"))
         }
         val before = nowMs.toULong() - 1uL
@@ -450,6 +451,7 @@ class PaykitWalletRequestsTest {
             PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")) to false,
             PaymentDecision.Error(WalletException.NotSent(failure("payment_in_progress"))) to false,
             PaymentDecision.Error(WalletException.OutcomeUnknown(failure("timeout"))) to false,
+            PaymentDecision.Error(WalletException.Storage(StorageException.Unknown())) to false,
         )
         for ((decision, isDecided) in decisions) {
             for (isThrown in listOf(false, true)) {
@@ -518,8 +520,10 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a feed that can't be read doesn't stop a payment`() = runTest {
         whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
-        whenever(wallet.payRequest(any(), any()))
-            .thenAnswer { throw WalletException.OutcomeUnknown(failure("timeout")) }
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            stage.began("attempt")
+            throw WalletException.OutcomeUnknown(failure("timeout"))
+        }
 
         val result = sut.pay(
             RequestId(PAYER_BYTES, HASH),
@@ -538,10 +542,12 @@ class PaykitWalletRequestsTest {
         val invoices = mutableListOf<String?>()
         whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
             invoices += stage.current?.lnurlInvoice
+            stage.began("attempt")
             throw WalletException.OutcomeUnknown(failure("timeout"))
         }
         whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
             invoices += stage.current?.lnurlInvoice
+            stage.began("attempt")
             throw WalletException.OutcomeUnknown(failure("timeout"))
         }
         val sut = createSut(canPayWithoutRequest = true)
@@ -1830,7 +1836,6 @@ class PaykitWalletRequestsTest {
                 it.journal.begin(failed)
                 stage.began("later")
             },
-            Triple("Nothing was begun", false) { it.journal.begin(failed) },
             Triple("The journal can't be read", false) {
                 it.journal.begin(failed)
                 stage.began("attempt")
@@ -1839,7 +1844,7 @@ class PaykitWalletRequestsTest {
         )
         val unclear = listOf(WalletException.OutcomeUnknown(failure("timeout")), WalletException.Closed())
         for ((reason, isPayable, happens) in cases) {
-            for (error in unclear.take(if (reason == "Nothing was begun") 1 else 2)) {
+            for (error in unclear) {
                 folder.root.listFiles()?.forEach { it.delete() }
                 val sut = createSut()
                 whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
@@ -1864,6 +1869,7 @@ class PaykitWalletRequestsTest {
         val open = request(9, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(requestList(open))
         whenever(wallet.payRequest(any(), any())).thenAnswer {
+            if (error is WalletException) stage.began("attempt")
             if (isThrown) throw error
             PaymentResult(PaymentDecision.Error(error as WalletException), emptyList())
         }
@@ -1874,6 +1880,59 @@ class PaykitWalletRequestsTest {
         val listed = sut.incomingRequests().single()
         assertEquals(PaykitIncomingRequest.Status.BEING_PAID, listed.status)
         assertFalse(listed.isPayable)
+    }
+
+    @Test
+    fun `an unclear answer before the payment began refuses it, and Paykit is asked what it left open`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val errors = listOf(
+            WalletException.OutcomeUnknown(failure("transport_no_answer")) to "transport_no_answer",
+            WalletException.Storage(StorageException.Unknown()) to null,
+        )
+        for ((error, code) in errors) {
+            for (isThrown in listOf(false, true)) {
+                val undecided = sut.paymentNews.value.undecided
+                whenever(wallet.payRequest(any(), any())).thenAnswer {
+                    if (isThrown) throw error
+                    PaymentResult(PaymentDecision.Error(error), emptyList())
+                }
+
+                val result = runCatching {
+                    sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+                }
+
+                val message = "$error, thrown: $isThrown"
+                if (isThrown) {
+                    assertEquals(code, result.exceptionOrNull()?.let(sut::refusalCode), message)
+                } else {
+                    assertIs<PaykitPayResult.Refused>(result.getOrNull(), message)
+                }
+                assertTrue(sut.incomingRequests().single().isPayable, message)
+                assertEquals(undecided + 1, sut.paymentNews.value.undecided, message)
+            }
+        }
+    }
+
+    @Test
+    fun `an unclear answer whose batch Paykit sends itself keeps the request from being paid again`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val kept = failure("transport_no_answer")
+        whenever(kept.keptBatch()).thenReturn(ByteArray(1))
+        val error = WalletException.OutcomeUnknown(kept)
+        for (isThrown in listOf(false, true)) {
+            sut.forgetPayments()
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                if (isThrown) throw error
+                PaymentResult(PaymentDecision.Error(error), emptyList())
+            }
+
+            val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+            assertEquals(PaykitPayResult.Pending, result, "Thrown: $isThrown")
+            assertFalse(sut.incomingRequests().single().isPayable, "Thrown: $isThrown")
+        }
     }
 
     @Test
@@ -1985,6 +2044,7 @@ class PaykitWalletRequestsTest {
         for (error in errors) {
             for (isThrown in listOf(false, true)) {
                 whenever(wallet.payWithoutRequest(any(), any(), any())).thenAnswer {
+                    stage.began("attempt")
                     if (isThrown) throw error
                     PaymentResult(PaymentDecision.Error(error), emptyList())
                 }

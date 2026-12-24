@@ -977,12 +977,13 @@ class PaykitWalletRequests internal constructor(
             }
             val decided = answer?.let { decide(it, wallet, payment) } ?: PaykitPayResult.Pending
             result = decided
-            end = { it.ended(decided.isDecided) }
+            val error = (answer?.decision as? PaymentDecision.Error)?.error
+            end = { it.ended(isDecided = decided.isDecided && error?.let(::leavesOpen) != true) }
             val outcome = (decided as? PaykitPayResult.Outcome)?.outcome
             val attemptId = outcome?.let(PaykitOutcomeRank::attemptId) ?: payment.attemptId
             return PaykitPayment(decided, attemptId?.let { runCatching { journal.attempt(it) }.getOrNull() })
         } catch (error: WalletException) {
-            end = { it.ended(isDecided = refusalCode(error) != IN_PROGRESS) }
+            end = { it.ended(isDecided = !leavesOpen(error)) }
             throw error
         } catch (error: NotBegun) {
             end = { it.notBegun() }
@@ -996,15 +997,18 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Whether Paykit wrote how the payment ended, or made none. Else it has to ask, also about an earlier one of the
-    // same request.
+    // Whether Paykit wrote how the payment ended, or made none. Else it has to ask.
     private val PaykitPayResult.isDecided: Boolean
         get() = when (this) {
             is PaykitPayResult.Outcome -> outcome is PaymentOutcome.Paid || outcome is PaymentOutcome.Failed
-            is PaykitPayResult.MayBePaid -> true
+            is PaykitPayResult.MayBePaid, is PaykitPayResult.Refused -> true
             is PaykitPayResult.Pending -> false
-            is PaykitPayResult.Refused -> code != IN_PROGRESS
         }
+
+    // Whether Paykit may still hold a payment of the same request open after [error], this one or an earlier one. It
+    // refuses to pay the request again until it was asked.
+    private fun leavesOpen(error: WalletException) =
+        error is WalletException.OutcomeUnknown || error is WalletException.Storage || refusalCode(error) == IN_PROGRESS
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
@@ -1156,14 +1160,16 @@ class PaykitWalletRequests internal constructor(
     }
 
     // Paykit answers a payment that may have gone out with its outcome, also when the wallet stopped meanwhile, so an
-    // error that says what failed paid nothing. One that doesn't, or once the method has begun to pay any other that
-    // refuses nothing, as when the wallet closes, may hide a payment: it is pending, never "nothing was sent".
+    // error that says what failed paid nothing. One that doesn't, once the method has begun to pay, or that refuses
+    // nothing, as when the wallet closes, may hide a payment: it is pending, never "nothing was sent". Before that
+    // nothing was sent, as when a read before the payment got no answer, unless Paykit kept what it sends by itself.
     private fun mayHavePaid(error: WalletException, hasBegun: Boolean) = when (error) {
-        is WalletException.OutcomeUnknown, is WalletException.Storage -> true
+        is WalletException.OutcomeUnknown -> hasBegun || error.failure.keptBatch() != null
+        is WalletException.Storage -> hasBegun
         else -> hasBegun && failure(error) == null
     }
 
-    // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
+    // Only an error of Paykit's own can prove that nothing went out, so any other leaves the outcome unknown.
     private suspend fun unlessUnknown(hasBegun: () -> Boolean, pay: suspend () -> PaymentResult): PaymentResult? =
         runSuspendCatching { pay() }.getOrElse { error ->
             if (error is NotBegun || error is WalletException && !mayHavePaid(error, hasBegun())) throw error

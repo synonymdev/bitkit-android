@@ -115,6 +115,7 @@ class PaykitAutomaticPaymentsTest {
             WalletException.RetryLater(failure("identity_unavailable")),
             WalletException.RetryLater(failure("being_handled_by_other_wallet")),
             WalletException.RetryLater(failure("transport")),
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
         )
     }
     private val journal by lazy {
@@ -614,6 +615,7 @@ class PaykitAutomaticPaymentsTest {
         val ends = CompletableDeferred<Unit>()
         pay = {
             attempt(it, PaykitMethodAttempt.State.SUBMITTING)
+            plans.began("attempt")
             ends.await()
             throw WalletException.OutcomeUnknown(failure("timeout"))
         }
@@ -794,7 +796,10 @@ class PaykitAutomaticPaymentsTest {
         )
 
         unclear.forEachIndexed { index, error ->
-            pay = { refused(error) }
+            pay = {
+                plans.began("attempt")
+                refused(error)
+            }
             val request = receive(index + 1)
             sut.afterReceive()
             pay = { paidResult(it) }
