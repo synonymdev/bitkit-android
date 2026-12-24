@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.ListEndpoint
+import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -54,6 +55,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.toastDescription
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -188,13 +190,16 @@ class CreatePaymentRequestViewModel @Inject constructor(
                     price = price,
                     note = note,
                     expiresAtMs = expiresAt.toEpochMilliseconds(),
-                    endpoints = endpoints(payer, price, note, state.expiration.duration, state.selectedMethods),
+                    endpoints = runSuspendCatching {
+                        endpoints(payer, price, note, state.expiration.duration, state.selectedMethods)
+                    }.getOrElse { throw EndpointUnavailableError(it) },
                 )
             }.onSuccess { sent ->
                 _uiState.update { it.copy(isSending = false, sent = sent) }
             }.onFailure {
                 Logger.error("Failed to send payment request", it, context = TAG)
-                showSendError(it)
+                // A wallet that closed during the send may have sent it, and its order stays listed.
+                if (it !is WalletException.Closed) showSendError(it)
                 _uiState.update { it.copy(isSending = false) }
             }
         }
@@ -229,6 +234,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
             is PaykitAmountError.RateUnavailable ->
                 context.getString(R.string.wallet__payment_request_rate_unavailable)
 
+            is EndpointUnavailableError -> context.getString(R.string.other__try_again)
+
             else -> error.toastDescription(context)?.takeIf { it.isNotBlank() }
                 ?: context.getString(R.string.common__error_body)
         }
@@ -245,6 +252,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
             .onSuccess { sent -> sent?.let { _uiState.update { state -> state.copy(sent = it) } } }
     }
 }
+
+/** An invoice or address the request offers couldn't be made, as without a connection. Its own text is a raw detail. */
+private class EndpointUnavailableError(cause: Throwable) : AppError(cause)
 
 @Immutable
 data class CreatePaymentRequestUiState(

@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.paymentrequests
 
 import android.content.Context
 import app.cash.turbine.test
+import breez_sdk_spark.SdkException
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.WalletException
@@ -37,6 +38,7 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
@@ -255,6 +257,97 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertEquals(text, sut.uiState.value.note, "$emoji cut after $cut")
             }
         }
+    }
+
+    @Test
+    fun `a request whose invoice can't be made shows a retry hint, and is sent as it is by the next tap`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
+            .thenReturn(Result.failure(SdkException.SparkException("transport error")), Result.success(INVOICE))
+        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "Dinner", createdAtMs = 0)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(sent)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.setNote("Dinner")
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+        val filledIn = sut.uiState.value
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("Please try again.", awaitItem().description)
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
+        assertEquals(filledIn, sut.uiState.value)
+
+        sut.send()
+        advanceUntilIdle()
+
+        assertEquals(sent, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a request whose address can't be made shows a retry hint`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.failure(NodeRunTimeoutError("newAddress")))
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("Please try again.", awaitItem().description)
+        }
+    }
+
+    @Test
+    fun `a request that may have gone out is shown as it is kept, without a retry hint`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val kept = PaykitSentRequest(
+            id = "kept",
+            payer = PAYER,
+            sats = 25_000uL,
+            note = "",
+            createdAtMs = 0,
+            status = PaykitSentRequest.Status.SENDING,
+        )
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(kept)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertEquals(kept, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a wallet that closed during the send reports nothing, as its request may have gone out`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any()))
+            .doSuspendableAnswer { throw WalletException.Closed() }
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertFalse(sut.uiState.value.isSending)
     }
 
     @Test
