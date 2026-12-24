@@ -783,6 +783,7 @@ class PaykitWalletRequestsTest {
             checkMadeBefore()
 
             whenever(wallet.requests()).thenReturn(requestList(request))
+            sut.onRead(wallet, receiveReport())
             sut.afterReceive(wallet)
 
             assertFailsWith<OnchainSendBlockedError>("${request.status}") { checkMadeBefore() }
@@ -800,6 +801,7 @@ class PaykitWalletRequestsTest {
     private suspend fun paysInDoubt(request: OneTimeRequest) {
         whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.requests()).thenReturn(requestList(request))
+        sut.notifyChanged()
         sut.journal.begin(
             onchainAttempt("attempt", viaSpending = false)
                 .copy(paysFor = PaykitIncomingRequest.key(request.id), state = PaykitMethodAttempt.State.SUBMITTING)
