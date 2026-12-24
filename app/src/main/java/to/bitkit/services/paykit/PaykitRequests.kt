@@ -300,6 +300,15 @@ data class PaykitIncomingRequest(
             -> false
         }
 
+        /** [request] as it is once the user ended it, unless it says already how it ended. */
+        fun ended(request: RecurringRequest): RecurringRequest = when {
+            isSubscribed(request) -> request.copy(status = RecurringRequestStatus.CANCELLED)
+            request.status == RecurringRequestStatus.OPEN || request.status == RecurringRequestStatus.HELD ->
+                request.copy(status = RecurringRequestStatus.REJECTED)
+
+            else -> request
+        }
+
         /** Whether Paykit pays nothing of it, as its record contradicts itself. */
         fun isContradictory(request: OneTimeRequest): Boolean =
             request.divergent || request.status == OneTimeRequestStatus.DIVERGENT
@@ -347,6 +356,9 @@ data class PaykitIncomingRequest(
     val usdtUnits: ULong? get() = PaykitUsdtProfile.units(amount)
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
+
+    /** A one-time request as it is once the user declined it, unless it is over already. */
+    fun declined(): PaykitIncomingRequest = if (isOver) this else copy(status = Status.DECLINED)
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean
@@ -585,6 +597,11 @@ data class PaykitSentRequest(
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
+    /**
+     * Whether Paykit kept the cancel that ended it, to send it later. It can still be refused for good, so its record
+     * decides once nothing waits any more.
+     */
+    val isCancelKept: Boolean = false,
     /** The message that carries its receipt, once [PaykitReceipts] keeps it. */
     val receiptMsgId: String? = null,
     /** A subscription's frequency; null for a one-time request. */
@@ -656,6 +673,9 @@ data class PaykitSentRequest(
         record = record.record.toHex(),
         status = if (status == Status.SENDING) Status.REQUESTED else status,
     )
+
+    /** The request as it goes on once its kept cancel was sent or refused, for its record to say how it stands. */
+    fun reopened() = copy(status = Status.REQUESTED, isCancelKept = false)
 
     /**
      * The request that never went out, also when it was canceled meanwhile with its app; one paid all the same, at an

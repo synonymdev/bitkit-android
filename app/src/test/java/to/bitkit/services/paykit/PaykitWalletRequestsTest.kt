@@ -281,6 +281,16 @@ class PaykitWalletRequestsTest {
         whenever(it.keptBatch()).thenReturn(ByteArray(1))
     }
 
+    /** Reads the feed, while [meanwhile] happens. */
+    private suspend fun read(report: WalletReceiveReport = receiveReport(), meanwhile: suspend () -> Unit = {}) {
+        var next = meanwhile
+        whenever(wallet.receive()).doSuspendableAnswer {
+            next().also { next = {} }
+            report
+        }
+        sut.onRead(wallet, sut.receive(wallet))
+    }
+
     @Test
     fun `the lists count as synced from the first feed read until the wallet closes or opens again`() = runTest {
         val changes = mutableListOf<Unit>()
@@ -689,6 +699,75 @@ class PaykitWalletRequestsTest {
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
         assertEquals(PaykitIncomingRequest.Status.DECLINED, createSut().incomingRequests().single().status)
     }
+
+    @Test
+    fun `a decline Paykit kept counts until a whole read of the feed that began after it, then the record does`() =
+        runTest {
+            suspend fun status() = sut.incomingRequests().single().status
+            val open = request(1, OneTimeRequestStatus.OPEN)
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            val kept = WalletException.OutcomeUnknown(keptFailure())
+            whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+            val request = sut.incomingRequests().single()
+
+            read { sut.decline(request.id) }
+
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, status(), "The read began before the decline")
+            assertTrue(storeChanges > 0)
+            assertEquals(listOf(true), messagesLeft)
+            for (report in listOf(receiveReport(more = true), receiveReport(keptBatches()))) {
+                read(report)
+                assertEquals(PaykitIncomingRequest.Status.DECLINED, status())
+            }
+            verify(wallet, times(1)).rejectRequest(any(), anyOrNull())
+
+            // Paykit drops what it kept once the server refuses that for good.
+            read()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+            assertTrue(request.key in sut.triedRequests(), "No Allowance pays what the user declined")
+
+            sut.decline(request.id)
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, status())
+            sut.forgetPayments()
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(), "Another store knows nothing of it")
+        }
+
+    @Test
+    fun `a request that ended another way meanwhile reads as its record though Paykit kept its decline`() = runTest {
+        val (open, canceled) = listOf(OneTimeRequestStatus.OPEN, OneTimeRequestStatus.CANCELLED).map { request(1, it) }
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        sut.decline(sut.incomingRequests().single().id)
+
+        whenever(wallet.requests()).thenReturn(requestList(canceled))
+        sut.notifyChanged()
+
+        assertEquals(PaykitIncomingRequest.Status.CANCELLED, sut.incomingRequests().single().status)
+    }
+
+    @Test
+    fun `a decline that failed is an error, and the feed is read again only when it can have left a message`() =
+        runTest {
+            val open = request(1, OneTimeRequestStatus.OPEN)
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            val id = sut.incomingRequests().single().id
+            for ((error, isLeft) in mapOf(
+                WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
+                WalletException.NotSent(failure("transport")) to false,
+                WalletException.RetryLater(failure("dispatch_conflict")) to false,
+                WalletException.Closed() to false,
+            )) {
+                messagesLeft.clear()
+                whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw error }
+
+                assertEquals<Throwable>(error, assertFailsWith<WalletException> { sut.decline(id) })
+
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status, "$error")
+                assertEquals(listOf(true).takeIf { isLeft }.orEmpty(), messagesLeft, "$error")
+            }
+        }
 
     @Test
     fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {
