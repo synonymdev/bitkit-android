@@ -1143,6 +1143,7 @@
     <string name="subscriptions__name_placeholder">Naam abonnement</string>
     <string name="subscriptions__ongoing">Doorlopend</string>
     <string name="subscriptions__overview">Overzicht</string>
+    <string name="subscriptions__payment_before_loss">Deze betaling is mogelijk al gedaan, of het abonnement is geannuleerd. Ook latere betalingen zijn mogelijk al gedaan. Als u betaalt, loopt het abonnement door zoals voorheen.</string>
     <string name="subscriptions__payment_methods">Betaalmethoden</string>
     <string name="subscriptions__payments">Betalingen</string>
     <string name="subscriptions__pending">In behandeling</string>
@@ -1422,6 +1423,7 @@
     <string name="wallet__payment_request_accepted_methods">Betaling accepteren in</string>
     <string name="wallet__payment_request_after_expiry">Ontvangen · Na vervaldatum</string>
     <string name="wallet__payment_request_amount">Bedrag</string>
+    <string name="wallet__payment_request_before_loss">Dit is mogelijk al betaald of geannuleerd. Controleer dit voordat u betaalt.</string>
     <string name="wallet__payment_request_before_request">Ontvangen · Vóór het verzoek</string>
     <string name="wallet__payment_request_choose_recipient">Ontvanger kiezen</string>
     <string name="wallet__payment_request_date">Datum</string>

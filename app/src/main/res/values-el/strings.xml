@@ -1131,6 +1131,7 @@
     <string name="subscriptions__name_placeholder">Όνομα συνδρομής</string>
     <string name="subscriptions__ongoing">Σε εξέλιξη</string>
     <string name="subscriptions__overview">Επισκόπηση</string>
+    <string name="subscriptions__payment_before_loss">Αυτή η πληρωμή μπορεί να έχει ήδη γίνει ή η συνδρομή να έχει ακυρωθεί. Μπορεί να έχουν γίνει και μεταγενέστερες πληρωμές. Αν πληρώσετε, η συνδρομή συνεχίζεται όπως πριν.</string>
     <string name="subscriptions__payment_methods">Τρόποι πληρωμής</string>
     <string name="subscriptions__payments">Πληρωμές</string>
     <string name="subscriptions__pending">Εκκρεμεί</string>
@@ -1409,6 +1410,7 @@
     <string name="wallet__payment_request_accepted_methods">Αποδοχή πληρωμής σε</string>
     <string name="wallet__payment_request_after_expiry">Ελήφθη · Μετά τη λήξη</string>
     <string name="wallet__payment_request_amount">Ποσό</string>
+    <string name="wallet__payment_request_before_loss">Μπορεί να έχει ήδη πληρωθεί ή ακυρωθεί. Ελέγξτε το πριν πληρώσετε.</string>
     <string name="wallet__payment_request_before_request">Ελήφθη · Πριν από το αίτημα</string>
     <string name="wallet__payment_request_choose_recipient">Επιλογή παραλήπτη</string>
     <string name="wallet__payment_request_date">Ημερομηνία</string>

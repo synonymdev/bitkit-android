@@ -1130,6 +1130,7 @@
     <string name="subscriptions__name_placeholder">Nome da subscrição</string>
     <string name="subscriptions__ongoing">Em curso</string>
     <string name="subscriptions__overview">Vista geral</string>
+    <string name="subscriptions__payment_before_loss">Este pagamento pode já ter sido feito, ou a subscrição cancelada. Pagamentos posteriores também podem já ter sido feitos. Se pagar, a subscrição continua como antes.</string>
     <string name="subscriptions__payment_methods">Métodos de pagamento</string>
     <string name="subscriptions__payments">Pagamentos</string>
     <string name="subscriptions__pending">Pendente</string>
@@ -1183,6 +1184,7 @@
     <string name="wallet__payment_request_accepted_methods">Aceitar pagamento em</string>
     <string name="wallet__payment_request_after_expiry">Recebido · Após expirar</string>
     <string name="wallet__payment_request_amount">Montante</string>
+    <string name="wallet__payment_request_before_loss">Isto pode já ter sido pago ou cancelado. Verifique antes de pagar.</string>
     <string name="wallet__payment_request_before_request">Recebido · Antes do pedido</string>
     <string name="wallet__payment_request_choose_recipient">Escolher destinatário</string>
     <string name="wallet__payment_request_date">Data</string>

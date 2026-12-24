@@ -1142,6 +1142,7 @@
     <string name="subscriptions__name_placeholder">Nome abbonamento</string>
     <string name="subscriptions__ongoing">In corso</string>
     <string name="subscriptions__overview">Panoramica</string>
+    <string name="subscriptions__payment_before_loss">Questo pagamento potrebbe essere già stato effettuato, o l\'abbonamento annullato. Potrebbero essere già stati effettuati anche pagamenti successivi. Se paghi, l\'abbonamento continua come prima.</string>
     <string name="subscriptions__payment_methods">Metodi di pagamento</string>
     <string name="subscriptions__payments">Pagamenti</string>
     <string name="subscriptions__pending">In attesa</string>
@@ -1421,6 +1422,7 @@
     <string name="wallet__payment_request_accepted_methods">Accetta pagamento in</string>
     <string name="wallet__payment_request_after_expiry">Ricevuto · Dopo la scadenza</string>
     <string name="wallet__payment_request_amount">Importo</string>
+    <string name="wallet__payment_request_before_loss">Questa richiesta potrebbe essere già stata pagata o annullata. Controlla prima di pagare.</string>
     <string name="wallet__payment_request_before_request">Ricevuto · Prima della richiesta</string>
     <string name="wallet__payment_request_choose_recipient">Scegli Destinatario</string>
     <string name="wallet__payment_request_date">Data</string>

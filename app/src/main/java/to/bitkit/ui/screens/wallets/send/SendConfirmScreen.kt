@@ -73,7 +73,6 @@ import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.AddTagButton
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BiometricsView
-import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
@@ -95,6 +94,7 @@ import to.bitkit.ui.components.TextInput
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.rememberMoneyText
 import to.bitkit.ui.scaffold.AppAlertDialog
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarnings
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -567,13 +567,9 @@ private fun ContentRunning(
                             note = if (isPreparing) preparingRequest.note else uiState.confirmationRequestNote,
                             accentColor = accentColor,
                         )
-                        if (uiState.isRequestHeldAfterRestore) {
+                        if (uiState.requestWarnings.isNotEmpty()) {
                             VerticalSpacer(16.dp)
-                            BodyM(
-                                text = stringResource(R.string.wallet__payment_request_held_after_restore),
-                                color = Colors.White64,
-                                modifier = Modifier.testTag("PaymentRequestHeldAfterRestore")
-                            )
+                            PaymentRequestWarnings(uiState.requestWarnings)
                         }
                         VerticalSpacer(16.dp)
                     }

@@ -1131,6 +1131,7 @@
     <string name="subscriptions__name_placeholder">اسم الاشتراك</string>
     <string name="subscriptions__ongoing">مستمر</string>
     <string name="subscriptions__overview">نظرة عامة</string>
+    <string name="subscriptions__payment_before_loss">ربما تمت هذه الدفعة بالفعل، أو تم إلغاء الاشتراك. وربما تمت دفعات لاحقة أيضًا. إذا دفعت، فسيستمر الاشتراك كما كان.</string>
     <string name="subscriptions__payment_methods">طرق الدفع</string>
     <string name="subscriptions__payments">المدفوعات</string>
     <string name="subscriptions__pending">معلق</string>
@@ -1405,6 +1406,7 @@
     <string name="wallet__payment_request_accepted_methods">قبول الدفع بـ</string>
     <string name="wallet__payment_request_after_expiry">مستلم · بعد انتهاء الصلاحية</string>
     <string name="wallet__payment_request_amount">المبلغ</string>
+    <string name="wallet__payment_request_before_loss">ربما تم دفع هذا الطلب أو إلغاؤه بالفعل. تحقق قبل أن تدفع.</string>
     <string name="wallet__payment_request_before_request">مستلم · قبل الطلب</string>
     <string name="wallet__payment_request_choose_recipient">اختر المستلم</string>
     <string name="wallet__payment_request_date">التاريخ</string>

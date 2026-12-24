@@ -1146,6 +1146,7 @@
     <string name="subscriptions__name_placeholder">Název předplatného</string>
     <string name="subscriptions__ongoing">Průběžné</string>
     <string name="subscriptions__overview">Přehled</string>
+    <string name="subscriptions__payment_before_loss">Tato platba už mohla být provedena nebo předplatné zrušeno. Také pozdější platby už mohly být provedeny. Pokud zaplatíte, předplatné bude pokračovat jako dříve.</string>
     <string name="subscriptions__payment_methods">Platební metody</string>
     <string name="subscriptions__payments">Platby</string>
     <string name="subscriptions__pending">Čekající</string>
@@ -1425,6 +1426,7 @@
     <string name="wallet__payment_request_accepted_methods">Přijmout platbu v</string>
     <string name="wallet__payment_request_after_expiry">Přijato · Po vypršení</string>
     <string name="wallet__payment_request_amount">Částka</string>
+    <string name="wallet__payment_request_before_loss">Tato žádost už mohla být zaplacena nebo zrušena. Než zaplatíte, ověřte to.</string>
     <string name="wallet__payment_request_before_request">Přijato · Před žádostí</string>
     <string name="wallet__payment_request_choose_recipient">Vybrat příjemce</string>
     <string name="wallet__payment_request_date">Datum</string>

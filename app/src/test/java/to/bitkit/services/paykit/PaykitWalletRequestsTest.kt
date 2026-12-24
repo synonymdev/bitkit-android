@@ -1244,6 +1244,144 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPayResult.MayBePaid, result)
     }
 
+    // As Paykit does, refuses each preview of a request until exactly the doubt [doubt] tells is confirmed.
+    private suspend fun stubDoubt(doubt: () -> PaymentRefusal): List<PaymentOptions> {
+        val asked = mutableListOf<PaymentOptions>()
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            val options = it.getArgument<PaymentOptions>(1)
+            asked += options
+            val refusal = doubt()
+            if (refusal !in options.confirmedRefusals) {
+                throw WalletException.NeedsUser(failure("may_be_paid", refusal))
+            }
+            listOf(shown(reviewed))
+        }
+        return asked
+    }
+
+    @Test
+    fun `a request from before the server lost the account is paid over exactly the doubt its review shows`() =
+        runTest {
+            val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+            val asked = stubDoubt { since }
+            val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+            whenever(wallet.requests()).thenReturn(requestList(request))
+            whenever(wallet.payRequest(any(), any()))
+                .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+
+            val listed = sut.incomingRequests().single()
+            sut.notifyChanged()
+
+            assertEquals(PaykitIncomingRequest.Status.HELD, listed.status)
+            assertTrue(listed.isPayable)
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.incomingRequests().single().status)
+            assertEquals(1, asked.size, "The list asks once")
+
+            val way = sut.destinationsOf(listed).single()
+            assertTrue(way.isInDoubtSinceLoss)
+            assertEquals(listOf(emptyList(), listOf(since)), asked.drop(1).map { it.confirmedRefusals })
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            assertFailsWith<WalletException.NotSent> { sut.pay(listed.id, plan, way) { true } }
+
+            verify(wallet).payRequest(any(), check { assertEquals(listOf(since), it.confirmedRefusals) })
+        }
+
+    @Test
+    fun `a request in doubt for any other reason is never the user's to pay`() = runTest {
+        val doubts = listOf(
+            null,
+            doubtSinceLoss.copy(beforeLoss = null),
+            doubtSinceLoss.copy(restored = listOf("a")),
+            doubtSinceLoss.copy(unknown = listOf("a")),
+            doubtSinceLoss.copy(orphaned = listOf("a")),
+            doubtSinceLoss.copy(pendingAtMethod = listOf("a")),
+            doubtSinceLoss.copy(otherAppFailed = listOf("a")),
+            doubtSinceLoss.copy(nextPossiblyDuplicate = true),
+            doubtSinceLoss.copy(divergent = true),
+            doubtSinceLoss.copy(afterDistrust = true),
+            doubtSinceLoss.copy(earlyPin = true),
+            doubtSinceLoss.copy(unverifiedHistory = true),
+        ).map { refusal(RefusalKind.MayBePaid(it)) }
+        var doubt = doubts.first()
+        val asked = stubDoubt { doubt }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+
+        for (other in doubts) {
+            doubt = other
+            sut.notifyChanged()
+            val listed = sut.incomingRequests().single()
+
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, listed.status, "${other.kind()}")
+            val error = assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(listed) }
+            assertEquals("may_be_paid", sut.refusalCode(error))
+        }
+
+        assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+    }
+
+    @Test
+    fun `a payment on its way when the server lost the account is never made again`() = runTest {
+        val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        stubDoubt { since }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        val states = mapOf(
+            PaykitMethodAttempt.State.SUBMITTING to PaykitIncomingRequest.Status.MAY_BE_PAID,
+            PaykitMethodAttempt.State.PAID to PaykitIncomingRequest.Status.MAY_BE_PAID,
+            PaykitMethodAttempt.State.FAILED to PaykitIncomingRequest.Status.HELD,
+        )
+        for ((state, status) in states) {
+            File(folder.root, "journal.json").delete()
+            val attempt = lightningAttempt().copy(paysFor = PaykitIncomingRequest.key(request.id), state = state)
+            sut = createSut()
+            sut.journal.begin(attempt)
+            val listed = sut.incomingRequests().single()
+
+            assertEquals(status, listed.status, "$state")
+            val ways = runCatching { sut.destinationsOf(listed) }.getOrNull()
+            assertEquals(state == PaykitMethodAttempt.State.FAILED, ways != null, "$state")
+        }
+
+        File(folder.root, "journal.json").writeText("unreadable")
+        sut = createSut()
+        val unknown = sut.receivedRequests().single()
+        assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, unknown.status, "Nobody knows what went out")
+        assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(unknown) }
+        verify(wallet, never()).payRequest(any(), any())
+    }
+
+    @Test
+    fun `a request from before the loss that a restore holds too is paid over both`() = runTest {
+        val held = refusal(mock<RefusalKind.HeldAfterRestore>())
+        val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        stubDoubt { since }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID, held)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+
+        val listed = sut.incomingRequests().single()
+
+        assertEquals(PaykitIncomingRequest.Status.HELD, listed.status)
+        assertEquals(listOf(held, since), sut.destinationsOf(listed).single().confirmations)
+    }
+
+    @Test
+    fun `a request from before the loss stays in doubt for a blocked payee and expires like any other`() = runTest {
+        val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        val asked = stubDoubt { since }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.incomingRequests().single().status)
+        assertTrue(asked.isEmpty())
+
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        val expired = request(1, OneTimeRequestStatus.MAY_BE_PAID, expiresAtMs = 1uL)
+        whenever(wallet.requests()).thenReturn(requestList(expired))
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+    }
+
     @Test
     fun `an attempt that failed since the payment may already be out is not paid again`() = runTest {
         val doubt = RefusalKind.MayBePaid(mock<PriorPaymentDoubt>())

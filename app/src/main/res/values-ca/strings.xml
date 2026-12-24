@@ -1142,6 +1142,7 @@
     <string name="subscriptions__name_placeholder">Nom de la subscripció</string>
     <string name="subscriptions__ongoing">En curs</string>
     <string name="subscriptions__overview">Resum</string>
+    <string name="subscriptions__payment_before_loss">Pot ser que aquest pagament ja s\'hagi fet o que la subscripció s\'hagi cancel·lat. Pot ser que també s\'hagin fet pagaments posteriors. Si pagues, la subscripció continua com abans.</string>
     <string name="subscriptions__payment_methods">Mètodes de pagament</string>
     <string name="subscriptions__payments">Pagaments</string>
     <string name="subscriptions__pending">Pendent</string>
@@ -1421,6 +1422,7 @@
     <string name="wallet__payment_request_accepted_methods">Acceptar pagament en</string>
     <string name="wallet__payment_request_after_expiry">Rebut · Després del venciment</string>
     <string name="wallet__payment_request_amount">Import</string>
+    <string name="wallet__payment_request_before_loss">Pot ser que ja s\'hagi pagat o cancel·lat. Comprova-ho abans de pagar.</string>
     <string name="wallet__payment_request_before_request">Rebut · Abans de la sol·licitud</string>
     <string name="wallet__payment_request_choose_recipient">Triar destinatari</string>
     <string name="wallet__payment_request_date">Data</string>

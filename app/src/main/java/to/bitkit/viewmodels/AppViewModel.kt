@@ -269,6 +269,7 @@ import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
@@ -2787,7 +2788,9 @@ class AppViewModel @Inject constructor(
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
-            val payment = ContactPaymentContext(request.payee, request, destinations, isFirstPayment)
+            // The subscription's approval said nothing of a payment that may be made already, so the user reviews that.
+            val isApproved = isFirstPayment && destinations.none { it.isInDoubtSinceLoss }
+            val payment = ContactPaymentContext(request.payee, request, destinations, isApproved)
             if (!resetSendState(payment = payment, selectedTags = tags, walletGeneration = walletGeneration)) {
                 return@launch
             }
@@ -3838,7 +3841,9 @@ class AppViewModel @Inject constructor(
                 return false
             }
             if (session != sendSession || activeContactPayment !== payment) return false
-            activeContactPayment = payment.copy(destinations = destinations)
+            val changed = payment.copy(destinations = destinations)
+            activeContactPayment = changed
+            _sendUiState.update { it.copy(requestWarnings = changed.warnings.toImmutableList()) }
         }
         isContactPaymentUnderWay = false
         _sendUiState.update {
@@ -7492,7 +7497,7 @@ class AppViewModel @Inject constructor(
                 isPaymentRequest = request != null,
                 isMerchantPaymentRequest = request?.isMerchantRequest == true,
                 paymentRequestNote = request?.note?.takeIf { note -> note.isNotEmpty() },
-                isRequestHeldAfterRestore = request?.status == PaykitIncomingRequest.Status.HELD,
+                requestWarnings = payment?.warnings.orEmpty().toImmutableList(),
                 contactPaymentProfile = payment?.let { to -> contactProfile(to.publicKey) },
                 contactPaymentId = payment?.id,
                 isInitialSubscriptionPayment = payment?.isFirstPayment == true,
@@ -8798,8 +8803,8 @@ data class SendUiState(
     val paykitRateUnavailable: Boolean = false,
     val paykitAmount: String = "",
     val usdtRecipient: String? = null,
-    /** The payee may have canceled the request since the backup this wallet was restored from. */
-    val isRequestHeldAfterRestore: Boolean = false,
+    /** What the user should know before paying the request. */
+    val requestWarnings: ImmutableList<PaymentRequestWarning> = persistentListOf(),
     val hardwareWalletId: String? = null,
     val isRetainedHardwarePayment: Boolean = false,
     val hardwareWalletName: String? = null,

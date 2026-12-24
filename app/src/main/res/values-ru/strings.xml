@@ -1159,6 +1159,7 @@
     <string name="subscriptions__name_placeholder">Название подписки</string>
     <string name="subscriptions__ongoing">Бессрочно</string>
     <string name="subscriptions__overview">Обзор</string>
+    <string name="subscriptions__payment_before_loss">Возможно, этот платёж уже был сделан или подписка отменена. Более поздние платежи тоже могли быть уже сделаны. Если вы заплатите, подписка продолжится как прежде.</string>
     <string name="subscriptions__payment_methods">Способы оплаты</string>
     <string name="subscriptions__payments">Платежи</string>
     <string name="subscriptions__pending">В ожидании</string>
@@ -1438,6 +1439,7 @@
     <string name="wallet__payment_request_accepted_methods">Принимать оплату в</string>
     <string name="wallet__payment_request_after_expiry">Получено · После истечения</string>
     <string name="wallet__payment_request_amount">Сумма</string>
+    <string name="wallet__payment_request_before_loss">Возможно, этот запрос уже оплачен или отменён. Проверьте это перед оплатой.</string>
     <string name="wallet__payment_request_before_request">Получено · До запроса</string>
     <string name="wallet__payment_request_choose_recipient">Выберите Получателя</string>
     <string name="wallet__payment_request_date">Дата</string>

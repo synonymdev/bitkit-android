@@ -51,6 +51,9 @@ data class PaykitDestination(
 
     val rail: PaykitMethodAttempt.Rail? get() = PaykitWalletPaymentMethod.rail(endpoint)
 
+    /** Whether the payment may have been made, or canceled, before the server lost the account. */
+    val isInDoubtSinceLoss: Boolean get() = confirmations.any { it.isOnlyBeforeLoss }
+
     /** What it costs in whole sats, rounded up; null for another asset. */
     val sats: ULong? get() = PaykitBitcoin.satsRoundedUp(amount)
 
@@ -69,6 +72,19 @@ data class PaykitDestination(
             expectedAmount = amount,
         )
 }
+
+/**
+ * Whether the payment is in doubt only because the server lost the account: it may have been made, or the request
+ * canceled, before that. Any other sign of an earlier payment leaves it blocked.
+ */
+val PaymentRefusal.isOnlyBeforeLoss: Boolean
+    get() {
+        val doubt = (kind() as? RefusalKind.MayBePaid)?.doubt ?: return false
+        val attempts = doubt.restored + doubt.unknown + doubt.orphaned + doubt.pendingAtMethod + doubt.otherAppFailed
+        val hasOther = doubt.nextPossiblyDuplicate || doubt.divergent || doubt.afterDistrust || doubt.earlyPin ||
+            doubt.unverifiedHistory
+        return doubt.beforeLoss != null && attempts.isEmpty() && !hasOther
+    }
 
 /** The payment a subscription starts with, due once the user accepted it. */
 data class PaykitFirstPayment(

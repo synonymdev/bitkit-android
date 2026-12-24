@@ -249,6 +249,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
@@ -257,6 +258,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -15290,7 +15292,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openRequest(incomingRequest().copy(note = "Lunch last week"), lightningDestination(bolt11))
 
         assertEquals("Lunch last week", sut.sendUiState.value.paymentRequestNote)
-        assertFalse(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertTrue(sut.sendUiState.value.requestWarnings.isEmpty())
     }
 
     @Test
@@ -15300,13 +15302,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
 
         openRequest(
-            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD),
+            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>()),
             lightningDestination(bolt11),
         )
 
-        assertTrue(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertEquals(listOf(PaymentRequestWarning.HELD_AFTER_RESTORE), sut.sendUiState.value.requestWarnings)
         assertTrue(sut.sendUiState.value.canSwipeToPay())
     }
+
+    @Test
+    fun `a request from before the server lost the account says so on its confirmation`() = test {
+        val shown = lightningDestination("lnbcrt1beforeloss").copy(confirmations = listOf(sinceLoss()))
+        stubLightningScan(bolt11 = shown.payload, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val request = incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD)
+
+        openRequest(request, shown)
+        assertEquals(listOf(PaymentRequestWarning.BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        openRequest(request.copy(held = mock<PaymentRefusal>()), shown)
+        assertEquals(
+            listOf(PaymentRequestWarning.HELD_AFTER_RESTORE, PaymentRequestWarning.BEFORE_LOSS),
+            sut.sendUiState.value.requestWarnings,
+        )
+    }
+
+    private fun sinceLoss() = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
 
     @Test
     fun `payment request keeps its preparing sheet through backoff until ready`() = test {
@@ -15612,6 +15635,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isFirstPayment)
         assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
         startFirstPayment()
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a first payment that may be made already waits for a swipe over that warning`() = test {
+        val shown = lightningDestination("lnbcrt1firstbeforeloss").copy(confirmations = listOf(sinceLoss()))
+
+        openFirstPayment(firstPeriod(), shown)
+        startFirstPayment()
+
+        assertEquals(listOf(PaymentRequestWarning.PERIOD_BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
         verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
     }
