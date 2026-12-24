@@ -127,6 +127,7 @@ class PaykitWalletService @Inject constructor(
         private const val REMOVED_CODE = "app_removed"
         private const val PAUSED_CODE = "paused"
         private const val NO_ANSWER_CODE = "transport_no_answer"
+        private const val READ_OWED_CODE = "record_read_owed"
 
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5
@@ -1201,7 +1202,7 @@ class PaykitWalletService @Inject constructor(
     /** Withdraws the public endpoints before a profile deletion, with a wallet open or not, as in 3.2.0. */
     suspend fun withdrawPublicEndpoints() {
         withTimeoutOrNull(WITHDRAW_TIMEOUT) {
-            mutex.withLock { withdrawLocked { publicEndpoints.get().withdraw(it) } }
+            mutex.withLock { withdrawLocked(withdraw = ::takeDownEndpoints) }
         } ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
     }
 
@@ -1431,9 +1432,20 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun withdrawEndpoints(wallet: NativeWallet) {
         runSuspendCatching {
-            withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) }
+            withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) { takeDownEndpoints(wallet) }
                 ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
+    }
+
+    // Paykit reads the feed before this edit, but only so far, and refuses it until a later read reached the end. No
+    // read follows a teardown, so one is made here.
+    private suspend fun takeDownEndpoints(wallet: NativeWallet) {
+        runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
+            if (it !is WalletException.RetryLater || it.failure.code() != READ_OWED_CODE) throw it
+            // What the feed brings a wallet opened for this alone is left to the next one that runs.
+            if (wallet === nativeWallet) requests.get().readFeed(wallet) else wallet.receive()
+            publicEndpoints.get().withdraw(wallet)
+        }
     }
 
     private suspend fun withdrawLists(wallet: NativeWallet) {

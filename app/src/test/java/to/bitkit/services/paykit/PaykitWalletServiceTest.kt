@@ -529,6 +529,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, times(2)) { receive() }
         verifyBlocking(requests, never()) { afterReceive(wallet) }
         verifyBlocking(automaticPayments, never()) { follow() }
+        verifyBlocking(automaticPayments, never()) { onReceived(any(), any()) }
         verifyBlocking(publicEndpoints, never()) { syncIfOwed(wallet) }
         verify(requests, never()).notifyChanged()
 
@@ -537,6 +538,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(requests) { afterReceive(wallet) }
         verifyBlocking(automaticPayments) { follow() }
+        verifyBlocking(automaticPayments) { onReceived(eq(true), any()) }
         verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
         verify(requests).notifyChanged()
     }
@@ -2691,6 +2693,63 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             order.verify(publicEndpoints).withdraw(wallet)
             order.verify(wallet).shutdown()
             assertNull(service.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a teardown reads the feed once more for a withdrawal paykit refuses before the feed's end`() = test {
+        val teardowns = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.withdrawPublicEndpoints() },
+            { it.signOut() },
+        )
+        for (teardown in teardowns) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+            val refusals = ArrayDeque(listOf(WalletException.RetryLater(failure("record_read_owed"))))
+            whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { refusals.removeFirstOrNull()?.let { throw it } }
+
+            teardown(service)
+
+            val order = inOrder(publicEndpoints, wallet)
+            order.verify(publicEndpoints).withdraw(wallet)
+            order.verify(wallet).receive()
+            order.verify(publicEndpoints).withdraw(wallet)
+            order.verify(wallet).shutdown()
+        }
+    }
+
+    @Test
+    fun `a teardown of the open wallet handles what the read for a refused withdrawal brings`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = runningWallet(service)
+        whenever { publicEndpoints.withdraw(wallet) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }
+
+        service.close()
+
+        val order = inOrder(publicEndpoints, requests, wallet)
+        order.verify(publicEndpoints).withdraw(wallet)
+        order.verifyBlocking(requests) { readFeed(wallet) }
+        order.verify(publicEndpoints).withdraw(wallet)
+        order.verify(wallet).shutdown()
+    }
+
+    @Test
+    fun `a sign-out waits no longer for a read that never ends, nor reads for another refusal`() = test {
+        for (code in listOf("record_read_owed", "transport_no_connection")) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+            whenever { publicEndpoints.withdraw(wallet) }
+                .thenAnswer { throw WalletException.RetryLater(failure(code)) }
+            whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+            val startedAt = testScheduler.currentTime
+
+            service.signOut()
+
+            val waited = if (code == "record_read_owed") 3.seconds else Duration.ZERO
+            assertEquals(waited.inWholeMilliseconds, testScheduler.currentTime - startedAt)
+            verify(publicEndpoints).withdraw(wallet)
+            verify(wallet).shutdown()
         }
     }
 
