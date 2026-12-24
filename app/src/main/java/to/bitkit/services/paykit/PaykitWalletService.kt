@@ -1544,7 +1544,7 @@ class PaykitWalletService @Inject constructor(
                 contactLists.get().withdrawAll(wallet)
                 // Paykit only keeps these until it is told to send, like a payment's proof or a request made just
                 // before. No feed read follows, and a deletion takes the store.
-                while (wallet.flush()) Unit
+                while (flush(wallet)) Unit
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }

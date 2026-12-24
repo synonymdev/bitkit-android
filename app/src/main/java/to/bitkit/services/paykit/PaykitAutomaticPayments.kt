@@ -296,7 +296,8 @@ class PaykitAutomaticPayments internal constructor(
         if (active == null || !requests().isSynced) return emptyList()
         // What is there as one starts stays the user's, also what a feed read still under way has brought.
         val received = requests().receivedRequests(isShared = starting.isEmpty())
-        val (ended, open) = received.partition { it.status in ENDED }
+        // One whose end Paykit only kept can be open again, also after a restart.
+        val (ended, open) = received.partition { it.status in ENDED && !it.isEndKept }
         val answered = requests().triedRequests() + settled
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
@@ -524,13 +525,17 @@ class PaykitAutomaticPayments internal constructor(
         _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
-    /** Never tries [request] again, also after a restart. */
     private fun settle(request: PaykitIncomingRequest) {
-        settled += request.key
-        waitingSince -= request.key
-        runCatching { journal.update { it.copy(manualRequests = it.manualRequests + request.key) } }
-            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
+        leaveToUser(request.key)
         requests().notifyChanged()
+    }
+
+    /** Never tries the request with the key [key] again, also after a restart. */
+    fun leaveToUser(key: String) {
+        settled += key
+        waitingSince -= key
+        runCatching { journal.update { it.copy(manualRequests = it.manualRequests + key) } }
+            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
     }
 
     /** An automatic payment of [sats] to [counterparty] went through. */
