@@ -152,6 +152,55 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a declined recovery ends at any approval and at one it has yet to ask for`() = test {
+        val original = pendingOriginal()
+        val receipt = OnchainPreparedReceipt(
+            requireNotNull(original.txid),
+            emptyList(),
+            original.address,
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        var sends = 0
+        val warning = SanityWarning.FEE_OVER_10_USD
+        val approvals = listOf(
+            null,
+            RecoveryApproval.Fee(receipt),
+            RecoveryApproval.Warning(warning),
+            RecoveryApproval.Biometrics,
+        )
+
+        for ((index, approval) in approvals.withIndex()) {
+            val prepared = CompletableDeferred<Unit>()
+            sut.retryOriginal(2uL) { _, _ ->
+                prepared.await()
+                sut.approveRecoveryFee(receipt, listOf(warning), requiresPin = true, useBiometrics = true)
+                sends++
+                Result.success(OnchainSendOutcome.Unknown(requireNotNull(original.txid)))
+            }
+            if (approval != null) prepared.complete(Unit)
+            runCurrent()
+            repeat(index - 1) {
+                sut.answerRecoveryApproval(true)
+                runCurrent()
+            }
+            assertEquals(approval, sut.uiState.value.recoveryApproval)
+
+            sut.answerRecoveryPin(false)
+            prepared.complete(Unit)
+            runCurrent()
+
+            assertNull(sut.uiState.value.recoveryApproval, "$approval")
+            assertEquals(false, sut.uiState.value.isRecovering, "$approval")
+        }
+        assertEquals(0, sends)
+    }
+
+    @Test
     fun `declined recovery pin preserves the original and allows one authorized retry`() = test {
         val original = pendingOriginal()
         val receipt = OnchainPreparedReceipt(

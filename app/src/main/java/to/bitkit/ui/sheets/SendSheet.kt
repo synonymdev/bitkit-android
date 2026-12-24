@@ -348,8 +348,15 @@ private fun NavController.leavePayableScreens() {
 }
 
 private fun NavController.leaveSendApproval() {
-    val approval = currentDestination?.takeIf { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } ?: return
-    if (approval.hasRoute<SendRoute.RecoveryPinCheck>()) cancelRecoveryPinCheck() else popBackStack()
+    val shown = currentDestination ?: return
+    when {
+        // Every other Savings payment waits for as long as a pending one asks for an approval.
+        shown.hasRoute<SendRoute.Pending>() ->
+            currentBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+
+        shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
+        shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+    }
 }
 
 /** Leaves the PIN of a pending payment, whose retry waits for an answer and ends with this one. */
