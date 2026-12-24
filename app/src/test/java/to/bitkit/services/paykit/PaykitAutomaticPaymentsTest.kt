@@ -108,6 +108,7 @@ class PaykitAutomaticPaymentsTest {
     private var isAdmitted = true
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
+    private var onRequests: () -> Unit = {}
     private val passing by lazy {
         listOf(
             WalletException.NeedsUser(failure("identity_unconfirmed")),
@@ -138,6 +139,7 @@ class PaykitAutomaticPaymentsTest {
     @Before
     fun setUp() = runTest {
         whenever(nativeWallet.requests()).doSuspendableAnswer {
+            onRequests()
             requestList(*received.toTypedArray(), leftOut = leftOut)
         }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
@@ -237,8 +239,40 @@ class PaykitAutomaticPaymentsTest {
 
         sut.afterReceive()
         assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
 
         sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `no limit is told for a request whose contact is removed by the read of the payment before it`() = runTest {
+        val events = events()
+        startPaying()
+        nowMs += MINUTE
+        val asked = listOf(receive(1), receive(2, sats = PER_PAYMENT + 1uL))
+        onReceive = {
+            isAdmitted = false
+            report()
+        }
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertEquals(emptyList(), events)
+        asked.forEach { assertLeftToUser(it) }
+    }
+
+    @Test
+    fun `a payment whose contact is removed while its request is looked at again doesn't go out`() = runTest {
+        startPaying()
+        val request = receive(1)
+        onRequests = { if (plans.current != null) isAdmitted = false }
+
+        sut.afterReceive()
+
+        assertFalse(isAdmitted)
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
     }

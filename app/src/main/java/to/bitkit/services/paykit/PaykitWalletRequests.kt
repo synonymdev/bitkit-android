@@ -1730,13 +1730,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
-     * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it, and one
-     * whose send is unclear stays for the feed to decide.
+     * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it. The feed
+     * still decides one whose send is unclear, which fails when it never went out.
      */
     fun onAppRemoved(appId: String, wallet: NativeWallet) {
         val nowMs = clock.nowMs()
         fun isOpen(order: PaykitSentRequest) =
-            order.isUnanswered && !order.isSendUnclear && order.expiresAtMs?.let { it <= nowMs } != true
+            order.isUnanswered && order.expiresAtMs?.let { it <= nowMs } != true
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
@@ -1866,6 +1866,7 @@ class PaykitWalletRequests internal constructor(
         val report = receive(wallet)
         val end = onRead(wallet, report)
         onStoreRead(wallet, report)
+        stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",

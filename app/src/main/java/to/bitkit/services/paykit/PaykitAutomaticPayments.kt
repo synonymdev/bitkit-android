@@ -284,7 +284,7 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
         // One that closed meanwhile stopped nothing.
         val wallet = wallet() ?: return emptyList()
-        val active = activeWhileEnabled()?.filter { wallet.admitsContactOf(it) }
+        val active = activeWhileEnabled(wallet)
         val listed = runSuspendCatching { allowances.current() }.getOrDefault(emptyList()).filter { it.isAllower }
         journal.update { kept ->
             // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
@@ -313,9 +313,8 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun findUnstarted(): Set<String> {
-        val wallet = wallet() ?: return emptySet()
         val kept = journal.read()
-        return activeAllowances().filter { !kept.isPaying(it) && wallet.admitsContactOf(it) }.ids
+        return activeAllowances().filter { !kept.isPaying(it) }.ids
     }
 
     private suspend fun payingAllowances(): List<PaykitAllowance> {
@@ -334,14 +333,19 @@ class PaykitAutomaticPayments internal constructor(
         kept: PaykitAllowanceState,
     ): Boolean = filter { it.isFrom(request) }.mapNotNull { kept.startOf(it) }.any { request.createdAtMs < it }
 
-    private suspend fun activeAllowances(): List<PaykitAllowance> = wallet()?.let { activeWhileEnabled() }.orEmpty()
+    private suspend fun activeAllowances(): List<PaykitAllowance> =
+        wallet()?.let { activeWhileEnabled(it) }.orEmpty()
 
-    /** The Allowances this wallet can pay under, as last read, null while the user has automatic payments off. */
-    private suspend fun activeWhileEnabled(): List<PaykitAllowance>? {
+    /**
+     * The Allowances [wallet] can pay under, as last read, without those of a contact it doesn't admit now. Null while
+     * the user has automatic payments off.
+     */
+    private suspend fun activeWhileEnabled(wallet: NativeWallet): List<PaykitAllowance>? {
         if (!isEnabled.first()) return null
         val now = clock.now()
         return allowances.current().filter {
-            it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
+            it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE &&
+                wallet.admitsContactOf(it)
         }
     }
 
@@ -494,12 +498,12 @@ class PaykitAutomaticPayments internal constructor(
         return if (notReady.isEmpty()) PaykitAutomaticPayResult.LIMIT_REACHED else PaykitAutomaticPayResult.WAITING
     }
 
-    // Asked right before a payment goes out, which can be long after it was decided.
+    // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for last, as
+    // a read can bring its removal while the rest waits for the wallet.
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
-        if (wallet()?.admitsContactOf(allowance) != true) return false
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            isAppOnScreen.first()
+            isAppOnScreen.first() && wallet()?.admitsContactOf(allowance) == true
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

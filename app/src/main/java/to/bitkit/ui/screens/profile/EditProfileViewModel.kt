@@ -33,6 +33,7 @@ import to.bitkit.ext.isPubkyNonWebProfileLinkRejected
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PROFILE_NAME_MAX_LENGTH
 import to.bitkit.models.PubkyAppLinkError
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
 import to.bitkit.models.isSocialV1WebUri
@@ -259,33 +260,7 @@ class EditProfileViewModel @Inject constructor(
             // A save begun without a sign-in fails with an error; only a sign-out mid-save ends quietly.
             val wasSignedIn = base.signIn != null
 
-            val imageUrl = if (state.newAvatarBytes != null) {
-                pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = base.signIn).getOrElse {
-                    _uiState.update { it.copy(isSaving = false) }
-                    if (it == PubkyContactError.SignInChanged && wasSignedIn) {
-                        Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
-                        return@launch
-                    }
-                    Logger.error("Failed to upload avatar", it, context = TAG)
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.profile__edit_save_error),
-                        description = it.profileSaveErrorText(context),
-                    )
-                    return@launch
-                }
-            } else {
-                state.imageUrl
-            }
-
-            pubkyRepo.saveProfile(
-                name = state.name,
-                bio = state.bio,
-                links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
-                tags = state.tags,
-                imageUrl = imageUrl,
-                editBase = base,
-            ).onSuccess {
+            save(state, base).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
@@ -316,6 +291,48 @@ class EditProfileViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun save(state: EditProfileUiState, base: ProfileEditBase): Result<Unit> {
+        val edited = PubkyProfile(
+            publicKey = state.publicKey,
+            name = state.name,
+            bio = state.bio,
+            imageUrl = state.imageUrl,
+            links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
+            tags = state.tags,
+            status = null,
+        )
+        val avatar = state.newAvatarBytes ?: return save(edited, base)
+        if (base.revision != null) return saveWithAvatar(edited, avatar, base)
+
+        // pubky.app takes an avatar only for a profile it has, so one it doesn't have yet is saved without it first.
+        val created = when (val error = save(edited, base).exceptionOrNull()) {
+            null -> pubkyRepo.profileEditBase().copy(signIn = base.signIn)
+            is PubkyProfileTagsNotSavedError -> error.base
+            else -> return Result.failure(error)
+        }
+        // The photo, and a retry, start from the profile as pubky.app took it.
+        editBase = created
+        return saveWithAvatar(created.profile?.copy(tags = state.tags) ?: edited, avatar, created)
+    }
+
+    private suspend fun saveWithAvatar(
+        edited: PubkyProfile,
+        avatar: ByteArray,
+        base: ProfileEditBase,
+    ): Result<Unit> = pubkyRepo.uploadAvatar(avatar, signIn = base.signIn).fold(
+        onSuccess = { save(edited.copy(imageUrl = it), base) },
+        onFailure = { Result.failure(it) },
+    )
+
+    private suspend fun save(edited: PubkyProfile, base: ProfileEditBase): Result<Unit> = pubkyRepo.saveProfile(
+        name = edited.name,
+        bio = edited.bio,
+        links = edited.links,
+        tags = edited.tags,
+        imageUrl = edited.imageUrl,
+        editBase = base,
+    )
 
     fun deleteProfile() {
         viewModelScope.launch { attemptDeleteProfile(loadedIdentitySignIn()) }

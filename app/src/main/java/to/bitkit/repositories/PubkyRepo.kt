@@ -209,6 +209,7 @@ private class LoadedProfile(val profile: PubkyProfile, val revision: String?, va
 private class SavedProfile(
     val profile: PubkyProfile,
     val revision: String,
+    val isNew: Boolean,
     val tagsUnread: Boolean?,
     val tagsReadEpoch: Long?,
     val tagError: Throwable?,
@@ -315,8 +316,7 @@ class PubkyRepo @Inject constructor(
     )
 
     // Set through a Ring adoption, its rollback included, so nothing outside it acts on its sign-in meanwhile.
-    @Volatile
-    private var isAdoptingRingIdentity = false
+    private val isAdoptingRingIdentity = MutableStateFlow(false)
     private val deferredRestoreMutex = Mutex()
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
@@ -866,7 +866,7 @@ class PubkyRepo @Inject constructor(
 
     // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
     // sign-in is already visible.
-    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
+    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity.value && isCurrent(signIn)
 
     /**
      * Deletes the signed-in identity's Paykit v0.1 payment endpoints for a wallet wipe, restoring a deferred session
@@ -1200,6 +1200,11 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Waits for an adoption under way, which knows only as it ends whether its pubky has a profile to share for. */
+    suspend fun awaitRingAdoption() {
+        isAdoptingRingIdentity.first { !it }
+    }
+
     /** For an adoption Ring can't take back any more, see [abandonRingIdentity]: removes its Paykit v0.1 endpoints. */
     suspend fun completeRingAdoption(): Result<Unit> = withContext(ioDispatcher) {
         identityChange {
@@ -1217,7 +1222,7 @@ class PubkyRepo @Inject constructor(
             "Ring credential does not match '${redacted(pubky)}'"
         }
         var completed = false
-        isAdoptingRingIdentity = true
+        isAdoptingRingIdentity.update { true }
         try {
             val publicKey = rawPublicKey.ensurePubkyPrefix()
             keychain.upsertString(
@@ -1260,7 +1265,7 @@ class PubkyRepo @Inject constructor(
             try {
                 if (!completed) abandonAdoption()
             } finally {
-                isAdoptingRingIdentity = false
+                isAdoptingRingIdentity.update { false }
             }
         }
     }
@@ -1545,7 +1550,7 @@ class PubkyRepo @Inject constructor(
                     withContext(ioDispatcher) {
                         val publicKey = requireNotNull(_publicKey.value) { "No active Pubky session" }
                         val saved = publishIdentityProfile(publicKey, name, bio, links, tags, avatarBytes)
-                        finishIdentityCreation(publicKey, saved) to saved.tagError
+                        finishIdentityCreation(publicKey, saved) to saved
                     }
                 }
             }
@@ -1560,7 +1565,7 @@ class PubkyRepo @Inject constructor(
 
                         val saved = publishIdentityProfile(publicKeyZ32, name, bio, links, tags, avatarBytes)
                         shouldRevokeSessionOnFailure = false
-                        finishIdentityCreation(publicKeyZ32, saved) to saved.tagError
+                        finishIdentityCreation(publicKeyZ32, saved) to saved
                     }
                 }
                 if (creationResult.isFailure) revokeIncompleteIdentitySessionIfNeeded(shouldRevokeSessionOnFailure)
@@ -1571,7 +1576,7 @@ class PubkyRepo @Inject constructor(
             }
         }
 
-        val (signIn, tagError) = result.getOrElse { return Result.failure(it) }
+        val (signIn, saved) = result.getOrElse { return Result.failure(it) }
         // A later restore finds the identity signed in and loads nothing, so the removal runs here.
         removeLegacyPaymentEndpointsIfPending(signIn)
         // Neither the app nor the node opened a wallet for an identity that did not exist yet.
@@ -1579,7 +1584,35 @@ class PubkyRepo @Inject constructor(
         scope.launch {
             if (isCurrent(signIn)) loadContactRecords()
         }
+        val tagError = if (saved.isNew && avatarBytes != null) {
+            addAvatar(avatarBytes, saved, tags, signIn)
+        } else {
+            saved.tagError
+        }
         return tagError?.let { Result.failure(it) } ?: Result.success(Unit)
+    }
+
+    /**
+     * Saves a profile [created] for [signIn] once more with its avatar, which pubky.app takes only for a profile it
+     * has. Without the avatar the profile stays as it was created. Returns the error of [tags] that are still unsaved.
+     */
+    private suspend fun addAvatar(
+        avatarBytes: ByteArray,
+        created: SavedProfile,
+        tags: List<String>,
+        signIn: PubkySignIn,
+    ): Throwable? {
+        val profile = created.profile
+        val base = ProfileEditBase(profile, created.revision, created.tagsUnread == true, signIn)
+        return runSuspendCatching {
+            val imageUrl = uploadAvatar(avatarBytes, signIn = signIn).getOrThrow()
+            saveProfile(profile.name, profile.bio, profile.links, tags, imageUrl, base).getOrThrow()
+            null
+        }.getOrElse {
+            if (it is PubkyProfileTagsNotSavedError) return it
+            Logger.warn("Failed to add the avatar of a new profile", it, context = TAG)
+            created.tagError
+        }
     }
 
     private suspend fun createLocalIdentitySession(markSessionCreated: () -> Unit): String {
@@ -1616,8 +1649,13 @@ class PubkyRepo @Inject constructor(
     ): SavedProfile {
         // A restore saves against the pubky.app profile its form was filled from; without one it creates the profile.
         val restore = restoreBase?.takeIf { it.publicKey == publicKey }
-        val imageUrl = avatarBytes?.let { uploadAvatar(it, publicKey).getOrNull() } ?: restore?.profile?.imageUrl
         val base = restore?.profile?.takeIf { restore.revision != null }
+        // A new profile gets its avatar once it is there, see [addAvatar].
+        val avatarUrl = avatarBytes?.takeIf { base != null }?.let { bytes ->
+            uploadAvatar(bytes, publicKey)
+                .onFailure { Logger.warn("Failed to upload the avatar of a restored profile", it, context = TAG) }
+                .getOrNull()
+        }
         val saved = runSuspendCatching {
             writeProfile(
                 publicKey = publicKey,
@@ -1625,7 +1663,7 @@ class PubkyRepo @Inject constructor(
                 bio = bio,
                 links = links,
                 tags = tags,
-                imageUrl = imageUrl,
+                imageUrl = avatarUrl ?: restore?.profile?.imageUrl,
                 base = base,
                 expectedRevision = restore?.revision,
                 tagsUnread = restore?.tagsUnread == true,
@@ -2167,7 +2205,14 @@ class PubkyRepo @Inject constructor(
             ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn),
             copyError
         ).takeIf { !copySaved && tags != baseTags }
-        return SavedProfile(saved, snapshot.revision, tagsUnreadAfterSave, readEpoch.takeUnless { wroteTags }, tagError)
+        return SavedProfile(
+            profile = saved,
+            revision = snapshot.revision,
+            isNew = expectedRevision == null,
+            tagsUnread = tagsUnreadAfterSave,
+            tagsReadEpoch = readEpoch.takeUnless { wroteTags },
+            tagError = tagError,
+        )
     }
 
     private fun unreadTagsAfterCopy(
@@ -3263,9 +3308,9 @@ class PubkyRepo @Inject constructor(
                     }
                 }
 
-                startSignIn(publicKey)
                 var pendingSaved = false
                 try {
+                    // Before the sign-in shows: the wallet opens with it, and shares nothing while this is pending.
                     settingsStore.setPubkyProfileSetupPending(true)
                     pendingSaved = true
                 } finally {
@@ -3282,6 +3327,7 @@ class PubkyRepo @Inject constructor(
                         }
                     }
                 }
+                startSignIn(publicKey)
                 paykitWalletService.startIfInUse()
                 notifyBackupStateChanged()
             }

@@ -14961,11 +14961,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `failed manual request resolution returns with terminal feedback`() = test {
+    fun `a request whose payment details never come is not called gone`() = test {
         whenever(context.getString(R.string.wallet__payment_request)).thenReturn("Payment Request")
         whenever(context.getString(R.string.wallet__payment_request_waiting_for_details)).thenReturn("Waiting")
-        whenever(context.getString(R.string.wallet__payment_request_unavailable))
-            .thenReturn("The payment request is no longer available.")
+        whenever(context.getString(R.string.wallet__payment_request_refused)).thenReturn("Can't be paid right now")
         stubDestinations { refuse("waiting_for_list") }
         sut.setIsAuthenticated(true)
 
@@ -14980,9 +14979,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val (waitingToast, terminalToast) = toasts.allValues
         assertEquals("Payment Request", waitingToast.title)
         assertEquals("Waiting", waitingToast.description)
-        assertEquals("PaymentRequestUnavailableToast", terminalToast.testTag)
+        assertEquals("PaymentRequestRefusedToast", terminalToast.testTag)
         assertEquals("Payment Request", terminalToast.title)
-        assertEquals("The payment request is no longer available.", terminalToast.description)
+        assertEquals("Can't be paid right now", terminalToast.description)
     }
 
     @Test

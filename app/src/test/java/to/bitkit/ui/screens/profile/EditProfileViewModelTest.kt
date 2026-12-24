@@ -21,6 +21,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -32,6 +33,7 @@ import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
@@ -47,6 +49,8 @@ import kotlin.test.assertTrue
 class EditProfileViewModelTest : BaseUnitTest() {
     companion object {
         private const val TEST_PUBLIC_KEY = "pubkyalice"
+        private const val IMAGE_URL = "https://example.com/avatar.jpg"
+        private val SIGN_IN = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
     }
 
     private val context: Context = mock()
@@ -368,6 +372,99 @@ class EditProfileViewModelTest : BaseUnitTest() {
         verify(pubkyRepo).uploadAvatar(any(), anyOrNull(), eq(signIn))
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
         collectJob.cancel()
+    }
+
+    @Test
+    fun `a profile pubky app doesn't have yet is saved before its new photo`() = test {
+        val created = ProfileEditBase(createProfile(emptyList()).copy(name = "Fitted"), "created", signIn = SIGN_IN)
+        // The user is told about the tags only when the save with the photo leaves them out too.
+        val tagError = PubkyProfileTagsNotSavedError(created)
+        listOf(Result.success(Unit), Result.failure<Unit>(tagError)).forEach { firstSave ->
+            reset(pubkyRepo)
+            val steps = mutableListOf<String>()
+            stubPhotoSaves(steps) { if (steps.size == 1) firstSave else Result.success(Unit) }
+            whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
+                steps += "upload"
+                Result.success("pubky://avatar")
+            }
+            val sut = createSut(revision = null)
+            selectAvatar(sut)
+            whenever(pubkyRepo.profileEditBase()).thenReturn(created)
+
+            sut.effects.test {
+                sut.save()
+                advanceUntilIdle()
+                assertEquals(EditProfileEffect.SaveSuccess, awaitItem())
+            }
+
+            assertEquals(
+                listOf("save Alice $IMAGE_URL on null", "upload", "save Fitted pubky://avatar on created"),
+                steps,
+            )
+        }
+    }
+
+    @Test
+    fun `a photo that fails on a new profile is told, and the next save goes on from that profile`() = test {
+        val created = ProfileEditBase(createProfile(emptyList()), "created", signIn = SIGN_IN)
+        val steps = mutableListOf<String>()
+        stubPhotoSaves(steps) { Result.success(Unit) }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenReturn(
+            Result.failure(TestAppError("Offline")),
+            Result.success("pubky://avatar"),
+        )
+        val sut = createSut(revision = null)
+        selectAvatar(sut)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(created)
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.save()
+            advanceUntilIdle()
+            expectNoEvents()
+            assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+            assertFalse(sut.uiState.value.isSaving)
+
+            sut.save()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.SaveSuccess, awaitItem())
+        }
+
+        assertEquals(listOf("save Alice $IMAGE_URL on null", "save Alice pubky://avatar on created"), steps)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a new profile that can't be saved uploads no photo`() = test {
+        val steps = mutableListOf<String>()
+        stubPhotoSaves(steps) { Result.failure(TestAppError("Offline")) }
+        val sut = createSut(revision = null)
+        selectAvatar(sut)
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("save Alice $IMAGE_URL on null"), steps)
+        verify(pubkyRepo, never()).uploadAvatar(any(), anyOrNull(), anyOrNull())
+        assertFalse(sut.uiState.value.isSaving)
+    }
+
+    @Test
+    fun `a new photo of a profile pubky app has goes out before the one save`() = test {
+        val steps = mutableListOf<String>()
+        stubPhotoSaves(steps) { Result.success(Unit) }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
+            steps += "upload"
+            Result.success("pubky://avatar")
+        }
+        val sut = createSut()
+        selectAvatar(sut)
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("upload", "save Alice pubky://avatar on revision"), steps)
     }
 
     @Test
@@ -716,7 +813,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
         ringCheck: CompletableDeferred<Boolean>? = null,
         laterRingCheck: Boolean? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
-        signIn: PubkySignIn? = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0),
+        signIn: PubkySignIn? = SIGN_IN,
+        revision: String? = "revision",
         notLoadedFirst: Boolean = false,
         storedPublicKey: String? = TEST_PUBLIC_KEY,
     ): EditProfileViewModel {
@@ -729,7 +827,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(createProfile(links)))
-        val loaded = ProfileEditBase(createProfile(links), "revision", signIn = signIn)
+        val loaded = ProfileEditBase(createProfile(links), revision, signIn = signIn)
         if (notLoadedFirst) {
             whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = signIn), loaded)
         } else {
@@ -744,6 +842,23 @@ class EditProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
         )
+    }
+
+    private suspend fun stubPhotoSaves(steps: MutableList<String>, save: () -> Result<Unit>) {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+            steps += "save ${it.arguments[0]} ${it.arguments[4]} on ${it.getArgument<ProfileEditBase>(5).revision}"
+            save()
+        }
+    }
+
+    private fun TestScope.selectAvatar(sut: EditProfileViewModel) {
+        advanceUntilIdle()
+        val uri: Uri = mock()
+        val resolver: ContentResolver = mock()
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
+        sut.onAvatarSelected(uri)
+        advanceUntilIdle()
     }
 
     // The deferred session restore signs the saved identity in while the screen is open.
@@ -761,7 +876,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         publicKey = TEST_PUBLIC_KEY,
         name = "Alice",
         bio = "Hello",
-        imageUrl = "https://example.com/avatar.jpg",
+        imageUrl = IMAGE_URL,
         links = links,
         tags = listOf("friend").toImmutableList(),
         status = null,

@@ -2567,6 +2567,42 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an adoption is awaited until it is known whether the pubky has a profile`() = test {
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val lookup = CompletableDeferred<PubkyProfileSnapshot?>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+            .doSuspendableAnswer { lookup.await() }
+        sut.awaitRingAdoption()
+
+        val adoption = launch { sut.adoptRingIdentity(ringPubky) }
+        sut.publicKey.first { it != null }
+        val isPending = async {
+            sut.awaitRingAdoption()
+            profileSetupPending.value
+        }
+        advanceTimeBy(1.seconds)
+        assertFalse(isPending.isCompleted)
+        // Pending opens the setup, which a pubky with a profile must not see.
+        assertFalse(profileSetupPending.value)
+
+        lookup.complete(null)
+        adoption.join()
+        assertTrue(isPending.await())
+    }
+
+    @Test
+    fun `an adoption that fails is awaited until it is undone`() = test {
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Offline") }
+
+        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+
+        sut.awaitRingAdoption()
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
     fun `an adoption that ring has to approve first is undone, but never a later sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val adopted = checkNotNull(sut.currentSignIn())
@@ -8322,6 +8358,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a signup has its profile setup pending before its sign-in shows`() = test {
+        stubSignupKeys()
+        whenever(pubkyService.registerIdentity("secret", "homeserver", "invite")).thenReturn(mock<PubkyGrantSession>())
+        var signedInBefore: String? = "none"
+        whenever { settingsStore.setPubkyProfileSetupPending(true) }.thenAnswer {
+            signedInBefore = sut.publicKey.value
+            profileSetupPending.value = true
+        }
+
+        assertTrue(sut.approveSignupAuth(directSignupRequest()).isSuccess)
+
+        assertNull(signedInBefore)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(profileSetupPending.value)
+    }
+
+    @Test
     fun `Ring signup does not activate the registered session when authorization fails`() = test {
         val registeredSession = mock<PubkyGrantSession>()
         val request = ringSignupRequest()
@@ -8865,6 +8918,88 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals("Test", sut.profile.value?.name)
         verify(pubkyService, never()).fetchPubkyProfileWithRevision(any())
+    }
+
+    @Test
+    fun `createIdentity adds the photo of a new profile once the profile is there`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        val steps = mutableListOf<String>()
+        stubPubkyApp(steps)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        whenever(paykitWalletService.startIfInUse()).thenAnswer { steps += "wallet" }
+
+        val result = sut.createIdentity("Test", "Bio", emptyList(), listOf("vip"), byteArrayOf(1))
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("save null", "wallet", "upload", "save pubky://avatar"), steps)
+        val profile = checkNotNull(sut.profile.value)
+        assertEquals("pubky://avatar", profile.imageUrl)
+        assertEquals(listOf("Test", "Bio"), listOf(profile.name, profile.bio))
+        assertEquals(listOf("vip"), profile.tags)
+        assertFalse(profileSetupPending.value)
+    }
+
+    @Test
+    fun `createIdentity keeps a new profile whose photo fails`() = test {
+        listOf("upload" to listOf("save null"), "save" to listOf("save null", "upload")).forEachCase({ it.first }) {
+            resetForCase()
+            val (failing, expected) = it
+            val httpClient = identityHttpClient()
+            sut = createSut(httpClient)
+            stubSignupKeys()
+            var session: String? = null
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
+            whenever(pubkyService.signUp("secret", "test-homeserver", "test-code")).thenAnswer { session = "session" }
+            val steps = mutableListOf<String>()
+            stubPubkyApp(steps, failing)
+
+            val result = sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1))
+            httpClient.close()
+
+            assertTrue(result.isSuccess)
+            assertEquals(expected, steps)
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+            assertEquals("Test", sut.profile.value?.name)
+            assertNull(sut.profile.value?.imageUrl)
+            assertFalse(profileSetupPending.value)
+            verifyBlocking(pubkyService, never()) { signOut() }
+        }
+    }
+
+    @Test
+    fun `createIdentity tells a tag error only while the save with the photo leaves it`() = test {
+        listOf(true, false).forEachCase({ "Repaired: $it" }) { isRepaired ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            val steps = mutableListOf<String>()
+            stubPubkyApp(steps)
+            whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+                if (isRepaired && steps.size > 1) Unit else throw TestAppError("offline")
+            }
+
+            val result = sut.createIdentity("Test", "", emptyList(), listOf("vip"), byteArrayOf(1))
+
+            assertEquals(isRepaired, result.isSuccess)
+            if (!isRepaired) assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
+            assertEquals("pubky://avatar", sut.profile.value?.imageUrl)
+            assertEquals(if (isRepaired) listOf("vip") else emptyList(), sut.profile.value?.tags)
+        }
+    }
+
+    @Test
+    fun `createIdentity restores a profile with a new photo in one save`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val restored = checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow())
+        val steps = mutableListOf<String>()
+        stubPubkyApp(steps, stored = createSnapshot(VALID_SELF_KEY, createPubkyProfile()))
+
+        val result = sut.createIdentity("Renamed", restored.bio, restored.links, restored.tags, byteArrayOf(1))
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("upload", "save pubky://avatar"), steps)
+        assertEquals("pubky://avatar", sut.profile.value?.imageUrl)
     }
 
     @Test
@@ -9886,6 +10021,44 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals("pubky://avatar", result.getOrNull())
         verifyBlocking(pubkyService) { uploadPubkyAppAvatar(any(), any(), any()) }
+    }
+
+    /**
+     * A pubky.app with the profile [stored], which takes an avatar only for a profile it has and a save only at its
+     * last revision. [steps] gets what it took; an "upload", or the "save" of an uploaded avatar, fails as [failing].
+     */
+    private fun stubPubkyApp(
+        steps: MutableList<String>,
+        failing: String? = null,
+        stored: PubkyProfileSnapshot? = null,
+    ) {
+        var current = stored
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.thenAnswer {
+            val update = it.getArgument<PubkyProfileUpdate>(0)
+            val known = current?.profile
+            if (it.getArgument<String?>(1) != current?.revision || (failing == "save" && update.image != null)) {
+                throw PubkyException.ConcurrentUpdate("Pubky profile changed")
+            }
+            steps += "save ${update.image}"
+            PubkyProfileSnapshot(
+                publicKey = VALID_SELF_KEY,
+                profile = SdkPubkyProfile(
+                    name = update.name ?: known?.name.orEmpty(),
+                    bio = update.bio ?: known?.bio,
+                    image = update.image ?: known?.image,
+                    links = update.links ?: known?.links,
+                    status = null,
+                ),
+                revision = "revision-${steps.size}",
+                fetchedAt = "0",
+            ).also { saved -> current = saved }
+        }
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.thenAnswer {
+            if (current == null) throw PubkyException.InvalidInput("publish the Pubky app profile before its avatar")
+            if (failing == "upload") throw TestAppError("offline")
+            steps += "upload"
+            "pubky://avatar"
+        }
     }
 
     private suspend fun stubSignupKeys() {

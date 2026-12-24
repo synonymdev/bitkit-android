@@ -657,8 +657,16 @@ data class PaykitSentRequest(
         status = if (status == Status.SENDING) Status.REQUESTED else status,
     )
 
-    /** The request that never went out; one paid all the same, at an address it alone names, stays paid. */
-    fun neverSent() = copy(status = if (status == Status.SENDING) Status.FAILED else status)
+    /**
+     * The request that never went out, also when it was canceled meanwhile with its app; one paid all the same, at an
+     * address it alone names, stays paid.
+     */
+    fun neverSent() = copy(
+        status = when (status) {
+            Status.SENDING, Status.CANCELLED -> Status.FAILED
+            else -> status
+        },
+    )
 
     /** The amount as it was asked for. */
     val amount: PaykitAmount

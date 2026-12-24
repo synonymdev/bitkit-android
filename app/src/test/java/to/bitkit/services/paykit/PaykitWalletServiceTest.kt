@@ -184,6 +184,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { isRestoringSession } doReturn isRestoringSession
     }
     private val publicEndpoints = mock<PublicPaykitRepo>()
+    private val keepContactPaymentsOn = mock<KeepContactPaymentsOnUseCase>()
     private val openAttempts = MutableStateFlow(emptySet<String>())
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
     private val methodJournal = mock<PaykitMethodJournal>()
@@ -2753,6 +2754,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no public endpoints are shared before a ring sign-in knows whether its pubky has a profile`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        val isKnown = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitRingAdoption() }.doSuspendableAnswer { isKnown.await() }
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        runCurrent()
+
+        verify(requests, atLeastOnce()).onSynced()
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
+        verifyBlocking(keepContactPaymentsOn, never()) { invoke() }
+        verifyBlocking(publicEndpoints, never()) { followSharing(any()) }
+        verifyBlocking(publicEndpoints, never()) { syncIfOwed(any()) }
+
+        // Then at once, not only with the next read.
+        isKnown.complete(Unit)
+        runCurrent()
+        verifyBlocking(keepContactPaymentsOn, times(1)) { invoke() }
+        verifyBlocking(publicEndpoints) { followSharing(wallet) }
+        verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+    }
+
+    @Test
     fun `the requests are presented and paid, and all is sent, while the public endpoints are still being published`() =
         feedTest {
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -5159,7 +5188,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
-        keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
+        keepContactPaymentsOn = Lazy { keepContactPaymentsOn },
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },
         storeBackups = storeBackups,
