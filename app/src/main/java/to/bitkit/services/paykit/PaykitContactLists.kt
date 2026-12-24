@@ -297,10 +297,8 @@ class PaykitContactLists internal constructor(
     fun reload() = synchronized(recordLock) { loaded = null }
 
     /** Remembers that [senders] sent [wallet] a list: Paykit answers the same for a used-up list as for none at all. */
-    suspend fun listsReceived(wallet: NativeWallet, senders: Set<String>) {
-        val appId = wallet.appId().toHex()
-        if (!isOpen(wallet)) return
-        change { record -> record.of(appId).let { it.copy(senders = it.senders + senders) } }
+    fun listsReceived(wallet: NativeWallet, senders: Set<String>) {
+        if (isOpen(wallet)) change { it.copy(senders = it.senders + senders) }
     }
 
     /** Whether [contact] ever sent a list to this app of the identity. */
@@ -386,10 +384,11 @@ class PaykitContactLists internal constructor(
     }
 
     // An app of the identity installed since, as after Pubky Ring removed the one before, has sent and got no list.
-    private fun PaykitContactListsRecord.of(appId: String): PaykitContactListsRecord = if (this.appId == appId) {
-        this
-    } else {
-        copy(appId = appId, lists = emptyMap(), withdrawing = emptySet(), senders = emptySet())
+    private fun PaykitContactListsRecord.of(appId: String): PaykitContactListsRecord = when (this.appId) {
+        appId -> this
+        // Kept before the first pass, so it is this app's.
+        null -> copy(appId = appId)
+        else -> copy(appId = appId, lists = emptyMap(), withdrawing = emptySet(), senders = emptySet())
     }
 
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.

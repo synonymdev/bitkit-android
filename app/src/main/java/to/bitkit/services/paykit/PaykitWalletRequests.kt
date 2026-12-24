@@ -131,7 +131,7 @@ class PaykitWalletRequests internal constructor(
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
     /** A read of the wallet's feed brought private payment lists of these contacts. */
-    private val onListsReceived: suspend (NativeWallet, Set<String>) -> Unit = { _, _ -> },
+    private val onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> },
     private val isListSender: (String) -> Boolean = { false },
 ) {
     companion object {
@@ -1773,7 +1773,7 @@ class PaykitWalletRequests internal constructor(
      * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
      * right after it a read of its own, unless a later one found more.
      */
-    suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
+    fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
             // Also one without events can change what is listed.
             expireReads()
@@ -1782,14 +1782,14 @@ class PaykitWalletRequests internal constructor(
             lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }
 
-    private suspend fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
+    private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
         val senders = report.events.mapNotNull { event ->
             val message = (event.data as? WalletEventData.Inbox)?.event as? InboxEvent.MessageReceived
             message?.takeIf { it.kind == PRIVATE_LIST_KIND }?.let { PubkyPublicKeyFormat.fromBytes(it.sender) }
         }.toSet()
         if (senders.isEmpty()) return
         // Before whoever waits for a list hears of it.
-        runSuspendCatching { onListsReceived(wallet, senders) }.onFailure {
+        runCatching { onListsReceived(wallet, senders) }.onFailure {
             Logger.warn("Failed to remember who sent a private payment list", it, context = TAG)
         }
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }

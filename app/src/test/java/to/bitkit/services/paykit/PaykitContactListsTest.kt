@@ -1235,8 +1235,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(true, true, false), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
 
         appId = byteArrayOf(2)
-        restarted.listsReceived(wallet(), setOf(CAROL))
+        val next = wallet()
+        open(restarted, next)
+        restarted.listsReceived(next, setOf(CAROL))
         assertEquals(listOf(false, false, true), listOf(ALICE, BOB, CAROL).map { restarted.hasSentList(it) })
+    }
+
+    @Test
+    fun `who sent the first list is remembered without asking the wallet, which may be busy`() = test {
+        val wallet = wallet()
+
+        sut.listsReceived(wallet, setOf(ALICE))
+
+        verifyBlocking(wallet, never()) { appId() }
+        open(wallet = wallet)
+        assertTrue(sut.hasSentList(ALICE), "The first pass knows which app it is")
     }
 
     @Test

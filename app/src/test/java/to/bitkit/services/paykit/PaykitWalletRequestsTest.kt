@@ -135,7 +135,7 @@ class PaykitWalletRequestsTest {
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private var storeChanges = 0
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
-    private var onListsReceived: suspend (NativeWallet, Set<String>) -> Unit = { _, _ -> }
+    private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
     @Before
