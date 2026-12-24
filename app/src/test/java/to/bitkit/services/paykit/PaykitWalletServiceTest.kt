@@ -3582,6 +3582,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what a resume left to send goes out once its outcomes are handled, also when they can't be`() = feedTest {
+        val outcome = PaymentOutcome.Pending("attempt")
+        for (error in listOf(null, AppError("storage"))) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            val resumed = CompletableDeferred<List<PaymentOutcome>>()
+            whenever(wallet.resumePayments()).doSuspendableAnswer { resumed.await() }
+            val handled = CompletableDeferred<Unit>()
+            whenever(requests.handleOutcomes(listOf(outcome), wallet)).doSuspendableAnswer {
+                handled.await()
+                error?.let { throw it }
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            verifyBlocking(wallet) { resumePayments() }
+            clearInvocations(wallet)
+
+            resumed.complete(listOf(outcome))
+            runCurrent()
+            verifyBlocking(requests) { handleOutcomes(listOf(outcome), wallet) }
+            verifyBlocking(wallet, never()) { flush() }
+
+            handled.complete(Unit)
+            runCurrent()
+            verifyBlocking(wallet, times(1)) { flush() }
+            service.shutdown()
+            service.signOut()
+        }
+    }
+
+    @Test
     fun `resumed payment outcomes are handed to the request flows`() = feedTest {
         val outcome = PaymentOutcome.Pending("attempt")
         val wallet = mock<NativeWallet>()

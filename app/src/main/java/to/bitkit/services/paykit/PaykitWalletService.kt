@@ -1920,14 +1920,15 @@ class PaykitWalletService @Inject constructor(
     private suspend fun resumePayments(wallet: NativeWallet): Boolean {
         letListsBeRead(wallet)
         return runSuspendCatching {
-            // It can leave messages to send, also when it fails.
-            val outcomes = try {
-                settling { wallet.resumePayments() }
+            try {
+                val outcomes = settling { wallet.resumePayments() }
+                Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
+                requests.get().handleOutcomes(outcomes, wallet)
             } finally {
+                // It can leave messages to send, also when it fails. They wait for the outcomes, as the wallet takes
+                // one call at a time.
                 sendQueued()
             }
-            Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
-            requests.get().handleOutcomes(outcomes, wallet)
             // The payment method tells nothing once the node stopped under it.
             isNodeRunning()
         }.onFailure {
