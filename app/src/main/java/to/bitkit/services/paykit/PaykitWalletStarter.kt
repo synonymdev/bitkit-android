@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.utils.Logger
@@ -40,12 +42,13 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and closes
- * it once neither is so, the sign-in ends or the user turns Paykit off. On screen the requests show before the node
- * runs, and also if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe
- * gate it stays closed. Each node start also reveals the addresses contacts hold, as does a change of the watched
- * address types. It follows all of this for the whole process, so a node stop with no Activity left still closes the
- * wallet. A wipe has the store backed up once more before that. Its dependencies resolve on its own IO scope, so
- * starting it from `App.onCreate` builds no wallet graph there.
+ * it once neither is so, the sign-in ends or the user turns Paykit off. At launch a wallet set up before opens while
+ * the session is still being restored. On screen the requests show before the node runs, and also if it never does; the
+ * payment method pays nothing and judges no payment until then. Behind the wipe gate it stays closed. Each node start
+ * also reveals the addresses contacts hold, as does a change of the watched address types. It follows all of this for
+ * the whole process, so a node stop with no Activity left still closes the wallet. A wipe has the store backed up once
+ * more before that. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet
+ * graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -75,6 +78,7 @@ class PaykitWalletStarter @Inject constructor(
     private val isOnScreen = MutableStateFlow(false)
     private val started = AtomicBoolean()
     private val launched = AtomicBoolean()
+    private var startBeforeSignIn: Job? = null
 
     fun start() = start(scope)
 
@@ -107,9 +111,11 @@ class PaykitWalletStarter @Inject constructor(
 
     // A sign-in that ended has its payment lists and public endpoints taken back, also when this closes the wallet
     // before its teardown does, and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them,
-    // and may come with any of these, so what holds now decides.
-    private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
-        wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
+    // and may come with any of these, so what holds now decides. With a session that didn't come no sign-in ended.
+    private suspend fun isLeavingPaykit(wasSignedIn: Boolean): Boolean {
+        if (wasSignedIn && pubkyRepo.get().signIn.value == null) return true
+        return wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
+    }
 
     // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
     // so the wipe's own last backup could find it closed.
@@ -123,8 +129,11 @@ class PaykitWalletStarter @Inject constructor(
         // The wallet uses the identity's session, so it opens once the session is active and the wallet is in use, in
         // either order: an offline cold start, or an identity created or restored while the app is open. Each new
         // sign-in, of the same key too, starts it again; a start it overtakes is cancelled. Off screen or in recovery
-        // the wallet shuts down once the node stops, and starts again with it or the app.
+        // the wallet shuts down once the node stops, and starts again with it or the app. At launch the wallet of an
+        // identity set up here before doesn't wait for the session.
         var mayBeOpen = false
+        // Also when none was seen here, as a sign-in starts the wallet itself.
+        var wasSignedIn = true
         val paykitWalletService = walletService.get()
         val lightning = lightningRepo.get()
         val isNodeRunning = lightning.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
@@ -137,12 +146,14 @@ class PaykitWalletStarter @Inject constructor(
         ) { isRunning, isShown, isRecovery, wipe, isSwitchOn ->
             isSwitchOn && !wipe.isGateUp && (isRunning || isShown && !isRecovery)
         }.onEach { paykitWalletService.isInUse = it }
-        combine(isInUse, pubkyRepo.get().signIn) { isUsed, signIn -> isUsed to signIn.takeIf { isUsed } }
+        combine(isInUse, pubkyRepo.get().signIn, pubkyRepo.get().awaitsSession) { isUsed, signIn, isAwaited ->
+            WalletUse(isUsed, signIn.takeIf { isUsed }, isAwaited = isUsed && signIn == null && isAwaited)
+        }
             .distinctUntilChanged()
-            .collectLatest { (isUsed, signIn) ->
-                if (signIn == null) {
+            .collectLatest { use ->
+                if (use.signIn == null && !use.isAwaited) {
                     if (mayBeOpen) {
-                        if (isLeavingPaykit()) {
+                        if (isLeavingPaykit(wasSignedIn)) {
                             finishStoreBackup()
                             paykitWalletService.close()
                         } else {
@@ -150,14 +161,16 @@ class PaykitWalletStarter @Inject constructor(
                         }
                     }
                     // A sign-in starts the wallet itself, and the app may be left before that sign-in is seen here.
-                    mayBeOpen = isUsed
+                    mayBeOpen = use.isUsed
+                    wasSignedIn = true
                     return@collectLatest
                 }
                 mayBeOpen = true
+                wasSignedIn = !use.isAwaited
                 val wasNodeRunning = isNodeRunning.first()
                 val signerIdMerges = backedUpRecords.get().signerIdMerges
                 val merged = signerIdMerges.value
-                open(paykitWalletService)
+                open(paykitWalletService, use)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns, the app comes back or the node starts, a few times; a newer sign-in takes over.
                 // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
@@ -167,20 +180,34 @@ class PaykitWalletStarter @Inject constructor(
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 val merges = signerIdMerges.filter { it != merged }
                 coroutineScope {
-                    launch { appsRepo.get().followPendingApprovals() }
+                    if (!use.isAwaited) launch { appsRepo.get().followPendingApprovals() }
                     launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
                     merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
-                        .filter { paykitWalletService.nativeWallet == null }
+                        .filter {
+                            paykitWalletService.nativeWallet == null ||
+                                !use.isAwaited && paykitWalletService.awaitsSessionCheck
+                        }
                         .take(START_RETRIES)
-                        .collect { open(paykitWalletService) }
+                        .collect { open(paykitWalletService, use) }
                 }
             }
     }
 
     // Only the app's launch by the user may restore the signer.
-    private suspend fun open(paykitWalletService: PaykitWalletService) {
+    private suspend fun open(paykitWalletService: PaykitWalletService, use: WalletUse) {
         if (isOnScreen.value && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
+        if (use.isAwaited) {
+            // The sign-in that ends this wait goes on with the wallet, so it must not cancel the start.
+            startBeforeSignIn = paykitWalletService.launchStart()
+            startBeforeSignIn?.join()
+            return
+        }
+        // It opens the wallet whose session the next start checks.
+        startBeforeSignIn?.join()
         paykitWalletService.start()
         appsRepo.get().resume()
     }
+
+    /** Whether the wallet may be open, and for whom: a sign-in, or the identity whose session is still awaited. */
+    private data class WalletUse(val isUsed: Boolean, val signIn: PubkySignIn?, val isAwaited: Boolean)
 }

@@ -140,8 +140,8 @@ class PubkyService @Inject constructor(
      */
     suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = pubkyCall {
         val current = checkNotNull(session) { "No Pubky session to extend" }
-        check(PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
-            "The Pubky session belongs to another identity"
+        if (!PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
+            throw PubkySessionIdentityError()
         }
         if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@pubkyCall false
         val signedIn = pubkyGrantSignIn(
@@ -549,6 +549,9 @@ class PubkyService @Inject constructor(
 class PubkyRingAuthTimeoutError : AppError("Ring authorization timed out")
 
 class PubkyFileNotFoundError : AppError("Pubky file not found")
+
+/** The session isn't one of the identity whose key asks for it. */
+class PubkySessionIdentityError : AppError("The Pubky session belongs to another identity")
 
 /** The signed-in identity changed before a profile write, so it wrote nothing. */
 class PubkyProfileIdentityChangedError : AppError("Pubky identity changed before the profile write")

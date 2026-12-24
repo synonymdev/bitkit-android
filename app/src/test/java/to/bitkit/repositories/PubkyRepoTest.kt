@@ -4067,6 +4067,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet opened before the sign-in reads its contacts once it is there, and nobody waits offline`() = test {
+        val restore = stubSavedSessionRestore()
+        val answer = CompletableDeferred<String>()
+        restore.answer = { answer.await() }
+        stubContacts(VALID_CONTACT_KEY_A)
+        val opened = MutableStateFlow(7L)
+        whenever(paykitWalletService.openToken).thenReturn(opened)
+        sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        runCurrent()
+        verify(paykitWalletService, never()).markContactsRead(any())
+
+        answer.completeExceptionally(PubkyException.ConcurrentUpdate("Locked"))
+        runCurrent()
+        verify(paykitWalletService).markContactsRead(7L)
+        verifyBlocking(paykitWalletService, never()) { contacts() }
+        val awaited = launch { sut.awaitContactsRead() }
+        runCurrent()
+        assertTrue(awaited.isCompleted)
+
+        restore.answer = { VALID_SELF_KEY }
+        assertTrue(sut.restoreSessionIfNeeded())
+        runCurrent()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
     fun `awaitContactsRead on an opened wallet waits while its contacts are read`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val read = CompletableDeferred<Unit>()
@@ -9352,6 +9378,46 @@ class PubkyRepoTest : BaseUnitTest() {
             // An adoption needs no identity in the app, so it leaves the saved one as it was.
             assertEquals(action == "restore" || action == "adopt", ownsIdentity(), action)
         }
+    }
+
+    @Test
+    fun `a saved session is awaited until it is restored, refused or given up, not while there is no answer`() = test {
+        val offline = PubkyException.ConcurrentUpdate("Locked")
+        listOf("restored", "refused", "sign out", "wipe").forEachCase({ it }) { end ->
+            resetForCase()
+            val restore = stubSavedSessionRestore()
+            val first = CompletableDeferred<String>()
+            restore.answer = { first.await() }
+            sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            runCurrent()
+            assertTrue(sut.awaitsSession.value)
+            first.completeExceptionally(offline)
+            runCurrent()
+            assertTrue(sut.awaitsSession.value)
+            assertFalse(sut.isRestoringSession.value)
+
+            when (end) {
+                "restored" -> {
+                    restore.answer = { VALID_SELF_KEY }
+                    assertTrue(sut.restoreSessionIfNeeded())
+                }
+
+                "refused" -> {
+                    restore.answer = { throw TestAppError("Revoked") }
+                    assertFalse(sut.restoreSessionIfNeeded())
+                }
+
+                "sign out" -> sut.signOut().getOrThrow()
+                "wipe" -> sut.wipeLocalState()
+            }
+
+            assertFalse(sut.awaitsSession.value)
+        }
+    }
+
+    @Test
+    fun `without a saved session none is awaited`() = test {
+        assertFalse(sut.awaitsSession.value)
     }
 
     @Test
