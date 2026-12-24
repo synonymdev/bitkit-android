@@ -1376,7 +1376,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a removal is kept, closes the wallet and disconnects the identity once`() = test {
+    fun `a removal is kept, ends its requests, closes the wallet and disconnects the identity once`() = test {
         stubRingIdentity()
         stubEnrollment(ringEnrollment())
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
@@ -1396,6 +1396,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
         verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+        verify(requests, times(1)).onAppRemoved("0102", wallet)
         verify(store, never()).delete()
     }
 
@@ -1442,6 +1443,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+        verify(requests, never()).onAppRemoved(any(), any())
     }
 
     @Test
@@ -1460,6 +1462,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 argThat { Json.decodeFromString<PaykitEnrollmentState>(this).isRemoved },
             )
         }
+        verify(requests).onAppRemoved("0102", wallet)
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
         verify(store, never()).delete()
     }

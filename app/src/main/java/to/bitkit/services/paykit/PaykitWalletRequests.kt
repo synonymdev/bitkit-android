@@ -1270,6 +1270,7 @@ class PaykitWalletRequests internal constructor(
         expiresAtMs: Long?,
         endpoints: List<ListEndpoint>,
     ): PaykitSentRequest = withContext(ioDispatcher) {
+        val wallet = openWallet()
         val order = PaykitSentRequest(
             id = UUID.randomUUID().toString(),
             payer = payer,
@@ -1281,8 +1282,9 @@ class PaykitWalletRequests internal constructor(
             address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
             usdCents = price.amount.atomic.takeIf { price.amount.asset == PaykitAsset.USD },
             usdtUnits = price.usdtUnits,
+            appId = runSuspendCatching { wallet.appId().toHex() }.getOrNull(),
         )
-        send(order, price.rates, endpoints)
+        send(order, price.rates, endpoints, wallet)
     }
 
     /** Where a request asks for USDT: this wallet's own address, the same for every request. */
@@ -1320,7 +1322,7 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        runSuspendCatching { send(order, rates, endpoints = null, isCurrent) }
+        runSuspendCatching { send(order, rates, endpoints = null, openWallet(), isCurrent) }
             .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
     }
 
@@ -1335,10 +1337,10 @@ class PaykitWalletRequests internal constructor(
         order: PaykitSentRequest,
         rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>?,
+        wallet: NativeWallet,
         isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
-        val wallet = openWallet()
         // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
         if (!isCurrent()) throw PubkyContactError.SignInChanged
         synchronized(ordersLock) { sendsInFlight += order.id }
@@ -1585,6 +1587,27 @@ class PaykitWalletRequests internal constructor(
             orders.map { if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it }
         }
         notifyChanged()
+    }
+
+    /**
+     * Ends the open requests of the app [appId], which was removed from its identity, as nobody can pay them any more.
+     * Paykit's record of one reads requested to the identity's next app too. One paid before still shows it, and one
+     * whose send is unclear stays for the feed to decide.
+     */
+    fun onAppRemoved(appId: String, wallet: NativeWallet) {
+        val nowMs = clock.nowMs()
+        fun isOpen(order: PaykitSentRequest) =
+            order.isUnanswered && !order.isSendUnclear && order.expiresAtMs?.let { it <= nowMs } != true
+        val isChanged = runCatching {
+            mutateOrders(wallet) { orders ->
+                orders.map {
+                    if (it.appId == appId && isOpen(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
+                }
+            }
+        }.onFailure {
+            Logger.warn("Failed to end the requests of a removed Paykit app", it, context = TAG)
+        }.getOrDefault(false)
+        if (isChanged) notifyChanged()
     }
 
     private fun order(id: String): PaykitSentRequest? =

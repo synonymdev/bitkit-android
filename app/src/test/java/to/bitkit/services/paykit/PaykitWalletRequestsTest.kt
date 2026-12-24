@@ -2891,6 +2891,110 @@ class PaykitWalletRequestsTest {
 
     private suspend fun sendCoffee() = sut.sendRequest(PAYER, bitcoin(1uL), "coffee", null, listOf(invoice))
 
+    @Test
+    fun `a request keeps the app that sent it, and goes out also when that can't be told`() = runTest {
+        whenever(wallet.sendRequest(any(), any()))
+            .thenReturn(SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH)))
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2)).thenAnswer { throw WalletException.Closed() }
+
+        assertEquals("0102", sendCoffee().appId)
+        assertNull(sendCoffee().appId)
+
+        assertEquals(listOf("0102", null), orders.load().map { it.appId })
+    }
+
+    @Test
+    fun `the open requests of a removed app end with it`() = runTest {
+        val clock = mock<Clock> { on { now() } doReturn Instant.fromEpochMilliseconds(5_000) }
+        val open = PaykitSentRequest(
+            id = "open",
+            payer = PAYER,
+            sats = 1uL,
+            note = "",
+            createdAtMs = 0,
+            expiresAtMs = 6_000,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.REQUESTED,
+            appId = "0102",
+        )
+        val sending = open.copy(id = "sending", status = PaykitSentRequest.Status.SENDING, expiresAtMs = null)
+        val others = PaykitSentRequest.Status.entries - listOf(open.status, sending.status)
+        val kept = others.map { open.copy(id = it.name, status = it) } + listOf(
+            open.copy(id = "another app's", appId = "0304"),
+            open.copy(id = "from before", appId = null),
+            open.copy(id = "expired", expiresAtMs = 5_000),
+            sending.copy(id = "unclear", requestHash = null),
+        )
+        orders.save(listOf(open, sending) + kept)
+        sut = createSut(clock = clock)
+        val changes = changesSeen()
+
+        sut.onAppRemoved("0102", wallet)
+
+        val ended = listOf(open, sending).map { it.copy(status = PaykitSentRequest.Status.CANCELLED) }
+        assertEquals(ended + kept, orders.load())
+        assertEquals(1, changes.size)
+        sut.onAppRemoved("0102", wallet)
+        assertEquals(1, changes.size)
+    }
+
+    // The identity's next app reads the same record, which says requested until the payer's proof is there.
+    @Test
+    fun `a request that ended with its app stays canceled until it was paid`() = runTest {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        for (isProven in listOf(true, false)) {
+            orders.save(listOf(order))
+            whenever(orderPayments.find(any())).thenReturn(emptyMap())
+            whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
+
+            sut.onAppRemoved("0102", wallet)
+            sut.afterReceive(wallet)
+
+            assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+            assertEquals(PaykitBackedUpRequest.Status.CANCELLED, sut.backup().getValue("id").status)
+
+            if (isProven) {
+                whenever(wallet.payeeActivity())
+                    .thenReturn(activityList(payee(PayeeStatus.RECEIPTED, attemptId = "a1")))
+            } else {
+                val payment = PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs = 1L)
+                whenever(orderPayments.find(any())).thenReturn(mapOf("id" to payment))
+            }
+            sut.afterReceive(wallet)
+
+            assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status, "Proven: $isProven")
+        }
+    }
+
+    @Test
+    fun `requests that can't be read or written don't stop the removal of their app`() = runTest {
+        val file = File(folder.root, "sent.json")
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")))
+        val saved = file.readText()
+
+        sut.onAppRemoved("0102", mock<NativeWallet>())
+        assertEquals(saved, file.readText())
+
+        file.writeText("unreadable")
+        sut.onAppRemoved("0102", wallet)
+        assertEquals("unreadable", file.readText())
+    }
+
+    @Test
+    fun `a request kept without the app that sent it still loads, and stays as it is`() = runTest {
+        val file = File(folder.root, "sent.json")
+        file.writeText(
+            """[{"id":"id","payer":"$PAYER","sats":1,"note":"","createdAtMs":0,"requestHash":"${HASH.toHex()}",""" +
+                """"status":"REQUESTED"}]""",
+        )
+
+        sut.onAppRemoved("0102", wallet)
+
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())
+        assertEquals(listOf(order.copy(status = PaykitSentRequest.Status.REQUESTED)), orders.load())
+    }
+
     private val unclearErrors
         get() = listOf(
             WalletException.OutcomeUnknown(failure("maybe_sent")),
