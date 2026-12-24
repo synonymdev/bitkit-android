@@ -2070,6 +2070,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app opened here before that ring removed until it is taken back is followed by one like that too`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val copy = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
+            whenever(storeBackupStore.load(any())).thenReturn(copy)
+
+            withRemovedRingApp(isTakenBack = true) {
+                save(ringEnrollment())
+                service.runIfCurrent(pausedWallet(), isCurrent = true)
+                runCurrent()
+
+                assertTrue(service.useThisPhone { service.start(DISPATCH_ORIGIN) }.isSuccess)
+
+                assertSame(enrolled, service.nativeWallet)
+                inOrder(removed, pubkyRepo, hosts().last()) {
+                    verifyBlocking(removed) { shutdown() }
+                    verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(RING_KEY), any()) }
+                    verifyBlocking(hosts().last()) { completeEnrollment(any()) }
+                }
+            }
+        }
+
+    @Test
     fun `a stop or sign-out while the session of the app after a removed one is ensured wins`() = feedTest {
         for (end in listOf<suspend (PaykitWalletService) -> Unit>({ it.shutdown() }, { it.signOut() })) {
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -2116,8 +2139,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val save: (PaykitEnrollmentState) -> Unit,
     )
 
-    /** Runs [block] where Ring removed the restored app that opens next. One restored again can't be read. */
-    private suspend fun withRemovedRingApp(block: suspend RemovedRingApp.() -> Unit) {
+    /**
+     * Runs [block] where Ring removed the restored app that opens next, or with [isTakenBack] the one that is taken
+     * back from another phone. One restored again can't be read.
+     */
+    private suspend fun withRemovedRingApp(
+        isTakenBack: Boolean = false,
+        block: suspend RemovedRingApp.() -> Unit,
+    ) {
         stubRingIdentity()
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
@@ -2144,7 +2173,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val hosts = mockConstruction(WalletHost::class.java) { host, _ ->
             host.stub {
                 onBlocking { load(any()) } doReturn removed
-                onBlocking { restore(any(), any()) } doReturn restoredAgain
+                onBlocking { restore(any(), any()) } doReturn if (isTakenBack) removed else restoredAgain
                 onBlocking { completeEnrollment(any()) } doReturn enrolled
             }
         }
