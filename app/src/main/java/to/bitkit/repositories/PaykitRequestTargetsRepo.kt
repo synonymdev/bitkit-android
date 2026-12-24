@@ -103,7 +103,7 @@ class PaykitRequestTargetsRepo internal constructor(
             isSignedIn = publicKey != null,
             publicKeys = contacts.map { it.publicKey },
             areLoaded = loadVersion > 0L,
-            isLoading = isLoading,
+            isLoading = isLoading && loadVersion == 0L,
         )
     }.distinctUntilChanged().transformLatest { saved ->
         val unchecked = unchecked(saved)

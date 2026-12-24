@@ -373,6 +373,24 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `loading the contacts again starts no look-up again`() = test {
+        save(ANNA)
+        val answer = CompletableDeferred<ByteArray>()
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+
+        createSut().targets.test {
+            assertEquals(loading(), awaitItem())
+            isLoading.update { true }
+            isLoading.update { false }
+            answer.complete(CONNECTED.encodeToByteArray())
+            assertEquals(loaded(ANNA), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        verifyLookUps(ANNA, 1)
+    }
+
+    @Test
     fun `a list left before its check ended keeps what was found by then`() = test {
         save(ANNA, BEN)
         apps(ANNA, CONNECTED)
