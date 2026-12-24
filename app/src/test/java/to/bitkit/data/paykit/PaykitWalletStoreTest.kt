@@ -13,7 +13,9 @@ import org.robolectric.annotation.Config
 import to.bitkit.ext.toHex
 import to.bitkit.services.paykit.PaykitJsonFile
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.ProviderException
+import java.util.Locale
 import javax.crypto.AEADBadTagException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -110,6 +112,7 @@ class PaykitWalletStoreTest {
             putAll(NAMESPACE)
         }
         assertEquals(keys, scan("", namespace = "$NAMESPACE-2"))
+        assertEquals(emptyList(), scan("", limit = 0u))
     }
 
     // A search that reads every key gets slower with each payment.
@@ -118,6 +121,7 @@ class PaykitWalletStoreTest {
         newStore().get(NAMESPACE, key("a"))
         val database = File(tempFolder.root, "paykit.sqlite").path
         val range = listOf("(namespace=? AND key>? AND key<?)")
+        val openRange = listOf("(namespace=? AND key>?)")
 
         SQLiteDatabase.openDatabase(database, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             // What each step of the search looks up, without how this SQLite words the rest.
@@ -127,9 +131,17 @@ class PaykitWalletStoreTest {
             }
 
             for (after in listOf(null, "b", "b/1")) {
-                assertEquals(range, lookups(PaykitWalletStore.scanSql(key("b/"), after?.let(::key))), "after '$after'")
+                val sql = PaykitWalletStore.scanSql(key("b/"), after?.let(::key))
+                assertEquals(range, lookups(sql), "after '$after'")
+                // Beside a second lower bound, which the plan doesn't show, each page starts at the prefix again.
+                assertEquals(1, Regex("key >").findAll(sql).count(), "after '$after'")
             }
             assertEquals(range, lookups(PaykitWalletStore.deletePrefixSql(key("b/"))))
+            // No key comes behind these prefixes.
+            for (prefix in listOf("", "\u00FF\u00FF")) {
+                assertEquals(openRange, lookups(PaykitWalletStore.scanSql(prefix.raw(), null)), "'${prefix.hex()}'")
+                assertEquals(openRange, lookups(PaykitWalletStore.deletePrefixSql(prefix.raw())), "'${prefix.hex()}'")
+            }
         }
     }
 
@@ -168,22 +180,245 @@ class PaykitWalletStoreTest {
         val sut = newStore(directory)
         sut.acquire(NAMESPACE, owner)
         sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
-        SQLiteDatabase.openDatabase(File(directory, "paykit.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
-            it.execSQL("UPDATE entries SET namespace = 'other'")
-        }
+        database(directory).use { it.execSQL("UPDATE entries SET namespace = 'other'") }
 
         assertFailsWith<StorageException.Corrupt> { newStore(directory).get("other", key("a")) }
     }
 
     @Test
-    fun `a Keystore that fails to open a value reads as unavailable, not corrupt`() {
-        val cipher = FakeCipher()
-        val sut = PaykitWalletStore(tempFolder.newFolder(), cipher)
+    fun `a value moved to another key reads as corrupt`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
         sut.acquire(NAMESPACE, owner)
         sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        database(directory).use { it.execSQL("UPDATE entries SET key = ?", arrayOf(key("b"))) }
+
+        assertFailsWith<StorageException.Corrupt> { sut.get(NAMESPACE, key("b")) }
+        assertFailsWith<StorageException.Corrupt> { sut.scan(NAMESPACE, key(""), null, 10u) }
+    }
+
+    @Test
+    fun `a Keystore that fails to open the store's key reads as unavailable, not corrupt, and is asked again`() {
+        val directory = tempFolder.newFolder()
+        newStore(directory).run {
+            acquire(NAMESPACE, owner)
+            commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+            release(NAMESPACE, owner)
+        }
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.acquire(NAMESPACE, owner)
         cipher.openError = ProviderException("keystore busy")
 
         assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+        assertFailsWith<StorageException.Unavailable> { sut.commitIf(NAMESPACE, owner, listOf(put("a", "y"))) }
+
+        cipher.openError = null
+        assertContentEquals(key("x"), sut.get(NAMESPACE, key("a")))
+    }
+
+    // One payment reads hundreds of values, and a call to the Keystore takes about a millisecond.
+    @Test
+    fun `a store asks the Keystore once, when it opens`() {
+        val directory = tempFolder.newFolder()
+        newStore(directory).run {
+            acquire(NAMESPACE, owner)
+            commitIf(NAMESPACE, owner, listOf(put("a", "x"), put("b", "y")))
+            release(NAMESPACE, owner)
+        }
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.acquire(NAMESPACE, owner)
+
+        assertContentEquals(key("x"), sut.get(NAMESPACE, key("a")))
+        assertEquals(listOf("x", "y"), sut.scan(NAMESPACE, key(""), null, 10u).map { it.value.decodeToString() })
+        sut.commitIf(NAMESPACE, owner, listOf(put("c", "z")))
+        assertContentEquals(key("z"), sut.get(NAMESPACE, key("c")))
+
+        assertEquals(1, cipher.opens)
+        assertEquals(0, cipher.seals)
+    }
+
+    @Test
+    fun `a wrong or missing key leaves the store as it is`() {
+        val directory = tempFolder.newFolder()
+        newStore(directory).run {
+            acquire(NAMESPACE, owner)
+            commitIf(NAMESPACE, owner, listOf(put("a", "x"), put("b", "y")))
+            release(NAMESPACE, owner)
+        }
+        val before = entries(directory)
+        val dataKey = dataKeys(directory).single()
+        fun assertRefused(sut: PaykitWalletStore) {
+            assertTrue(sut.acquire(NAMESPACE, owner))
+            assertFailsWith<StorageException.Corrupt> { sut.get(NAMESPACE, key("a")) }
+            assertFailsWith<StorageException.Corrupt> { sut.scan(NAMESPACE, key(""), null, 10u) }
+            assertFailsWith<StorageException.Corrupt> { sut.commitIf(NAMESPACE, owner, listOf(put("a", "z"))) }
+            sut.release(NAMESPACE, owner)
+        }
+
+        assertRefused(PaykitWalletStore(directory, FakeCipher(mask = 0x5A)))
+        assertEquals(before, entries(directory))
+        assertEquals(dataKey, dataKeys(directory).single())
+        val values = newStore(directory).scan(NAMESPACE, key(""), null, 10u).map { it.value.decodeToString() }
+        assertEquals(listOf("x", "y"), values)
+
+        database(directory).use { it.execSQL("DELETE FROM data_key") }
+        assertRefused(newStore(directory))
+        assertEquals(before, entries(directory))
+        assertEquals(emptyList(), dataKeys(directory))
+    }
+
+    @Test
+    fun `a store whose values the Keystore sealed one by one gets its own key and reads the same`() {
+        val directory = tempFolder.newFolder()
+        val values = (1..300).associate { "a/%03d".format(Locale.ROOT, it) to "value $it" }
+        writeKeystoreSealed(directory, values)
+        fun read(sut: PaykitWalletStore) = sut.scan(NAMESPACE, key("a/"), null, 1_000u)
+            .associate { it.key.decodeToString() to it.value.decodeToString() }
+        val before = entries(directory)
+
+        // One value that doesn't open leaves all of them as they were.
+        val failing = FakeCipher().apply { failsAfter = 200 }
+        assertFailsWith<StorageException.Corrupt> { read(PaykitWalletStore(directory, failing)) }
+        assertEquals(before, entries(directory))
+        assertEquals(emptyList(), dataKeys(directory))
+
+        assertEquals(values, read(newStore(directory)))
+        val cipher = FakeCipher()
+        assertEquals(values, read(PaykitWalletStore(directory, cipher)))
+        assertEquals(1, cipher.opens)
+    }
+
+    @Test
+    fun `only a store without values gets a new Keystore key`() {
+        val directory = tempFolder.newFolder()
+        writeKeystoreSealed(directory, mapOf("a" to "x"))
+        val before = entries(directory)
+        val cipher = FakeCipher().apply { hasKey = false }
+        val sut = PaykitWalletStore(directory, cipher)
+
+        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+        assertFalse(cipher.hasKey)
+        assertEquals(before, entries(directory))
+        assertEquals(emptyList(), dataKeys(directory))
+
+        // The lookup works again.
+        cipher.hasKey = true
+        assertContentEquals(key("x"), sut.get(NAMESPACE, key("a")))
+
+        val new = FakeCipher().apply { hasKey = false }
+        assertNull(PaykitWalletStore(tempFolder.newFolder(), new).get(NAMESPACE, key("a")))
+        assertTrue(new.hasKey)
+    }
+
+    @Test
+    fun `the store after one set aside gets no new Keystore key until the wipe`() {
+        val directory = tempFolder.newFolder()
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        sut.setAside("app")
+        cipher.hasKey = false
+
+        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+        assertFalse(cipher.hasKey)
+
+        // The lookup works again.
+        cipher.hasKey = true
+        assertNull(sut.get(NAMESPACE, key("a")))
+        val aside = PaykitWalletStore(File("${directory.path}-removed/app"), cipher)
+        assertContentEquals(key("x"), aside.get(NAMESPACE, key("a")))
+
+        sut.wipe()
+        cipher.hasKey = false
+        assertNull(sut.get(NAMESPACE, key("a")))
+        assertTrue(cipher.hasKey)
+    }
+
+    @Test
+    fun `a damaged key of the store reads as corrupt and stays`() {
+        val damages = mapOf<String, (ByteArray) -> ByteArray>(
+            "empty" to { ByteArray(0) },
+            "changed" to { sealed -> sealed.copyOf().also { it[0] = (it[0] + 1).toByte() } },
+            "of no bytes" to { FakeCipher().seal(ByteArray(0)) },
+            "of 16 bytes" to { FakeCipher().seal(ByteArray(16)) },
+        )
+        for ((name, damage) in damages) {
+            val directory = tempFolder.newFolder()
+            newStore(directory).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+                release(NAMESPACE, owner)
+            }
+            val sealed = damage(dataKeys(directory).single().hexToByteArray())
+            database(directory).use { it.execSQL("UPDATE data_key SET sealed = ?", arrayOf(sealed)) }
+            val before = entries(directory)
+            val sut = newStore(directory)
+            sut.acquire(NAMESPACE, owner)
+
+            assertFailsWith<StorageException.Corrupt>(name) { sut.commitIf(NAMESPACE, owner, listOf(put("b", "y"))) }
+            assertFailsWith<StorageException.Corrupt>(name) { sut.get(NAMESPACE, key("a")) }
+
+            assertEquals(before, entries(directory), name)
+            assertEquals(listOf(sealed.toHexString(HexFormat.UpperCase)), dataKeys(directory), name)
+        }
+    }
+
+    @Test
+    fun `commits go to a write-ahead log, and another handle reads them`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
+        val other = newStore(directory)
+        sut.acquire(NAMESPACE, owner)
+        other.acquire("other", otherOwner)
+
+        assertTrue(sut.commitIf(NAMESPACE, owner, listOf(put("a", "x"))))
+        assertTrue(other.commitIf("other", otherOwner, listOf(put("a", "y"))))
+
+        assertContentEquals(key("y"), sut.get("other", key("a")))
+        assertContentEquals(key("x"), other.get(NAMESPACE, key("a")))
+        assertTrue(File(directory, "paykit.sqlite-wal").length() > 0)
+
+        other.release("other", otherOwner)
+        sut.delete()
+        assertFalse(sut.hasFiles)
+    }
+
+    // An empty store in its place forgets what was paid, and may be paid again.
+    @Test
+    fun `a damaged database stays and reads as corrupt every time it is opened`() {
+        val damages = listOf<(ByteArray) -> Unit>(
+            { it.fill(0x55, toIndex = 100) },
+            { it.fill(0x55, fromIndex = 4096) },
+        )
+        for ((index, damage) in damages.withIndex()) {
+            val directory = tempFolder.newFolder()
+            newStore(directory).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, (1..300).map { put("a/$it", "value $it") })
+                release(NAMESPACE, owner)
+            }
+            // Moves what the log holds into the database's own file.
+            texts(directory, "PRAGMA wal_checkpoint(TRUNCATE)")
+            val file = File(directory, "paykit.sqlite")
+            file.writeBytes(file.readBytes().also(damage))
+
+            repeat(2) {
+                val sut = newStore(directory)
+                assertTrue(sut.acquire(NAMESPACE, owner))
+                assertFailsWith<StorageException.Corrupt>("damage $index") {
+                    sut.scan(NAMESPACE, key("a/"), null, 1_000u)
+                }
+                assertFailsWith<StorageException.Corrupt>("damage $index") {
+                    sut.commitIf(NAMESPACE, owner, listOf(put("a/1", "new")))
+                }
+                sut.release(NAMESPACE, owner)
+                assertTrue(sut.exists, "damage $index")
+            }
+            assertTrue(file.length() > 4096)
+        }
     }
 
     @Test
@@ -313,6 +548,33 @@ class PaykitWalletStoreTest {
 
     private fun newStore(directory: File = tempFolder.root) = PaykitWalletStore(directory, FakeCipher())
 
+    private fun database(directory: File) =
+        SQLiteDatabase.openOrCreateDatabase(File(directory, "paykit.sqlite").path, null)
+
+    /** Writes a store without a key of its own, each of whose values the Keystore sealed. */
+    private fun writeKeystoreSealed(directory: File, values: Map<String, String>) = database(directory).use { db ->
+        db.execSQL(
+            "CREATE TABLE entries " +
+                "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
+        )
+        val name = key(NAMESPACE)
+        values.forEach { (key, value) ->
+            val bytes = key(key)
+            val header = ByteBuffer.allocate(8 + name.size + bytes.size)
+                .putInt(name.size).put(name).putInt(bytes.size).put(bytes).array()
+            val sealed = FakeCipher().seal(header + key(value))
+            db.execSQL("INSERT INTO entries VALUES (?, ?, ?)", arrayOf(NAMESPACE, bytes, sealed))
+        }
+    }
+
+    private fun texts(directory: File, sql: String) = database(directory).use { db ->
+        db.rawQuery(sql, null).use { generateSequence { if (it.moveToNext()) it.getString(0) else null }.toList() }
+    }
+
+    private fun entries(directory: File) = texts(directory, "SELECT namespace || hex(key) || hex(value) FROM entries")
+
+    private fun dataKeys(directory: File) = texts(directory, "SELECT hex(sealed) FROM data_key")
+
     private fun key(value: String) = value.encodeToByteArray()
 
     private fun String.raw() = toByteArray(Charsets.ISO_8859_1)
@@ -325,15 +587,27 @@ class PaykitWalletStoreTest {
 
     private class FakeCipher(private val mask: Int = 0x33) : PaykitStoreCipher {
         var forgotten = false
-
-        override fun seal(data: ByteArray) = byteArrayOf(mask.toByte()) + data.map { (it.toInt() xor mask).toByte() }
-
+        var hasKey = true
+        var seals = 0
+        var opens = 0
         var openError: Throwable? = null
+        var failsAfter = Int.MAX_VALUE
+
+        private val tag = ByteArray(16) { mask.toByte() }
+
+        override fun createKeyIfMissing() = run { hasKey = true }
+
+        override fun seal(data: ByteArray): ByteArray {
+            check(hasKey)
+            seals++
+            return tag + data.map { (it.toInt() xor mask).toByte() }
+        }
 
         override fun open(data: ByteArray): ByteArray {
             openError?.let { throw it }
-            if (data.first().toInt() != mask) throw AEADBadTagException()
-            return data.drop(1).map { (it.toInt() xor mask).toByte() }.toByteArray()
+            check(hasKey)
+            if (++opens > failsAfter || !data.copyOf(tag.size).contentEquals(tag)) throw AEADBadTagException()
+            return data.drop(tag.size).map { (it.toInt() xor mask).toByte() }.toByteArray()
         }
 
         override fun forget() = run { forgotten = true }

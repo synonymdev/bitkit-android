@@ -49,6 +49,31 @@ class PaykitRingSignerTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the app is there while the pubky is, whoever manages it`() = test {
+        val pubky = ALICE.removePrefix("pubky")
+        enrollments.save(installed)
+        assertNull(sut.loadApp(), "Made in Bitkit")
+
+        keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, "to.pubky.ring:$pubky")
+        enrollments.save(asked)
+        assertNull(sut.loadApp(), "Not set up yet")
+
+        enrollments.save(installed)
+        assertEquals(pubky, sut.loadApp()?.pubky)
+        assertEquals("0102", sut.loadApp()?.appId, "Without a signer ID, as after Ring took over")
+
+        enrollments.save(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(3, 4)).withRingSession("session"))
+        assertEquals("0304", sut.loadApp()?.appId, "Approved by Ring")
+
+        enrollments.save(PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)))
+        assertNull(sut.loadApp(), "Set up for another pubky")
+
+        enrollments.save(installed)
+        keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        assertNull(sut.loadApp(), "Signed out")
+    }
+
+    @Test
     fun `no signer is there for a pubky bitkit doesn't manage or made itself`() = test {
         walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 10 }) }
         enrollments.save(installed)

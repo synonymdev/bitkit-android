@@ -1586,13 +1586,21 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.withdrawPublicEndpoints()).doSuspendableAnswer {
             seen += sut.isDeletingProfile()
         }
-        whenever(paykitWalletService.leave(any())).doSuspendableAnswer { seen += sut.isDeletingProfile() }
+        var ended: Job? = null
+        whenever(paykitWalletService.leave(any())).doSuspendableAnswer {
+            seen += sut.isDeletingProfile()
+            ended = backgroundScope.launch { sut.awaitProfileDeletion() }
+            assertFalse(checkNotNull(ended).isCompleted)
+        }
         assertFalse(sut.isDeletingProfile())
+        sut.awaitProfileDeletion()
 
         assertTrue(sut.deleteProfile().isSuccess)
+        runCurrent()
 
         assertEquals(listOf(true, true), seen)
         assertFalse(sut.isDeletingProfile())
+        assertTrue(checkNotNull(ended).isCompleted)
     }
 
     @Test

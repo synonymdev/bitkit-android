@@ -290,6 +290,17 @@ class UsdtRepo @Inject constructor(
         wallet().history().hasPendingSend(recipient)
     }
 
+    /** Transfer [id] as it is now, which the wallet shows from then on too, or null when it never was sent. */
+    internal suspend fun transfer(id: String): UsdtTransfer? = operation {
+        val wallet = wallet()
+        val transfer = wallet.checkRecentExecution(id) ?: wallet.history().firstOrNull { it.id == id }
+        _state.update { state ->
+            val transfers = state.transfers.map { saved -> transfer?.takeIf { it.id == saved.id } ?: saved }
+            state.copy(transfers = transfers.toImmutableList())
+        }
+        transfer
+    }.getOrThrow()
+
     internal suspend fun <T> operation(block: suspend UsdtService.() -> T): Result<T> = withContext(ioDispatcher) {
         mutex.withLock { runSuspendCatching { block(service) } }
     }

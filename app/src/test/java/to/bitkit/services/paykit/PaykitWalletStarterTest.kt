@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -42,6 +43,7 @@ import to.bitkit.usecases.WipeStep
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -242,6 +244,25 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         whenever(paykitWalletService.awaitsSessionCheck).thenReturn(false)
         sut.onForeground()
         advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `an open wallet whose session can't be checked starts again by itself on screen until it is`() = test {
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(true)
+        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        runCurrent()
+        verifyBlocking(paykitWalletService) { start() }
+
+        advanceTimeBy(2.seconds)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        whenever(paykitWalletService.awaitsSessionCheck).thenReturn(false)
+        advanceTimeBy(1.minutes)
         verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
@@ -527,6 +548,27 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the paykit wallet stays open until a profile deletion ended, as its app leaves with it open`() = test {
+        val deletion = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitProfileDeletion()).doSuspendableAnswer { deletion.await() }
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { close() }
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
+
+        deletion.complete(Unit)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
     fun `a failed paykit wallet open is retried when the network returns or the app comes back`() = test {
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
@@ -576,7 +618,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `paykit wallet open retries are bounded and stop once the wallet is open`() = test {
+    fun `a failed paykit wallet open is retried each time the network returns, until the wallet is open`() = test {
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -588,7 +630,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             online.value = ConnectivityState.CONNECTED
             advanceUntilIdle()
         }
-        verifyBlocking(paykitWalletService, times(6)) { start() }
+        verifyBlocking(paykitWalletService, times(9)) { start() }
 
         whenever(paykitWalletService.nativeWallet).thenReturn(mock())
         pubkySignIn.value = PubkySignIn("pubky-key", 2)
@@ -597,6 +639,65 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         online.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(10)) { start() }
+    }
+
+    @Test
+    fun `on screen a failed paykit wallet open is retried by itself after longer and longer pauses`() = test {
+        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        verifyBlocking(paykitWalletService) { start() }
+
+        val pauses = listOf(1, 2, 4, 8, 16, 30, 30)
+        pauses.forEachIndexed { index, pause ->
+            advanceTimeBy(pause.seconds)
+            verifyBlocking(paykitWalletService, times(index + 1)) { start() }
+            runCurrent()
+            verifyBlocking(paykitWalletService, times(index + 2)) { start() }
+        }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService, times(pauses.size + 1)) { start() }
+    }
+
+    @Test
+    fun `a paykit wallet open that was refused is retried only when something changes`() = test {
+        whenever(paykitWalletService.mayOpenLater).thenReturn(false)
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService) { start() }
+
+        sut.onForeground()
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `a failed paykit wallet open is retried by itself only while the app is on screen`() = test {
+        whenever(paykitWalletService.mayOpenLater).thenReturn(true)
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService) { start() }
+
+        sut.onForeground()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+        advanceTimeBy(10.seconds)
+        verifyBlocking(paykitWalletService, times(5)) { start() }
+
+        sut.onBackground()
+        advanceTimeBy(5.minutes)
+        verifyBlocking(paykitWalletService, times(5)) { start() }
+
+        // A return tries at once, and then after a short pause again.
+        sut.onForeground()
+        advanceTimeBy(2.seconds)
         verifyBlocking(paykitWalletService, times(7)) { start() }
     }
 

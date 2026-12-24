@@ -176,7 +176,7 @@ data class PaykitIncomingRequest(
             isMerchantRequest = request.label != null,
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
-            isContradictory = request.divergent,
+            isContradictory = isContradictory(request),
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -299,6 +299,10 @@ data class PaykitIncomingRequest(
             RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER,
             -> false
         }
+
+        /** Whether Paykit pays nothing of it, as its record contradicts itself. */
+        fun isContradictory(request: OneTimeRequest): Boolean =
+            request.divergent || request.status == OneTimeRequestStatus.DIVERGENT
 
         /**
          * Whether the user subscribed but Paykit pays nothing of it, as its record contradicts itself: the status says
@@ -558,6 +562,12 @@ data class PaykitSentRequest(
     val usdCents: ULong? = null,
     /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
     val msgId: String? = null,
+    /**
+     * The app that sent a one-time request, whose payer's wallet pays only while the identity still lists that app.
+     * Null when not known here, as after a restore, and for a subscription, which is paid to what any app of the
+     * identity shares.
+     */
+    val appId: String? = null,
     /** Where its bitcoin payment arrived, null while none is known. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** When all of a bitcoin payment had arrived: its block's time, or when it settled over Lightning. */

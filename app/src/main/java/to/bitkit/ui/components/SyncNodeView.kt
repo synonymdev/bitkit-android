@@ -20,7 +20,7 @@ import to.bitkit.ui.utils.withAccent
 
 @Composable
 fun SyncNodeView(
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     variant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
 ) {
     Column(

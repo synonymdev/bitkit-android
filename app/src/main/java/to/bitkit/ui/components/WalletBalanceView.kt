@@ -94,7 +94,7 @@ fun RowScope.WalletBalanceView(
 
 @Composable
 private fun RowScope.Content(
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     title: String,
     converted: ConvertedAmount?,
     icon: Painter,

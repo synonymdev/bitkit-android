@@ -56,7 +56,7 @@ sealed interface LaunchRequest {
         /**
          * The payment request of a tapped tag, read as the phone reads one: the one request its records hold,
          * [NdefCodec.payableText], or [data], the first record as Android hands it over, when the intent came
-         * without the tag's message; then the phone's rewrite and refusal, [nfcPaymentRequest]. Null, so nothing
+         * without the tag's message; then the phone's refusal, [nfcPaymentRequest]. Null, so nothing
          * opens, for a tag with several different requests or with a required parameter no flow fulfils.
          */
         internal fun tagInput(data: String?, tagTexts: List<String>?): String? {

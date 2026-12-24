@@ -239,6 +239,20 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag("AllowancesResume").assertDoesNotExist()
     }
 
+    @Test
+    fun `a ledger alarm shows also with no allowance listed`() {
+        pause.value = null
+        entries.value = emptyList()
+        composeRule.onNodeWithTag("AllowancesEmpty").assertExists()
+        composeRule.onNodeWithTag("AllowancesPaused").assertDoesNotExist()
+
+        hasLedgerAlarm.value = true
+
+        composeRule.onNodeWithTag("AllowancesEmpty").assertExists()
+        composeRule.onNodeWithTag("AllowancesPaused").assertExists()
+        composeRule.onNodeWithTag("AllowancesResume").assertDoesNotExist()
+    }
+
     // Tall enough that the row lies under the empty part of the PIN check, not under its keypad.
     @Config(qualifiers = "w360dp-h800dp")
     @Test

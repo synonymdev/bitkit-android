@@ -6,6 +6,7 @@ import to.bitkit.models.PaykitStoreBackup
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -59,12 +60,13 @@ class PaykitStoreBackupStore @Inject constructor(
     }
 
     private suspend fun replace(item: VssItem?, build: (stored: ByteArray?) -> ByteArray) {
-        var stored = item?.value
+        // The client may call back on another thread each time.
+        val stored = AtomicReference(item?.value)
         client.putMerged(
             key = PaykitStoreBackup.KEY,
             seen = item?.let { MergedCopy.of(it.value, it.version) } ?: MergedCopy(version = 0),
-            merge = { stored = it },
-            build = { build(stored) },
+            merge = { stored.set(it) },
+            build = { build(stored.get()) },
         ).onFailure {
             if (it !is PaykitStoreNotReplaced) throw it
             Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)

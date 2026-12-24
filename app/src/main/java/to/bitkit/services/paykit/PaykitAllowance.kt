@@ -249,3 +249,7 @@ internal fun Throwable.walletFailure(): WalletFailure? = when (this) {
     is WalletException.Recovery -> failure
     else -> null
 }
+
+/** Whether the wallet that opened hasn't read its records yet, so what it holds is still to come. */
+internal fun Throwable.isRecordsNotListed(): Boolean =
+    this is WalletException.RetryLater && failure.code() == "records_not_listed"

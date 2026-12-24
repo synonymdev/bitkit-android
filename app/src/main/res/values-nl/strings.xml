@@ -137,6 +137,7 @@
     <string name="contacts__my_profile">MIJN PROFIEL</string>
     <string name="contacts__nav_title">Contacten</string>
     <string name="contacts__not_saved">Dit contact is niet meer opgeslagen</string>
+    <string name="contacts__pay_private_link_pending">Bitkit is nog een privéverbinding met dit contact aan het instellen. Zorg dat het contact u ook heeft toegevoegd, of vraag het contact u een betaalverzoek te sturen.</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="fee__custom__description">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__duration">Afhankelijk van de vergoeding</string>

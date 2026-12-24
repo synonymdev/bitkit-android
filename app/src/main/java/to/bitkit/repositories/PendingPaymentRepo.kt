@@ -43,6 +43,16 @@ class PendingPaymentRepo @Inject constructor() {
         _state.update { it.copy(pendingPayments = it.pendingPayments + paymentHash) }
     }
 
+    /** Follows the Paykit attempt [attemptId], whose own screen shows how it ends, for as long as that is open. */
+    fun follow(attemptId: String) = attempts.update { it + (attemptId to FollowedAttempt(paymentHash = null)) }
+
+    /** The screen of the Paykit attempt [attemptId] showed that it ended as [isPaid] says. */
+    fun showedEnd(attemptId: String, isPaid: Boolean) =
+        attempts.update { it + (attemptId to FollowedAttempt(paymentHash = null, isPaid = isPaid)) }
+
+    /** Send closed, so an end that a screen of its own hasn't shown is told otherwise. */
+    fun leaveScreen() = attempts.update { all -> all.filterValues { it.paymentHash != null || it.isPaid != null } }
+
     fun isPending(hash: String): Boolean = _state.value.pendingPayments.contains(hash)
 
     suspend fun resolve(resolution: PendingPaymentResolution) {
@@ -64,10 +74,11 @@ class PendingPaymentRepo @Inject constructor() {
     suspend fun tellsEnd(attemptId: String, isPaid: Boolean): Boolean {
         val attempt = attempts.value[attemptId] ?: return false
         if (attempt.isPaid != null) return attempt.isPaid == isPaid
+        val paymentHash = attempt.paymentHash ?: return true
         val resolution = if (isPaid) {
-            PendingPaymentResolution.Success(attempt.paymentHash)
+            PendingPaymentResolution.Success(paymentHash)
         } else {
-            PendingPaymentResolution.Failure(attempt.paymentHash)
+            PendingPaymentResolution.Failure(paymentHash)
         }
         resolve(resolution)
         _endedByPaykit.emit(resolution)
@@ -89,8 +100,11 @@ class PendingPaymentRepo @Inject constructor() {
     fun isActive(hash: String): Boolean = _state.value.activeHash == hash
 }
 
-/** The payment of a Paykit attempt and how it ended, null while it is open. */
-private data class FollowedAttempt(val paymentHash: String, val isPaid: Boolean? = null)
+/**
+ * The payment of a Paykit attempt, null when no event of its own reports its end, and how it ended, null while it is
+ * open.
+ */
+private data class FollowedAttempt(val paymentHash: String?, val isPaid: Boolean? = null)
 
 data class PendingPaymentsState(
     val pendingPayments: Set<String> = emptySet(),

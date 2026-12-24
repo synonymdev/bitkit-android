@@ -280,7 +280,7 @@ class PaykitAppsRepo @Inject constructor(
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.review(authUrl) }.close()
-            requireFreeLabel(wallet, shop)
+            requireFreeLabel(withSigner(wallet) { it.apps() }, shop)
             pubkyService.republishIdentityIfNeeded()
             wallet
         }
@@ -302,7 +302,7 @@ class PaykitAppsRepo @Inject constructor(
             signerTurn(wallet).withLock {
                 updateApprovals(wallet.signInId) { it.begun(shop.appId, link) }
                 val outcome = try {
-                    approveOnce(wallet, authUrl, link, shop.appId, clientId)
+                    approveOnce(wallet, authUrl, link, shop, clientId)
                 } finally {
                     watchOnlyAccountRepo.endSetup()
                     // Whatever this approval left open goes on at the next return, though a resume may just have ended.
@@ -320,18 +320,23 @@ class PaykitAppsRepo @Inject constructor(
         wallet: PaykitSigningWallet,
         authUrl: String,
         link: String,
-        appId: String,
+        shop: PubkyAuthShop,
         clientId: String,
     ): AppApprovalOutcome = callSigner(wallet) { it.review(authUrl) }.use { app ->
         // Not earlier, as a link that isn't approved must not rename an app that is connected.
-        saveName(wallet, appId, clientId)
+        saveName(wallet, shop.appId, clientId)
         try {
-            callSigner(wallet) { it.approveApp(app) }.also { outcome ->
-                updateApprovals(wallet.signInId) { it.counting(appId, link, isOpen = !outcome.isOver) }
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one. The
+            // restored records can name another app under the shop's label that the damaged ones didn't.
+            callSigner(wallet, { it.approveApp(app) }) { signer ->
+                requireFreeLabel(signer.apps(), shop)
+                signer.review(authUrl).use { signer.approveApp(it) }
+            }.also { outcome ->
+                updateApprovals(wallet.signInId) { it.counting(shop.appId, link, isOpen = !outcome.isOver) }
             }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-            resumeAfterFailedSave(wallet, appId, link) ?: throw e
+            resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
         }
     }
 
@@ -612,9 +617,9 @@ class PaykitAppsRepo @Inject constructor(
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 
     // Nothing would tell the payment requests of two shops with one label apart.
-    private suspend fun requireFreeLabel(wallet: PaykitSigningWallet, shop: PubkyAuthShop) {
+    private fun requireFreeLabel(apps: List<AppSummaryView>, shop: PubkyAuthShop) {
         val label = AppScope.RequestLabel(shop.label)
-        val isTaken = withSigner(wallet) { it.apps() }
+        val isTaken = apps
             .filter { it.standing is AppStandingView.Listed && it.appId.toHex() != shop.appId }
             .any { label in it.scopes.orEmpty() }
         if (!isTaken) return
@@ -718,8 +723,11 @@ class PaykitAppsRepo @Inject constructor(
             it.resumeAppApprovals()
         }
         val resumed = callSigner(wallet, resume)
-        walletService.keepSignerId(wallet, resumed.signerId)
-        if (resumed.periodicWorkError !is WalletException.SignerRestoreRequired) return resumed
+        val isDamaged = resumed.periodicWorkError is WalletException.SignerRestoreRequired
+        // After any other error, as without a network, another phone may be the signer by now, whose ID the backup
+        // may hold already.
+        if (isDamaged || resumed.periodicWorkError == null) walletService.keepSignerId(wallet, resumed.signerId)
+        if (!isDamaged) return resumed
         return runSuspendCatching {
             whileInUse { walletService.repairSigner(wallet) }
             val again = whileInUse { walletService.withSigner(wallet, resume) }
@@ -730,16 +738,23 @@ class PaykitAppsRepo @Inject constructor(
         }
     }
 
-    // Paykit did nothing of a call that found the signer's records damaged, and an approval's review can still be used.
-    // So the same call is made once more after their repair.
-    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
+    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
+        callSigner(wallet, block, again = block)
+
+    // Paykit did nothing of a call that found the signer's records damaged. So the call is made once more after their
+    // repair, as [again] where the first one used something up.
+    private suspend fun <T> callSigner(
+        wallet: PaykitSigningWallet,
+        block: suspend (PaykitSigner) -> T,
+        again: suspend (PaykitSigner) -> T,
+    ): T {
         try {
             return whileInUse { walletService.withSigner(wallet, block) }
         } catch (e: WalletException.SignerRestoreRequired) {
             Logger.warn("Failed to sign: '${PaykitWalletService.describe(e)}'", context = TAG)
         }
         whileInUse { walletService.repairSigner(wallet) }
-        return whileInUse { walletService.withSigner(wallet, block) }
+        return whileInUse { walletService.withSigner(wallet, again) }
     }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again for as
