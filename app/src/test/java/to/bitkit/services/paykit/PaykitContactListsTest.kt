@@ -1220,6 +1220,22 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an app that leaves before its first pass takes back no list of the one before it`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        val following = open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, BOB) { peers.removeAt(1) }
+        close(following)
+        steps.clear()
+
+        appId = byteArrayOf(2)
+        createSut().withdrawAll(wallet())
+
+        assertEquals(emptyList(), steps)
+    }
+
+    @Test
     fun `who ever sent this app a list is remembered, also once removed, until another app takes over`() = test {
         val wallet = wallet()
         open(wallet = wallet)
@@ -1399,7 +1415,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         read()
 
         assertEquals(1, steps.count { it == "withdraw" }, "Alice was deleted and still holds the list sent before")
-        assertFalse(sut.hasListsToWithdraw)
+        assertFalse(sut.hasListsToWithdraw("01"))
     }
 
     @Test
@@ -1619,14 +1635,14 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         // Also once the app starts again.
         close(following)
         val restarted = createSut()
-        assertTrue(restarted.hasListsToWithdraw)
+        assertTrue(restarted.hasListsToWithdraw("01"))
         open(restarted, wallet)
         repeat(3) {
             now += 1.hours
             read(restarted)
         }
         assertEquals(List(4) { "withdraw" }, steps)
-        assertFalse(restarted.hasListsToWithdraw)
+        assertFalse(restarted.hasListsToWithdraw("01"))
     }
 
     @Test
@@ -1685,9 +1701,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         seen()
         whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
 
-        assertTrue(sut.hasListsToWithdraw)
+        assertTrue(sut.hasListsToWithdraw("01"))
         assertNull(withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
-        assertTrue(sut.hasListsToWithdraw)
+        assertTrue(sut.hasListsToWithdraw("01"))
         open()
 
         assertEquals(listOf(ALICE to list(2)), seen())
@@ -1756,7 +1772,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.withdrawAll(wallet)
         assertEquals(List(2) { "withdraw" }, steps)
-        assertTrue(sut.hasListsToWithdraw)
+        assertTrue(sut.hasListsToWithdraw("01"))
 
         // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
         peers.removeAt(1)
