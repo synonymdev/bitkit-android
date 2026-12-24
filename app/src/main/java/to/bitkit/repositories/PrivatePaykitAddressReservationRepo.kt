@@ -242,14 +242,16 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         publicAddresses: Set<String>,
     ): PrivatePaykitReservationData {
         val reservedElsewhere = contactAssignmentHistory.values.flatten()
-            .filter { it.address in unsentAddresses }
+            .filter { it.address in unsentAddresses || it.address in unsentRequestAddresses }
             .filter { it.address in publicAddresses || it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
             .toSet()
+        val addresses = reservedElsewhere.mapNotNull { it.address }.toSet()
         return copy(
             contactAssignmentHistory = contactAssignmentHistory
                 .mapValues { (_, given) -> given - reservedElsewhere }
                 .filterValues { it.isNotEmpty() },
-            unsentAddresses = unsentAddresses - reservedElsewhere.mapNotNull { it.address }.toSet(),
+            unsentAddresses = unsentAddresses - addresses,
+            unsentRequestAddresses = unsentRequestAddresses - addresses,
         )
     }
 
@@ -375,9 +377,38 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
      * before the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever
      * offers it again. One [isForList] is told to nobody before [startSending].
      */
-    suspend fun newContactAddress(
+    suspend fun newContactAddress(contact: String, isForList: Boolean = false): Result<String> =
+        giveAddress(contact, isForList = isForList)
+
+    /**
+     * The address for the next request to [contact], of the selected type and made as [newContactAddress] does. It
+     * stays the same until [takeRequestAddress], however often the user starts a request and leaves.
+     */
+    suspend fun prepareRequestAddress(contact: String): Result<String> = giveAddress(contact, isForRequest = true)
+
+    /**
+     * Whether a request may go out with [address], which no other request gets from then on, whatever becomes of this
+     * one. False when another request took it, or when another phone on this wallet reserved it too.
+     */
+    suspend fun takeRequestAddress(address: String): Boolean = withContext(ioDispatcher) {
+        locked { current ->
+            if (address !in current.unsentRequestAddresses) return@locked false
+            persist(current.copy(unsentRequestAddresses = current.unsentRequestAddresses - address))
+            true
+        }
+    }
+
+    private fun PrivatePaykitReservationData.unsentRequestAddress(
+        contactKey: String,
+        addressType: AddressType,
+    ): String? = contactAssignmentHistory[contactKey].orEmpty()
+        .firstOrNull { it.addressType == addressType.toSettingsString() && it.address in unsentRequestAddresses }
+        ?.address
+
+    private suspend fun giveAddress(
         contact: String,
         isForList: Boolean = false,
+        isForRequest: Boolean = false,
     ): Result<String> = withContext(ioDispatcher) {
         allocationMutex.withLock {
             runSuspendCatching {
@@ -386,6 +417,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 val contactKey = normalizedPublicKey(contact)
                 val wipesBefore = locked { wipes }
                 val addressType = selectedAddressType()
+                val unsent = locked { it.unsentRequestAddress(contactKey, addressType) }.takeIf { isForRequest }
+                // Another phone on this wallet may have given it out too, and been paid at it.
+                if (unsent != null && !coreService.isAddressUsed(unsent)) return@runSuspendCatching unsent
                 val info = nextAvailableAddress(
                     addressType = addressType,
                     wipesBefore = wipesBefore,
@@ -398,6 +432,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         contactAssignmentHistory = current.contactAssignmentHistory +
                             (contactKey to current.contactAssignmentHistory[contactKey].orEmpty() + given),
                         unsentAddresses = current.unsentAddresses + listOfNotNull(info.address.takeIf { isForList }),
+                        unsentRequestAddresses = current.unsentRequestAddresses - setOfNotNull(unsent) +
+                            listOfNotNull(info.address.takeIf { isForRequest }),
                     )
                 }
                 info.address
