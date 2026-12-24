@@ -1147,14 +1147,17 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             { sut.nextReusableReceiveAddress() },
             { sut.currentOrRotatedPublicAddress(CONTACT_KEY) },
         )
+        var wipedVersion = 0L
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
             sut.clear()
+            wipedVersion = sut.backupStateVersion.value
             Result.success(AddressDerivationInfo("bcrt1qold", 1))
         }
         for ((index, allocate) in allocations.withIndex()) {
             allocate()
 
             assertEquals(PrivatePaykitReservationData(), reservationData.value, "$index")
+            assertEquals(wipedVersion, sut.backupStateVersion.value, "$index: nothing to back up")
         }
     }
 

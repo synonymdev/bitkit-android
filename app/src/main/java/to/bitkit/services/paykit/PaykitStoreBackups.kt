@@ -98,7 +98,7 @@ class PaykitStoreBackups @Inject constructor(
         asked = null
     }
 
-    /** No backup starts while the Pay screen is open, so none holds a payment up. */
+    /** No backup starts while the Pay screen is open, so none holds a payment up. Its result page doesn't count. */
     fun setPayScreenOpen(isOpen: Boolean) = isPayScreenOpen.update { isOpen }
 
     /**
