@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -118,7 +119,7 @@ class PaykitUsdtReviewTest {
         whenever(viewModel.state).thenReturn(state)
         val app = mock<AppViewModel>()
         whenever(app.takeInitialSubscriptionPaymentStart()).thenReturn(true)
-        var review by mutableStateOf(0)
+        var review by mutableIntStateOf(0)
         lateinit var back: OnBackPressedDispatcher
         composeRule.setContent {
             back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
