@@ -149,7 +149,7 @@ fun SendPendingScreen(
         { rate, approve -> viewModel.retryOriginal(rate) { attempt, fee -> retryOriginal(attempt, fee, approve) } },
     ) { onRetry ->
         SendPendingContent(
-            amount = if (observeResolution || isOnchain) uiState.amount else amount,
+            amount = if (observeResolution || isOnchain) uiState.amount else amount.takeIf { it > 0 },
             isOnchain = isOnchain,
             activityId = uiState.activityId,
             txid = uiState.currentTxid ?: txid,
@@ -385,7 +385,8 @@ private fun RecoveryRecipient(address: String, amountSats: Long) {
 
 @Composable
 internal fun SendPendingContent(
-    amount: Long,
+    /** In bitcoin, null for a payment in USDT. */
+    amount: Long?,
     isOnchain: Boolean,
     activityId: String?,
     onClose: () -> Unit,
@@ -421,7 +422,7 @@ internal fun SendPendingContent(
                     .verticalScroll(rememberScrollState()),
             ) {
                 VerticalSpacer(16.dp)
-                BalanceHeaderView(sats = amount, modifier = Modifier.fillMaxWidth())
+                amount?.let { BalanceHeaderView(sats = it, modifier = Modifier.fillMaxWidth()) }
                 recoveryError?.let {
                     VerticalSpacer(16.dp)
                     BodyM(it, color = Colors.White64)

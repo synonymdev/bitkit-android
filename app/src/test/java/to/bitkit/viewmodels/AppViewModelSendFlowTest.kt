@@ -16944,8 +16944,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
         openRequest(request, usdt)
         val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
-        // One that something may have paid already is on its way too, never "not sent".
-        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
+        // One whose end isn't known is on its way too, never "not sent".
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
 
         sut.sendPaykitUsdt(quote)
 
@@ -16959,6 +16959,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val otherAmount = runCatching { sut.sendPaykitUsdt(quote.copy(amount = 4_000_000u)) }
         assertIs<PaykitPaymentRefusedError>(otherAmount.exceptionOrNull())
         verifyBlocking(paykitRequests) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `a USDT request something may have paid already is pending, never submitted`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
+
+        sut.sendEffect.test {
+            assertFailsWith<PaykitPaymentChangedError> {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+            assertEquals(
+                SendEffect.NavigateToPending("", amount = 0L, observeResolution = false, isOnchain = false),
+                expectMostRecentItem(),
+            )
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a USDT request paid before closes its review and says so`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        for ((code, testTag) in paidBefore) {
+            openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            clearInvocations(toastManager)
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertFailsWith<PaykitPaymentChangedError>(code) {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
+        }
     }
 
     @Test
@@ -17105,6 +17143,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals("", effect.paymentHash)
         }
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a hardware payment for a request paid before closes Send and says so`() = test {
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        for ((code, testTag) in paidBefore) {
+            openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed), code)
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
+        }
     }
 
     // endregion
@@ -17806,7 +17860,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendEffect.NavigateToUsdtReview, awaitItem())
         }
         assertFalse(sut.sendUiState.value.canSwitchConfirmFundingSource)
-        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
         sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
 
         val plan = PaykitPaymentPlan(
@@ -18020,6 +18074,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val signedTx: String
         get() = requireNotNull(javaClass.getResourceAsStream("/hardware-signed-transaction.hex"))
             .bufferedReader().readText().trim()
+
+    /** What Paykit answers for a request another wallet paid or pays, with the message for it. */
+    private val paidBefore = mapOf(
+        "already_paid" to "AllowanceRequestPaidToast",
+        "being_handled_by_other_wallet" to "PaymentRequestPendingToast",
+    )
 
     private class Refusal(val code: String) : AppError("refused")
 

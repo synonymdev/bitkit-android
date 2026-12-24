@@ -746,7 +746,7 @@ class UsdtViewModel @Inject constructor(
             .onFailure { error ->
                 Logger.warn("Failed to send USDT with '${error.javaClass.simpleName}'", context = TAG)
                 if (error is PaykitPaymentChangedError) {
-                    // The review shows where the payment goes now, which needs its own quote and swipe.
+                    // Send left the review, or shows where the payment goes now, which needs its own quote and swipe.
                     _state.update { it.reset() }
                     return@launch
                 }
