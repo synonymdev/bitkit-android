@@ -1374,6 +1374,17 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the signer id of a resume that can't tell whether this phone still signs isn't kept`() = test {
+        // The backup may hold the ID of another phone's signer already, which a restore needs.
+        for (error in listOf(WalletException.NotSigner(), WalletException.RuntimeUnavailable())) {
+            resume(periodicWorkError = error)
+        }
+
+        assertEquals(2, signer.resumes)
+        verifyBlocking(walletService, never()) { keepSignerId(any(), any()) }
+    }
+
+    @Test
     fun `periodic work that finds the signer's records damaged restores them and resumes again`() = test {
         signer.outcome = AppApprovalOutcome.PENDING
         approve()

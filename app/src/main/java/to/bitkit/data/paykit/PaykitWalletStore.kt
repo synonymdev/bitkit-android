@@ -46,11 +46,7 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 
-    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept. Without a key
-    // there is nothing to forget, and none is made.
-    override fun forget() {
-        if (AndroidKeyStore.containsAlias(ALIAS)) keyStore.resetEncryptionKey()
-    }
+    override fun forget() = keyStore.deleteKey()
 }
 
 /**
@@ -283,7 +279,11 @@ class PaykitWalletStore internal constructor(
 
     private fun savedCipher(db: SQLiteDatabase): PaykitDataCipher? =
         db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getBlob(0) else null }
-            ?.let { PaykitDataCipher(opened { cipher.open(it) }) }
+            ?.let {
+                val key = opened { cipher.open(it) }
+                if (key.size != PaykitDataCipher.KEY_LENGTH) throw StorageException.Corrupt()
+                PaykitDataCipher(key)
+            }
 
     /** Makes the store's own key and saves it before the first value sealed with it. No other key ever replaces it. */
     private fun newCipher(db: SQLiteDatabase): PaykitDataCipher {
