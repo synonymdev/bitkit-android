@@ -1305,8 +1305,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             end(service)
 
-            inOrder(wallet) {
+            inOrder(wallet, requests) {
                 verifyBlocking(wallet, times(2)) { flush() }
+                // The backup and the next open tell what went out.
+                verifyBlocking(requests) { followDeliveries(wallet) }
                 verifyBlocking(wallet) { closes(this) }
             }
         }
