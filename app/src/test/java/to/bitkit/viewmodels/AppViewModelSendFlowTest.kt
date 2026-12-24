@@ -16729,6 +16729,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact whose apps send no private lists any more is reviewed again at its public address`() = test {
+        val public = onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS, isPublic = true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever { paykitRequests.isContact(testPublicKey) }.thenReturn(true)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        clearInvocations(toastManager)
+        stubContactDestinations(private = { refuse("no_private_lists") }, public = { listOf(public) })
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("no_private_lists"), null))
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        verify(toastManager, never()).enqueue(any())
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), eq(public.copy(amount = PaykitBitcoin.amount(5_000u))), any())
+        }
+    }
+
+    @Test
     fun `a contact reviewed at its public address stays public when its details are read again`() = test {
         val before = onchainDestination(1u).copy(isPublic = true)
         val after = before.copy(payload = OTHER_REGTEST_ADDRESS)

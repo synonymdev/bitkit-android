@@ -2884,8 +2884,8 @@ class AppViewModel @Inject constructor(
         val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
             paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
         }
-        if (!payment.isPublic || !paykitRequests.isContact(key)) return ask(payment.isPublic)
-        return PaykitContactPayment.privateFirst(paykitRequests, key, ask)
+        if (payment.isPublic && !paykitRequests.isContact(key)) return ask(true)
+        return PaykitContactPayment.privateWhileSent(paykitRequests, ask)
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */
