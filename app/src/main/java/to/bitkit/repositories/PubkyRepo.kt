@@ -3583,7 +3583,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching {
                 tearingDown {
                     var isRemovalOwed = publicKey != null
-                    if (isProfileDeleted) leavePaykit()
+                    if (isProfileDeleted) leavePaykit(publicKey)
                     // Both before the session they write through is revoked, and side by side, so that neither takes
                     // the other's time.
                     withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) {
@@ -3881,9 +3881,9 @@ class PubkyRepo @Inject constructor(
     }
 
     // Each of its steps has a limit of its own, and it goes on by itself past this one.
-    private suspend fun leavePaykit() {
+    private suspend fun leavePaykit(publicKey: String?) {
         runSuspendCatching {
-            withTimeoutOrNull(LEAVE_PAYKIT_TIMEOUT) { paykitWalletService.leave() }
+            withTimeoutOrNull(LEAVE_PAYKIT_TIMEOUT) { paykitWalletService.leave(publicKey) }
                 ?: Logger.warn("Gave up waiting for Paykit to leave", context = TAG)
         }.onFailure {
             Logger.error("Failed to leave Paykit", it, context = TAG)
