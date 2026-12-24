@@ -435,6 +435,18 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a failure in a look-up nobody waits for is logged, not left uncaught`() = test {
+        save(BEN)
+        remember(BEN)
+        val sut = createSut()
+        whenever(pubkyRepo.contactSave(any())).thenThrow(IllegalStateException("broken"))
+
+        assertTrue(sut.canRequest("pubky$BEN"))
+        runCurrent()
+    }
+
     @Test
     fun `loads the contacts again only while they were never loaded`() = test {
         val sut = createSut()
