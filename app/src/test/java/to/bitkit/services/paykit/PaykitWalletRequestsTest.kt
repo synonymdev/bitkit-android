@@ -425,10 +425,47 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitAutomaticPayResult.WAITING, pay())
         }
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(PaykitPaymentNews(), sut.paymentNews.value, "Paykit was told to pay nothing")
 
         sut.onRead(wallet, end)
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a payment call tells that it runs, and whether Paykit knows how it ended`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val decisions = listOf(
+            PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")) to true,
+            PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")) to true,
+            PaymentDecision.Error(WalletException.NotSent(failure("destination"))) to true,
+            PaymentDecision.Outcome(PaymentOutcome.PaidUnreported("attempt")) to false,
+            PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")) to false,
+            PaymentDecision.Error(WalletException.NotSent(failure("payment_in_progress"))) to false,
+            PaymentDecision.Error(WalletException.OutcomeUnknown(failure("timeout"))) to false,
+        )
+        for ((decision, isDecided) in decisions) {
+            for (isThrown in listOf(false, true)) {
+                val error = (decision as? PaymentDecision.Error)?.error
+                if (isThrown && error == null) continue
+                var isPaying = false
+                whenever(wallet.payRequest(any(), any())).thenAnswer {
+                    isPaying = sut.paymentNews.value.isPaying
+                    if (isThrown) throw checkNotNull(error)
+                    PaymentResult(decision, emptyList())
+                }
+                val undecided = sut.paymentNews.value.undecided
+
+                runCatching { sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)) }
+
+                val message = "$decision, thrown: $isThrown"
+                assertTrue(isPaying, message)
+                assertFalse(sut.paymentNews.value.isPaying, message)
+                assertEquals(if (isDecided) undecided else undecided + 1, sut.paymentNews.value.undecided, message)
+            }
+        }
     }
 
     @Test

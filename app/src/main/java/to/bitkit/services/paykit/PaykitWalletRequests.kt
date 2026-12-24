@@ -131,6 +131,7 @@ class PaykitWalletRequests internal constructor(
         private const val NO_DESTINATION = "no_destination"
         private const val DESTINATION_CHANGED = "destination_changed"
         private const val BLOCKED = "blocked"
+        private const val IN_PROGRESS = "payment_in_progress"
 
         /** Paykit's code for a rejection of a request already accepted, which a payment of it that failed did. */
         private const val ALREADY_ACCEPTED = "already_accepted"
@@ -937,6 +938,9 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment {
         var began: String? = null
         var isAnswered = false
+        // A call that gives no answer, or whose caller left, decided nothing.
+        var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false) }
+        journal.note { it.begun() }
         try {
             val answer = unlessUnknown(hasBegun = { began != null }) {
                 plans.during(plan) {
@@ -950,15 +954,33 @@ class PaykitWalletRequests internal constructor(
             val result = answer?.let { decide(it, wallet, hasBegun = began != null, isShown) }
                 ?: PaykitPayResult.Pending
             isAnswered = result !is PaykitPayResult.Pending
+            end = { it.ended(result.isDecided) }
             val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
             val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
             return PaykitPayment(result, attempt)
+        } catch (error: WalletException) {
+            end = { it.ended(isDecided = refusalCode(error) != IN_PROGRESS) }
+            throw error
+        } catch (error: NotBegun) {
+            end = { it.notBegun() }
+            throw error
         } finally {
             // Whatever its answer, Paykit may have kept the payment.
             onStoreChanged()
             if (!isAnswered) keepUnanswered(began, obligation)
+            journal.note(end)
         }
     }
+
+    // Whether Paykit wrote how the payment ended, or made none. Else it has to ask, also about an earlier one of the
+    // same request.
+    private val PaykitPayResult.isDecided: Boolean
+        get() = when (this) {
+            is PaykitPayResult.Outcome -> outcome is PaymentOutcome.Paid || outcome is PaymentOutcome.Failed
+            is PaykitPayResult.MayBePaid -> true
+            is PaykitPayResult.Pending -> false
+            is PaykitPayResult.Refused -> code != IN_PROGRESS
+        }
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
@@ -1723,6 +1745,15 @@ class PaykitWalletRequests internal constructor(
             .onFailure { Logger.warn("Failed to read the Paykit payments still open", it, context = TAG) }
         return journal.open
     }
+
+    /** What happened around the payments since the app started. */
+    val paymentNews: StateFlow<PaykitPaymentNews> get() = journal.news
+
+    /** The user came back to the app, or the app got back online. */
+    fun onReturn() = journal.note { it.copy(returns = it.returns + 1) }
+
+    /** The payments [wallet] keeps, as of the last news. */
+    suspend fun payments(wallet: NativeWallet): List<PaymentEntry> = paymentsRead.of(wallet)
 
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }

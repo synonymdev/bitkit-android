@@ -12,11 +12,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
@@ -53,10 +57,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletPaymentMethodTest {
     companion object {
         private const val INVOICE = "lnbcrt1invoice"
@@ -932,6 +938,28 @@ class PaykitWalletPaymentMethodTest {
 
         assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
         assertEquals(PaykitMethodAttempt.State.PAID, journal().attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `an open attempt is looked up when a payment changed, else less and less often, until it ended`() = runTest {
+        rails.payError = IllegalStateException("timeout")
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        val lookedUpAt = mutableListOf<Long>()
+        rails.onRead = { lookedUpAt += testScheduler.currentTime / 1_000 }
+        val following = launch { sut.followOpenAttempts(journal.open) }
+        advanceTimeBy(40.seconds)
+        assertEquals(listOf(5L, 15, 35), lookedUpAt)
+        assertEquals(emptyMap(), journal.news.value.results)
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        rails.paymentChanges.emit(Unit)
+        runCurrent()
+        assertEquals(40L, lookedUpAt.last())
+        assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
+
+        advanceTimeBy(1.hours)
+        assertEquals(4, lookedUpAt.size)
+        following.cancel()
     }
 
     @Test
@@ -2407,6 +2435,7 @@ class PaykitWalletPaymentMethodTest {
         val paidAddresses = mutableSetOf<String>()
         var historyError: Throwable? = null
         var onRead: suspend () -> Unit = {}
+        override val paymentChanges = MutableSharedFlow<Unit>()
 
         override fun isNodeRunning() = nodeRuns
         override fun spendableSats() = spendable
