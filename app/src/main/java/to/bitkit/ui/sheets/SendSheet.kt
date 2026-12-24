@@ -319,10 +319,20 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     }
 }
 
-/** Shows [route] in place of the PIN or signing of the send before it. */
+/** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute) {
     leaveSendApproval()
-    navigateTo(route)
+    // QuickPay that is shown takes the next payment itself.
+    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    if (route == SendRoute.QuickPay) leavePayableScreens()
+    navigateTo(route) { popUpTo<SendRoute.Confirm> { inclusive = true } }
+}
+
+/** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
+private fun NavController.leavePayableScreens() {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
+    while (popBackStack(SendRoute.Confirm, inclusive = true)) Unit
+    while (popBackStack<SendRoute.Error>(inclusive = true)) Unit
 }
 
 private fun NavController.leaveSendApproval() {
@@ -965,7 +975,7 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     WithdrawConfirmScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { if (!navController.popBackStack()) appViewModel.hideSheet() },
                         onConfirm = { appViewModel.onConfirmWithdraw() },
                     )
                 }

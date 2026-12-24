@@ -182,6 +182,82 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `QuickPay and a withdrawal leave no earlier review behind`() {
+        setContent(SendRoute.Recipient)
+        val shown = listOf(
+            listOf(SendRoute.Confirm),
+            listOf(SendRoute.Confirm, SendRoute.PinCheck),
+            listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L)),
+        )
+        for (screens in shown) {
+            for (route in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+                for (isOnlyReview in listOf(true, false)) {
+                    show(listOfNotNull(SendRoute.Recipient.takeUnless { isOnlyReview }) + screens)
+
+                    composeRule.runOnUiThread { navController.navigateOverSendApproval(route) }
+                    composeRule.waitForIdle()
+
+                    val name = "$route over $screens"
+                    val lower = navController.previousBackStackEntry?.destination
+                    assertTrue(navController.currentDestination?.hasRoute(route::class) == true, name)
+                    assertEquals(isOnlyReview, lower == null, name)
+                    assertEquals(!isOnlyReview, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `QuickPay leaves no screen behind that can pay`() {
+        setContent()
+        val failure = SendRoute.Error(retryRoute = SendRetryRoute.QuickPay)
+        val shown = listOf(
+            listOf(SendRoute.Amount),
+            listOf(SendRoute.Amount, SendRoute.Confirm),
+            listOf(failure),
+            listOf(failure, SendRoute.Amount, SendRoute.Confirm, SendRoute.Amount, SendRoute.Confirm),
+        )
+        for (screens in shown) {
+            for (start in listOf(null, SendRoute.Recipient)) {
+                show(listOfNotNull(start) + screens)
+
+                composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.QuickPay) }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(navController.currentDestination?.hasRoute<SendRoute.QuickPay>() == true, "$screens")
+                assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, "$screens")
+                assertEquals(start == null, lower == null, "$screens")
+            }
+        }
+    }
+
+    @Test
+    fun `QuickPay that is shown takes the next payment itself`() {
+        setContent()
+        show(listOf(SendRoute.QuickPay))
+        val shown = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.QuickPay) }
+        composeRule.waitForIdle()
+
+        assertEquals(shown, navController.currentBackStackEntry?.id)
+        assertNull(navController.previousBackStackEntry)
+    }
+
+    /** Leaves only [screens] open, the last one on top. */
+    private fun show(screens: List<SendRoute>) {
+        composeRule.runOnUiThread {
+            screens.forEachIndexed { index, route ->
+                navController.navigateTo(route) {
+                    if (index == 0) popUpTo(navController.graph.id) { inclusive = true }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
     fun `another send's screen stays open when the swipe before it is refused`() {
         setContent()
         composeRule.runOnUiThread { navController.navigateTo(SendRoute.WithdrawConfirm) }
