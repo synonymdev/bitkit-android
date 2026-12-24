@@ -112,6 +112,7 @@ class SendPendingViewModel @Inject constructor(
                         return@onSuccess
                     }
                     if (current.matchesOriginalRoute(original)) {
+                        onEndShown(original, isPaid = true)
                         _uiState.update {
                             it.copy(
                                 recoveredTxid = current.txid.takeUnless { current.isTransfer },
@@ -125,6 +126,11 @@ class SendPendingViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    // Paykit hears of this end later, and would tell it again.
+    private fun onEndShown(attempt: OnchainSendAttempt, isPaid: Boolean) {
+        attempt.paykitAttemptId?.let { pendingPaymentRepo.showedEnd(it, isPaid) }
     }
 
     private fun showRefusal(original: OnchainSendAttempt, current: OnchainSendAttempt?) {
@@ -165,6 +171,7 @@ class SendPendingViewModel @Inject constructor(
                         ?.takeIf {
                             it.hasPositiveEvidence && it.localFollowupComplete && it.matchesOriginalRoute(original)
                         }
+                    if (completed != null) onEndShown(original, isPaid = true)
                     _uiState.update {
                         if (it.recoveredTxid != null || it.recoveredTransfer != null) return@update it
                         it.copy(
@@ -260,6 +267,7 @@ class SendPendingViewModel @Inject constructor(
             approveRelease = { approveRelease(it, requiresPin, useBiometrics) },
             notePaykitRelease = paykitRetry::noteReleased.takeIf { _uiState.value.isPaykitSend },
         ).onSuccess {
+            onEndShown(attempt, isPaid = false)
             _uiState.update {
                 it.copy(isAbandoning = false, abandoned = true, abandonableAttempt = null, recoveryAttempt = null)
             }

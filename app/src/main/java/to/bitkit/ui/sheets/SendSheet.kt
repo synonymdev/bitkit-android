@@ -283,7 +283,7 @@ internal fun NavController.navigateToSendError(route: SendRoute.Error) {
     currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
         ?.savedStateHandle
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
-    navigateTo(route)
+    navigateTo(route) { popUpTo<SendRoute.Pending> { inclusive = true } }
 }
 
 /** Goes back to the review from the screens a swipe opened, and resets it for another swipe. */

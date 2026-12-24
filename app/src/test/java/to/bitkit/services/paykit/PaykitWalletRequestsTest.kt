@@ -1065,6 +1065,20 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    @Test
+    fun `the end of a payment is waited for until its method knows it`() = runTest {
+        val journal = sut.journal
+        journal.begin(lightningAttempt())
+        val end = async(UnconfinedTestDispatcher(testScheduler)) { sut.endOf("attempt") }
+        journal.begin(lightningAttempt().copy(attemptId = "another"))
+        assertFalse(end.isCompleted)
+
+        val paid = journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+
+        assertEquals(paid, end.await())
+        assertNull(sut.endOf("unknown"))
+    }
+
     private fun recordingEffects(onApply: (PaymentOutcome, Boolean) -> Unit) = object : PaykitOutcomeEffects {
         override suspend fun apply(
             outcome: PaymentOutcome,

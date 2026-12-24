@@ -30,6 +30,8 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.UsdtQuote
+import com.synonym.bitkitcore.UsdtTransfer
+import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
@@ -15583,6 +15585,166 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNotNull(pending.consumeResolution("010203"), "The pending screen takes it")
         if (sut.transactionSheet.value != NewTransactionSheetDetails.EMPTY) told += "sheet"
         return told
+    }
+
+    @Test
+    fun `the end of a payment nothing reports to its pending screen is told only once that is closed`() = test {
+        val pending = usePendingPayments()
+        for (way in PendingWay.entries) {
+            for (outcome in listOf(PaymentOutcome.Paid("attempt", null), PaymentOutcome.Failed("attempt", "no route"))) {
+                val name = if (outcome is PaymentOutcome.Paid) "PAID" else "FAILED"
+                for (isOpen in listOf(true, false)) {
+                    val told = mutableListOf<String>()
+                    openPending(way)
+                    if (!isOpen) sut.hideSheet()
+
+                    outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null)
+
+                    assertEquals(if (isOpen) emptyList() else listOf(name), told, "$way $name, open: $isOpen")
+                    sut.hideSheet()
+                    advanceUntilIdle()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a pending on-chain payment shows how it ended, which isn't told again once it is closed`() = test {
+        val pending = usePendingPayments()
+        for (way in listOf(PendingWay.SAVINGS, PendingWay.HARDWARE)) {
+            for (state in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.FAILED)) {
+                val end = CompletableDeferred<PaykitMethodAttempt?>()
+                whenever { paykitRequests.endOf("attempt") }.doSuspendableAnswer { end.await() }
+                val txid = "$way $state"
+                val case = "$way, $state"
+                openPending(way)
+
+                sut.sendEffect.test {
+                    end.complete(paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN, txid = txid).copy(state = state))
+                    advanceUntilIdle()
+                    expectNoEvents()
+                    sut.onPaymentResultShown(true)
+                    if (state == PaykitMethodAttempt.State.PAID) {
+                        assertEquals(SendEffect.PaymentSuccess, awaitItem(), case)
+                    } else {
+                        assertIs<SendEffect.NavigateToError>(awaitItem(), case)
+                    }
+                }
+                if (state == PaykitMethodAttempt.State.PAID) {
+                    val shown = sut.successSendUiState.value
+                    assertEquals(NewTransactionSheetType.ONCHAIN to txid, shown.type to shown.paymentHashOrTxId, case)
+                    assertEquals(HARDWARE_WALLET_ID.takeIf { way == PendingWay.HARDWARE }, shown.activityWalletId, case)
+                }
+                sut.onPaymentResultShown(false)
+                sut.hideSheet()
+
+                val notShown = if (state == PaykitMethodAttempt.State.PAID) "FAILED" else "PAID"
+                assertEquals(listOf(notShown), toldPaidAndFailed(pending), case)
+            }
+        }
+    }
+
+    @Test
+    fun `a payment that ends once its pending screen is closed opens nothing`() = test {
+        val pending = usePendingPayments()
+        for (way in listOf(PendingWay.SAVINGS, PendingWay.HARDWARE)) {
+            val end = CompletableDeferred<PaykitMethodAttempt?>()
+            whenever { paykitRequests.endOf("attempt") }.doSuspendableAnswer { end.await() }
+            openPending(way)
+            sut.onPaymentResultShown(true)
+            sut.hideSheet()
+
+            sut.sendEffect.test {
+                end.complete(
+                    paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN, txid = "$way")
+                        .copy(state = PaykitMethodAttempt.State.PAID),
+                )
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+
+            assertEquals(listOf("FAILED", "PAID"), toldPaidAndFailed(pending), "$way")
+        }
+    }
+
+    @Test
+    fun `a USDT payment isn't told again once its screen showed how the transfer ended`() = test {
+        val pending = usePendingPayments()
+        val cases = mapOf(
+            UsdtTransferStatus.PENDING to listOf("FAILED", "PAID"),
+            UsdtTransferStatus.CONFIRMED to listOf("FAILED"),
+            UsdtTransferStatus.FAILED to listOf("PAID"),
+        )
+        for ((status, told) in cases) {
+            openPending(PendingWay.USDT)
+            val transfer = mock<UsdtTransfer> {
+                on { id } doReturn "quote"
+                on { this.status } doReturn status
+            }
+            usdtState.update { it.copy(transfers = persistentListOf(transfer)) }
+
+            sut.hideSheet()
+
+            assertEquals(told, toldPaidAndFailed(pending), "$status")
+        }
+    }
+
+    /** Which of both ends the payment could have Paykit's notices tell. */
+    private suspend fun toldPaidAndFailed(pending: PendingPaymentRepo): List<String> {
+        val told = mutableListOf<String>()
+        val effects = outcomeEffects(pending, told)
+        effects.apply(PaymentOutcome.Failed("attempt", "no route"), payment = null, attempt = null)
+        effects.apply(PaymentOutcome.Paid("attempt", null), payment = null, attempt = null)
+        return told
+    }
+
+    private enum class PendingWay { SAVINGS, HARDWARE, USDT, UNKNOWN_INVOICE }
+
+    private fun usePendingPayments(): PendingPaymentRepo {
+        val pending = PendingPaymentRepo()
+        whenever(context.getString(any())).thenReturn("text")
+        sut.viewModelScope.cancel()
+        sut = createViewModel(pendingPaymentRepo = pending)
+        return pending
+    }
+
+    /** Pays a request that Paykit doesn't know the end of yet, and that nothing but Paykit tells the app of. */
+    private suspend fun TestScope.openPending(way: PendingWay) {
+        val rail = when (way) {
+            PendingWay.SAVINGS, PendingWay.HARDWARE -> PaykitMethodAttempt.Rail.ONCHAIN
+            PendingWay.USDT -> PaykitMethodAttempt.Rail.USDT
+            PendingWay.UNKNOWN_INVOICE -> PaykitMethodAttempt.Rail.LIGHTNING
+        }
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, paykitAttempt(rail)))
+        when (way) {
+            PendingWay.SAVINGS -> {
+                balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+                openRequest(incomingRequest(), onchainDestination(2_000u))
+                confirmCurrentPayment()
+            }
+
+            PendingWay.HARDWARE -> {
+                openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+                val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+                assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed))
+            }
+
+            PendingWay.USDT -> {
+                usdtState.value = UsdtWalletState(balance = 50_000_000u)
+                openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+
+            PendingWay.UNKNOWN_INVOICE -> {
+                val bolt11 = "lnbcrt1unknowninvoice"
+                stubLightningScan(bolt11, 2_000u)
+                balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+                openRequest(incomingRequest(), lightningDestination(bolt11))
+                confirmCurrentPayment()
+            }
+        }
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        advanceUntilIdle()
     }
 
     private fun outcomeEffects(pending: PendingPaymentRepo, told: MutableList<String>) = PaykitAppOutcomeEffects(

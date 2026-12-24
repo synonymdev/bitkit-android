@@ -1731,6 +1731,13 @@ class PaykitWalletRequests internal constructor(
         return journal.open
     }
 
+    /** Waits until the payment of [attemptId] is known to have ended and returns it, or null when none is kept. */
+    suspend fun endOf(attemptId: String): PaykitMethodAttempt? = withContext(ioDispatcher) {
+        openPayments().first { attemptId !in it }
+        runCatching { journal.attempt(attemptId) }.getOrNull()
+            ?.takeIf { it.state != PaykitMethodAttempt.State.SUBMITTING }
+    }
+
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }
 
