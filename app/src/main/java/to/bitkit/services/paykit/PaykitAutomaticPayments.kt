@@ -228,8 +228,10 @@ class PaykitAutomaticPayments internal constructor(
         if (isAtEnd) reads.trySend(Unit)
     }
 
+    private suspend fun receivedRequests() = requests().receivedRequests(isShared = false)
+
     private suspend fun awaitEnd(paying: List<PaykitAllowance>) =
-        unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
+        unanswered(receivedRequests(), paying).filter { paying.anyCovers(it) }.forEach(::startWait)
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
@@ -280,7 +282,7 @@ class PaykitAutomaticPayments internal constructor(
             kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
         }
         if (active == null || !requests().isSynced) return emptyList()
-        val (ended, open) = requests().receivedRequests().partition { it.status in ENDED }
+        val (ended, open) = receivedRequests().partition { it.status in ENDED }
         val answered = requests().triedRequests() + settled
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
@@ -382,7 +384,7 @@ class PaykitAutomaticPayments internal constructor(
 
     /** Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. */
     private suspend fun isStillUnanswered(request: PaykitIncomingRequest, paying: List<PaykitAllowance>): Boolean {
-        val current = requests().receivedRequests().firstOrNull { it.key == request.key } ?: return false
+        val current = receivedRequests().firstOrNull { it.key == request.key } ?: return false
         // The payment that asks this holds the request, so it reads as being paid.
         val isHeld = current.status == PaykitIncomingRequest.Status.BEING_PAID &&
             requests().isPayingAutomatically(current.key)
@@ -396,7 +398,7 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun payCovered(atStart: List<PaykitAllowance>) {
         // Allowances pay only bitcoin amounts.
-        val unanswered = unanswered(requests().receivedRequests(), atStart)
+        val unanswered = unanswered(receivedRequests(), atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {

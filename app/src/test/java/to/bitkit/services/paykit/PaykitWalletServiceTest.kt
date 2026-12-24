@@ -1748,6 +1748,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a sending pass lets the lists be read first, but not for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        val followed = CompletableDeferred<Unit>()
+        whenever(requests.afterReceive(wallet)).doSuspendableAnswer { followed.await() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
+        verifyBlocking(wallet, never()) { flush() }
+
+        followed.complete(Unit)
+        runCurrent()
+        inOrder(requests, wallet) {
+            verifyBlocking(requests) { afterReceive(wallet) }
+            verifyBlocking(requests) { readLists(wallet) }
+            verifyBlocking(wallet) { flush() }
+        }
+
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
+        service.sendQueued()
+        advanceTimeBy(2.seconds)
+        verifyBlocking(wallet, times(1)) { flush() }
+        runCurrent()
+        verifyBlocking(wallet, times(2)) { flush() }
+    }
+
+    @Test
     fun `what a change in the app queues goes out at once and holds up nothing, whatever is being sent`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

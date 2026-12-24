@@ -126,6 +126,9 @@ class PaykitWalletService @Inject constructor(
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5
         private val RETRY_DELAY = 30.seconds
+
+        /** The longest a sending pass lets the lists be read before it. */
+        private val LISTS_FIRST = 2.seconds
         private val LISTING_DELAY = 1.seconds
 
         /** How long a profile deletion waits for the homeserver to take the public endpoints down. */
@@ -414,6 +417,9 @@ class PaykitWalletService @Inject constructor(
     private var sendPasses: PaykitSendPasses? = null
 
     private val readsBegun = AtomicLong()
+
+    // The number of the last feed read whose requests and payments were gone through.
+    private val followedRead = MutableStateFlow(0L)
 
     // The reads begun when the Allowances were last looked at.
     private var allowancesSeenAt = 0L
@@ -1580,13 +1586,28 @@ class PaykitWalletService @Inject constructor(
             launch {
                 besideFeed("follow whether public endpoints are shared") { publicEndpoints.get().followSharing(wallet) }
             }
-            launch { passes.run { besideFeed("send what waits for contacts") { wallet.flush() } } }
+            launch {
+                passes.run {
+                    besideFeed("send what waits for contacts") {
+                        withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) { reads.value?.number ?: 0 } }
+                        wallet.flush()
+                    }
+                }
+            }
             // They go by the last read when several came meanwhile.
             launch { reads.filterNotNull().collect { besideFeed("follow a feed read") { followRead(wallet, it) } } }
             launch { reads.filterNotNull().collect { besideFeed("publish endpoints") { publish(wallet, it) } } }
         }
         readFeed(wallet, passes) { reads.value = it }
         beside.cancel()
+    }
+
+    // The wallet takes one call at a time, so the lists that show what the feed or the user just changed would wait
+    // for a pass that came first. Nothing keeps a pass waiting for good, though.
+    private suspend fun readLists(wallet: NativeWallet, lastRead: () -> Long) {
+        followedRead.first { it >= lastRead() }
+        runSuspendCatching { requests.get().readLists(wallet) }
+            .onFailure { Logger.debug("Read no lists before sending: '${describe(it)}'", context = TAG) }
     }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.
@@ -1815,6 +1836,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun followRead(wallet: NativeWallet, read: FeedRead) {
         if (read.isRead) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet)
+        followedRead.value = read.number
         allowances.get().afterReceive(wallet)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)

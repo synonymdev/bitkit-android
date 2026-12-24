@@ -2219,6 +2219,52 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `all who ask after the same news share one read of the lists`() = runTest {
+        val requests = requestList(request(1, OneTimeRequestStatus.OPEN))
+        val reading = CompletableDeferred<Unit>()
+        whenever(wallet.requests()).doSuspendableAnswer {
+            reading.await()
+            requests
+        }
+        val screens = List(2) { async { sut.incomingRequests() } }
+        runCurrent()
+        reading.complete(Unit)
+        assertEquals(1, screens.awaitAll().distinct().single().size)
+        sut.listedKeys()
+        sut.duePayments()
+        sut.recurringRequests()
+        sut.readLists(wallet)
+        verify(wallet, times(1)).requests()
+        verify(wallet, times(1)).recurringRequests()
+
+        sut.notifyChanged()
+        sut.readLists(wallet)
+        sut.receivedRequests()
+        verify(wallet, times(2)).requests()
+
+        sut.onRead(wallet, receiveReport())
+        sut.receivedRequests()
+        sut.recurringRequests()
+        verify(wallet, times(3)).requests()
+        verify(wallet, times(3)).recurringRequests()
+
+        // What an Allowance must leave to the user, or may pay, can come with a read that is still under way.
+        sut.requestsOf(PAYER)
+        sut.receivedRequests(isShared = false)
+        verify(wallet, times(5)).requests()
+    }
+
+    @Test
+    fun `a list that couldn't be read is read again by the next who asks`() = runTest {
+        whenever(wallet.requests()).thenAnswer { throw WalletException.RetryLater(failure("records_not_listed")) }
+        assertFailsWith<WalletException.RetryLater> { sut.receivedRequests() }
+
+        val requests = requestList(request(1, OneTimeRequestStatus.OPEN))
+        doReturn(requests).whenever(wallet).requests()
+        assertEquals(1, sut.receivedRequests().size)
+    }
+
+    @Test
     fun `a receive reloads the lists only when it brought events`() = runTest {
         val changes = changesSeen()
 
