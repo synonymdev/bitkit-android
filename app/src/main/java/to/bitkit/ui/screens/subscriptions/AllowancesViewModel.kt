@@ -105,8 +105,8 @@ class AllowancesViewModel @Inject constructor(
         pubkyRepo.contacts,
         targetsRepo.targets.map { it.targets }.onStart { emit(emptyList()) },
     ) { contacts, targets ->
-        contacts.filter { contact ->
-            targets.any { PubkyPublicKeyFormat.matches(it.publicKey, contact.publicKey) }
+        targets.mapNotNull { target ->
+            contacts.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, target.publicKey) }
         }.map { it.withNameFallback() }.toImmutableList()
     }
 

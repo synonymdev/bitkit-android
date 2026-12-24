@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -86,7 +87,8 @@ class PaykitRequestTargetsRepo internal constructor(
     /**
      * The contacts to offer. Those that had an app at their last look-up come at once and are looked up again once per
      * start of the app, the others on every collection. A contact is left out only when its pubky shows no app that
-     * could receive a request; one that can't be checked is offered, as sending is what decides.
+     * could receive a request; one that can't be checked is offered, as sending is what decides. The contacts already
+     * offered keep their place when others follow.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val targets: Flow<PaykitPaymentRequestTargets> = combine(
@@ -116,7 +118,7 @@ class PaykitRequestTargetsRepo internal constructor(
             val left = offered - outdated.await()
             if (left != offered) emit(targets(left, PaykitPaymentRequestTargetsStatus.Loaded))
         }
-    }.flowOn(ioDispatcher)
+    }.runningReduce { shown, next -> next.inPlacesOf(shown) }.flowOn(ioDispatcher)
 
     /** Loads the saved contacts again when they were never loaded, which retries a failed load. */
     suspend fun loadContactsIfNeeded() = withContext(ioDispatcher) {
@@ -152,6 +154,9 @@ class PaykitRequestTargetsRepo internal constructor(
             else -> null
         }
     }
+
+    private fun PaykitPaymentRequestTargets.inPlacesOf(shown: PaykitPaymentRequestTargets) =
+        copy(targets = shown.targets.intersect(targets.toSet()).union(targets).toList())
 
     // Those of [publicKeys] that had an app at their last look-up. One looked up since the app started counts only as
     // the same save, which a contact removed and saved again isn't.

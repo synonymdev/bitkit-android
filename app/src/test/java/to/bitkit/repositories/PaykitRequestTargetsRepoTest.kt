@@ -354,6 +354,25 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the contacts shown keep their place when the others arrive`() = test {
+        save(ANNA, BEN, CARL)
+        remember(BEN)
+        listOf(ANNA, BEN, CARL).forEach { apps(it, CONNECTED) }
+        val sut = createSut()
+
+        sut.targets.test {
+            assertEquals(loading(BEN), awaitItem())
+            assertEquals(loaded(BEN, ANNA, CARL), awaitItem())
+            // Also when the list is read again meanwhile.
+            contacts.update { it.reversed() }
+            assertEquals(loaded(BEN, ANNA, CARL), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(loaded(CARL, BEN, ANNA), sut.targets.first())
+    }
+
+    @Test
     fun `a list left before its check ended keeps what was found by then`() = test {
         save(ANNA, BEN)
         apps(ANNA, CONNECTED)
