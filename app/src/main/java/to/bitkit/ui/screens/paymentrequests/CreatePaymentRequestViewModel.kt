@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -114,6 +116,12 @@ class CreatePaymentRequestViewModel @Inject constructor(
         }
         viewModelScope.launch {
             requests.changes.collect { refreshSent() }
+        }
+        viewModelScope.launch {
+            _uiState.map { state -> state.payer.takeIf { state.needsOnchainAddress } }
+                .distinctUntilChanged()
+                .filterNotNull()
+                .collectLatest { walletRepo.prepareRequestAddress(it) }
         }
     }
 
@@ -278,6 +286,14 @@ data class CreatePaymentRequestUiState(
         get() {
             val excluded = excludedMethods.flatMapTo(mutableSetOf()) { it.endpoints(receivingMethods) }
             return availableMethods.filter { it !in excluded }.toImmutableList()
+        }
+
+    /** Whether this request takes an on-chain address as filled in so far. While it has no amount, any may follow. */
+    val needsOnchainAddress: Boolean
+        get() {
+            val methods = if (amount.atomic == 0uL) receivingMethods else availableMethods
+            return PaykitPaymentOption.Savings !in excludedMethods &&
+                PaykitPaymentOption.Savings.endpoints(methods).isNotEmpty()
         }
 
     val canSend: Boolean get() = amount.atomic > 0uL && selectedMethods.isNotEmpty()

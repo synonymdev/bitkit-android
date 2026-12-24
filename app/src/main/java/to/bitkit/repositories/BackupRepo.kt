@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -1238,13 +1239,17 @@ class BackupRepo @Inject constructor(
 
     /**
      * Uploads the wallet backup before an address just recorded as a contact's goes out to them, so a restore still
-     * knows whose it is. Waits a short time: while the backup server can't be reached the address goes out all the
-     * same, and the backup stays due. Returns whether a backup with the address was uploaded in that time.
+     * knows whose it is. One [started] since it was recorded will do, unless that failed. Waits a short time: while the
+     * backup server can't be reached the address goes out all the same, and the backup stays due. Returns whether a
+     * backup with the address was uploaded in that time.
      */
-    suspend fun backUpWalletBeforeSending(): Boolean {
-        val upload = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
-        return withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.await() } ?: false
-    }
+    suspend fun backUpWalletBeforeSending(started: Deferred<Boolean>? = null): Boolean =
+        withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) {
+            started?.await() == true || startWalletBackup().await()
+        } ?: false
+
+    /** Uploads the wallet backup in the background, also once the caller is gone. Tells whether it was uploaded. */
+    fun startWalletBackup(): Deferred<Boolean> = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
 
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
         performExplicitBackup(BackupCategory.USDT_RECOVERY, snapshot)
