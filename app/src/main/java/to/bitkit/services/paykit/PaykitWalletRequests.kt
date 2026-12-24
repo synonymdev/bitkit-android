@@ -1367,7 +1367,10 @@ class PaykitWalletRequests internal constructor(
             .filter { it.status in ENDED || it.receipt != null || PaykitIncomingRequest.isContradictory(it) }
             .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
-        closeEndedPeriods(wallet)
+    }
+
+    private suspend fun closeBlockedRequests(wallet: NativeWallet) {
+        if (beingPaid().isEmpty()) return
         val blocked = blockedRead.of(wallet)
         closeRequests { key -> blocked.any(key::startsWith) }
     }
@@ -1777,11 +1780,14 @@ class PaykitWalletRequests internal constructor(
         stopEndedPayments(wallet)
     }
 
-    private suspend fun stopEndedPayments(wallet: NativeWallet) {
-        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
-            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
+    // Each by itself, so a list that can't be read leaves the others checked.
+    private suspend fun stopEndedPayments(wallet: NativeWallet) =
+        listOf(::closeEndedRequests, ::closeEndedPeriods, ::closeBlockedRequests).forEach { close ->
+            runSuspendCatching { close(wallet) }.onFailure {
+                val reason = PaykitWalletService.describe(it)
+                Logger.warn("Failed to check the requests being paid: '$reason'", context = TAG)
+            }
         }
-    }
 
     /** Reads what the lists show since the last news, unless one of them did already. */
     suspend fun readLists(wallet: NativeWallet) {

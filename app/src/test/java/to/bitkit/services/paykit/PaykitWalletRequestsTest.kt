@@ -800,6 +800,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment to a payee who was blocked ends also while the requests can't be read`() = runTest {
+        val payment = PaykitReviewedRequest(PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH)), null)
+        sut.journal.running.start("attempt", payment)
+        whenever(wallet.requests()).thenAnswer { throw WalletException.RetryLater(failure("store_busy")) }
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        sut.showRead(wallet, hasEvents = false)
+
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, payment.refusal)
+    }
+
+    @Test
     fun `a payment in doubt goes out again only while its request's payee isn't blocked`() = runTest {
         val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
         val send = refusedPaykitSend("attempt")
