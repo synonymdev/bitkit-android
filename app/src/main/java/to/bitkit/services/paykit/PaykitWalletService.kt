@@ -1526,9 +1526,10 @@ class PaykitWalletService @Inject constructor(
     private suspend fun withdrawLists(wallet: NativeWallet) {
         runSuspendCatching {
             withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) {
-                // Paykit only keeps the withdrawals until it is told to send, and no feed read follows.
-                var isLeft = contactLists.get().withdrawAll(wallet)
-                while (isLeft) isLeft = wallet.flush()
+                contactLists.get().withdrawAll(wallet)
+                // Paykit only keeps these until it is told to send, like a payment's proof or a request made just
+                // before. No feed read follows, and a deletion takes the store.
+                while (wallet.flush()) Unit
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }

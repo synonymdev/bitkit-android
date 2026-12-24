@@ -211,7 +211,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val locksReaders = mock<PaykitLocksReaders>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val contactLists = mock<PaykitContactLists> {
-        on { withdrawAll(any()) } doReturn false
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
             it.getArgument<suspend () -> Any?>(2)()
@@ -868,7 +867,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
         whenever(contactLists.withdrawAll(any())).doSuspendableAnswer {
             withdrawn.await()
-            false
         }
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
@@ -1244,10 +1242,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
-        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer {
-            delay(2.seconds)
-            true
-        }
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { delay(2.seconds) }
         service.runWallet(wallet)
         runCurrent()
         // The first sends the others' withdrawals, and only a contact who can't be reached is left.
@@ -1263,6 +1258,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(contactLists).withdrawAll(wallet)
         order.verify(wallet, times(2)).flush()
         order.verify(wallet).shutdown()
+    }
+
+    @Test
+    fun `a sign-out and a profile deletion send what still waits, also with no list to withdraw`() = feedTest {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val ends = listOf<Pair<suspend (PaykitWalletService) -> Unit, suspend (NativeWallet) -> Unit>>(
+            Pair({ it.signOut() }, { it.shutdown() }),
+            Pair({ it.leave(ALICE) }, { it.leaveDispatch(any()) }),
+        )
+        for ((end, closes) in ends) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
+            service.runWallet(wallet)
+            runCurrent()
+            // As the proof of a payment made just before, and more than one flush sends.
+            val answers = ArrayDeque(listOf(true, false))
+            whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() }
+            clearInvocations(wallet)
+
+            end(service)
+
+            inOrder(wallet) {
+                verifyBlocking(wallet, times(2)) { flush() }
+                verifyBlocking(wallet) { closes(this) }
+            }
+        }
     }
 
     @Test
