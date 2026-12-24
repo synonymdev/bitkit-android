@@ -35,57 +35,22 @@ class SendConfirmApprovalTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private val reviewed = SendUiState(
+        address = "bcrt1qreviewed",
+        amount = 50_000u,
+        isAmountInputValid = true,
+        payMethod = SendMethod.ONCHAIN,
+    )
+    private val opened = reviewed.copy(session = 1L, address = "bcrt1qopened")
+    private var shown by mutableStateOf(reviewed)
+    private var isNodeRunning by mutableStateOf(true)
+    private val released = mutableListOf<SendUiState>()
+    private val approvals = mutableListOf<Boolean>()
+    private val events = mutableListOf<SendEvent>()
+
     @Test
     fun `a node stop during a released swipe ends its approval`() {
-        var isNodeRunning by mutableStateOf(true)
-        val state = SendUiState(
-            address = "bcrt1qtest",
-            amount = 50_000u,
-            isAmountInputValid = true,
-            payMethod = SendMethod.ONCHAIN,
-        )
-        val released = mutableListOf<SendUiState>()
-        val approvals = mutableListOf<Boolean>()
-        val settings = mock<SettingsViewModel> {
-            on { isPinEnabled } doReturn MutableStateFlow(false)
-            on { isPinForPaymentsEnabled } doReturn MutableStateFlow(false)
-            on { isBiometricEnabled } doReturn MutableStateFlow(false)
-        }
-        composeRule.setContent {
-            CompositionLocalProvider(
-                LocalInspectionMode provides true,
-                LocalSettingsViewModel provides settings,
-            ) {
-                AppThemeSurface {
-                    SendConfirmScreen(
-                        savedStateHandle = SavedStateHandle(),
-                        uiState = state,
-                        isNodeRunning = isNodeRunning,
-                        canAutoStart = true,
-                        canGoBack = true,
-                        onBack = {},
-                        onEvent = {},
-                        onClickAddTag = {},
-                        onClickTag = {},
-                        onNavigateToPin = {},
-                        onApprovalChange = { approvals += it },
-                        onSwipeRelease = { released.add(it) },
-                    )
-                }
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.mainClock.autoAdvance = false
-        composeRule.onNodeWithTag("GRAB").performTouchInput {
-            down(center)
-            // Past the threshold but short of the end, so the rest is animated
-            repeat(10) { moveBy(Offset(x = width * 0.27f, y = 0f)) }
-            up()
-        }
-        composeRule.mainClock.advanceTimeByFrame()
-        composeRule.mainClock.advanceTimeByFrame()
-        assertEquals(listOf(state), released)
-        assertEquals(true, approvals.last())
+        releaseSwipe()
 
         composeRule.runOnUiThread { isNodeRunning = false }
         composeRule.mainClock.autoAdvance = true
@@ -107,7 +72,6 @@ class SendConfirmApprovalTest {
                 initialSubscriptionPaymentAutoStartPending = true,
             )
         )
-        val events = mutableListOf<SendEvent>()
         val settings = mock<SettingsViewModel> {
             on { isPinEnabled } doReturn MutableStateFlow(false)
             on { isPinForPaymentsEnabled } doReturn MutableStateFlow(false)
@@ -156,5 +120,82 @@ class SendConfirmApprovalTest {
         }
         composeRule.waitUntil { SendEvent.SwipeToPay in events }
         composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a drag begun on one send is not released on the next`() {
+        renderSend()
+        dragPastThreshold()
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), released)
+    }
+
+    @Test
+    fun `a send opened during a released swipe is not approved by it`() {
+        releaseSwipe()
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        composeRule.waitForIdle()
+
+        assertEquals(false, approvals.last())
+        assertEquals(emptyList(), events)
+    }
+
+    private fun releaseSwipe() {
+        renderSend()
+        composeRule.mainClock.autoAdvance = false
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeByFrame()
+        assertEquals(listOf(reviewed), released)
+        assertEquals(true, approvals.last())
+    }
+
+    private fun dragPastThreshold() {
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            // Past the threshold but short of the end, so the rest is animated
+            repeat(10) { moveBy(Offset(x = width * 0.27f, y = 0f)) }
+        }
+    }
+
+    private fun renderSend() {
+        val settings = mock<SettingsViewModel> {
+            on { isPinEnabled } doReturn MutableStateFlow(false)
+            on { isPinForPaymentsEnabled } doReturn MutableStateFlow(false)
+            on { isBiometricEnabled } doReturn MutableStateFlow(false)
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(
+                LocalInspectionMode provides true,
+                LocalSettingsViewModel provides settings,
+            ) {
+                AppThemeSurface {
+                    SendConfirmScreen(
+                        savedStateHandle = SavedStateHandle(),
+                        uiState = shown,
+                        isNodeRunning = isNodeRunning,
+                        canAutoStart = false,
+                        canGoBack = true,
+                        onBack = {},
+                        onEvent = { events += it },
+                        onClickAddTag = {},
+                        onClickTag = {},
+                        onNavigateToPin = {},
+                        onApprovalChange = { approvals += it },
+                        onSwipeRelease = { released.add(it) },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
     }
 }

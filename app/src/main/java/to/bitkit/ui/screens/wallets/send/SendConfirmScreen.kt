@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -226,9 +227,9 @@ fun SendConfirmScreen(
     }
     BackHandler(enabled = isLocked) {}
 
-    // Without the node the swipe is replaced before its animation ends, so it never confirms
-    LaunchedEffect(isNodeRunning) {
-        if (!isNodeRunning) isSwipeReleased = false
+    // Without the node, or for another send, the swipe is replaced before its animation ends, so it never confirms
+    LaunchedEffect(isNodeRunning, uiState.session) {
+        isSwipeReleased = false
     }
 
     val isApproving = isSwipeReleased || isLocked || showBiometrics || uiState.showSanityWarningDialog != null
@@ -619,29 +620,32 @@ private fun ContentRunning(
 
         VerticalSpacer(16.dp)
 
-        SwipeToConfirm(
-            text = stringResource(
-                if (!isPreparing && uiState.isInitialSubscriptionPayment) {
-                    R.string.subscriptions__swipe_to_subscribe_and_pay
+        // A drag that began on one send never ends on the next
+        key(uiState.session) {
+            SwipeToConfirm(
+                text = stringResource(
+                    if (!isPreparing && uiState.isInitialSubscriptionPayment) {
+                        R.string.subscriptions__swipe_to_subscribe_and_pay
+                    } else {
+                        R.string.wallet__send_swipe
+                    }
+                ),
+                color = accentColor,
+                // an onchain refresh can lower a max amount, so the amount is not final until it settles
+                // Its fee waits for the first Savings sync, so there is nothing to approve yet
+                enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
+                loading = isPreparing || isLoading,
+                confirmed = !isPreparing && isLoading,
+                progress = swipeProgress,
+                onConfirm = onSwipeToConfirm,
+                onRelease = onSwipeRelease,
+                modifier = if (isPreparing) {
+                    Modifier.semantics { disabled() }.testTag("PaymentRequestPreparing")
                 } else {
-                    R.string.wallet__send_swipe
+                    Modifier
                 }
-            ),
-            color = accentColor,
-            // an onchain refresh can lower a max amount, so the amount is not final until it settles
-            // Its fee waits for the first Savings sync, so there is nothing to approve yet
-            enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
-            loading = isPreparing || isLoading,
-            confirmed = !isPreparing && isLoading,
-            progress = swipeProgress,
-            onConfirm = onSwipeToConfirm,
-            onRelease = onSwipeRelease,
-            modifier = if (isPreparing) {
-                Modifier.semantics { disabled() }.testTag("PaymentRequestPreparing")
-            } else {
-                Modifier
-            }
-        )
+            )
+        }
         VerticalSpacer(16.dp)
     }
 }
