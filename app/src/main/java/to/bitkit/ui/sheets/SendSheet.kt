@@ -276,6 +276,7 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
 
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
+    leaveSendApproval()
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
@@ -305,7 +306,8 @@ internal fun NavController.returnToSendConfirm() {
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    val coversReview = currentDestination?.isPaymentReview() == true
+    leaveSendApproval()
+    val coversReview = currentDestination?.hasRoute<SendRoute.Confirm>() == true
     navigateTo(SendRoute.Amount) {
         if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
             // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
@@ -315,6 +317,16 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
             popUpTo<SendRoute.Confirm> { inclusive = true }
         }
     }
+}
+
+/** Shows [route] in place of the PIN or signing of the send before it. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute) {
+    leaveSendApproval()
+    navigateTo(route)
+}
+
+private fun NavController.leaveSendApproval() {
+    if (currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true) popBackStack()
 }
 
 internal fun NavController.navigateToSendPending(route: SendRoute.Pending) {
@@ -588,8 +600,8 @@ fun SendSheet(
                             }
                         }
 
-                        is SendEffect.NavigateToQuickPay -> navController.navigateTo(SendRoute.QuickPay)
-                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateTo(
+                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
+                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
                             SendRoute.WithdrawConfirm
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)

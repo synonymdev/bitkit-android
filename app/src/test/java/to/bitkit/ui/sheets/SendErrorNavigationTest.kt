@@ -49,9 +49,12 @@ class SendErrorNavigationTest {
                     isLoading = loading
                     swipe = { loading = true }
                 }
+                composable<SendRoute.Pending> {}
                 composable<SendRoute.Error> {}
                 composable<SendRoute.PinCheck> {}
+                composable<SendRoute.RecoveryPinCheck> {}
                 composable<SendRoute.HardwareSign> {}
+                composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
             }
         }
@@ -144,6 +147,38 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
 
         assertTrue(navController.currentDestination?.hasRoute<SendRoute.Recipient>() == true)
+    }
+
+    @Test
+    fun `back never returns to the PIN or signing of another send`() {
+        setContent()
+        val pending = SendRoute.Pending("", amount = 1L, walletId = "wallet")
+        val approvals = listOf(
+            SendRoute.Confirm to SendRoute.PinCheck,
+            SendRoute.Confirm to SendRoute.HardwareSign(0L),
+            pending to SendRoute.RecoveryPinCheck,
+        )
+        val opened = mapOf<String, NavHostController.() -> Unit>(
+            "review" to { navigateToSendConfirm() },
+            "amount" to { navigateToSendAmount(SendRoute.Recipient) },
+            "quickpay" to { navigateOverSendApproval(SendRoute.QuickPay) },
+            "withdraw" to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
+        )
+        for ((below, approval) in approvals) {
+            for ((name, open) in opened) {
+                composeRule.runOnUiThread {
+                    navController.navigateTo(below) { popUpTo(navController.graph.id) { inclusive = true } }
+                    navController.navigateTo(approval)
+                }
+                composeRule.waitForIdle()
+
+                composeRule.runOnUiThread { navController.open() }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertFalse(lower?.hasRoute(approval::class) == true, "$name over $approval")
+            }
+        }
     }
 
     @Test
