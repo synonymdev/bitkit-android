@@ -323,6 +323,46 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact removed while a request above the limit is looked at, and back, starts over`() = runTest {
+        startPaying()
+        val above = receive(1, sats = PER_PAYMENT + 1uL)
+        val request = receive(2)
+        var reads = 0
+        // After the feed, as the pass begins, and once more for the request before it is decided.
+        onRequests = { if (++reads == 3) isAdmitted = false }
+        sut.afterReceive()
+        assertFalse(isAdmitted)
+        assertEquals(emptyList(), paid)
+
+        isAdmitted = true
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        listOf(above, request).forEach { assertLeftToUser(it) }
+    }
+
+    @Test
+    fun `a contact removed as the monthly limit is reached, and back, starts over`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1)
+        val next = receive(2)
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        onRequests = { if (paid.isNotEmpty()) isAdmitted = false }
+        sut.afterReceive()
+        assertFalse(isAdmitted)
+
+        isAdmitted = true
+        onRequests = {}
+        pay = { paidResult(it) }
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+        assertLeftToUser(next)
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
         startPaying()
         val request = receive(1)
