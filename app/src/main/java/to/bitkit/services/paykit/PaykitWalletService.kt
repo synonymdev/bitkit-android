@@ -1775,6 +1775,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
         runSuspendCatching { backedUpRecords.get().restore(wallet) }
             .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
+        endRequestsOfRemovedApp(wallet)
         allowances.get().refresh()
         allowances.get().refreshLedgerAlarm(wallet)
         val passes = PaykitSendPasses().also { sendPasses = it }
@@ -1857,6 +1858,14 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun readLists(wallet: NativeWallet) = runSuspendCatching { requests.get().readLists(wallet) }
         .onFailure { Logger.debug("Read no Paykit lists first: '${describe(it)}'", context = TAG) }
+
+    // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
+    private fun endRequestsOfRemovedApp(wallet: NativeWallet) {
+        runCatching { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.removedAppId }
+            .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
+            .getOrNull()
+            ?.let { requests.get().onAppRemoved(it, wallet) }
+    }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.
     private suspend fun besideFeed(wallet: NativeWallet, name: String, block: suspend () -> Unit) {

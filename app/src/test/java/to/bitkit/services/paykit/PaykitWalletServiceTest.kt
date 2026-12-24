@@ -1946,6 +1946,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the requests of a removed app end again when the next app opens, as saving that may have failed`() = feedTest {
+        for (removedAppId in listOf("0102", null)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            clearInvocations(requests)
+            stubEnrollment(
+                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE)
+                    .after(ringEnrollment().takeIf { removedAppId != null }?.removed()),
+            )
+
+            val wallet = runningWallet(service)
+            runCurrent()
+
+            if (removedAppId == null) {
+                verify(requests, never()).onAppRemoved(any(), any())
+            } else {
+                verify(requests).onAppRemoved(removedAppId, wallet)
+            }
+        }
+    }
+
+    @Test
     fun `an app restored from a backup that turns out removed is closed for the next open to drop`() = feedTest {
         stubRingIdentity()
         val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null)
