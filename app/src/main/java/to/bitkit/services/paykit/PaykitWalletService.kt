@@ -448,7 +448,9 @@ class PaykitWalletService @Inject constructor(
 
     // The other phone's backup, which the open that [useThisPhone] starts restores over the store it finds.
     @Volatile
-    private var takenBack: PaykitStoreCopy? = null
+    @VisibleForTesting
+    internal var takenBack: PaykitStoreCopy? = null
+        private set
 
     private val opens = AtomicLong(0L)
     private val _openToken = MutableStateFlow(0L)
@@ -732,12 +734,15 @@ class PaykitWalletService @Inject constructor(
      * phone's backup is restored over the store kept here, which keeps what only this phone holds. After a failure the
      * wallet is open and paused as before, and the user can try again.
      */
-    suspend fun useThisPhone(): Result<Unit> = runSuspendCatching {
+    suspend fun useThisPhone(): Result<Unit> = useThisPhone { start() }
+
+    @VisibleForTesting
+    internal suspend fun useThisPhone(start: suspend () -> Unit): Result<Unit> = runSuspendCatching {
         // In this service's own scope: a caller that is gone never leaves the wallet closed halfway.
-        scope.async { takeBackMutex.withLock { takeBack() } }.await()
+        scope.async { takeBackMutex.withLock { takeBack(start) } }.await()
     }
 
-    private suspend fun takeBack() {
+    private suspend fun takeBack(start: suspend () -> Unit) {
         if (!isPaused.value) return
         val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()
         // The newest one, as a paused wallet makes none.
