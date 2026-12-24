@@ -12984,18 +12984,62 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment's event opens its success over a contact's payment only if that can be the one`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        stubSentActivity()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { awaitCancellation() }
+        val spending = BalanceState(maxSendLightningSats = 100_000u)
+        val bolt11 = "lnbcrt1contactpaid"
+        stubLightningScan(bolt11, 2_000u)
+        val invoice = lightningDestination(bolt11)
+
+        balanceState.value = spending
+        openRequest(incomingRequest(), invoice)
+        assertFalse(opensSuccess("0a"), "Not paid yet")
+        sut.hideSheet()
+
+        assertFalse(opensOverPaidRequest("0b", BalanceState(maxSendOnchainSats = 100_000u), onchainDestination(2_000u)))
+        assertFalse(opensOverPaidRequest("0c", spending, invoice), "Another invoice")
+        assertTrue(opensOverPaidRequest("010203", spending, invoice), "Its own invoice")
+
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        val review = launch { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+        advanceUntilIdle()
+        assertFalse(opensSuccess("0d"), "USDT")
+        review.cancelAndJoin()
+    }
+
+    /** Whether the success of [paymentHash] opens over a request that is being paid from [balance] at [destination]. */
+    private suspend fun TestScope.opensOverPaidRequest(
+        paymentHash: String,
+        balance: BalanceState,
+        destination: PaykitDestination,
+    ): Boolean {
+        balanceState.value = balance
+        openRequest(incomingRequest(), destination)
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+        clearInvocations(paykitRequests)
+        return opensSuccess(paymentHash).also { sut.hideSheet() }
+    }
+
+    @Test
     fun `a payment's event opens its success over a send whose payment hash isn't known`() = test {
         whenever(context.getString(any())).thenReturn("text")
         stubSentActivity()
-        val bolt11 = "lnbcrt1contactpaid"
-        stubLightningScan(bolt11, 2_000u)
-        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        openRequest(incomingRequest(), lightningDestination(bolt11))
-        assertFalse(opensSuccess("0a"), "A request that wasn't paid yet")
         whenever { payReviewedRequest() }.doSuspendableAnswer { awaitCancellation() }
-        confirmCurrentPayment()
-        assertTrue(opensSuccess("0b"), "A request being paid")
-        sut.hideSheet()
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = "Provider"))
+        val lnurl = "lnurl1contactpaid"
+        val pay = LnurlPayData(lnurl, "https://example.com", 1_000uL, 9_000_000uL, "[]", null, false, null)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(pay))
+        val spending = BalanceState(maxSendLightningSats = 100_000u)
+
+        assertTrue(opensOverPaidRequest("0a", spending, onchainDestination(2_000u)), "A swap")
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, lnurl, PaykitBitcoin.amount(2_000u))
+        assertTrue(opensOverPaidRequest("0b", spending, destination), "An LNURL of the contact")
 
         val input = "lnurl1quickpay"
         val data = LnurlPayData(input, "https://example.com", 1_000_000uL, 1_000_000uL, "[]", null, false, null)

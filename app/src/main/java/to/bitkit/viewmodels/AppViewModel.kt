@@ -1641,13 +1641,18 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Whether the payment Send shows can't be the Lightning one of [paymentHash]. The hash of a contact's payment under
-     * way, or of an LNURL that QuickPay pays, isn't known here, so it can be either of them.
+     * Whether the payment Send shows can't be the Lightning one of [paymentHash]. The hash isn't known here for a
+     * contact's LNURL or swap, or for an LNURL that QuickPay pays, so it can be any of them.
      */
     private fun isOfAnotherSend(paymentHash: String): Boolean {
         if (_currentSheet.value !is Sheet.Send) return false
-        if (activeContactPayment != null) return !isContactPaymentUnderWay
-        val shown = _sendUiState.value.decodedInvoice ?: return _quickPayData.value == null
+        val send = _sendUiState.value
+        val isContactPayment = activeContactPayment != null
+        if (isContactPayment) {
+            val isOverLightning = send.payMethod == SendMethod.LIGHTNING && !send.paykitUsesUsdt
+            if (!isContactPaymentUnderWay || !isOverLightning) return true
+        }
+        val shown = send.decodedInvoice ?: return !isContactPayment && _quickPayData.value == null
         return !shown.paymentHash.toHex().equals(paymentHash, ignoreCase = true)
     }
 
