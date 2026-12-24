@@ -2282,6 +2282,28 @@ class PaykitWalletRequests internal constructor(
             }
     }
 
+    /**
+     * After a flush: a request it delivered no longer shows as being sent. The feed says nothing of a delivery, so its
+     * next read can be long after. The caller tells the lists.
+     */
+    suspend fun followDeliveries(wallet: NativeWallet) {
+        runSuspendCatching {
+            val ended = deliveriesUnderWay(wallet).mapValues { status(it.value) }
+                .filterValues { it != PaykitSentRequest.Status.SENDING }
+            mutateOrders(wallet) { orders ->
+                orders.map { order ->
+                    val status = ended[order.msgId]?.takeIf { order.status == PaykitSentRequest.Status.SENDING }
+                    if (status == null) order else order.copy(status = status)
+                }
+            }
+        }.onFailure {
+            Logger.warn(
+                "Failed to refresh Paykit requests just sent: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+        }
+    }
+
     // Where the requests still on their way stand; one that can't be read now stays as it is until the next pass.
     private suspend fun deliveriesUnderWay(wallet: NativeWallet): Map<String, MessageDelivery?> =
         synchronized(ordersLock) { orders.load() }

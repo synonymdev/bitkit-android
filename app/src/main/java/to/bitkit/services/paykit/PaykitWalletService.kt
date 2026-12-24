@@ -1945,9 +1945,14 @@ class PaykitWalletService @Inject constructor(
     }
 
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
-    // next read of the feed tells only of some of that. Returns whether it left something to send.
+    // next read of the feed tells only of some of that. What it delivered is looked up before the lists are told, once.
+    // Returns whether it left something to send.
     private suspend fun flush(wallet: NativeWallet): Boolean = try {
-        wallet.flush()
+        try {
+            wallet.flush()
+        } finally {
+            requests.get().followDeliveries(wallet)
+        }
     } finally {
         requests.get().notifyChanged()
     }

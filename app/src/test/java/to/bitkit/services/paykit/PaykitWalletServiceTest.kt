@@ -2632,6 +2632,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 repeat(sent) {
                     verifyBlocking(requests) { readLists(wallet) }
                     verifyBlocking(wallet) { flush() }
+                    // Before the lists are told, once, so they show a request that it delivered as sent.
+                    verifyBlocking(requests) { followDeliveries(wallet) }
                     verify(requests).notifyChanged()
                 }
                 verifyBlocking(wallet, never()) { flush() }

@@ -2976,6 +2976,38 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request a later try delivers counts as sent without a read of the feed, and the caller tells the lists`() =
+        runTest {
+            val answered = PaykitSentRequest("answered", PAYER, 1uL, "", 0L, status = PaykitSentRequest.Status.ACCEPTED)
+            orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, msgId = "msg"), answered))
+            var told = 0
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.changes.collect { told++ } }
+            val failed = MessageDelivery.Failed("unknown", 1uL)
+
+            whenever(wallet.messageDelivery("msg")).thenThrow(WalletException.Closed())
+            sut.followDeliveries(wallet)
+            assertEquals(PaykitSentRequest.Status.SENDING, orders.load().first().status)
+
+            val ends = listOf(
+                MessageDelivery.Queued(1uL, null) to PaykitSentRequest.Status.SENDING,
+                MessageDelivery.Accepted(2uL) to PaykitSentRequest.Status.REQUESTED,
+                failed to PaykitSentRequest.Status.FAILED,
+            )
+            for ((delivery, status) in ends) {
+                orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, msgId = "msg"), answered))
+                reset(wallet)
+                whenever(wallet.messageDelivery("msg")).thenReturn(delivery)
+
+                sut.followDeliveries(wallet)
+
+                assertEquals(listOf(status, answered.status), orders.load().map { it.status }, "$delivery")
+                verify(wallet, never()).receive()
+                verify(wallet, never()).payeeActivity()
+            }
+            assertEquals(0, told)
+        }
+
+    @Test
     fun `a request that couldn't be delivered stays failed until the payer answers it`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
         whenever(wallet.sendRequest(any(), any())).thenReturn(
