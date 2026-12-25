@@ -597,7 +597,7 @@ class PaykitWalletRequestsTest {
         val id = RequestId(PAYER_BYTES, HASH)
 
         assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { false })
-        assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { error("unread") })
+        assertEquals(PaykitAutomaticPayResult.WAITING, sut.payUnderAllowance(id, "0303", 5uL) { error("unread") })
 
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
         assertEquals(emptySet(), sut.paying.value)

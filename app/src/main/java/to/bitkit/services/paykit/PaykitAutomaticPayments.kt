@@ -592,7 +592,13 @@ class PaykitAutomaticPayments internal constructor(
     // For good: a limit that frees up later never pays a request the user was asked about.
     private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         // Its contact can be removed while the request is looked at again, or was deleted and the removal is to come.
-        if (wallet()?.mayPayNow(request.payee) != true) return
+        // When that can't be told now, the next pass decides, and this one goes on with the other requests.
+        val isContact = runSuspendCatching { wallet()?.mayPayNow(request.payee) }.getOrElse {
+            val description = PaykitWalletService.describe(it)
+            Logger.warn("Failed to tell whether a request is from a contact: '$description'", context = TAG)
+            return
+        }
+        if (isContact != true) return
         // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
         val isTold = isEnabled.first()
         settle(request)

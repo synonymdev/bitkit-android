@@ -1021,7 +1021,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
-     * before the payment goes out, once no other payment runs, and nothing is paid without its yes.
+     * before the payment goes out, once no other payment runs, and nothing is paid without its yes. The request waits
+     * when that can't be told, as without a connection.
      */
     suspend fun payUnderAllowance(
         id: RequestId,
@@ -1049,7 +1050,7 @@ class PaykitWalletRequests internal constructor(
                 val isCovered = runSuspendCatching { isStillCovered() }.getOrElse {
                     val description = PaykitWalletService.describe(it)
                     Logger.warn("Failed to tell whether to pay under an allowance: '$description'", context = TAG)
-                    false
+                    throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 // Again as the last thing, as a read can begin or end while that asks the wallet.

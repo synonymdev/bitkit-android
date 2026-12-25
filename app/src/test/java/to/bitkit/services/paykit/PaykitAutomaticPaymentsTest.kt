@@ -691,6 +691,42 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `requests wait while the server can't tell whether a deleted contact is one, and hold up no other`() = runTest {
+        var isOffline = true
+        val sut = createSut(
+            contactsNow = {
+                if (isOffline) throw WalletException.RetryLater(failure("transport"))
+                listOf(PAYEE)
+            },
+        )
+        val events = events(sut)
+        requests.onSynced()
+        sut.afterReceive()
+        entries.value = entries.value.orEmpty() + allowance().copy(id = "0404", counterparty = OTHER_PAYEE)
+        sut.afterReceive()
+        deleted = setOf(PAYEE)
+        val fitting = receive(1)
+        val overLimit = receive(2, sats = PER_PAYMENT + 1uL)
+        val ofOther = receive(3, payee = OTHER_PAYEE_BYTES)
+        suspend fun covered() = sut.covered(requests.receivedRequests(), emptySet())
+
+        sut.afterReceive()
+        assertEquals(listOf(ofOther), paid.map { it.first })
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.load().manualRequests - ofOther)
+        // Shown for the user to pay after a while, and still paid by itself.
+        assertEquals(setOf(fitting), covered().beingPaid)
+        nowMs += MINUTE
+        assertEquals(setOf(fitting), covered().waiting)
+
+        isOffline = false
+        sut.afterReceive()
+        assertEquals(listOf(ofOther, fitting), paid.map { it.first })
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+        assertTrue(overLimit in journal.load().manualRequests)
+    }
+
+    @Test
     fun `a contact deleted before a restore isn't paid by itself, also once the user resumed`() = runTest {
         deleted = setOf(PAYEE)
         readContacts = { emptyList() }
@@ -2521,9 +2557,9 @@ class PaykitAutomaticPaymentsTest {
         requests.onSynced()
     }
 
-    private fun TestScope.events(): List<PaykitAllowanceEvent> {
+    private fun TestScope.events(from: PaykitAutomaticPayments = sut): List<PaykitAllowanceEvent> {
         val seen = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.events.collect { seen += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it } }
         return seen
     }
 
@@ -2731,7 +2767,10 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
     )
 
-    private fun createSut(isEnabled: Flow<Boolean> = this.isEnabled) = PaykitAutomaticPayments(
+    private fun createSut(
+        isEnabled: Flow<Boolean> = this.isEnabled,
+        contactsNow: suspend (NativeWallet) -> List<String> = { readContacts() },
+    ) = PaykitAutomaticPayments(
         wallet = { openWallet() },
         requests = { requests },
         allowances = allowances,
@@ -2744,6 +2783,7 @@ class PaykitAutomaticPaymentsTest {
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
         contacts = { readContacts() },
+        contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
         clock = clock,
     )
