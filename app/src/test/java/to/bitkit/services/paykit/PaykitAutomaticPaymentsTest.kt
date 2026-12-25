@@ -422,14 +422,17 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(1)
 
         restart()
-        whenever { allowances.current() }
-            .doSuspendableAnswer { throw WalletException.RetryLater(failure("records_not_listed")) }
+        var isListed = false
+        whenever { allowances.current() }.doSuspendableAnswer {
+            if (!isListed) throw WalletException.RetryLater(failure("records_not_listed"))
+            entries.value.orEmpty()
+        }
         sut.noteGone(listOf(PAYEE))
         nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
 
-        whenever { allowances.current() }.doSuspendableAnswer { entries.value.orEmpty() }
+        isListed = true
         sut.afterReceive()
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
