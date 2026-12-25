@@ -842,11 +842,14 @@ class PaykitWalletAllowancesTest {
         val meanwhile = sut.onReading()
         answer.completeExceptionally(WalletException.OutcomeUnknown(mock()))
         assertTrue(proposal.await().isSuccess)
-        sut.afterReceive(wallet, gone = meanwhile)
-        assertEquals(noted, journal.load().goneAtMs)
+        // What follows a read can run once the next one began, which brings the proposal if it went out.
+        val next = sut.onReading()
+        for (read in listOf(before, meanwhile)) {
+            sut.afterReceive(wallet, gone = read)
+            assertEquals(noted, journal.load().goneAtMs)
+        }
 
-        // The next one brings the proposal if it went out.
-        sut.afterReceive(wallet, gone = sut.onReading())
+        sut.afterReceive(wallet, gone = next)
         assertEquals(emptyMap(), journal.load().goneAtMs)
     }
 

@@ -216,6 +216,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> {
+        on { onReading() } doReturn PaykitGoneContacts()
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
     private val automaticPayments = mock<PaykitAutomaticPayments>()
@@ -6078,11 +6079,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `the allowances hear who was gone as a read began only once it brought all there is`() = test {
         val wallet = mock<NativeWallet>()
-        var gone = emptyMap<String, Long>()
+        val before = PaykitGoneContacts(mapOf(ALICE to 1L), proposals = 1L)
+        var gone = before
         whenever(allowances.onReading()).thenAnswer { gone }
         stubReads(wallet) {
             // Noted while the feed is read, so this read can't tell.
-            gone = mapOf(ALICE to 1L, BOB to 2L)
+            gone = PaykitGoneContacts(mapOf(ALICE to 1L, BOB to 2L), proposals = 2L)
             report()
         }
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
@@ -6090,12 +6092,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.onRead(any(), any())).thenAnswer { ends.removeFirst() }
 
         repeat(ends.size) {
-            gone = mapOf(ALICE to 1L)
+            gone = before
             readOnce(wallet)
         }
 
-        verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = mapOf(ALICE to 1L)) }
-        verifyBlocking(allowances, times(3)) { afterReceive(wallet, null, isAtEnd = true, gone = emptyMap()) }
+        verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = before) }
+        verifyBlocking(allowances, times(3)) {
+            afterReceive(wallet, null, isAtEnd = true, gone = PaykitGoneContacts())
+        }
     }
 
     @Test

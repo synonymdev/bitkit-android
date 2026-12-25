@@ -806,7 +806,7 @@ class PaykitAutomaticPaymentsTest {
         // The proposal got no answer, and was accepted before they were gone.
         doReturn(allowanceList(view())).whenever(nativeWallet).allowances()
         val gone = allowances.onReading()
-        assertEquals(setOf(PAYEE), gone.keys)
+        assertEquals(setOf(PAYEE), gone.atMs.keys)
         allowances.afterReceive(nativeWallet, gone = gone)
 
         assertStartsOver(request)

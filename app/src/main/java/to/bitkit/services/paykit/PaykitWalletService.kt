@@ -2530,8 +2530,8 @@ class PaykitWalletService @Inject constructor(
         val isAtEnd: Boolean,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
-        /** Since when contacts were noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
-        val gone: Map<String, Long>,
+        /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
+        val gone: PaykitGoneContacts,
     )
 
     /**
@@ -2626,7 +2626,7 @@ class PaykitWalletService @Inject constructor(
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
         // A message that waits for another record can still bring an Allowance.
-        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else emptyMap()
+        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else PaykitGoneContacts()
         val generation = reconciled?.takeIf { isReconciled(wallet) }?.generation
         allowances.get().afterReceive(wallet, generation, read.isAtEnd, gone)
         allowances.get().refreshLedgerAlarm(wallet)
