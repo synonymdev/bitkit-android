@@ -148,8 +148,8 @@ class PaykitWalletAllowances internal constructor(
     /** The Allowances whose executor doesn't resume, see [isNotResumed]: it isn't asked again. */
     private val notResumed = mutableSetOf<String>()
 
-    /** For each Allowance the generation of the account in which its executor answered, see [mayHaveStopped]. */
-    private val answeredIn = mutableMapOf<String, ULong>()
+    /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
+    private val resumedIn = mutableMapOf<String, ULong>()
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -420,7 +420,7 @@ class PaykitWalletAllowances internal constructor(
     fun reset() {
         synchronized(lock) {
             notResumed.clear()
-            answeredIn.clear()
+            resumedIn.clear()
         }
         reload(isExpected = false, keepsEntries = false)
     }
@@ -428,9 +428,10 @@ class PaykitWalletAllowances internal constructor(
     /**
      * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
-     * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's.
+     * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's, and
+     * null until the wallet accounted for the payments from before it.
      */
-    suspend fun afterReceive(wallet: NativeWallet, generation: ULong = PaykitAccountLoss.FIRST_GENERATION) {
+    suspend fun afterReceive(wallet: NativeWallet, generation: ULong? = null) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -445,14 +446,13 @@ class PaykitWalletAllowances internal constructor(
             val id = view.record.toHex()
             runSuspendCatching {
                 sending(isRepeated = true) { wallet.resumeAllowanceExecutor(view.record) }
-                synchronized(lock) { answeredIn[id] = generation }
+                if (generation != null) synchronized(lock) { resumedIn[id] = generation }
                 hasAnswered = true
             }.onFailure {
                 if (isNotResumed(it)) {
                     synchronized(lock) { notResumed.add(id) }
                     hasAnswered = true
                 }
-                if (!PaykitWalletService.couldNotReach(it)) synchronized(lock) { answeredIn[id] = generation }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
@@ -471,10 +471,10 @@ class PaykitWalletAllowances internal constructor(
      * Whether [view] may pay nothing any more since the account started again. Where the user can resume it the view
      * says so, but where Paykit offers no resume only its executor's answer does.
      */
-    private fun mayHaveStopped(view: AllowanceView, generation: ULong): Boolean =
-        generation > PaykitAccountLoss.FIRST_GENERATION &&
+    private fun mayHaveStopped(view: AllowanceView, generation: ULong?): Boolean =
+        generation != null && generation > PaykitAccountLoss.FIRST_GENERATION &&
             isPayable(view) && view.consented && !view.confirmationNeeded &&
-            synchronized(lock) { answeredIn[view.record.toHex()] != generation }
+            synchronized(lock) { resumedIn[view.record.toHex()] != generation }
 
     /** One that fails stays unanswered and goes again after the next `receive`. */
     private suspend fun acceptOffer(offer: PaykitAllowance, wallet: NativeWallet) {

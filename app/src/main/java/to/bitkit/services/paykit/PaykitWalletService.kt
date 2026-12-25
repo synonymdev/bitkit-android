@@ -2408,7 +2408,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun followRead(wallet: NativeWallet, read: FeedRead) {
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
-        allowances.get().afterReceive(wallet, read.generation)
+        allowances.get().afterReceive(wallet, reconciled?.takeIf { isReconciled(wallet) }?.generation)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }

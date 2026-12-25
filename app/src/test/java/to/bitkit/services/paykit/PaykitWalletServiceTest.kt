@@ -5309,6 +5309,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the allowances hear in which generation the account is only once it was reconciled there`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report(generation = 2uL) }
+        whenever(wallet.finishReconciliation())
+            .thenReturn(ReconciliationFinish.Later, ReconciliationFinish.Done(null))
+
+        repeat(2) { readOnce(wallet) }
+
+        inOrder(allowances) {
+            verifyBlocking(allowances) { afterReceive(wallet, null) }
+            verifyBlocking(allowances) { afterReceive(wallet, 2uL) }
+        }
+    }
+
+    @Test
     fun `a start whose end isn't known is made again only by the user, and then the same`() = feedTest {
         val host = mock<WalletHost>()
         val unknown = WalletException.OutcomeUnknown(failure("transport_no_answer"))
