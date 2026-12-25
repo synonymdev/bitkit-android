@@ -1727,9 +1727,11 @@ class PaykitAutomaticPaymentsTest {
         isEnabled.value = true
         sut.afterReceive()
         val overPayment = receive(2, sats = PER_PAYMENT + 1uL)
-        // While the request is looked at again.
-        onRequests = { isEnabled.value = false }
+        var reads = 0
+        // As the pass begins, and once more for the request before it is decided.
+        onRequests = { if (++reads == 2) isEnabled.value = false }
         sut.pay()
+        assertFalse(isEnabled.value)
 
         onRequests = {}
         isEnabled.value = true
