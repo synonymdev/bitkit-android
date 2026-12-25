@@ -165,8 +165,8 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
 
     private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
 
-    private fun save(attempts: List<PaykitMethodAttempt>) {
-        file.save(attempts)
+    private fun save(attempts: List<PaykitMethodAttempt>, canWrite: () -> Boolean = file.canWrite) {
+        file.save(attempts, canWrite)
         follow(attempts)
     }
 
@@ -174,11 +174,18 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING }.map { it.attemptId }.toSet()
     }
 
-    /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
-    fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = writing {
+    /**
+     * Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. Throws once
+     * its wallet isn't open any more, as [isWalletOpen] says: a payment can outlast its wallet, and the journal be the
+     * next one's by then.
+     */
+    fun begin(
+        attempt: PaykitMethodAttempt,
+        isWalletOpen: () -> Boolean = { true },
+    ): Pair<PaykitMethodAttempt, Boolean> = writing {
         val attempts = load()
         attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return@writing it to false }
-        save(attempts + attempt)
+        save(attempts + attempt) { isWalletOpen() && file.canWrite() }
         attempt to true
     }
 

@@ -709,7 +709,9 @@ class PaykitWalletPaymentMethod(
     }
 
     private fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> =
-        runCatching { journal.begin(attempt) }.getOrElse { throw MethodException.NotSubmitted("journal unavailable") }
+        runCatching { journal.begin(attempt, isWalletOpen) }.getOrElse {
+            throw MethodException.NotSubmitted("journal unavailable")
+        }
 
     private suspend fun payLightning(
         attempt: PaykitMethodAttempt,

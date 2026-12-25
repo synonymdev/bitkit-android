@@ -765,6 +765,22 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a payment that starts once its wallet closed goes into no journal, from any balance`() = runTest {
+        val usdt = FakeUsdt(spendable = 2_000_000uL)
+
+        for ((plan, payment) in reviewedPayments()) {
+            rails.plan = plan
+            assertFailsWith<MethodException.NotSubmitted>(payment.attemptId) {
+                method(usdt, isWalletOpen = { false }).pay(payment)
+            }
+        }
+
+        // The next wallet's journal is open by then.
+        assertEquals(emptyList(), journal().attempts())
+        assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
+    }
+
+    @Test
     fun `an on-chain payment that ended or whose wallet closed before it is on record never goes out`() = runTest {
         for (plan in listOf(savingsPlan(), signedPlan(signedTransaction(SCRIPT to 1_000uL)))) {
             rails.plan = plan
