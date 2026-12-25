@@ -328,7 +328,7 @@ class PubkyRepo @Inject constructor(
     private val completedRestoreVersion = AtomicLong()
     private var completedRestoreSignInGeneration = -1L
 
-    // Once per start of the app and tap on "Reconnect", see [PubkyService.isGrantOver].
+    // Once per start of the app, sign-in and tap on "Reconnect", see [PubkyService.isGrantOver].
     private val hasAskedForRevocation = AtomicBoolean()
     private val loadProfileMutex = Mutex()
     private val completedProfileLoadVersion = AtomicLong()
@@ -1025,7 +1025,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Has the next restore that is refused ask again whether Ring ended Bitkit's sign-in, as on the user's tap. */
+    /**
+     * Has the next restore that is refused ask again whether Ring ended Bitkit's sign-in, as on the user's tap and
+     * after each sign-in, which can end as the one before did.
+     */
     fun askAgainForRevocation() = hasAskedForRevocation.set(false)
 
     /**
@@ -3998,6 +4001,7 @@ class PubkyRepo @Inject constructor(
 
     private fun startSignIn(publicKey: String, restoringStoredIdentity: Boolean = false) {
         if (!restoringStoredIdentity) storedIdentityRevision.incrementAndGet()
+        askAgainForRevocation()
         invalidateReadOnlyProfile(keepingPublicKey = publicKey)
         moveSignIn(publicKey, publishesKey = true)
     }
@@ -4122,6 +4126,7 @@ class PubkyRepo @Inject constructor(
             // The choice to share was this identity's: the next one makes its own.
             stopSharingPublicEndpoints()
             clearAuthenticatedState()
+            askAgainForRevocation()
             notifyBackupStateChanged()
         }
     }

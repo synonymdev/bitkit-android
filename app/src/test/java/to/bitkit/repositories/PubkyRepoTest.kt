@@ -3451,6 +3451,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in that came back is asked about again in the same run, as is a forgotten one`() = test {
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+        restoreRingIdentity(unauthorized())
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
+        // Ring approved it again.
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("stale_session")
+        assertTrue(sut.restoreSessionIfNeeded())
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("stale_session")
+        repeat(2) { assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure) }
+        verifyBlocking(paykitWalletService, times(2)) { onSignInRevoked(ringPubky) }
+
+        assertTrue(sut.signOut().isSuccess)
+        // As a wallet backup brings it back.
+        stubAdoptedRingSource()
+        assertFalse(sut.restoreSessionIfNeeded())
+        verifyBlocking(paykitWalletService, times(3)) { onSignInRevoked(ringPubky) }
+    }
+
+    @Test
     fun `a refusal without proof keeps the session of a pubky ring manages, and is asked about once a start`() = test {
         stubManagedByRing()
         whenever(pubkyService.isGrantOver("stale_session")).thenReturn(false)
