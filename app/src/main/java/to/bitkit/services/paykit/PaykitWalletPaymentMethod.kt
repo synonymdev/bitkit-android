@@ -214,8 +214,11 @@ data class PaykitRailPayment(
 }
 
 sealed interface PaykitRailOnchainStatus {
-    /** Not settled yet, or not known here. */
+    /** Not settled yet, or what is kept of it can't be read. */
     data object Pending : PaykitRailOnchainStatus
+
+    /** Nothing is kept of a send for the attempt. */
+    data object NoRecord : PaykitRailOnchainStatus
     data class Sent(val txid: String) : PaykitRailOnchainStatus
 
     /** Ended without paying the payee: nothing went out, or what went out came back. */
@@ -805,8 +808,6 @@ class PaykitWalletPaymentMethod(
             if (it is MethodException) throw it
             // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
-            // A send from before can be in doubt although this one couldn't be noted: the lookup has to ask for it.
-            if (it is PaykitRailInDoubt) saveAfterSend(attempt.attemptId) { saved -> saved.copy(isUnsent = false) }
             return MethodOutcome.Pending
         }
         return saveAfterSend(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
@@ -971,9 +972,6 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
-        // Saved right before anything is handed over, so once `pay` stopped without that nothing went out. The rail has
-        // its record by then, so an attempt never waits for one the rail refused to begin.
-        if (attempt.isUnsent) return endUnpaid(lookup, "never sent")
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
         // has it, or says the send ended unsent.
@@ -981,8 +979,13 @@ class PaykitWalletPaymentMethod(
             when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
                 PaykitRailOnchainStatus.Failed -> return endUnpaid(lookup, "on-chain send failed")
-                // Only the rail's own refusal mark says so: a send without a record, as after a restore, stays pending.
+                // Only the rail's own refusal mark says so.
                 PaykitRailOnchainStatus.NeverSent -> return endUnpaid(lookup, "never sent")
+                // The rail has its record before anything is handed over, which is noted right before, so nothing went
+                // out once `pay` stopped without both. One handed over lost its record, as after a restore.
+                PaykitRailOnchainStatus.NoRecord ->
+                    if (attempt.isUnsent) return endUnpaid(lookup, "never sent") else null
+
                 PaykitRailOnchainStatus.Pending, null -> null
             }
         } else {

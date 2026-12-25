@@ -379,10 +379,10 @@ class PaykitSpendingOnchain(
     /**
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail
      * refused it before anything went out or that it never got to paying the swap, failed while the rail reads it as
-     * ended unpaid (Spark sent nothing, the swap or its hold failed), else pending. A missing or unreadable record is
-     * pending too: a restore onto a fresh store loses records of sends that went out, and only the record itself proves
-     * that one never did. [other] reads a send that didn't go out from spending. It saves only a txid it found: only
-     * the send itself marks a send never sent.
+     * ended unpaid (Spark sent nothing, the swap or its hold failed), else pending, as one whose record can't be read.
+     * A missing record says nothing of the send: a restore onto a fresh store loses those of sends that went out.
+     * [other] reads a send that didn't go out from spending. It saves only a txid it found: only the send itself marks
+     * a send never sent.
      */
     suspend fun status(
         attemptId: String,
@@ -390,7 +390,7 @@ class PaykitSpendingOnchain(
     ): PaykitRailOnchainStatus {
         val send = runCatching { sends.send(attemptId) }
             .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
-            .getOrNull() ?: return PaykitRailOnchainStatus.Pending
+            .getOrElse { return PaykitRailOnchainStatus.Pending } ?: return PaykitRailOnchainStatus.NoRecord
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
         val status = when (send.route) {

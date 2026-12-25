@@ -811,10 +811,13 @@ class PaykitWalletPaymentMethodTest {
         // Nothing can be written while a folder is in the way.
         val obstacle = File(folder.root, "${file.name}.tmp")
         rails.beforeRecord = { assertTrue(obstacle.mkdir()) }
-        rails.afterRecord = { assertTrue(obstacle.delete()) }
 
         assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+        assertTrue(obstacle.delete())
+        assertEquals(true, journal.attempt("attempt")?.isUnsent)
 
+        // The rail's record of the earlier send, or none that can be read.
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Pending
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
         rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
         assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
@@ -2699,9 +2702,6 @@ class PaykitWalletPaymentMethodTest {
         /** Runs before an on-chain payment is on the rail's record. */
         var beforeRecord: suspend () -> Unit = {}
 
-        /** Runs once a signed payment in doubt is on the rail's record. */
-        var afterRecord: suspend () -> Unit = {}
-
         /** Whether the transaction of a signed payment may be out from before, as the rail's record says. */
         var isSignedInDoubt = false
         var onOnchainSend: suspend () -> Unit = {}
@@ -2803,7 +2803,6 @@ class PaykitWalletPaymentMethodTest {
         ): String {
             if (isSignedInDoubt) {
                 runCatching { beginOnchain(isWalletOpen, onBegun) }
-                afterRecord()
                 throw PaykitRailInDoubt()
             }
             beginOnchain(isWalletOpen, onBegun)
@@ -2830,7 +2829,7 @@ class PaykitWalletPaymentMethodTest {
 
         override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus {
             onRead()
-            return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.Pending
+            return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.NoRecord
         }
 
         override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {

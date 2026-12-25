@@ -156,9 +156,10 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
-    fun `a send with no record, as after a restore onto a fresh store, stays pending`() = runTest {
-        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
-    }
+    fun `a send with no record, as after a restore onto a fresh store, is told apart from one that never went out`() =
+        runTest {
+            assertEquals(PaykitRailOnchainStatus.NoRecord, spending().status(ATTEMPT))
+        }
 
     @Test
     fun `a send whose record can't be read stays pending, and its txid is left to the wallet`() = runTest {
