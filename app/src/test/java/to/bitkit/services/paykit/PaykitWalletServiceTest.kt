@@ -2887,6 +2887,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `an approval that stood is asked about again once installing its app failed`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        keepEnrollment(ringEnrollment().removed())
+        stubRingSignIn(sessionSecret = "new_session")
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { error("Nothing is installed") }) { _, _ ->
+            assertEquals(RingApproval.STANDING, service.checkApproval(RING_PUBKY))
+            repeat(2) { runCatching { service.tryStart(DISPATCH_ORIGIN) } }
+        }
+
+        assertNull(service.nativeWallet)
+        verifyBlocking(pubkyService, times(2)) { isAppGrantStanding(any(), any()) }
+    }
+
+    @Test
     fun `only the identity whose sign-in ended is out`() = test {
         stubRingIdentity()
         for (kept in listOf(null, ringEnrollment(BOB))) {

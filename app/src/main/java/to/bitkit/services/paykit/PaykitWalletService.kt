@@ -767,7 +767,10 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun installApproved(identity: String): NativeWallet? {
         val appId = ringSignIn.grant(identity)?.appId ?: return null
-        return when (if (appId == standingAppId) RingApproval.STANDING else checkApproval(identity)) {
+        val approval = if (appId == standingAppId) RingApproval.STANDING else checkApproval(identity)
+        // The user can end it before the next try, if this one fails.
+        standingAppId = null
+        return when (approval) {
             RingApproval.STANDING -> ringSignIn.install(identity)
             RingApproval.ENDED -> throw WalletException.NotSigner()
             RingApproval.UNKNOWN -> throw RingApprovalUnanswered
