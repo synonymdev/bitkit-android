@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -26,6 +27,7 @@ import kotlin.time.Duration.Companion.seconds
 class PaykitPaymentResumesTest {
     private val news = MutableStateFlow(PaykitPaymentNews())
     private val sut = PaykitPaymentResumes(news)
+    private val wholeReads = MutableStateFlow(1L)
     private var payments = emptyList<PaymentEntry>()
     private var reads = 0
     private val resumedAt = mutableListOf<Long>()
@@ -85,7 +87,7 @@ class PaykitPaymentResumesTest {
         for (stage in PaymentStage.entries) {
             payments = listOf(payment("first", stage))
             resumedAt.clear()
-            val following = launch { sut.run(stage, { payments }, ::resume) }
+            val following = launch { sut.run(stage, { payments }, wholeReads, ::resume) }
             advanceTimeBy(90.seconds)
             following.cancel()
 
@@ -133,11 +135,62 @@ class PaykitPaymentResumesTest {
     }
 
     @Test
+    fun `a payment called uncertain asks once more after the next whole read, else after the pauses`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        follow { listOf(PaymentOutcome.Uncertain("first")) }
+        assertEquals(listOf(0L), resumed())
+
+        advanceTimeBy(10.seconds)
+        repeat(2) {
+            wholeReads.update { it + 1 }
+            runCurrent()
+        }
+        assertEquals(listOf(10L), resumed())
+
+        advanceTimeBy(61.seconds)
+        wholeReads.update { it + 1 }
+        advanceTimeBy(1.minutes)
+        assertEquals(listOf(70L), resumed())
+
+        news.update { it.copy(returns = 1) }
+        runCurrent()
+        wholeReads.update { it + 1 }
+        runCurrent()
+        assertEquals(listOf(131L, 131), resumed(), "Asked for anew")
+    }
+
+    @Test
+    fun `a payment called uncertain is asked for after the next whole read however long that takes`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        follow { listOf(PaymentOutcome.Uncertain("first")).takeIf { resumedAt.size != 2 } }
+        advanceTimeBy(200.seconds)
+        assertEquals(listOf(0L, 60, 180), resumed(), "One of them failed")
+
+        wholeReads.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf(200L), resumed())
+    }
+
+    @Test
+    fun `a whole read asks nothing by itself, and puts no pause off`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        follow { listOf(PaymentOutcome.Pending("first")) }
+
+        repeat(5) {
+            advanceTimeBy(20.seconds)
+            wholeReads.update { it + 1 }
+        }
+
+        assertEquals(listOf(0L, 60), resumed())
+    }
+
+    @Test
     fun `a resume that failed is tried again after the pauses, and one asked for meanwhile follows it`() = runTest {
         var isAnswered = false
         follow {
             delay(10.seconds)
-            isAnswered
+            emptyList<PaymentOutcome>().takeIf { isAnswered }
         }
         advanceTimeBy(5.seconds)
         assertEquals(listOf(0L), resumed())
@@ -156,10 +209,9 @@ class PaykitPaymentResumesTest {
         payments = listOf(payment("first"))
         val following = launch {
             val run = coroutineContext.job
-            sut.run("wallet", { payments.also { run.cancel() } }) {
-                resume()
+            sut.run("wallet", { payments.also { run.cancel() } }, wholeReads) {
                 news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
-                true
+                resume()
             }
         }
         runCurrent()
@@ -173,7 +225,7 @@ class PaykitPaymentResumesTest {
 
     @Test
     fun `a resume that failed is tried again although another payment ended meanwhile`() = runTest {
-        follow { false }
+        follow { null }
         advanceTimeBy(10.seconds)
         assertEquals(listOf(0L), resumed())
 
@@ -187,7 +239,7 @@ class PaykitPaymentResumesTest {
     fun `the same wallet opened again asks only when something was open, or after it was forgotten`() = runTest {
         suspend fun open(wallet: String): Int {
             resumedAt.clear()
-            val following = launch { sut.run(wallet, { payments }, ::resume) }
+            val following = launch { sut.run(wallet, { payments }, wholeReads, ::resume) }
             advanceTimeBy(1.seconds)
             following.cancel()
             return resumedAt.size
@@ -203,7 +255,7 @@ class PaykitPaymentResumesTest {
         assertEquals(1, open("first"))
     }
 
-    private fun TestScope.follow(resume: suspend () -> Boolean = { true }) {
+    private fun TestScope.follow(resume: suspend () -> List<PaymentOutcome>? = { emptyList() }) {
         backgroundScope.launch {
             sut.run(
                 wallet = "wallet",
@@ -211,6 +263,7 @@ class PaykitPaymentResumesTest {
                     reads++
                     payments
                 },
+                wholeReads = wholeReads,
             ) {
                 resumedAt += currentTime / 1_000
                 resume()
@@ -219,9 +272,9 @@ class PaykitPaymentResumesTest {
         runCurrent()
     }
 
-    private fun resume(): Boolean {
+    private fun resume(): List<PaymentOutcome> {
         resumedAt += 0
-        return true
+        return emptyList()
     }
 
     private fun resumed() = resumedAt.toList().also { resumedAt.clear() }

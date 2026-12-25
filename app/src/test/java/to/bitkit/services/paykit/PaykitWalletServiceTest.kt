@@ -3840,6 +3840,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a payment paykit calls uncertain resumes again right after the next whole read`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            if (reads == 3) awaitCancellation()
+            if (reads > 0) delay(10.seconds)
+            report(more = ++reads == 2)
+        }
+        var stage = PaymentStage.PAYING
+        val payment = paymentEntry { stage }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        val paid = PaymentOutcome.Paid("first", "message")
+        val resumedAt = mutableListOf<Long>()
+        // A message of the payee waits for the read that is whole again.
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            resumedAt += testScheduler.currentTime / 1_000
+            if (reads < 3) return@doSuspendableAnswer listOf(PaymentOutcome.Uncertain("first"))
+            stage = PaymentStage.FINISHED
+            listOf(paid)
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(1.hours)
+
+        assertEquals(listOf(0L, 20), resumedAt)
+        verify(requests).handleOutcomes(listOf(paid), wallet)
+    }
+
+    @Test
     fun `a feed stopped at an event waits before it reads again`() = test {
         val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> {
