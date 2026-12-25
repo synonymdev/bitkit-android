@@ -495,6 +495,20 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `switching the asset of a payment opens nothing on the review of the one under way`() {
+        setContent(SendRoute.Recipient)
+        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
+        val review = navController.currentBackStackEntry?.id
+
+        for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
+            composeRule.runOnUiThread { navController.switchSendConfirmation(route, isUsdtBusy = true) }
+            composeRule.waitForIdle()
+
+            assertEquals(review, navController.currentBackStackEntry?.id, "$route")
+        }
+    }
+
+    @Test
     fun `switching the asset of a payment replaces its review`() {
         setContent(SendRoute.Recipient)
         show(listOf(SendRoute.Recipient, SendRoute.Confirm))

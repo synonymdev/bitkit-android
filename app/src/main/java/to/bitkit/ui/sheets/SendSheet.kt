@@ -331,7 +331,9 @@ private fun NavController.replaceSendConfirmation(route: SendRoute) {
 }
 
 /** Shows [route] in place of the other asset's confirmation, so Back never returns to its stale terms. */
-internal fun NavController.switchSendConfirmation(route: SendRoute) {
+internal fun NavController.switchSendConfirmation(route: SendRoute, isUsdtBusy: Boolean = false) {
+    // Back has left the switched payment already. The one under way that is shown again stays as it is.
+    if (isUsdtBusy && currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return
     val replaced = if (route == SendRoute.Confirm) SendRoute.UsdtReview else SendRoute.Confirm
     // The review of a USDT payment under way may be below. It stays, and another one is its own, so not navigateTo.
     val isReplaced = currentDestination?.hasRoute(replaced::class) == true
@@ -647,7 +649,10 @@ fun SendSheet(
                             SendRoute.UsdtReview,
                             isUsdtBusy,
                         )
-                        is SendEffect.ShowPaykitConfirmation -> navController.switchSendConfirmation(it.route)
+                        is SendEffect.ShowPaykitConfirmation -> navController.switchSendConfirmation(
+                            it.route,
+                            isUsdtBusy,
+                        )
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
