@@ -455,6 +455,30 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.viewModelScope.cancel()
     }
 
+    // As when what an identity left couldn't all be brought back, on a full phone.
+    @Test
+    fun `while the warnings can't all be read the open requests are listed as to check, not to pay`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val declined = OTHER.copy(status = PaykitIncomingRequest.Status.DECLINED)
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN, declined))
+        whenever(walletService.warnedPayments()).thenAnswer { throw AppError("not all back") }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        val (open, ended) = sut.uiState.value.items
+        assertTrue(open.needsCheck && open.payable == null && !open.isActive)
+        assertFalse(ended.needsCheck)
+
+        whenever(walletService.warnedPayments()).thenAnswer { emptyList<PaykitPaymentCheck>() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertEquals(OPEN, sut.uiState.value.items.first().payable)
+    }
+
     @Test
     fun `a payment made whose record is unclear is to check, never to pay or failed, also after a restart`() = test {
         val file = File(folder.root, "payment-checks.json")
