@@ -63,6 +63,7 @@ import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -409,7 +410,7 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
 
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -505,7 +506,7 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         // As a save does: they are noted as gone, the wallet keeps them, and they are off the list of the deleted.
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         readContacts = { listOf(PAYEE) }
         sut.afterReceive()
@@ -611,7 +612,7 @@ class PaykitAutomaticPaymentsTest {
             if (!isListed) throw WalletException.RetryLater(failure("records_not_listed"))
             entries.value.orEmpty()
         }
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -627,13 +628,23 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact isn't noted as gone once their wallet closed, as the file is the next identity's`() = runTest {
+        startPaying()
+        val kept = journal.read()
+
+        assertFailsWith<PaykitWalletClosedError> { sut.noteGone(listOf(PAYEE)) { false } }
+
+        assertEquals(kept, journal.read())
+    }
+
+    @Test
     fun `an allowance the list lacks until the feed is read starts over after its contact was gone`() = runTest {
         whenever(nativeWallet.allowances()).thenReturn(allowanceList())
         allowances = createAllowances { nativeWallet }
         startPaying()
         nowMs += MINUTE
         val request = receive(1)
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
 
         // The screens read the list, and so does what follows a read that isn't at the end yet.
         allowances.refresh()
@@ -652,7 +663,7 @@ class PaykitAutomaticPaymentsTest {
     fun `an allowance accepted after its contact was saved pays from its acceptance`() = runTest {
         entries.value = emptyList()
         startPaying()
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += 6 * MINUTE
         entries.value = listOf(allowance(acceptedAtMs = nowMs))
         nowMs += MINUTE
@@ -667,7 +678,7 @@ class PaykitAutomaticPaymentsTest {
     fun `an acceptance the contact's clock can have put after their removal starts over`() = runTest {
         entries.value = emptyList()
         startPaying()
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
         val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
 
@@ -679,7 +690,7 @@ class PaykitAutomaticPaymentsTest {
         entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
         startPaying()
         val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
 
         assertStartsOver(request)
     }

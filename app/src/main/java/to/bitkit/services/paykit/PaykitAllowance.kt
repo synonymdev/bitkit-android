@@ -245,10 +245,13 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
     /** What is kept. Throws when the file can't be read. */
     fun read(): PaykitAllowanceState = synchronized(lock) { file.load() }
 
-    /** Writes only a change, and returns what is kept after it. */
-    fun update(change: (PaykitAllowanceState) -> PaykitAllowanceState): PaykitAllowanceState = synchronized(lock) {
+    /** Writes only a change, and only while [canWrite] says so. Returns what is kept after it. */
+    fun update(
+        canWrite: () -> Boolean = file.canWrite,
+        change: (PaykitAllowanceState) -> PaykitAllowanceState,
+    ): PaykitAllowanceState = synchronized(lock) {
         val current = file.load()
-        change(current).also { if (it != current) file.save(it) }
+        change(current).also { if (it != current) file.save(it, canWrite) }
     }
 }
 

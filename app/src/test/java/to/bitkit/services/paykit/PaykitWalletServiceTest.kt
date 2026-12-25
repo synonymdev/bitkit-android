@@ -4253,7 +4253,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // Before the first request, so the lists are ready when the save ends.
         order.verify(contactLists).contactsSaving(wallet, listOf(ALICE, BOB))
         // While the wallet doesn't admit them yet.
-        order.verify(automaticPayments).noteGone(listOf(ALICE, BOB))
+        order.verify(automaticPayments).noteGone(eq(listOf(ALICE, BOB)), any())
         order.verify(wallet).keepPeer(ALICE_BYTES)
         order.verify(contactLists).contactSaved(wallet, ALICE)
         order.verify(wallet).keepPeer(BOB_BYTES)
@@ -4298,7 +4298,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.keepContacts(listOf(ALICE))
 
         verify(wallet).keepPeer(ALICE_BYTES)
-        verify(automaticPayments).noteGone(emptyList())
+        verify(automaticPayments).noteGone(eq(emptyList()), any())
     }
 
     @Test
@@ -4311,9 +4311,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.importContacts(listOf(BOB))
 
         val order = inOrder(wallet, automaticPayments)
-        order.verify(automaticPayments).noteGone(listOf(ALICE))
+        order.verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
         order.verify(wallet).keepPeer(ALICE_BYTES)
-        order.verify(automaticPayments).noteGone(listOf(BOB))
+        order.verify(automaticPayments).noteGone(eq(listOf(BOB)), any())
         order.verify(wallet).keepPeer(BOB_BYTES)
     }
 
@@ -4321,7 +4321,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a contact isn't saved again while their allowances can't be stopped`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
-        whenever(automaticPayments.noteGone(any())).thenAnswer { throw IOException("full") }
+        whenever(automaticPayments.noteGone(any(), any())).thenAnswer { throw IOException("full") }
 
         assertFailsWith<IOException> { sut.keepContacts(listOf(ALICE)) }
         assertFailsWith<IOException> { sut.importContacts(listOf(BOB)) }
@@ -4334,16 +4334,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a contact deleted or blocked here is noted as gone, and goes also when that fails`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
-        whenever(automaticPayments.noteGone(any())).thenAnswer { throw IOException("full") }
+        whenever(automaticPayments.noteGone(any(), any())).thenAnswer { throw IOException("full") }
 
         sut.deleteContact(ALICE)
         sut.importBlocks(listOf(BOB), takenOver = emptySet())
 
         val order = inOrder(wallet, automaticPayments)
         order.verify(wallet).removeKeptPeer(ALICE_BYTES)
-        order.verify(automaticPayments).noteGone(listOf(ALICE))
+        order.verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
         order.verify(wallet).block(BOB_BYTES)
-        order.verify(automaticPayments).noteGone(listOf(BOB))
+        order.verify(automaticPayments).noteGone(eq(listOf(BOB)), any())
     }
 
     @Test
@@ -4369,7 +4369,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.importBlocks(listOf(BOB), takenOver = emptySet())
 
         verify(wallet).block(BOB_BYTES)
-        verify(automaticPayments, never()).noteGone(any())
+        verify(automaticPayments, never()).noteGone(any(), any())
+    }
+
+    @Test
+    fun `a contact change is noted only while its wallet is still the open one`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val next = runningWallet()
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        val written = mutableListOf<Boolean>()
+        whenever(automaticPayments.noteGone(any(), any())).thenAnswer {
+            val canWrite = it.getArgument<() -> Boolean>(1)
+            written += canWrite()
+            // The next identity's wallet opens before the note is written.
+            sut.runWallet(next)
+            written += canWrite()
+            sut.runWallet(wallet)
+        }
+
+        sut.deleteContact(ALICE)
+        sut.importContacts(listOf(BOB))
+
+        assertEquals(listOf(true, false, true, false), written)
     }
 
     @Test
@@ -4649,7 +4670,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         // While the wallet doesn't admit them yet.
         val order = inOrder(wallet, automaticPayments)
-        order.verify(automaticPayments).noteGone(listOf(CAROL))
+        order.verify(automaticPayments).noteGone(eq(listOf(CAROL)), any())
         order.verify(wallet, times(1)).keepPeer(CAROL_BYTES)
         verify(wallet, never()).allowConnect(any())
         verify(wallet, never()).keepPeer(ALICE_BYTES)

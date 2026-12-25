@@ -1464,15 +1464,16 @@ class PaykitWalletService @Inject constructor(
         requireStillOpen(wallet)
         val blocked = list.deny.map { it.toList() }.toSet()
         val kept = list.peers.filter { it.kept }.map { it.pubky.toList() }.toSet() - blocked
-        automaticPayments.get()
-            .noteGone(peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
+        val returning = peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes)
+        automaticPayments.get().noteGone(returning) { nativeWallet === wallet }
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
     // Once the wallet closed, the notes are the next identity's.
     private fun noteRemoved(wallet: NativeWallet, peer: ByteArray) {
         if (nativeWallet !== wallet) return
-        runCatching { automaticPayments.get().noteGone(listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))) }
+        val removed = listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+        runCatching { automaticPayments.get().noteGone(removed) { nativeWallet === wallet } }
             .onFailure { Logger.warn("Failed to note a removed contact", it, context = TAG) }
     }
 

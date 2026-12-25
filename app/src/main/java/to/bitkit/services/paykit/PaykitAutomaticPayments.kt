@@ -501,12 +501,13 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Notes that the [contacts] are deleted or blocked: every Allowance with them starts anew once they are back. It
-     * reads none of these, and throws when that can't be kept, as they mustn't come back then.
+     * reads none of these, and throws when that can't be kept, as they mustn't come back then. So it does once
+     * [canWrite] says no, as after their wallet closed: the file can be the next identity's by then.
      */
-    fun noteGone(contacts: Collection<String>) {
+    fun noteGone(contacts: Collection<String>, canWrite: () -> Boolean) {
         if (contacts.isEmpty()) return
         val nowMs = clock.nowMs()
-        journal.update { it.copy(goneAtMs = it.goneAtMs + contacts.associateWith { nowMs }) }
+        journal.update(canWrite) { it.copy(goneAtMs = it.goneAtMs + contacts.associateWith { nowMs }) }
     }
 
     /**
