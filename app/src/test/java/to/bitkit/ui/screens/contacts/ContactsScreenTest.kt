@@ -14,9 +14,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.models.PubkyProfile
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @Config(sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -57,6 +60,8 @@ class ContactsScreenTest {
         uiState = uiState.copy(needsApproval = true)
 
         composeRule.onNodeWithText("Alice").assertIsDisplayed()
+        // Buttons drop clicks closer together than their debounce, which a fresh test clock always is.
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithTag("ContactsRetry").performClick()
         assertEquals(1, retries)
     }
