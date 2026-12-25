@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -176,8 +175,6 @@ class CreateSubscriptionViewModel @Inject constructor(
         }
         Logger.error("Failed to propose a subscription", error, context = TAG)
         when (error) {
-            // A wallet that closed during the send may have sent it, and its order stays listed.
-            is WalletException.Closed -> Unit
             is PaykitRequestsError.RecipientUnavailable ->
                 toastError(R.string.wallet__payment_request_recipient_unavailable)
 

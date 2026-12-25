@@ -58,6 +58,7 @@ import to.bitkit.services.paykit.PaykitRequestSender
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSendWatch
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
@@ -146,7 +147,9 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     private suspend fun keepsThenAwaits(vararg paykit: CompletableDeferred<PaykitSentRequest>) {
         val answers = ArrayDeque(paykit.toList())
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(5).mayKeep(kept))
+            val watch = it.getArgument<PaykitSendWatch>(5)
+            assertTrue(watch.mayKeep())
+            watch.onKept(kept)
             answers.removeFirst().await()
         }
     }
@@ -598,21 +601,45 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet that closed during the send reports nothing, as its request may have gone out`() = test {
+    fun `a request whose wallet closed during the send shows as queued, so it isn't sent twice`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val paykit = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(paykit)
+        val sut = ViewModelStore().filledIn()
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceTimeBy(1.seconds)
+            paykit.completeExceptionally(WalletException.Closed())
+            runCurrent()
+
+            expectNoEvents()
+        }
+        assertEquals(kept, sut.uiState.value.sent)
+        assertFalse(sut.uiState.value.isSending)
+
+        val found = kept.copy(status = PaykitSentRequest.Status.REQUESTED)
+        whenever(requests.sentRequests()).thenReturn(listOf(found))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a request whose wallet closed before its order was kept can be sent again`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { throw WalletException.Closed() }
-        val sut = createSut()
-        sut.start(PAYER)
-        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
-        sut.toggleMethod(PaykitPaymentOption.Savings)
+            .doSuspendableAnswer { throw PaykitWalletClosedError() }
+        val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
             sut.send()
             advanceUntilIdle()
 
-            expectNoEvents()
+            assertEquals(TRY_AGAIN, awaitItem().description)
         }
+        assertNull(sut.uiState.value.sent)
         assertFalse(sut.uiState.value.isSending)
     }
 

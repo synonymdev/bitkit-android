@@ -1795,13 +1795,14 @@ class PaykitWalletRequests internal constructor(
         // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
         if (!isCurrent()) throw PubkyContactError.SignInChanged
         // The last thing before the order is kept: from here on the request goes out, whether or not the user leaves.
-        if (watch?.mayKeep(order) == false) throw CancellationException("The send ended before its order was kept")
+        if (watch?.mayKeep() == false) throw CancellationException("The send ended before its order was kept")
         synchronized(ordersLock) { sendsInFlight += order.id }
         return try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
             // "Selling with a request"). It is listed as being sent meanwhile, as the user can have left. What was read
             // of the wallet still holds, and is all the lists get until the wallet has sent it.
             mutateOrders(wallet) { it + order }
+            watch?.onKept(order)
             _changes.tryEmit(Unit)
             sendNow(order, draft(order, rates, endpoints), peer, wallet, watch)
         } finally {
@@ -1861,7 +1862,7 @@ class PaykitWalletRequests internal constructor(
      * but [MAYBE_SENT]. After that one, or an error that isn't Paykit's, a second send could reach the payer beside the
      * first, so this throws only once the feed shows that there is no first one. While that can't be read, the order
      * stays sending, and the feed decides it later. An order without a request goes, unless [watch] says that the user
-     * took it as on its way: that one stays listed as failed.
+     * took it as on its way: that one stays, as failed.
      */
     private suspend fun lookedUp(
         order: PaykitSentRequest,

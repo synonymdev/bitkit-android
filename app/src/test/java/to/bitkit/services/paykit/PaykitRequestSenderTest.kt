@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -33,6 +34,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
     private val sent = order.copy(status = PaykitSentRequest.Status.REQUESTED)
     private val refusal = PaykitRequestsError.RecipientUnavailable()
     private val mayKeep = mutableListOf<Boolean>()
+    private var keepError: Exception? = null
     private val mayDrop = mutableListOf<Boolean>()
     private val queued = mutableListOf<PaykitSentRequest>()
     private val ends = mutableListOf<Result<PaykitSentRequest>>()
@@ -44,7 +46,9 @@ class PaykitRequestSenderTest : BaseUnitTest() {
     ) = sut.start(
         send = { watch ->
             withContext(NonCancellable) { prepare() }
-            mayKeep += watch.mayKeep(order)
+            mayKeep += watch.mayKeep()
+            keepError?.let { throw it }
+            watch.onKept(order)
             runCatching { paykit.await() }
                 .onFailure { if (it is PaykitRequestsError.RecipientUnavailable) mayDrop += watch.mayDrop() }
                 .getOrThrow()
@@ -167,24 +171,64 @@ class PaykitRequestSenderTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a send canceled from within once its order is kept ends as one that may have gone out`() = test {
-        val answers = List(2) { CompletableDeferred<PaykitSentRequest>() }
+    fun `a send whose wallet closed once its order was kept ends with that order, as it may have gone out`() = test {
+        // The second one is how a time limit within the call shows.
+        for (error in listOf(WalletException.Closed(), CancellationException("A call of the send ended"))) {
+            for ((wait, wasQueued) in listOf(1.seconds to false, 6.seconds to true)) {
+                ends.clear()
+                queued.clear()
+                val paykit = CompletableDeferred<PaykitSentRequest>()
+                start(paykit)
 
-        start(answers[0])
-        answers[0].cancel()
-        runCurrent()
-        assertIs<WalletException.Closed>(ends.single().exceptionOrNull())
-        assertTrue(queued.isEmpty())
+                advanceTimeBy(wait)
+                runCurrent()
+                paykit.completeExceptionally(error)
+                advanceUntilIdle()
 
-        start(answers[1])
-        advanceTimeBy(6.seconds)
-        answers[1].cancel()
+                assertEquals(listOf(Result.success(order)), ends, "$error")
+                assertEquals(wasQueued, queued.isNotEmpty(), "$error")
+            }
+        }
+        assertTrue(mayDrop.isEmpty())
+    }
+
+    @Test
+    fun `an order that couldn't be kept ends the send with its error`() = test {
+        keepError = WalletException.Closed()
+
+        start()
         advanceUntilIdle()
 
-        assertIs<WalletException.Closed>(ends.last().exceptionOrNull())
-        assertEquals(2, ends.size)
-        assertEquals(1, queued.size)
-        assertTrue(mayDrop.isEmpty())
+        assertEquals(listOf(true), mayKeep)
+        assertIs<WalletException.Closed>(ends.single().exceptionOrNull())
+        assertTrue(queued.isEmpty())
+    }
+
+    @Test
+    fun `one that keeps its order as the user leaves goes on, or tells that the order couldn't be kept`() = test {
+        for (error in listOf(null, PaykitRequestsError.Unavailable())) {
+            ends.clear()
+            val write = CompletableDeferred<Unit>()
+            val send = sut.start(
+                send = { watch ->
+                    assertTrue(watch.mayKeep())
+                    withContext(NonCancellable) { write.await() }
+                    error?.let { throw it }
+                    watch.onKept(order)
+                    sent
+                },
+                onQueued = { queued += it },
+                onEnd = { ends += it },
+            )
+
+            assertFalse(send.leave())
+            advanceTimeBy(11.seconds)
+            assertTrue(ends.isEmpty())
+            write.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(error?.javaClass, ends.single().exceptionOrNull()?.javaClass)
+        }
     }
 
     @Test

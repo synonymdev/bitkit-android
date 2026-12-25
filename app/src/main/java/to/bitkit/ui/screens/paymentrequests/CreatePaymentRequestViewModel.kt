@@ -5,7 +5,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.ListEndpoint
-import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -208,8 +207,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
             onEnd = { result ->
                 result.onSuccess { show(it) }.onFailure {
                     Logger.error("Failed to send payment request", it, context = TAG)
-                    // A wallet that closed during the send may have sent it, and its order stays listed.
-                    if (it !is WalletException.Closed) showSendError(it)
+                    showSendError(it)
                     _uiState.update { state -> state.copy(isSending = false) }
                 }
             },

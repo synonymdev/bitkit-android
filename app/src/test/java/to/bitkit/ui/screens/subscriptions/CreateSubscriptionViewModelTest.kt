@@ -134,6 +134,21 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         viewModelFactory { initializer { createSut() } },
     )[CreateSubscriptionViewModel::class]
 
+    /** The wallet keeps the order of the proposal, as it still may. */
+    private fun PaykitSendWatch.keep() {
+        assertTrue(mayKeep())
+        onKept(sent)
+    }
+
+    /** The wallet keeps the order of each proposal, and then waits for Paykit's answer, one of [paykit] each. */
+    private suspend fun keepsThenAwaits(vararg paykit: CompletableDeferred<PaykitSentRequest>) {
+        val answers = ArrayDeque(paykit.toList())
+        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<PaykitSendWatch>(2).keep()
+            answers.removeFirst().await()
+        }
+    }
+
     /** Android's decoder gives a bitmap that compresses to one byte. */
     private inline fun withIcon(block: () -> Unit) {
         val bitmap = mock<Bitmap> {
@@ -195,7 +210,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal still goes out after its sheet closed, and a notice says so`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
@@ -215,7 +230,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal Paykit doesn't answer shows as queued after five seconds, and then as it is listed`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             throw WalletException.NotJoined()
         }
@@ -248,7 +263,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal told as queued once is not told so again when it was sent`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
@@ -268,22 +283,47 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a proposal Paykit could not send after its sheet closed is never told as queued`() = test {
-        val gate = CompletableDeferred<Unit>()
-        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
-            gate.await()
-            sent.copy(status = PaykitSentRequest.Status.FAILED)
+        val refused = CompletableDeferred<PaykitSentRequest>()
+        val undelivered = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(refused, undelivered)
+        repeat(2) {
+            val store = ViewModelStore()
+            store.sut().create(draft, PAYER)
+            store.clear()
         }
-        val store = ViewModelStore()
-        store.sut().create(draft, PAYER)
 
         ToastEventBus.events.test {
-            store.clear()
-            gate.complete(Unit)
+            refused.completeExceptionally(WalletException.NotJoined())
+            undelivered.complete(sent.copy(status = PaykitSentRequest.Status.FAILED))
             advanceUntilIdle()
 
-            assertEquals(Toast.ToastType.ERROR, awaitItem().type)
+            repeat(2) { assertEquals(Toast.ToastType.ERROR, awaitItem().type) }
+            expectNoEvents()
         }
+    }
+
+    @Test
+    fun `a proposal whose wallet closed during the send shows as queued, so it isn't proposed twice`() = test {
+        val paykit = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(paykit)
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER)
+            advanceTimeBy(1.seconds)
+            paykit.completeExceptionally(WalletException.Closed())
+            runCurrent()
+
+            expectNoEvents()
+        }
+        assertEquals(sent.toSubscription(), sut.uiState.value.created)
+        assertFalse(sut.uiState.value.isCreating)
+
+        val found = sent.copy(status = PaykitSentRequest.Status.REQUESTED)
+        whenever(requests.sentRequests()).thenReturn(listOf(found))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(found.toSubscription(), sut.uiState.value.created)
     }
 
     @Test
@@ -339,7 +379,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal left for its details once its order is kept goes on, and can't be sent twice`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
