@@ -173,11 +173,12 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     @Test
     fun `a deletion goes on when the requests or the shown ones can't be read`() = test {
         val sut = presenter()
-        whenever(requests.receivedRequests(any())).thenAnswer { throw PaykitWalletClosedError() }
+        var read: () -> List<PaykitIncomingRequest> = { throw PaykitWalletClosedError() }
+        whenever(requests.receivedRequests(any())).thenAnswer { read() }
         sut.markRequestsShown(setOf(BOB))
         assertNull(stored)
 
-        whenever(requests.receivedRequests(any())).thenReturn(listOf(payable().copy(payee = BOB)))
+        read = { listOf(payable().copy(payee = BOB)) }
         stored = "unreadable"
         sut.markRequestsShown(setOf(BOB))
         assertEquals("unreadable", stored)
