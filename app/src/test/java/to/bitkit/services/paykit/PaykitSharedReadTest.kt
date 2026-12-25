@@ -1,0 +1,42 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.NativeWallet
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Test
+import org.mockito.kotlin.mock
+import to.bitkit.test.BaseUnitTest
+import kotlin.test.assertEquals
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaykitSharedReadTest : BaseUnitTest() {
+    @Test
+    fun `who gives up while waiting for another read starts none of its own`() = test {
+        var news = 0L
+        var reads = 0
+        val answer = CompletableDeferred<Unit>()
+        val wallet = mock<NativeWallet>()
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }) {
+            val read = ++reads
+            answer.await()
+            read
+        }
+        val first = async { sut.of(wallet) }
+        runCurrent()
+        val second = launch { sut.of(wallet) }
+        runCurrent()
+
+        second.cancel()
+        news++
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, first.await())
+        assertEquals(1, reads)
+    }
+}

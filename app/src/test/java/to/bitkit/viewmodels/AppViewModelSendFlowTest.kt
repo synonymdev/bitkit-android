@@ -5414,6 +5414,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Lightning payment made for Paykit shows its amount without the routing fee`() = test {
+        val paymentHash = "010203"
+        val activityV1 = mock<LightningActivity> {
+            on { value } doReturn 3000u
+            on { fee } doReturn 1u
+        }
+        val activity = mock<BitkitActivity.Lightning> { on { v1 } doReturn activityV1 }
+        whenever { paykitRequests.lightningAmountSats(paymentHash) }.thenReturn(3000uL)
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
+            .thenReturn(Result.success(activity))
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 1_000uL,
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(3_000L, sut.successSendUiState.value.sats)
+    }
+
+    @Test
     fun `in-flight QuickPay failure does not toast or navigate to confirm error`() = test {
         val bolt11 = "lnbcrt1quickpayfail"
         enableQuickPay()
