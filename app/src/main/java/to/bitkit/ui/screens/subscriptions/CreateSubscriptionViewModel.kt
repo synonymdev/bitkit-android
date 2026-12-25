@@ -5,17 +5,18 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -33,7 +34,11 @@ import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitRequestSend
+import to.bitkit.services.paykit.PaykitRequestSender
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSendWatch
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionDraft
 import to.bitkit.services.paykit.PaykitWalletRequests
@@ -50,6 +55,7 @@ class CreateSubscriptionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
+    private val sender: PaykitRequestSender,
     private val pubkyRepo: PubkyRepo,
     private val targetsRepo: PaykitRequestTargetsRepo,
     receivingMethodsRepo: PaykitReceivingMethodsRepo,
@@ -74,12 +80,16 @@ class CreateSubscriptionViewModel @Inject constructor(
     val uiState: StateFlow<CreateSubscriptionUiState> = _uiState.asStateFlow()
 
     private var iconBytes: ByteArray? = null
+    private var sending: PaykitRequestSend? = null
 
     init {
         viewModelScope.launch {
             receivingMethodsRepo.paykitReceivingMethods.collect { methods ->
                 _uiState.update { it.copy(receivingMethods = methods.toImmutableList()) }
             }
+        }
+        viewModelScope.launch {
+            requests.changes.collect { refreshCreated() }
         }
     }
 
@@ -108,40 +118,71 @@ class CreateSubscriptionViewModel @Inject constructor(
         viewModelScope.launch { toastError(R.string.wallet__payment_request_rate_unavailable) }
     }
 
-    /** Proposes [draft] to [payer]. The proposal goes out also once its sheet, and this ViewModel with it, is gone. */
-    fun create(draft: PaykitSubscriptionDraft, payer: String, onCreated: (PaykitSubscription) -> Unit) {
+    /**
+     * Proposes [draft] to [payer]. Once its order is kept, the proposal goes out also when its sheet, and this
+     * ViewModel with it, is gone.
+     */
+    fun create(draft: PaykitSubscriptionDraft, payer: String) {
         if (_uiState.value.isCreating) return
+        if (sender.isOffline) {
+            viewModelScope.launch { showError(PaykitRequestsError.Offline()) }
+            return
+        }
         _uiState.update { it.copy(isCreating = true) }
         // The user proposes it as the identity signed in now, never as one that signs in meanwhile.
         val signIn = pubkyRepo.signIn.value
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                runSuspendCatching { propose(draft, payer, signIn) }
-                    .onSuccess {
-                        when {
-                            viewModelScope.isActive -> onCreated(it)
-                            it.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
-                            else -> toastQueued()
-                        }
-                    }
-                    .onFailure {
-                        if (it == PubkyContactError.SignInChanged) {
-                            Logger.info("Stopped proposing a subscription after a sign-out", context = TAG)
-                            return@onFailure
-                        }
-                        Logger.error("Failed to propose a subscription", it, context = TAG)
-                        when (it) {
-                            is PaykitRequestsError.RecipientUnavailable ->
-                                toastError(R.string.wallet__payment_request_recipient_unavailable)
+        sending = sender.start(
+            send = { watch -> propose(draft, payer, signIn, watch) },
+            onQueued = ::show,
+            onEnd = { result ->
+                result.onSuccess { show(it) }.onFailure {
+                    showError(it)
+                    _uiState.update { state -> state.copy(isCreating = false) }
+                }
+            },
+        )
+    }
 
-                            is PaykitRequestsError.SubscriptionTooLong ->
-                                toastError(R.string.subscriptions__content_too_long)
+    // The sheet shows how the proposal stands; once it is gone, a notice does, and says only once that it is queued.
+    private suspend fun show(sent: PaykitSentRequest) {
+        val proposal = checkNotNull(sent.toSubscription())
+        val before = _uiState.getAndUpdate { it.copy(isCreating = false, created = proposal) }.created
+        when {
+            viewModelScope.isActive -> Unit
+            proposal.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
+            before == null -> toastQueued()
+        }
+    }
 
-                            else -> ToastEventBus.sendDescribed(it, context)
-                        }
-                    }
-                _uiState.update { it.copy(isCreating = false) }
-            }
+    private suspend fun refreshCreated() {
+        val id = _uiState.value.created?.id ?: return
+        runSuspendCatching { requests.sentRequests().firstOrNull { it.id == id }?.toSubscription() }
+            .onSuccess { created -> created?.let { _uiState.update { state -> state.copy(created = it) } } }
+    }
+
+    /** The user goes back from a proposal being sent: it isn't sent, unless its order is kept already. */
+    fun leaveProposal() {
+        if (sending?.leave() == true) _uiState.update { it.copy(isCreating = false) }
+    }
+
+    override fun onCleared() {
+        sending?.leave()
+    }
+
+    private suspend fun showError(error: Throwable) {
+        if (error == PubkyContactError.SignInChanged) {
+            Logger.info("Stopped proposing a subscription after a sign-out", context = TAG)
+            return
+        }
+        Logger.error("Failed to propose a subscription", error, context = TAG)
+        when (error) {
+            // A wallet that closed during the send may have sent it, and its order stays listed.
+            is WalletException.Closed -> Unit
+            is PaykitRequestsError.RecipientUnavailable ->
+                toastError(R.string.wallet__payment_request_recipient_unavailable)
+
+            is PaykitRequestsError.SubscriptionTooLong -> toastError(R.string.subscriptions__content_too_long)
+            else -> ToastEventBus.sendDescribed(error, context)
         }
     }
 
@@ -149,22 +190,23 @@ class CreateSubscriptionViewModel @Inject constructor(
         draft: PaykitSubscriptionDraft,
         payer: String,
         signIn: PubkySignIn?,
-    ): PaykitSubscription {
+        watch: PaykitSendWatch,
+    ): PaykitSentRequest {
         val iconUri = iconBytes?.let {
             // The wallet itself refuses only the proposal, when the icon is public already.
             if (requests.isWalletPaused) throw PaykitRequestsError.WalletPaused()
             pubkyRepo.uploadAvatar(it, signIn = signIn).getOrThrow()
         }
-        val sent = requests.sendSubscription(
+        return requests.sendSubscription(
             payer = payer,
             draft = draft.copy(
                 name = draft.name.trim(),
                 description = draft.description.trim(),
                 iconUri = iconUri,
             ),
+            watch = watch,
             isCurrent = { pubkyRepo.signIn.value == signIn },
         )
-        return checkNotNull(sent.toSubscription())
     }
 
     private suspend fun toastQueued() = ToastEventBus.send(
@@ -188,4 +230,6 @@ data class CreateSubscriptionUiState(
     val iconUri: Uri? = null,
     val isLoadingIcon: Boolean = false,
     val isCreating: Boolean = false,
+    /** The proposal as it is listed, once Paykit answered or the user waited long enough for that. */
+    val created: PaykitSubscription? = null,
 )

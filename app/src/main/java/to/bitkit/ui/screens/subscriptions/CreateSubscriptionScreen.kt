@@ -132,9 +132,11 @@ fun CreateSubscriptionSheet(
     var frequency by remember { mutableStateOf(SubscriptionFrequency.MONTHLY) }
     var expiration by remember { mutableStateOf(PaymentRequestExpiration.Week) }
     var selectedTarget by remember { mutableStateOf<PaykitPaymentRequestTarget?>(null) }
-    var createdSubscription by remember { mutableStateOf<PaykitSubscription?>(null) }
 
     LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
+    LaunchedEffect(uiState.created?.id) {
+        if (uiState.created != null) step = SubscriptionCreationStep.Sent
+    }
 
     when (step) {
         SubscriptionCreationStep.Details -> CreateSubscriptionDetails(
@@ -205,7 +207,10 @@ fun CreateSubscriptionSheet(
             hasAcceptedMethods = acceptedMethods.isNotEmpty(),
             isCreating = uiState.isCreating,
             isLoadingIcon = uiState.isLoadingIcon,
-            onBack = { step = SubscriptionCreationStep.Details },
+            onBack = {
+                viewModel.leaveProposal()
+                step = SubscriptionCreationStep.Details
+            },
             onPaste = { context.getClipboardText()?.trim().orEmpty() },
             onSelected = { selectedTarget = it },
             onExpirationChange = { expiration = it },
@@ -222,14 +227,11 @@ fun CreateSubscriptionSheet(
                             acceptedEndpointIdentifiers = acceptedMethods,
                         ),
                         payer = target.publicKey,
-                    ) {
-                        createdSubscription = it
-                        step = SubscriptionCreationStep.Sent
-                    }
+                    )
                 }
             },
         )
-        SubscriptionCreationStep.Sent -> createdSubscription?.let {
+        SubscriptionCreationStep.Sent -> uiState.created?.let {
             SubscriptionProposalSent(
                 subscription = it,
                 contact = contacts.firstOrNull { contact ->
