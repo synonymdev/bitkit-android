@@ -2943,6 +2943,87 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring's approval of another pubky is used at the first start after bitkit was revoked on one`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        val revoked = ringEnrollment(BOB).revoked()
+        for (marker in listOf(revoked, PaykitEnrollmentState.fresh(BOB).after(revoked).installed(byteArrayOf(9)))) {
+            clearInvocations(leftRecords)
+            keepEnrollment(marker)
+            stubRingSignIn(sessionSecret = "new_session")
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val enrolled = openWallet()
+
+            withHost(onLoad = { error("Nothing is installed") }, enrolled = enrolled) { _, enrollment ->
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+                verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+            }
+
+            assertSame(enrolled, service.nativeWallet)
+            val next = assertNotNull(savedEnrollment())
+            assertTrue(next.isFor(ALICE))
+            // The store still holds what the removed app left.
+            assertEquals("0304" to "0102", next.appId to next.removedAppId)
+            inOrder(leftRecords) {
+                verify(leftRecords).putAway(argThat { isFor(BOB) && removedAppId == "0102" })
+                verify(leftRecords).bringBack(argThat { isFor(ALICE) && appId == "0304" })
+            }
+        }
+        verify(store, never()).setAside(any())
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `an approval of another pubky that ended leaves the store of the app removed before it as it is`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.disconnectRemovedIdentity(ALICE)).thenReturn(Result.success(Unit))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        keepEnrollment(ringEnrollment(BOB).revoked())
+        stubRingSignIn(sessionSecret = "new_session")
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { error("Nothing is installed") }, enrolled = openWallet()) { host, _ ->
+            assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+            verifyBlocking(host, never()) { completeEnrollment(any()) }
+        }
+
+        assertTrue(service.isRemovedByRing() && service.needsApproval(RING_PUBKY))
+        // So its store still goes aside, and isn't deleted, once an identity takes its place.
+        assertEquals("0102", savedEnrollment()?.removedAppId)
+        verify(store, never()).setAside(any())
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `an approval waits with the marker of the pubky before it while nobody can say whether it stands`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        keepEnrollment(ringEnrollment(BOB).revoked())
+        stubRingSignIn(sessionSecret = "new_session")
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { error("Nothing is installed") }, enrolled = openWallet()) { _, _ ->
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+        }
+
+        assertNull(service.nativeWallet)
+        assertTrue(service.ringSignIn.isApprovedFor(RING_PUBKY))
+        assertTrue(assertNotNull(savedEnrollment()).isFor(BOB))
+        verify(leftRecords, never()).bringBack(any())
+    }
+
+    @Test
     fun `an approval that came while the wallet opened with one that ended waits for the next start`() = feedTest {
         stubRingIdentity()
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)

@@ -750,7 +750,8 @@ class PaykitWalletService @Inject constructor(
         if (own?.isRemoved == false) {
             onSignInRevoked(pubky)
         } else if (PubkyPublicKeyFormat.matches(ringPubky(), pubky)) {
-            val ended = own ?: PaykitEnrollmentState.fresh(pubky).revoked()
+            // A store that stays still holds what the app removed before left.
+            val ended = own ?: PaykitEnrollmentState.fresh(pubky).after(saved).revoked()
             if (own == null) {
                 keepRecordsUnlessResumable(saved, pubky)
                 stateStore.save(ended)
@@ -2079,7 +2080,11 @@ class PaykitWalletService @Inject constructor(
         // An enrollment for other scopes, even half done, or of the identity signed in before is dropped, and Bitkit
         // enrolls anew.
         val state = own?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
-        if (saved != null && state == null) {
+        if (saved?.removedAppId != null && state == null && ringSignIn.isApprovedFor(identity)) {
+            // The app Ring approved is in the store too, which stays. The marker does until that app's own takes over
+            // which app was removed, as it can turn out that the approval ended.
+            ringSignIn.endSession()
+        } else if (saved != null && state == null) {
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.
             saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
