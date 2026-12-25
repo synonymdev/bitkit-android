@@ -730,8 +730,10 @@ class PaykitWalletService @Inject constructor(
      * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
      * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it.
      */
-    suspend fun checkApproval(pubky: String): RingApproval? =
-        checkApproval(pubky) { appId -> mutex.withLock { endApproval(pubky, appId) } }
+    suspend fun checkApproval(pubky: String): RingApproval? = checkApproval(pubky) { appId ->
+        // In this service's own scope, so a caller that is cancelled while it waits for the lock leaves it to finish.
+        scope.async { mutex.withLock { endApproval(pubky, appId) } }.await()
+    }
 
     private suspend fun checkApproval(pubky: String, end: suspend (appId: String) -> Unit): RingApproval? {
         val grant = ringSignIn.grant(pubky) ?: return null
