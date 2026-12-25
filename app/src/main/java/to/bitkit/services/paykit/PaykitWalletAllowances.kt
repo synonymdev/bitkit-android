@@ -80,7 +80,10 @@ class PaykitWalletAllowances internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
-    private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
+    /** Reads the feed, also on while it has more, and tells where that ended. */
+    private val receive: suspend (NativeWallet) -> PaykitFeedReadEnd = { PaykitFeedReadEnd.of(it.receive()) },
+    /** Whether a read of the feed got to its end since the wallet opened, with all it had kept sent. */
+    private val wasReadWhole: (NativeWallet) -> Boolean = { true },
     /** The keys of the one-time requests a contact made so far. */
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
@@ -157,7 +160,8 @@ class PaykitWalletAllowances internal constructor(
         walletBackup = walletBackup,
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
-        receive = { requests.get().readFeed(it) },
+        receive = { requests.get().catchUp(it) },
+        wasReadWhole = { requests.get().wasReadWhole(it) },
         requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
@@ -377,6 +381,7 @@ class PaykitWalletAllowances internal constructor(
         limits: PaykitAllowanceLimits,
     ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
+        if (!wasReadWhole(wallet) && findEarlierProposal(publicKey, wallet) != null) return@act
         try {
             val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
             // The proposal went out, so a failure to keep its limits never fails it.
@@ -398,6 +403,20 @@ class PaykitWalletAllowances internal constructor(
             runSuspendCatching { receive(wallet) }.onFailure {
                 Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
+        }
+    }
+
+    /**
+     * The Allowance for the contact with [publicKey] that this wallet proposed before and that only shows as the feed
+     * is read now: Paykit can have kept it when the app ended, and lists it once a read sent it. The user hasn't seen
+     * it, and a second one would let the contact take up to twice the limits. Fails while the feed can't be read whole,
+     * as one can still go out then.
+     */
+    private suspend fun findEarlierProposal(publicKey: String, wallet: NativeWallet): PaykitAllowance? {
+        val shown = _entries.value.orEmpty().map { it.id }.toSet()
+        if (!receive(wallet).hasSentAll) throw PaykitAllowanceError.Unavailable
+        return read(wallet).firstOrNull {
+            it.isAllower && it.canEnd && it.id !in shown && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }
     }
 

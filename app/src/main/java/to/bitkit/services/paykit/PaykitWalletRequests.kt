@@ -403,6 +403,9 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var behind: NativeWallet? = null
 
+    @Volatile
+    private var readWhole: NativeWallet? = null
+
     // The reads of the feed. One is under way from what is looked at before it until it is over.
     private data class FeedReads(val begun: Long = 0, val underWay: Int = 0)
 
@@ -1152,7 +1155,7 @@ class PaykitWalletRequests internal constructor(
 
     // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
     // further read begins after a while. Answers where the last one ended.
-    private suspend fun catchUp(wallet: NativeWallet): PaykitFeedReadEnd {
+    internal suspend fun catchUp(wallet: NativeWallet): PaykitFeedReadEnd {
         val startedAtMs = clock.nowMs()
         repeat(MAX_FEED_READS) {
             val end = readFeed(wallet)
@@ -2173,7 +2176,9 @@ class PaykitWalletRequests internal constructor(
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
+                val end = PaykitFeedReadEnd.of(report)
+                if (end.hasSentAll) readWhole = wallet
+                onKeptSent(ends, cancels, end)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
@@ -2222,6 +2227,9 @@ class PaykitWalletRequests internal constructor(
         }
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
+
+    /** Whether a read of [wallet]'s feed got to its end since it opened, with everything it had kept sent. */
+    fun wasReadWhole(wallet: NativeWallet): Boolean = readWhole === wallet
 
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record listed. */
     suspend fun readToEnd(wallet: NativeWallet): Boolean = withContext(ioDispatcher) {
@@ -2765,6 +2773,7 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
+        readWhole = null
         lastRead = null
         behind = null
         verifiedPayments.clear()

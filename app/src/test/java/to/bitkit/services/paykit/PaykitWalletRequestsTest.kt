@@ -400,6 +400,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a wallet was read whole once a read ended with all it had kept sent, until it closes or opens again`() =
+        runTest {
+            for (report in listOf(
+                receiveReport(more = true),
+                receiveReport(stopped = true),
+                receiveReport(recordsUnlisted = "code"),
+                receiveReport(keptBatches()),
+            )) {
+                read(report)
+                assertFalse(sut.wasReadWhole(wallet))
+            }
+
+            read(receiveReport(deferred()))
+            read(receiveReport(more = true))
+            assertTrue(sut.wasReadWhole(wallet), "Once is enough")
+            assertFalse(sut.wasReadWhole(mock()))
+
+            sut.onReset()
+            assertFalse(sut.wasReadWhole(wallet))
+        }
+
+    @Test
     fun `a payment reads on while more of the feed waits, but not for long`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
         val more = receiveReport(more = true)

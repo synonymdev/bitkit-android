@@ -92,6 +92,10 @@ class PaykitWalletAllowancesTest {
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
+    private var readEnd = PaykitFeedReadEnd.COMPLETE
+
+    /** Whether a read of the feed got to its end since the wallet opened. */
+    private var wasReadWhole = true
     private var requestsOf: (String) -> Set<String> = { emptySet() }
     private val sut by lazy {
         PaykitWalletAllowances(
@@ -100,7 +104,11 @@ class PaykitWalletAllowancesTest {
             walletBackup = walletBackup,
             ioDispatcher = Dispatchers.Unconfined,
             isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
-            receive = { onReceive() },
+            receive = {
+                onReceive()
+                readEnd
+            },
+            wasReadWhole = { wasReadWhole },
             requestsOf = { requestsOf(it) },
             onStoreChanged = { storeChanges++ },
             onMessageLeft = { messagesLeft += it },
@@ -213,6 +221,73 @@ class PaykitWalletAllowancesTest {
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an earlier proposal that the first feed read brings is the one, no second one goes out`() = runTest {
+        val sent = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
+        wasReadWhole = false
+        for (earlier in listOf(sent, accepted)) {
+            whenever(wallet.allowances()).thenReturn(allowanceList())
+            sut.refresh()
+            onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(earlier)) }
+
+            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+
+            assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id }, "The list shows it")
+        }
+        verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an allowance goes out when the first read brings no proposal of this wallet for the contact`() = runTest {
+        val sent = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        val others = listOf(
+            "one the list showed before" to sent,
+            "for another contact" to sent.copy(counterparty = ByteArray(32) { 2 }),
+            "asked for by the contact" to allowance(AllowanceStatus.PROPOSED),
+            "one the contact pays under" to sent.copy(role = AllowanceRole.ALLOWEE),
+            "declined" to sent.copy(status = AllowanceStatus.REJECTED),
+            "ended" to sent.copy(status = AllowanceStatus.ENDED),
+        )
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
+        wasReadWhole = false
+        for ((index, other) in others.withIndex()) {
+            val (name, view) = other
+            whenever(wallet.allowances()).thenReturn(if (index == 0) allowanceList(view) else allowanceList())
+            sut.refresh()
+            onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(view)) }
+
+            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, name)
+
+            verify(wallet, times(index + 1)).proposeExecutableAllowance(any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `no allowance goes out while the feed can't be read whole, and none is read for once it was`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val offline = WalletException.RetryLater(mock())
+        wasReadWhole = false
+        onReceive = { throw offline }
+        assertEquals(offline, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        onReceive = {}
+        for (end in listOf(PaykitFeedReadEnd.MORE, PaykitFeedReadEnd.INCOMPLETE)) {
+            readEnd = end
+            assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        }
+        verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
+
+        wasReadWhole = true
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
     }
 
     @Test
