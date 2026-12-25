@@ -50,8 +50,10 @@ class PaykitErrorMessageTest : BaseUnitTest() {
     @Test
     fun `a request that can't be paid any more says so`() {
         whenever(context.getString(R.string.wallet__payment_request_unavailable)).thenReturn("Not available any more.")
+        whenever(context.getString(R.string.wallet__payment_request_expired)).thenReturn("Expired.")
 
         assertEquals("Not available any more.", PaykitRequestsError.Unavailable().toastDescription(context))
+        assertEquals("Expired.", PaykitRequestsError.Expired().toastDescription(context))
     }
 
     @Test

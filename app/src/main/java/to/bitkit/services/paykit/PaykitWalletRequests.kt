@@ -163,8 +163,11 @@ class PaykitWalletRequests internal constructor(
         const val OUTCOMES_FILE = "outcomes.json"
         private const val SUBSCRIBED = "subscribed"
 
-        /** Refusals to accept a proposal that its payee canceled, or the user declined on another device. */
-        private val PROPOSAL_ENDED = setOf("cancelled", "rejected")
+        private const val CANCELLED = "cancelled"
+        private const val DEADLINE_PASSED = "deadline_passed"
+
+        /** Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more. */
+        private val REQUEST_ENDED = setOf(CANCELLED, "rejected", "already_paid", DEADLINE_PASSED, "not_found")
         private const val LIMIT_REACHED = "allowance_limit"
 
         /**
@@ -1423,10 +1426,10 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             onCallFailed(it)
             val code = (it as? WalletException)?.let(::failure)?.code()
-            if (code in PROPOSAL_ENDED) {
+            if (code in REQUEST_ENDED) {
                 // The screens can still show it open.
                 notifyChanged()
-                throw PaykitRequestsError.Unavailable()
+                throw if (code == DEADLINE_PASSED) PaykitRequestsError.Expired() else PaykitRequestsError.Unavailable()
             }
             // One accepted earlier, as on another device, is subscribed to all the same.
             if (code != SUBSCRIBED) throw it
@@ -1494,7 +1497,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Declines the request, to the end even when the screen that asked for it closes. Paykit refuses that while a
-     * payment of it is under way or may have gone out, and the request stays.
+     * payment of it is under way or may have gone out, and the request stays. Fails with
+     * [PaykitRequestsError.Unavailable] when it had ended before, as on another device.
      */
     suspend fun decline(id: RequestId) = end(id) { reject(id, it) }
 
@@ -1511,17 +1515,26 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Runs a [call] that ends a request. One whose end Paykit kept to send it later, which [onKept] notes, counts as
-     * ended too, as the user would else end it a second time.
+     * Runs a [call] that ends a request, and returns whether it had ended before, as the [ended] refusals say. One
+     * whose end Paykit kept to send it later, which [onKept] notes, counts as ended by the call, as the user would else
+     * end it a second time.
      */
-    private suspend fun ending(onKept: () -> Unit, call: suspend () -> Unit) {
+    private suspend fun ending(
+        onKept: () -> Unit,
+        ended: Set<String> = REQUEST_ENDED,
+        call: suspend () -> Unit,
+    ): Boolean {
         runSuspendCatching { call() }.onFailure {
             // Noted first, so the read that follows counts for it.
             if (it.isKept()) onKept()
             onCallFailed(it)
-            if (!it.isKept()) throw it
+            if (!it.isKept()) {
+                if (refusalCode(it) in ended) return true
+                throw it
+            }
             Logger.warn("Paykit kept the end of a request: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
+        return false
     }
 
     private suspend fun end(id: RequestId, answer: suspend (NativeWallet) -> Unit) =
@@ -1531,7 +1544,7 @@ class PaykitWalletRequests internal constructor(
             // can be one of a subscription's Billing Period.
             val key = PaykitIncomingRequest.key(id)
             closeRequests { PaykitIncomingRequest.isOf(it, key) }
-            ending(
+            val hadEnded = ending(
                 onKept = {
                     answeredByHand += key
                     synchronized(keptEndsLock) { keptEnds += key }
@@ -1541,6 +1554,7 @@ class PaykitWalletRequests internal constructor(
             notifyChanged()
             onStoreChanged()
             rescheduleReminders()
+            if (hadEnded) throw PaykitRequestsError.Unavailable()
         }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
@@ -1931,7 +1945,10 @@ class PaykitWalletRequests internal constructor(
         }.toMap()
     }
 
-    /** Ends a subscription this identity proposed, whether or not the payer accepted it. */
+    /**
+     * Ends a subscription this identity proposed, whether or not the payer accepted it. Fails with
+     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer.
+     */
     suspend fun cancelSubscription(id: String) = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
@@ -1943,17 +1960,20 @@ class PaykitWalletRequests internal constructor(
                 if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED, isCancelKept = isKept) else it
             }
         }
-        ending(
+        val hadEnded = ending(
             onKept = {
                 isKept = true
                 synchronized(keptEndsLock) { keptCancels += id }
                 // Before the read that follows, which can already find it refused.
                 markCancelled()
             },
+            // A record that isn't found doesn't say so: the payer can still have the subscription.
+            ended = setOf(CANCELLED),
         ) { wallet.cancelSentRequest(record.fromHex(), null) }
         onStoreChanged()
         if (!isKept) markCancelled()
         notifyChanged()
+        if (hadEnded) throw PaykitRequestsError.Unavailable()
     }
 
     /**
@@ -2606,6 +2626,7 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
     class Unavailable : PaykitRequestsError("The payment request can't be paid any more")
+    class Expired : PaykitRequestsError("The payment request has expired")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
