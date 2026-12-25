@@ -602,6 +602,7 @@ class PaykitWalletRequests internal constructor(
         return inDoubt
     }
 
+    // Only the refusal counts, and that comes before Paykit asks which way to pay, so [plans] prepare nothing for it.
     private suspend fun isOnlyBeforeLoss(request: PaykitIncomingRequest, wallet: NativeWallet): Boolean {
         val options = previewOptions(isPublic = false, confirmed = listOfNotNull(request.held))
         val error = runSuspendCatching {

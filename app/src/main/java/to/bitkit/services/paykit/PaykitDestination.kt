@@ -75,7 +75,8 @@ data class PaykitDestination(
 
 /**
  * Whether the payment is in doubt only because the server lost the account: it may have been made, or the request
- * canceled, before that. Any other sign of an earlier payment leaves it blocked.
+ * canceled, before that. Any other sign of an earlier payment leaves it blocked. The doubt's `step` is no such sign: it
+ * only names the step of the claim that was read, so it may be set.
  */
 val PaymentRefusal.isOnlyBeforeLoss: Boolean
     get() {
