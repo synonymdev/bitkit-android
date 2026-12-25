@@ -86,6 +86,20 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
         private val SHOP_SCOPES =
             listOf(AppScope.RequestLabel(SHOP.label), AppScope.Settlements, AppScope.Contacts)
+
+        /** The folders Paykit adds for a shop's rights. */
+        private val SHOP_FOLDERS = listOf(
+            GrantPathView(
+                "/priv/paykit/v1/payee/labels/shop/",
+                PathAccessKind.READ_WRITE,
+                "Keep the history of payments received through this app",
+            ),
+            GrantPathView(
+                "/priv/paykit/v1/settlements/",
+                PathAccessKind.READ_WRITE,
+                "Keep track of which payments were credited",
+            ),
+        )
     }
 
     private val signInIds = MutableStateFlow(0L)
@@ -186,8 +200,19 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a link with Paykit's folders for the shop's rights is approved`() = test {
+        signer.grantPaths = SHOP_FOLDERS
+
+        assertEquals(wallet, sut.open(LINK, SELLER).getOrThrow())
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+
+        assertEquals(1, signer.approved.size)
+    }
+
+    @Test
     fun `a link that asks for the user's files too is refused before anything is shared, approved or named`() = test {
-        signer.grantPaths = listOf(GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null))
+        val file = GrantPathView("/pub/pubky.app/profile.json", PathAccessKind.READ_WRITE, null)
+        signer.grantPaths = SHOP_FOLDERS + file
         val refused = PubkyAuthRequestError.InvalidBitkitClaimCapabilities
 
         assertEquals(refused, sut.open(LINK, SELLER).exceptionOrNull())

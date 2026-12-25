@@ -332,10 +332,11 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     // Every review goes through here. The sheet names a shop's rights alone, so a link that asks for the user's files
-    // too is refused.
+    // too is refused. Paykit's own folder for a right isn't such a file, and Paykit says what that folder is for. A path
+    // without a purpose is the app's own wish.
     private suspend fun PaykitSigner.review(authUrl: String): ReviewedApp {
         val app = reviewApp(authUrl)
-        if (app.summary().grantPaths.isEmpty()) return app
+        if (app.summary().grantPaths.all { it.purpose != null }) return app
         app.close()
         Logger.warn("Refused an app that asks for the user's files too", context = TAG)
         throw PubkyAuthRequestError.InvalidBitkitClaimCapabilities
