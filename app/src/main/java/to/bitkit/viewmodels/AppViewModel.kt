@@ -3416,7 +3416,7 @@ class AppViewModel @Inject constructor(
                 if (it is PaykitRailNotSent) return showUnpreparedContactPayment(it, session)
                 if (session == sendSession) {
                     isContactPaymentUnderWay = false
-                    toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it), isRequest), isRequest)
+                    toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest)
                     offerReviewAgain()
                 }
             }
@@ -3466,9 +3466,25 @@ class AppViewModel @Inject constructor(
             null -> paykitRequests.payContact(payment.publicKey, plan, destination, isShown)
             else -> paykitRequests.payRequest(request, plan, destination, isShown)
         }
+    }.recoverCatching { error ->
+        PaykitPayment(thrownRefusal(error, payment, plan) ?: throw error, attempt = null)
     }.onSuccess { (result, attempt) ->
         if (session == sendSession) noteToldEnd(result, attempt, plan.rail)
     }
+
+    /**
+     * Why Paykit refused a payment, when it threw that instead of answering: both end the same. Null for a reason the
+     * user gets no words for, as of the connection, which keeps its own, and once the USDT transfer was begun.
+     */
+    private fun thrownRefusal(
+        error: Throwable,
+        payment: ContactPaymentContext,
+        plan: PaykitPaymentPlan,
+    ): PaykitPayResult? = paykitRequests.refusal(error)
+        ?.takeUnless { it.refusal(payment) == PaykitRefusal.REFUSED || isUsdtTransferBegun(plan) }
+
+    private fun isUsdtTransferBegun(plan: PaykitPaymentPlan): Boolean =
+        plan.usdtQuoteId != null && usdtRepo.state.value.transfers.any { it.id == plan.usdtQuoteId }
 
     /** The open sheet goes on to tell how a payment on [rail] ended when [result] says so, so nothing else does. */
     private fun noteToldEnd(result: PaykitPayResult, attempt: PaykitMethodAttempt?, rail: PaykitMethodAttempt.Rail) {
@@ -3762,10 +3778,7 @@ class AppViewModel @Inject constructor(
             Logger.error("Failed to pay a contact with a hardware wallet", it, context = TAG)
             if (session != sendSession) return HwRequestPayment.NotSent
             isContactPaymentUnderWay = false
-            toastPaykitRefusal(
-                refusal = PaykitRefusal.of(paykitRequests.refusalCode(it), state.isPaymentRequest),
-                isRequest = state.isPaymentRequest,
-            )
+            toastPaykitRefusal(PaykitRefusal.REFUSED, state.isPaymentRequest)
             return HwRequestPayment.NotSent
         }
         if (result is PaykitPayResult.MayBePaid) {
@@ -3907,18 +3920,10 @@ class AppViewModel @Inject constructor(
         isSoftwarePaymentSubmissionActive = true
         val finishSubmission = beginPaymentSubmission()
         try {
-            val (result, attempt) = payContact(payment, plan, destination, session).getOrElse { error ->
-                // A reason the user gets words for ends as one that Paykit returns. Any other error, as of the
-                // connection, keeps its own, and a transfer that was begun stays in its review.
-                val code = paykitRequests.refusalCode(error)?.takeIf { code ->
-                    PaykitRefusal.of(code, isRequest = payment.request != null) != PaykitRefusal.REFUSED &&
-                        usdtRepo.state.value.transfers.none { it.id == quote.id }
-                }
-                if (code == null) {
-                    if (session == sendSession) isContactPaymentUnderWay = false
-                    throw error
-                }
-                PaykitPayment(PaykitPayResult.Refused(code), attempt = null)
+            val (result, attempt) = payContact(payment, plan, destination, session).getOrElse {
+                // The review of a transfer that was begun stays, also once its request is over.
+                if (session == sendSession) isContactPaymentUnderWay = isUsdtTransferBegun(plan)
+                throw it
             }
             val refusal = result.refusal(payment)
             when {

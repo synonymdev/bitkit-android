@@ -378,6 +378,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { hasSentList(any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
+        on { refusal(any()) } doAnswer { (it.arguments.first() as? Refusal)?.result }
     }
     private val paykitRails = mock<PaykitLivePaymentRails>()
     private val paykitSavingsRetry = mock<PaykitSavingsRetry>()
@@ -16555,6 +16556,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request on lightning ends the same when Paykit throws its refusal`() = test {
+        val bolt11 = "lnbcrt1thrownrefusal"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("cancelled") }
+
+        confirmCurrentPayment()
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+
+        clearInvocations(toastManager)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenAnswer { throw Refusal("may_be_paid", PaykitPayResult.MayBePaid) }
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a request whose destination changed shows the new one before it can be paid`() = test {
         val request = incomingRequest()
         stubLightningScan("lnbcrt1before", 2_000u)
@@ -16981,6 +17004,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT request something may have paid already is pending also when Paykit throws that`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { throw Refusal("attempt_failed", PaykitPayResult.MayBePaid) }
+
+        sut.sendEffect.test {
+            assertFailsWith<PaykitPaymentChangedError> {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+            assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a USDT request paid before closes its review and says so`() = test {
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
         for ((code, testTag) in paidBefore) {
@@ -17059,13 +17098,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a USDT transfer that was begun stays in its review when Paykit throws a refusal`() = test {
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
-        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        val request = incomingRequest(PaykitUsdtProfile.amount(5_000_000u))
+        openRequest(request, usdtDestination(5_000_000u))
         whenever { payReviewedRequest() }.thenAnswer {
             showUsdtTransfer(UsdtTransferStatus.PENDING)
             refuse("cancelled")
         }
 
         assertFailsWith<Refusal> { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+        val ended = request.copy(status = PaykitIncomingRequest.Status.CANCELLED)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(ended))
+        requestChanges.emit(Unit)
         advanceUntilIdle()
 
         assertIs<Sheet.Send>(sut.currentSheet.value)
@@ -18179,7 +18222,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         "not_found" to "PaymentRequestUnavailableToast",
     )
 
-    private class Refusal(val code: String) : AppError("refused")
+    private class Refusal(
+        val code: String,
+        val result: PaykitPayResult = PaykitPayResult.Refused(code),
+    ) : AppError("refused")
 
     private fun refuse(code: String): Nothing = throw Refusal(code)
 

@@ -806,6 +806,16 @@ class PaykitWalletRequests internal constructor(
         else -> null
     }
 
+    /** How a payment ends that Paykit refused with [error]; null for any other error. */
+    fun refusal(error: Throwable): PaykitPayResult? {
+        val refusal = (error as? WalletException)?.let(::failure)?.refusal()
+        val attempted = refusal?.attemptedFailure()
+        if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
+        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+        if (attempted?.kind() is RefusalKind.Destination) return PaykitPayResult.Refused(DESTINATION_CHANGED)
+        return refusalCode(error)?.let { PaykitPayResult.Refused(it) }
+    }
+
     /**
      * Pays the request to exactly the reviewed [destination], staging [plan] for the method. [isShown] says whether the
      * caller still shows how the payment ends; the app tells the user otherwise.
@@ -1248,16 +1258,10 @@ class PaykitWalletRequests internal constructor(
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             return PaykitPayResult.Pending
         }
-        val failure = failure(error)
-        val code = failure?.code() ?: PaykitWalletService.describe(error)
+        val code = refusalCode(error) ?: PaykitWalletService.describe(error)
         Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
         if (PaykitWalletService.isPaused(error)) onPaused(wallet)
-        val refusal = failure?.refusal()
-        val attempted = refusal?.attemptedFailure()
-        if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
-        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
-        val isChanged = attempted?.kind() is RefusalKind.Destination
-        return PaykitPayResult.Refused(if (isChanged) DESTINATION_CHANGED else code)
+        return refusal(error) ?: PaykitPayResult.Refused(code)
     }
 
     private fun failure(error: WalletException) = when (error) {
