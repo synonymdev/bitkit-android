@@ -327,6 +327,14 @@ private fun NavController.replaceSendConfirmation(route: SendRoute) {
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
+/** Shows [route] in place of the other asset's confirmation, so Back never returns to its stale terms. */
+internal fun NavController.switchSendConfirmation(route: SendRoute) {
+    val replaced = if (route == SendRoute.Confirm) SendRoute.UsdtReview else SendRoute.Confirm
+    // The review of a USDT payment under way may be below. It stays, and another one is its own, so not navigateTo.
+    val isReplaced = currentDestination?.hasRoute(replaced::class) == true
+    navigate(route) { if (isReplaced) popUpTo(replaced) { inclusive = true } }
+}
+
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
     leaveSendApproval(isUsdtBusy)
     if (isUsdtPaymentOpen()) return replaceSendConfirmation(SendRoute.Amount)
@@ -343,9 +351,10 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isU
 internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
     val shown = currentBackStackEntry
     leaveSendApproval(isUsdtBusy)
-    // QuickPay that is shown takes the next payment itself. A screen that only comes back to light doesn't.
-    val isStillShown = currentBackStackEntry?.id == shown?.id
-    if (isStillShown && currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    // QuickPay that is shown takes the next payment itself. A screen that only comes back to light doesn't, and a USDT
+    // payment has its own review.
+    val isReused = currentBackStackEntry?.id == shown?.id && route != SendRoute.UsdtReview
+    if (isReused && currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
     if (route == SendRoute.QuickPay && !isUsdtPaymentOpen()) leavePayableScreens()
     replaceSendConfirmation(route)
 }
@@ -636,14 +645,7 @@ fun SendSheet(
                             SendRoute.UsdtReview,
                             isUsdtBusy,
                         )
-                        is SendEffect.ShowPaykitConfirmation -> {
-                            // Replace the other asset's confirmation, so Back never returns to its stale terms.
-                            val replaced = when (it.route) {
-                                SendRoute.Confirm -> SendRoute.UsdtReview
-                                else -> SendRoute.Confirm
-                            }
-                            navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
-                        }
+                        is SendEffect.ShowPaykitConfirmation -> navController.switchSendConfirmation(it.route)
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
