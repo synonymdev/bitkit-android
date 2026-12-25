@@ -432,6 +432,24 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a ring identity waits for ring's approval, also after ring couldn't be opened`() = test {
+        assertFalse(sut.needsApproval())
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        assertFalse(sut.needsApproval())
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
+        assertTrue(sut.needsApproval())
+
+        whenever(paykitWalletService.start()).thenReturn(true)
+        whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.failure(AppError("not installed")))
+        assertTrue(sut.retryPaykitWallet().isFailure)
+
+        assertTrue(sut.needsApproval())
+        verify(ringSignIn).cancel()
+        verify(paykitWalletService, never()).startIfInUse()
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+    }
+
+    @Test
     fun `a profile is connected again through ring only while a removal stands`() = test {
         whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
         whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)

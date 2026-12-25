@@ -77,7 +77,7 @@ fun ContactsScreen(
         }
     }
 
-    Content(
+    ContactsContent(
         uiState = uiState,
         onBackClick = onBackClick,
         onClickMyProfile = onClickMyProfile,
@@ -92,7 +92,7 @@ fun ContactsScreen(
 }
 
 @Composable
-private fun Content(
+internal fun ContactsContent(
     uiState: ContactsUiState,
     onBackClick: () -> Unit,
     onClickMyProfile: () -> Unit,
@@ -154,8 +154,11 @@ private fun Content(
                 contacts = uiState.contacts,
                 myProfile = uiState.myProfile,
                 showMyProfile = uiState.searchText.isBlank(),
+                needsApproval = uiState.needsApproval,
+                isWalletOpening = uiState.isWalletOpening,
                 onClickMyProfile = onClickMyProfile,
                 onClickContact = onClickContact,
+                onRetryWallet = onRetryWallet,
             )
         }
     }
@@ -183,8 +186,11 @@ private fun ContactsList(
     contacts: ImmutableList<PubkyProfile>,
     myProfile: PubkyProfile?,
     showMyProfile: Boolean,
+    needsApproval: Boolean,
+    isWalletOpening: Boolean,
     onClickMyProfile: () -> Unit,
     onClickContact: (String) -> Unit,
+    onRetryWallet: () -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         if (showMyProfile && myProfile != null) {
@@ -220,6 +226,16 @@ private fun ContactsList(
                     modifier = Modifier.testTag("Contact_${contact.publicKey}")
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
+        }
+
+        if (needsApproval) {
+            item {
+                RetryWalletButton(
+                    isWalletOpening = isWalletOpening,
+                    onRetryWallet = onRetryWallet,
+                    modifier = Modifier.padding(16.dp)
+                )
             }
         }
     }
@@ -333,22 +349,31 @@ private fun EmptyState(
                 )
             }
             if (canRetryWallet) {
-                SecondaryButton(
-                    text = stringResource(R.string.profile__retry_load),
-                    onClick = onRetryWallet,
-                    isLoading = isWalletOpening,
-                    modifier = Modifier.testTag("ContactsRetry")
-                )
+                RetryWalletButton(isWalletOpening = isWalletOpening, onRetryWallet = onRetryWallet)
             }
         }
     }
+}
+
+@Composable
+private fun RetryWalletButton(
+    isWalletOpening: Boolean,
+    onRetryWallet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SecondaryButton(
+        text = stringResource(R.string.profile__retry_load),
+        onClick = onRetryWallet,
+        isLoading = isWalletOpening,
+        modifier = modifier.testTag("ContactsRetry")
+    )
 }
 
 @Preview(showSystemUi = true)
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        Content(
+        ContactsContent(
             uiState = ContactsUiState(
                 contacts = persistentListOf(
                     PubkyProfile("pk1", "Alex Stronghand", "", null, emptyList(), status = null),

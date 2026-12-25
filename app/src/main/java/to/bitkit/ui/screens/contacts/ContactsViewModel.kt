@@ -75,6 +75,15 @@ class ContactsViewModel @Inject constructor(
         (isLoading || starts > 0 || refreshing > 0) && loadVersion == 0L
     }
 
+    // Asked again as each start ends, which can find it out.
+    private val needsApproval = combine(
+        isRingAdopted,
+        paykitWalletService.openToken,
+        paykitWalletService.startsInProgress,
+    ) { isRing, openToken, _ ->
+        isRing == true && openToken == 0L && ringSignInRepo.needsApproval()
+    }
+
     val uiState: StateFlow<ContactsUiState> = combine(
         pubkyRepo.contacts,
         isLoadingFirstContacts,
@@ -109,10 +118,11 @@ class ContactsViewModel @Inject constructor(
             isUnread = loadVersion == 0L && !state.isLoading,
         )
     }.combine(
-        combine(paykitWalletService.openToken, paykitWalletService.startsInProgress, ::Pair),
-    ) { state, (openToken, starts) ->
+        combine(paykitWalletService.openToken, paykitWalletService.startsInProgress, needsApproval, ::Triple),
+    ) { state, (openToken, starts, needsApproval) ->
         state.copy(
             canRetryWallet = state.canImportFromPubky && openToken == 0L,
+            needsApproval = needsApproval,
             isWalletOpening = starts > 0,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
@@ -235,6 +245,8 @@ data class ContactsUiState(
     val isUnread: Boolean = false,
     /** Whether the wallet of a Pubky Ring identity is closed, so it can be opened again or Ring asked. */
     val canRetryWallet: Boolean = false,
+    /** Whether only Ring's approval opens that wallet, so the retry also shows below the contacts. */
+    val needsApproval: Boolean = false,
     val isWalletOpening: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading

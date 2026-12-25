@@ -108,6 +108,16 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
+    /**
+     * Whether the wallet of the signed-in Ring identity opens only once Ring has approved Bitkit, as when another
+     * installation signs for it. Not for an app that is installed, whatever its wallet waits for.
+     */
+    suspend fun needsApproval(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { paykitWalletService.ringPubky()?.let(paykitWalletService::needsApproval) == true }
+            .onFailure { Logger.warn("Failed to read whether Ring has to approve Bitkit", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
     /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
     suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
