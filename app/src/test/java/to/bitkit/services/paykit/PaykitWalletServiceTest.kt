@@ -69,6 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -2294,6 +2295,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         answer.complete(Unit)
 
         assertEquals(OtherSigner.RING, replaced.await())
+        assertNull(next.await())
+        verifyBlocking(pubkyService) { publicKeyFromSecret(SECRET_KEY) }
+    }
+
+    @Test
+    fun `a start doesn't take the answer that ring manages an identity whose key was replaced after it`() = feedTest {
+        val sut = createSut(testDispatcher)
+        stubRingIdentity()
+        val answer = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).doSuspendableAnswer {
+            answer.await()
+            throw WalletException.NotSigner()
+        }
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenAnswer { throw AppError("stops here") }
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+
+        val refused = async { sut.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        val next = async { sut.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        // The one that waited reads the switch, then the key, once it has the answer.
+        val switchOn = flow {
+            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+            emit(true)
+        }
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(switchOn)
+        answer.complete(Unit)
+
+        assertEquals(OtherSigner.RING, refused.await())
         assertNull(next.await())
         verifyBlocking(pubkyService) { publicKeyFromSecret(SECRET_KEY) }
     }

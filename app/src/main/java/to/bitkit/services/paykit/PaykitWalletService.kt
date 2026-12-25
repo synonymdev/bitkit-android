@@ -409,6 +409,9 @@ class PaykitWalletService @Inject constructor(
     /** An open wallet whose session is still to be checked, and the key of the identity it opened for. */
     private class UncheckedOpen(val wallet: NativeWallet, val secretKeyHex: String)
 
+    /** What a start found: that Ring manages the identity it started for. */
+    private class RingManagedAnswer(val ringPubky: String?)
+
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
 
@@ -726,9 +729,13 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // How many starts found that Ring manages the identity. A start that waited for one takes its answer, as when a new
-    // sign-in opens the wallet while the screen asks who manages it.
-    private val ringManagedAnswers = AtomicLong(0L)
+    // The last start that found that Ring manages its identity. One that waited for it takes the answer for the same
+    // identity, as when a new sign-in opens the wallet while the screen asks who manages it.
+    @Volatile
+    private var ringManagedAnswer: RingManagedAnswer? = null
+
+    private fun isRingManagedSince(earlier: RingManagedAnswer?, key: IdentityKey): Boolean =
+        ringManagedAnswer?.takeIf { it !== earlier }?.let { it.ringPubky == key.ringPubky } == true
 
     // [firstStartedAt] is the generation the first run began with, when this is the second. [onEnd] hears of a failure,
     // and that a start was overtaken also when it didn't fail.
@@ -737,7 +744,7 @@ class PaykitWalletService @Inject constructor(
         firstStartedAt: Long? = null,
         onEnd: (failure: Throwable?, isCurrent: Boolean) -> Unit,
     ): OtherSigner? {
-        val answered = ringManagedAnswers.get()
+        val earlierAnswer = ringManagedAnswer
         closeOfAnotherKey()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = firstStartedAt ?: generation.get()
@@ -777,7 +784,7 @@ class PaykitWalletService @Inject constructor(
                 onEnd(null, false)
                 return@withLock null
             }
-            if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
+            if (isRingManagedSince(earlierAnswer, key)) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
@@ -788,7 +795,7 @@ class PaykitWalletService @Inject constructor(
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
                 }
-                if (signer == OtherSigner.RING && tells) ringManagedAnswers.incrementAndGet()
+                if (signer == OtherSigner.RING && tells) ringManagedAnswer = RingManagedAnswer(key.ringPubky)
                 return@withLock signer
             }
             isAppDropped = wallet == null
