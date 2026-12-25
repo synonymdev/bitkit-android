@@ -2994,20 +2994,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubRingSignIn(sessionSecret = "new_session")
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
         val service = createSut(StandardTestDispatcher(testScheduler))
-        val closed = CompletableDeferred<Unit>()
-        runningWallet(service) { whenever(it.shutdown()).doSuspendableAnswer { closed.await() } }
-        val shutdown = launch { service.shutdown() }
-        runCurrent()
-        val check = launch { service.checkApproval(RING_PUBKY) }
-        runCurrent()
 
-        stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
-        keepEnrollment(
-            PaykitEnrollmentState.fresh(ALICE).withRingSession("newer_session").installed(byteArrayOf(5, 6)),
-        )
-        closed.complete(Unit)
-        joinAll(shutdown, check)
-        runCurrent()
+        whileClosing(service) {
+            launch { service.checkApproval(RING_PUBKY) }
+            runCurrent()
+            stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
+            keepEnrollment(
+                PaykitEnrollmentState.fresh(ALICE).withRingSession("newer_session").installed(byteArrayOf(5, 6)),
+            )
+        }
 
         assertEquals("newer_session", savedEnrollment()?.ringSession)
         assertFalse(service.isRemovedByRing(RING_PUBKY))
@@ -3026,6 +3021,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertNull(sut.ringSignIn.grant(RING_PUBKY))
         assertTrue(sut.isRemovedByRing(RING_PUBKY))
+    }
+
+    // As the connection changes, which ends the restore of the session that asked.
+    @Test
+    fun `an approval found ended goes also when its caller is cancelled while it waits for the lock`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session")
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        whileClosing(service) {
+            val check = launch { service.checkApproval(RING_PUBKY) }
+            runCurrent()
+            check.cancelAndJoin()
+        }
+
+        assertTrue(service.isRemovedByRing(RING_PUBKY) && service.needsApproval(RING_PUBKY))
+        assertFalse(service.ringSignIn.isOpenFor(RING_PUBKY))
+        verifyBlocking(pubkyRepo) { disconnectRemovedIdentity(RING_PUBKY) }
     }
 
     @Test
@@ -4032,6 +4048,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         mockConstruction(WalletHost::class.java, asHost).use {
             mockConstruction(WalletEnrollment::class.java, asEnrollment).use { block(host, enrollment) }
         }
+    }
+
+    /** Runs [block] while the wallet of [service] closes, which holds the lock that long. */
+    private suspend fun TestScope.whileClosing(service: PaykitWalletService, block: suspend () -> Unit) {
+        val closed = CompletableDeferred<Unit>()
+        runningWallet(service) { whenever(it.shutdown()).doSuspendableAnswer { closed.await() } }
+        val shutdown = launch { service.shutdown() }
+        runCurrent()
+        block()
+        closed.complete(Unit)
+        shutdown.join()
+        runCurrent()
     }
 
     /** A service whose wallet, of the app 0102, answers every read with [error]. */
