@@ -208,6 +208,9 @@ data class PaykitAllowanceState(
     fun isPaying(allowance: PaykitAllowance): Boolean =
         startedAtMs[allowance.id] != null && startOf(allowance) != null
 
+    /** Whether [allowance] neither started nor stopped yet, so it starts with its acceptance. */
+    fun isNew(allowance: PaykitAllowance): Boolean = allowance.id !in startedAtMs && startOf(allowance) != null
+
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
 

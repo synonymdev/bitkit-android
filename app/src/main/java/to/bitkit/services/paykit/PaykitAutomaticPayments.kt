@@ -236,6 +236,31 @@ class PaykitAutomaticPayments internal constructor(
     // there. Only used under [reviewMutex].
     private var unstarted = emptySet<String>()
 
+    // The wallet that [onReading] last looked at the new Allowances of.
+    @Volatile
+    private var seenWallet: NativeWallet? = null
+
+    /**
+     * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
+     * Allowance that has to wait counts as stopped, see [startable]. So does one the user accepted before the first
+     * look at [wallet], as a push wake can have read the feed since, and this phone's clock made that acceptance. One
+     * the contact accepted keeps it: their requests have the time of the same clock, and can have come while the app
+     * was closed. A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about
+     * new ones.
+     */
+    suspend fun onReading(wallet: NativeWallet) = withContext(ioDispatcher) {
+        if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext
+        val isFirst = seenWallet !== wallet
+        // A look that fails leaves the next one as the first.
+        seenWallet = null
+        logged("Failed to note which allowances have to wait") {
+            val kept = journal.read()
+            val new = allowances.listed(wallet).filter { it.wasAccepted && kept.isNew(it) }
+            startAnew(new.filter { isFirst && !it.isProposedByMe || it.awaitsMessage(wallet) })
+            seenWallet = wallet
+        }
+    }
+
     /**
      * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted
      * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
@@ -251,7 +276,7 @@ class PaykitAutomaticPayments internal constructor(
                     review(if (isAtEnd && hasBegunSince) unstarted else emptySet())
                     val found = findUnstarted()
                     unstarted = found.ids
-                    // The next read can judge what waits now, before a pass gets to look.
+                    // The next read can be a push wake's, which looks at none of them.
                     wallet()?.let { found.startable(it) }
                     if (!isAtEnd) awaitEnd(coveringAllowances())
                 }
@@ -285,10 +310,10 @@ class PaykitAutomaticPayments internal constructor(
         return reviewMutex.withLock { review(starting = new) }
     }
 
-    private suspend fun logged(block: suspend () -> Unit) {
+    private suspend fun logged(failure: String = "Failed to pay automatically", block: suspend () -> Unit) {
         runSuspendCatching { block() }.onFailure {
             if (it is PaykitWalletClosedError) return@onFailure
-            Logger.warn("Failed to pay automatically: '${PaykitWalletService.describe(it)}'", context = TAG)
+            Logger.warn("$failure: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
     }
 
@@ -344,14 +369,17 @@ class PaykitAutomaticPayments internal constructor(
      */
     private suspend fun List<PaykitAllowance>.startable(wallet: NativeWallet): List<PaykitAllowance> {
         val (waiting, ready) = partition { it.awaitsMessage(wallet) }
-        val kept = journal.read()
-        val stopped = waiting.filter { !kept.isPaying(it) && kept.startOf(it) != null }.ids
-        if (stopped.isNotEmpty()) {
-            journal.update { it.withStopped(stopped) }
-            // What their contact asked for so far is the user's now.
-            requests().notifyChanged()
-        }
+        startAnew(waiting)
         return ready
+    }
+
+    // Those of [allowances] that are new count as stopped. One that starts meanwhile goes on.
+    private fun startAnew(allowances: List<PaykitAllowance>) {
+        val kept = journal.read()
+        if (allowances.none { kept.isNew(it) }) return
+        journal.update { now -> now.withStopped(allowances.filter { now.isNew(it) }.ids) }
+        // What their contact asked for so far is the user's now.
+        requests().notifyChanged()
     }
 
     /**
