@@ -5314,6 +5314,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the return to the app reads a lost account at once, which ring may have started again`() = feedTest {
+        stubRingIdentity()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val reads = ArrayDeque(listOf(report(stopped = true), report(), report()))
+        stubReads(wallet, reads)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+        service.runWallet(wallet)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(ACCOUNT_LOSS), accountLoss.state.value)
+
+        service.onReturn()
+        runCurrent()
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+
+        // While nothing is lost the feed waits for news as usual.
+        service.onReturn()
+        runCurrent()
+        assertEquals(1, reads.size)
+    }
+
+    @Test
     fun `a started account is read at once, and nothing counts as reconciled before that is done anew`() = feedTest {
         val host = mock<WalletHost>()
         whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).thenReturn(NEW_SIGNER)

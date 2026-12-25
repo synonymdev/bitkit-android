@@ -2484,10 +2484,14 @@ class PaykitWalletService @Inject constructor(
         if (read.isRead) publicEndpoints.get().syncIfOwed(wallet)
     }
 
-    /** The user came back to the app, or the app got back online. What couldn't be sent before is tried again. */
+    /**
+     * The user came back to the app, or the app got back online. What couldn't be sent before is tried again. While the
+     * account is lost the feed is read at once, as Pubky Ring may have started the account again meanwhile.
+     */
     fun onReturn() {
         requests.get().onReturn()
         sendQueued()
+        if (accountLoss.state.value != State.None) feedReads.trySend(Unit)
     }
 
     /** Has all that waits to be sent go out now, beside whatever runs. */
