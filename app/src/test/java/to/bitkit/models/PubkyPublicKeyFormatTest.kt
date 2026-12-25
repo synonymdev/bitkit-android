@@ -1,5 +1,6 @@
 package to.bitkit.models
 
+import to.bitkit.ext.fromHex
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -102,5 +103,13 @@ class PubkyPublicKeyFormatTest {
     fun `key bytes reject other lengths and invalid keys`() {
         assertNull(PubkyPublicKeyFormat.fromBytes(ByteArray(31)))
         assertNull(PubkyPublicKeyFormat.toBytes("pubkyshort"))
+    }
+
+    @Test
+    fun `the id of an app is written as paykit writes it`() {
+        assertEquals(
+            "1ui67gx683i4nh5hmgbywkrkgc",
+            PubkyPublicKeyFormat.zBase32("94ebee99fe3e6ba1737c59820a288a33".fromHex()),
+        )
     }
 }

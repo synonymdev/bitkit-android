@@ -43,6 +43,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.runSuspendCatching
@@ -93,9 +94,6 @@ class PubkyService @Inject constructor(
         /** Where Paykit v0.1 kept Bitkit's profile copy; every v0.1 session holds it. */
         private const val BITKIT_PROFILE_COPY_CAPABILITY = "/pub/paykit/:rw"
 
-        /** Paykit's folder for the paying role, which Pubky Ring grants with Bitkit's app. */
-        private const val PAYER_CAPABILITY = "/priv/paykit/v1/payer/:rw"
-
         /** Where Paykit v0.1 published payment endpoints, one file per method, beside its own state files. */
         private const val LEGACY_PAYKIT_PATH = "/pub/paykit/v0/"
         private val LEGACY_PAYKIT_STATE_FILES = setOf("app-registry.json", "shared-state.bin")
@@ -124,10 +122,14 @@ class PubkyService @Inject constructor(
         private val DISPATCH_CAPABILITIES = listOf(
             "/pub/pubky-dispatch/v1/:rw",
             "/priv/pubky-dispatch/v1/signer-backup.json:rw",
-            PAYER_CAPABILITY,
+            "/priv/paykit/v1/payer/:rw",
             "/priv/paykit/v1/payee/:rw",
             "/priv/paykit/v1/settlements/:rw",
         )
+
+        // The record of the app [appId] (Dispatch spec 4.1), the one path the user can't decline when approving it.
+        private fun appRecordCapability(appId: String) =
+            "/pub/pubky-dispatch/v1/apps/${PubkyPublicKeyFormat.zBase32(appId.fromHex())}.json:rw"
     }
 
     private val configureMutex = Mutex()
@@ -217,11 +219,11 @@ class PubkyService @Inject constructor(
     }.onFailure { Logger.warn("Failed to learn why a session was refused", it, context = TAG) }.isSuccess
 
     /**
-     * Whether the homeserver still takes [sessionSecret], which Pubky Ring granted with Bitkit's app, or says that its
-     * grant is over. Null when it says neither.
+     * Whether the homeserver still takes [sessionSecret], which Pubky Ring granted with Bitkit's app [appId], or says
+     * that its grant is over. Null when it says neither.
      */
-    suspend fun isAppGrantStanding(sessionSecret: String): Boolean? = runSuspendCatching {
-        pubkyCall { pubkyImportGrantSession(sessionSecret, clientId, PAYER_CAPABILITY, secretKeyHex = null) }
+    suspend fun isAppGrantStanding(sessionSecret: String, appId: String): Boolean? = runSuspendCatching {
+        pubkyCall { pubkyImportGrantSession(sessionSecret, clientId, appRecordCapability(appId), secretKeyHex = null) }
     }.fold(
         onSuccess = { true },
         onFailure = { if (it.isPubkySessionUnauthorized() && isGrantOver(sessionSecret)) false else null },

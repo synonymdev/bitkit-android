@@ -284,8 +284,12 @@ class PubkyServiceTest : BaseUnitTest() {
                 mockCoreFunctions { call ->
                     val name = call.method.name.substringBefore('-').also { asked += it }
                     (if (name == REVOKE) revoke else restore)?.let { throw it }
-                    if (name == REVOKE) Unit else grantSession("app-secret", "/priv/paykit/v1/payer/:rw")
-                }.use { sut.isAppGrantStanding("app-secret") }
+                    if (name == REVOKE) return@mockCoreFunctions Unit
+                    // The user can decline any path but this one.
+                    val held = "/pub/pubky-dispatch/v1/apps/1ui67gx683i4nh5hmgbywkrkgc.json:rw"
+                    if (call.arguments[2] != held) throw PubkyException.Identity("do not cover ${call.arguments[2]}")
+                    grantSession("app-secret", held)
+                }.use { sut.isAppGrantStanding("app-secret", appId = "94ebee99fe3e6ba1737c59820a288a33") }
             }
 
             assertEquals(isStanding, answer)

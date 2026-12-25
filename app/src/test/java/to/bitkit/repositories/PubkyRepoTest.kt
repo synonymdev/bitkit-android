@@ -112,6 +112,7 @@ import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitRingGrant
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingShopEnding
@@ -3502,9 +3503,9 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `an old session that is over ends no app ring approved since, whose own session tells`() = test {
         val ringPubky = stubManagedByRing()
         whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
-        whenever(paykitWalletService.ringSession(ringPubky)).thenReturn("app_session")
+        whenever(paykitWalletService.ringGrant(ringPubky)).thenReturn(PaykitRingGrant("app_session", "0102"))
         for ((isStanding, signIns) in listOf(null to 0, true to 1)) {
-            whenever(pubkyService.isAppGrantStanding("app_session")).thenReturn(isStanding)
+            whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(isStanding)
 
             restoreRingIdentity(unauthorized())
 
@@ -3519,7 +3520,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
 
         // The user ends that one, too, still in the same run.
-        whenever(pubkyService.isAppGrantStanding("app_session")).thenReturn(false)
+        whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(false)
         assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
         verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
 

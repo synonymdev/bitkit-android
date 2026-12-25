@@ -62,6 +62,9 @@ data class PaykitRingSignInState(
     override fun toString() = "PaykitRingSignInState"
 }
 
+/** The session Pubky Ring granted with Bitkit's app [appId]. */
+class PaykitRingGrant(val sessionSecret: String, val appId: String)
+
 interface PaykitRingSignInStateStore {
     fun load(): PaykitRingSignInState?
     suspend fun save(state: PaykitRingSignInState)

@@ -1042,8 +1042,9 @@ class PubkyRepo @Inject constructor(
         if (!pubkyService.isGrantOver(sessionSecret)) return RefusedSignIn.Unknown
         // The session can be from before the user ended the sign-in and approved Bitkit again. A revoke also ends the
         // one Ring granted with the installed app, so that one decides.
-        paykitWalletService.ringSession(pubky)?.let {
-            val isStanding = pubkyService.isAppGrantStanding(it) ?: return RefusedSignIn.Unknown
+        paykitWalletService.ringGrant(pubky)?.let {
+            val isStanding =
+                pubkyService.isAppGrantStanding(it.sessionSecret, it.appId) ?: return RefusedSignIn.Unknown
             if (isStanding) {
                 // Answered: the sign-in that follows can end as this one did.
                 askAgainForRevocation()

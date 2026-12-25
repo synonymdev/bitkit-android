@@ -717,9 +717,12 @@ class PaykitWalletService @Inject constructor(
             ?.takeIf { it.isFor(pubky) && !ringSignIn.isApprovedFor(pubky, installedAppId = it.appId) }
     }
 
-    /** The session Ring granted with the app installed for [pubky], or null, as once a sign-out ended it. */
-    fun ringSession(pubky: String): String? =
-        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky)
+    /** What Ring granted with the app installed for [pubky], or null, as once a sign-out ended it. */
+    fun ringGrant(pubky: String): PaykitRingGrant? {
+        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return null
+        return PaykitRingGrant(state.ringSessionOf(pubky) ?: return null, state.appId ?: return null)
+    }
+
 
     /**
      * Pubky Ring ended every sign-in of Bitkit for [pubky], which it manages, though its Dispatch may not know yet. So
