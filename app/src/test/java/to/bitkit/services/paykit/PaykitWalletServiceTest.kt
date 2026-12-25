@@ -4143,6 +4143,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact change the wallet stops during is not noted for the next identity`() = test {
+        val stopping = runningWallet {
+            whenever(it.allowList()).doSuspendableAnswer {
+                sut.shutdown()
+                allowList()
+            }
+        }
+        assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
+        sut.runWallet(stopping)
+        assertFailsWith<PaykitWalletClosedError> { sut.importContacts(listOf(ALICE)) }
+
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.removeKeptPeer(ALICE_BYTES)).doSuspendableAnswer { sut.shutdown() }
+            whenever(it.block(BOB_BYTES)).doSuspendableAnswer { sut.shutdown() }
+        }
+        sut.deleteContact(ALICE)
+        sut.runWallet(wallet)
+        sut.importBlocks(listOf(BOB), takenOver = emptySet())
+
+        verify(wallet).block(BOB_BYTES)
+        verify(automaticPayments, never()).noteGone(any())
+    }
+
+    @Test
     fun `a contact kept as the wallet stops is not unblocked`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         val wallet = runningWallet {

@@ -1235,7 +1235,7 @@ class PaykitWalletService @Inject constructor(
             savingContacts {
                 contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
                 val list = allowList(wallet)
-                noteReturning(peers, list)
+                noteReturning(wallet, peers, list)
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
@@ -1259,7 +1259,7 @@ class PaykitWalletService @Inject constructor(
                 val list = allowList(wallet)
                 val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
                 val new = distinctPeers(publicKeys).filter { it.toList() !in known }
-                noteReturning(new, list)
+                noteReturning(wallet, new, list)
                 new.mapNotNull { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
@@ -1277,7 +1277,7 @@ class PaykitWalletService @Inject constructor(
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
                     contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
-                    noteRemoved(peer(publicKey))
+                    noteRemoved(wallet, peer(publicKey))
                     requests.get().notifyChanged()
                 }
             }
@@ -1344,19 +1344,22 @@ class PaykitWalletService @Inject constructor(
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
             if (allowed?.kept == true) wallet.removeKeptPeer(peer)
         }
-        noteRemoved(peer)
+        noteRemoved(wallet, peer)
     }
 
     // Before any of [peers] is admitted again, unless [list] admits them already. When it can't be noted they stay
     // gone: the Allowances with them would go on, and pay what was asked for meanwhile.
-    private fun noteReturning(peers: List<ByteArray>, list: AllowList) {
+    private fun noteReturning(wallet: NativeWallet, peers: List<ByteArray>, list: AllowList) {
+        requireStillOpen(wallet)
         val admitted = list.peers.map { it.pubky.toList() }.toSet() - list.deny.map { it.toList() }.toSet()
         automaticPayments.get()
             .noteGone(peers.filter { it.toList() !in admitted }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
-    private fun noteRemoved(peer: ByteArray) {
+    // Once the wallet closed, the notes are the next identity's.
+    private fun noteRemoved(wallet: NativeWallet, peer: ByteArray) {
+        if (nativeWallet !== wallet) return
         runCatching { automaticPayments.get().noteGone(listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))) }
             .onFailure { Logger.warn("Failed to note a removed contact", it, context = TAG) }
     }
