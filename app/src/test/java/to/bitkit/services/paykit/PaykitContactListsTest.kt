@@ -1754,6 +1754,12 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.contactsSaved()
             read(hasSentAll = false)
             assertEquals(listOf(ALICE to list(3)), seen())
+
+            // What was kept goes with the store, so the next identity's contact isn't held back.
+            block()
+            sut.reload()
+            read(hasSentAll = false)
+            assertEquals(listOf(ALICE to list(4)), seen())
         }
 
     @Test

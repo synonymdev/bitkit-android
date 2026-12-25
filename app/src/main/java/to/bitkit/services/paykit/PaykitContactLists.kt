@@ -348,7 +348,11 @@ class PaykitContactLists internal constructor(
     fun forgetAll() = change { it.copy(lists = emptyMap()) }
 
     /** Reads the file again once the store it lives in was deleted. */
-    fun reload() = synchronized(recordLock) { loaded = null }
+    fun reload() = synchronized(recordLock) {
+        loaded = null
+        // What it kept to send is gone with it.
+        removedLater.clear()
+    }
 
     /** Remembers that [senders] sent [wallet] a list: Paykit answers the same for a used-up list as for none at all. */
     fun listsReceived(wallet: NativeWallet, senders: Set<String>) {
