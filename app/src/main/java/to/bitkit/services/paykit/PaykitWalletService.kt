@@ -2551,13 +2551,14 @@ class PaykitWalletService @Inject constructor(
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
+        val end = requests.get().onRead(wallet, report)
+        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
+        // After that, as the lists read anew once they hear of it.
         if (report.stopped) {
             lookForLoss(wallet, lossVersion)
         } else {
             noteFound(State.None, lossVersion)
         }
-        val end = requests.get().onRead(wallet, report)
-        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }

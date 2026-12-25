@@ -5743,6 +5743,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `the lists hear of a loss once what was read before it is dropped`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isLost = false
+        stubReads(wallet) { report(stopped = isLost) }
+        whenever(wallet.accountLoss()).thenAnswer { ACCOUNT_LOSS.takeIf { isLost } }
+        val news = Channel<Unit>(Channel.CONFLATED)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            news.receive()
+            FeedWake.READY
+        }
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        val steps = mutableListOf<String>()
+        whenever(requests.onRead(any(), any())).thenAnswer {
+            steps += "dropped"
+            PaykitFeedReadEnd.INCOMPLETE
+        }
+        doAnswer {
+            if (accountLoss.state.value != PaykitAccountLoss.State.None) steps += "told"
+        }.whenever(requests).notifyChanged()
+
+        isLost = true
+        news.send(Unit)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(listOf("dropped", "told"), steps.take(2))
+    }
+
+    @Test
     fun `where ring manages the pubky a lost account starts again there`() = feedTest {
         stubRingIdentity()
         val service = createSut(StandardTestDispatcher(testScheduler))
