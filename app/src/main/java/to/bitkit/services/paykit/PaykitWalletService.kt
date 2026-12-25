@@ -691,11 +691,56 @@ class PaykitWalletService @Inject constructor(
         }
 
     /**
-     * Whether Pubky Ring removed Bitkit's app from [pubky], the signed-in one by default, and hasn't approved it again.
-     * Until it has, Bitkit neither opens that app nor signs the identity in by itself.
+     * Whether Pubky Ring removed Bitkit from [pubky], the signed-in one by default, and hasn't approved it again. Until
+     * it has, Bitkit neither opens its app nor signs the identity in by itself.
      */
-    fun isRemovedByRing(pubky: String? = ringPubky()): Boolean = pubky != null && !ringSignIn.isApprovedFor(pubky) &&
-        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { it.isFor(pubky) && it.isRemoved } == true
+    fun isRemovedByRing(pubky: String? = ringPubky()): Boolean = unapproved(pubky)?.isRemoved == true
+
+    /**
+     * Whether Ring manages [pubky], the signed-in one by default. Bitkit then uses the key Ring shares by itself only
+     * while its sign-in stands, or to finish one that Ring just approved.
+     */
+    fun isManagedByRing(pubky: String? = ringPubky()): Boolean = unapproved(pubky)?.isManagedByRing == true
+
+    /**
+     * Whether only Ring's approval signs [pubky] in: Ring removed Bitkit from it, or manages it and no app is installed
+     * here. An app that is installed stays approved through a sign-out.
+     */
+    fun needsApproval(pubky: String): Boolean =
+        unapproved(pubky)?.let { it.isRemoved || it.isManagedByRing && it.appId == null } == true
+
+    // The marker of [pubky], unless an approval of Ring's still waits to be used.
+    private fun unapproved(pubky: String?): PaykitEnrollmentState? {
+        if (pubky == null || ringSignIn.isApprovedFor(pubky)) return null
+        return KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(pubky) }
+    }
+
+    /**
+     * Pubky Ring ended every sign-in of Bitkit for [pubky], which it manages, though its Dispatch may not know yet. So
+     * Bitkit stays out as after a removal, until Ring approves it again. What follows isn't awaited, as the caller can
+     * hold the identity's lock.
+     */
+    suspend fun onSignInRevoked(pubky: String): Unit = withContext(NonCancellable) {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved } ?: return@withContext
+        stateStore.save(state.revoked())
+        Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
+        scope.launch {
+            shutdown()
+            // The identity may still list the app, so what it sent can be paid.
+            state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
+            disconnectRemoved(state, pubky)
+        }
+    }
+
+    // Paykit answered that Bitkit isn't the signer of [pubky], whose key Ring shares.
+    private suspend fun noteSignedElsewhere(pubky: String) {
+        runSuspendCatching {
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            stateStore.load()?.takeIf { it.isFor(pubky) && !it.isManagedByRing }
+                ?.let { stateStore.save(it.signedElsewhere()) }
+        }.onFailure { Logger.warn("Failed to keep that Pubky Ring manages the identity", it, context = TAG) }
+    }
 
     private val startsUnderway = MutableStateFlow(0)
 
@@ -787,7 +832,8 @@ class PaykitWalletService @Inject constructor(
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
                 onEnd(it, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
-                return null
+                // That can be how the user's end of Bitkit's sign-in was found.
+                return OtherSigner.RING.takeIf { isRemovedByRing(key.ringPubky) }
             }
         }
         var isAppDropped = false
@@ -813,7 +859,10 @@ class PaykitWalletService @Inject constructor(
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
                 }
-                if (signer == OtherSigner.RING && tells) ringManagedAnswer = RingManagedAnswer(key.ringPubky)
+                if (signer == OtherSigner.RING && tells) {
+                    ringManagedAnswer = RingManagedAnswer(key.ringPubky)
+                    key.ringPubky?.let { pubky -> noteSignedElsewhere(pubky) }
+                }
                 return@withLock signer
             }
             isAppDropped = wallet == null
@@ -1106,7 +1155,8 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T = scope.async {
         wallet.run { host ->
-            val secretKeyHex = identityKey()?.secretKeyHex ?: throw PaykitWalletClosedError()
+            val key = identityKey() ?: throw PaykitWalletClosedError()
+            val secretKeyHex = key.secretKeyHex
             // After a switch the key is another identity's, which never signs in this wallet.
             val publicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
             if (!PubkyPublicKeyFormat.matches(publicKey, wallet.publicKey)) throw PaykitWalletClosedError()
@@ -1117,6 +1167,9 @@ class PaykitWalletService @Inject constructor(
                         pubkyService.endAppGrants(path, secretKeyHex)
                     }
                 )
+            } catch (error: WalletException.NotSigner) {
+                key.ringPubky?.let { noteSignedElsewhere(it) }
+                throw error
             } finally {
                 identitySecret.fill(0)
             }
@@ -2108,7 +2161,7 @@ class PaykitWalletService @Inject constructor(
         // The app of [state] was dropped, and [host] still answers with the session Ring granted it, which ended.
         if (installed != null && state?.ringSession != null) {
             // As an enrollment does first, so no open takes the identity for new and restores that app from its backup.
-            stateStore.save(PaykitEnrollmentState.fresh(identity))
+            stateStore.save(PaykitEnrollmentState.fresh(identity).signedElsewhere())
             return null
         }
 
@@ -2374,8 +2427,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
+    // This one can be found removed just as it opens, and what it sent may still be paid then.
     private fun endRequestsOfRemovedApp(wallet: NativeWallet) {
-        runCatching { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.removedAppId }
+        runCatching {
+            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeUnless { it.isRemoved }?.removedAppId
+        }
             .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
             .getOrNull()
             ?.let { requests.get().onAppRemoved(it, wallet) }

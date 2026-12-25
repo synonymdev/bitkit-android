@@ -62,6 +62,10 @@ class PaykitEnrollmentState(
     val refusedStore: String? = null,
     /** The store took the place of one Paykit couldn't open, and hasn't opened again itself since. */
     val isReplacement: Boolean = false,
+    /** Paykit answered that another installation signs for the identity, and this one hasn't since. */
+    val isSignedElsewhere: Boolean = false,
+    /** Pubky Ring ended Bitkit's sign-in while no app was installed. It counts as a removal until Ring approves one. */
+    val isSignInRevoked: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -81,7 +85,7 @@ class PaykitEnrollmentState(
     }
 
     fun installed(appId: ByteArray) =
-        changed(appId = appId.toHex(), isEnrolledUnread = true, isUnreconciled = true)
+        changed(appId = appId.toHex(), isEnrolledUnread = true, isUnreconciled = true, isSignedElsewhere = false)
 
     fun reconciled() = changed(isUnreconciled = false)
 
@@ -100,6 +104,11 @@ class PaykitEnrollmentState(
 
     fun removed() = changed(removedAppId = appId, isReplacement = false)
 
+    /** Ring ended every sign-in of Bitkit, so the app is over with them, if there is one. */
+    fun revoked() = (if (appId == null) changed(isSignInRevoked = true) else removed()).withoutRingSession()
+
+    fun signedElsewhere() = changed(isSignedElsewhere = true)
+
     fun refused(storeName: String) = changed(refusedStore = storeName)
 
     /** When the app turns out removed, it ends as an installed one, so what Bitkit keeps beside the store stays. */
@@ -109,11 +118,13 @@ class PaykitEnrollmentState(
 
     /**
      * This enrollment in the store of [earlier], which may hold what a removed app left. One given up with a store
-     * Paykit couldn't open left nothing there, and the identity still lists it.
+     * Paykit couldn't open left nothing there, and the identity still lists it. That Ring manages the identity stays
+     * known.
      */
     fun after(earlier: PaykitEnrollmentState?) = changed(
         removedAppId = earlier?.removedAppId?.takeUnless { earlier.isReplacement },
         isReplacement = earlier?.isReplacement == true,
+        isSignedElsewhere = earlier != null && (earlier.isRingApproved || earlier.isSignedElsewhere),
     )
 
     private fun changed(
@@ -127,6 +138,8 @@ class PaykitEnrollmentState(
         isRingApproved: Boolean = this.isRingApproved,
         refusedStore: String? = this.refusedStore,
         isReplacement: Boolean = this.isReplacement,
+        isSignedElsewhere: Boolean = this.isSignedElsewhere,
+        isSignInRevoked: Boolean = this.isSignInRevoked,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -143,9 +156,14 @@ class PaykitEnrollmentState(
         isRingApproved,
         refusedStore,
         isReplacement,
+        isSignedElsewhere,
+        isSignInRevoked,
     )
 
-    val isRemoved: Boolean get() = appId != null && removedAppId == appId
+    val isRemoved: Boolean get() = isSignInRevoked || appId != null && removedAppId == appId
+
+    /** Whether Pubky Ring, or another installation, signs for the identity rather than this one. */
+    val isManagedByRing: Boolean get() = isRemoved || isRingApproved || isSignedElsewhere
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 

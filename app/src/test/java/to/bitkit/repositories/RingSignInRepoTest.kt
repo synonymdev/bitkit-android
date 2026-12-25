@@ -93,8 +93,8 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity ring removed bitkit from signs in only with ring's new approval`() = test {
-        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+    fun `an identity that needs ring's approval signs in only with that, never with the shared key first`() = test {
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
 
         val result = async { sut.signIn(PUBKY) }
         runCurrent()

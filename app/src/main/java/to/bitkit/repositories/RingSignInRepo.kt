@@ -75,8 +75,8 @@ class RingSignInRepo @Inject constructor(
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
-                // Once Ring removed Bitkit, only its new approval signs in, never the key it shares.
-                if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.isRemovedByRing(pubky)) {
+                // Once Ring is known to have to approve Bitkit, only that signs in, never the key it shares.
+                if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
                     val isLeftToRing = leaveToRing() ?: return@runSuspendCatching null
