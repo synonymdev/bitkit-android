@@ -1985,7 +1985,7 @@ class PaykitWalletService @Inject constructor(
     // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
     // marker goes, which says whose the requests are.
     private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
-        if (marker == null || !store.exists) return
+        if (marker == null || !store.hasFiles) return
         val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
         if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
         keepRecords()

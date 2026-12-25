@@ -4712,11 +4712,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a replaced store's records are kept for the wallet backup while its marker says whose they are`() = test {
-        whenever(store.exists).thenReturn(true)
         whenever(store.hasFiles).thenReturn(true)
-        val replaced = listOf(PaykitEnrollmentState.SCOPES to BOB, "pay" to ALICE)
+        // Without a database it took the place of one that couldn't be opened, and has only the files beside that.
+        val replaced = listOf(
+            Triple(PaykitEnrollmentState.SCOPES, BOB, true),
+            Triple("pay", ALICE, true),
+            Triple(PaykitEnrollmentState.SCOPES, BOB, false),
+        )
         for ((index, marker) in replaced.withIndex()) {
-            val (scopes, identity) = marker
+            val (scopes, identity, hasDatabase) = marker
+            whenever(store.exists).thenReturn(hasDatabase)
             val stateStore =
                 MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes, identity))
             var keptFor: String? = null
