@@ -3,6 +3,8 @@ package to.bitkit.ui.screens.paymentrequests
 import android.content.Context
 import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
@@ -18,7 +20,10 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.builtins.ListSerializer
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -30,8 +35,10 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -44,6 +51,7 @@ import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -69,6 +77,9 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             manualOnly = false,
         )
     }
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val storeVersion = MutableStateFlow(0L)
@@ -450,6 +461,49 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertTrue(sut.uiState.value.items.single().needsCheck)
         sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a payment made whose record is unclear is to check, never to pay or failed, also after a restart`() = test {
+        val file = File(folder.root, "payment-checks.json")
+        fun checks() = PaykitPaymentChecks(
+            PaykitJsonFile(file, ListSerializer(PaykitPaymentCheck.serializer())) { emptyList() },
+        )
+
+        val period = BillingPeriod(0uL, 10uL)
+        val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = { _, _ -> })
+        for ((request, paidPeriod) in listOf(OPEN to null, OTHER to period)) {
+            val payment = mock<PaymentEntry> {
+                on { requestHash } doReturn request.id.requestHash
+                on { this.period } doReturn paidPeriod
+            }
+            effects.apply(PaymentOutcome.RecordDivergent("a${paidPeriod?.startsAt}", ByteArray(1)), payment, null)
+        }
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.recurringRequests())
+            .thenReturn(listOf(OTHER.copy(isSubscribed = true, duePeriods = listOf(period))))
+
+        // Whatever Paykit lists the request as meanwhile.
+        for (status in listOf(
+            PaykitIncomingRequest.Status.PAYABLE,
+            PaykitIncomingRequest.Status.HELD,
+            PaykitIncomingRequest.Status.BEING_PAID,
+            PaykitIncomingRequest.Status.MAY_BE_PAID,
+        )) {
+            whenever(requests.incomingRequests()).thenReturn(listOf(OPEN.copy(status = status)))
+            val restarted = checks()
+            val sut =
+                PaymentRequestsViewModel(context, testDispatcher, requests, allowances, restarted, pubkyRepo, clock)
+            runCurrent()
+
+            // The list and the details both show these.
+            val items = sut.uiState.value.items
+            assertEquals(2, items.size, "$status")
+            assertTrue(items.all { it.needsCheck && it.payable == null && !it.isActive }, "$status")
+            sut.viewModelScope.cancel()
+        }
     }
 
     @Test

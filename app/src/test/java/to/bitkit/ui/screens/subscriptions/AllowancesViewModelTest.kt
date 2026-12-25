@@ -117,6 +117,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         mapOf(
             R.string.subscriptions__allowance_status_active to "Active",
             R.string.subscriptions__allowance_status_conflicted to "Needs attention",
+            R.string.subscriptions__allowance_needs_new_one to "Set up a new one",
             R.string.subscriptions__allowance_status_ended to "Ended",
             R.string.subscriptions__allowance_status_waiting to "Waiting for an answer",
             R.string.subscriptions__allowance_per_payment_short to "{amount} a payment",
@@ -178,9 +179,16 @@ class AllowancesViewModelTest : BaseUnitTest() {
         val allowance = loadedState().allowances.single()
 
         assertEquals("Needs attention", allowance.subtitle)
-        assertEquals("Needs attention", allowance.explanation)
+        assertEquals("Set up a new one", allowance.explanation)
         assertTrue(allowance.isInactive)
         assertTrue(allowance.canEnd)
+    }
+
+    @Test
+    fun `an allowance both sides hold another one of doesn't ask for a new one`() = test {
+        entries.value = listOf(entry(state = AllowanceStatus.CONFLICTED))
+
+        assertEquals("Needs attention", loadedState().allowances.single().explanation)
     }
 
     @Test

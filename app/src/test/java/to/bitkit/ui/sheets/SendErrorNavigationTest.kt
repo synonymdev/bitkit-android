@@ -18,8 +18,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.R
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -57,6 +59,7 @@ class SendErrorNavigationTest {
                 composable<SendRoute.HardwareSign> {}
                 composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
+                composable<SendRoute.WithdrawError> {}
                 composable<SendRoute.FeeRate> {}
                 composable<SendRoute.FeeCustom> {}
                 composable<SendRoute.AddTag> {}
@@ -250,14 +253,20 @@ class SendErrorNavigationTest {
             "review" to { navigateToSendConfirm() },
             "amount" to { navigateToSendAmount(SendRoute.Recipient) },
         )
-        for (earlier in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+        val shown = listOf(
+            listOf(SendRoute.QuickPay),
+            listOf(SendRoute.WithdrawConfirm),
+            listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+        )
+        for (earlier in shown) {
             for ((payment, open) in payments) {
-                show(listOf(earlier))
+                show(earlier)
 
                 composeRule.runOnUiThread { navController.open() }
                 composeRule.waitForIdle()
 
-                assertFalse(navController.currentDestination?.hasRoute(earlier::class) == true, "$payment, $earlier")
+                val current = navController.currentDestination
+                assertFalse(earlier.any { current?.hasRoute(it::class) == true }, "$payment, $earlier")
                 assertNull(navController.previousBackStackEntry, "$payment over $earlier")
             }
         }
@@ -380,5 +389,17 @@ class SendErrorNavigationTest {
 
         assertEquals("hardware-wallet", SendRoute.HardwareSign(1L).walletId(send))
         assertNull(SendRoute.HardwareSign(0L).walletId(send))
+    }
+
+    @Test
+    fun `the error of a usdt payment isn't named after the wallet picked for bitcoin before`() {
+        val bitcoin = SendUiState(payMethod = SendMethod.LIGHTNING)
+        val usdt = bitcoin.copy(paykitUsesUsdt = true)
+        val error = SendRoute.Error()
+
+        assertEquals(R.string.wallet__send_instant_failed, error.failureTitle(bitcoin))
+        assertEquals("lightning", error.supportPaymentMethod(bitcoin))
+        assertEquals(R.string.wallet__send_error_tx_failed, error.failureTitle(usdt))
+        assertEquals("usdt", error.supportPaymentMethod(usdt))
     }
 }

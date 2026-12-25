@@ -171,6 +171,7 @@ class PaykitWalletSubscriptionsTest {
         isPaused: () -> Boolean = { false },
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
     ) = PaykitWalletRequests(
         isPaused = isPaused,
         wallet = openWallet,
@@ -199,6 +200,7 @@ class PaykitWalletSubscriptionsTest {
             messagesLeft += it
             onMessageLeft()
         },
+        isReconciledSinceLoss = isReconciledSinceLoss,
     )
 
     @Test
@@ -918,6 +920,131 @@ class PaykitWalletSubscriptionsTest {
 
                 assertEquals(status, sut.duePayments().single().status)
             }
+        }
+    }
+
+    // As Paykit does after the server lost the account, refuses each payment of a period until that is confirmed.
+    private suspend fun stubDoubtSinceLoss(): Pair<PaymentRefusal, List<PaymentOptions>> {
+        val since = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
+        val failure = failure("may_be_paid")
+        whenever(failure.refusal()).thenReturn(since)
+        val asked = mutableListOf<PaymentOptions>()
+        whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+            val options = it.getArgument<PaymentOptions>(2)
+            asked += options
+            if (since !in options.confirmedRefusals) throw WalletException.NeedsUser(failure)
+            listOf(shown())
+        }
+        return since to asked
+    }
+
+    @Test
+    fun `the periods of a subscription from before the server lost the account are paid over that doubt`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val (since, _) = stubDoubtSinceLoss()
+            // Paykit says so only of a period with a record, and refuses to pay any other as well.
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription().copy(periods = listOf(unclear))))
+
+            val due = sut.duePayments()
+
+            assertEquals(
+                listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.PAYABLE),
+                due.map { it.status },
+            )
+            assertTrue(due.all { it.isPayable })
+            for (period in due) {
+                assertEquals(listOf(since), sut.destinationsOf(period).single().confirmations)
+            }
+        }
+    }
+
+    @Test
+    fun `no period from before the loss is paid until all records are here and reconciled`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val (_, asked) = stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription().copy(periods = listOf(unclear))))
+            sut = createSut(isReconciledSinceLoss = { false })
+
+            val due = sut.duePayments()
+
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, due.first().status)
+            for (period in due) assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(period) }
+            assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+        }
+    }
+
+    @Test
+    fun `no period from before the loss is paid once the subscription ended, also while Paykit keeps that`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val running = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
+            val kept = keptError()
+            whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw kept }
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().first().status)
+
+            sut.endSubscription(running.id)
+
+            val ended = sut.recurringRequests().single()
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, ended.status)
+            assertEquals(listOf(PaykitIncomingRequest.Status.MAY_BE_PAID), ended.duePayments().map { it.status })
+        }
+    }
+
+    @Test
+    fun `a period this wallet paid before the loss, or past its deadline, stays in doubt`() = runTest {
+        withDays {
+            nowMs = 1_001
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val subscription = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().single().status)
+
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription.copy(periodDeadlineS = 1uL)))
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.duePayments().single().status)
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                    payload = "lnbcrt1",
+                    amountValue = "0.00000005",
+                    rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                    createdAtMs = 0L,
+                    paysFor = duePeriod().key,
+                )
+            )
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.duePayments().single().status)
+            assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(duePeriod()) }
+        }
+    }
+
+    @Test
+    fun `subscribing to one from before the loss approves no payment that may be made already`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            val (since, asked) = stubDoubtSinceLoss()
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+
+            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+            assertNull(first.destinations)
+            assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+            assertEquals(listOf(since), sut.destinationsOf(first.request).single().confirmations)
         }
     }
 

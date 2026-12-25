@@ -35,6 +35,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.utils.Logger
+import to.bitkit.viewmodels.ContactPaymentContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -129,9 +130,9 @@ class PaymentRequestPresenter internal constructor(
 
     /**
      * Reads the requests and, once the wallet has read its feed and when [canPresent] still holds, presents the next
-     * one never shown that Paykit can pay now, with its ways. One it can't pay yet stays for a later check; one whose
-     * sheet was visible, whether paid, declined or dismissed after, never opens again. A tapped reminder's payment is
-     * presented without its ways, so its sheet says when it can't be paid.
+     * one never shown that Paykit can pay now, with its ways. One it can't pay yet stays for a later check, as does one
+     * whose review would warn the user; one whose sheet was visible, whether paid, declined or dismissed after, never
+     * opens again. A tapped reminder's payment is presented without its ways, so its sheet says when it can't be paid.
      */
     suspend fun presentNext(
         canPresent: suspend () -> Boolean,
@@ -165,15 +166,22 @@ class PaymentRequestPresenter internal constructor(
             forgetGone(identity, started, shownBefore, shownBefore.filterNot { it in listed })
             for (request in unshown(unpaid, shownBefore)) {
                 if (!canPresent()) return
-                val destinations = runSuspendCatching { requests.destinationsOf(request) }.getOrElse {
-                    Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
-                    continue
-                }
+                val destinations = waysWithoutWarning(request) ?: continue
                 if (!canPresent()) return
                 if (synchronized(lock) { generation == started }) present(request, destinations)
                 return
             }
         }
+    }
+
+    // Null where [request] waits in the list: Paykit can't pay it now, or its review says what to check before that, as
+    // of a subscription's payment that may have been made before the server lost the account.
+    private suspend fun waysWithoutWarning(request: PaykitIncomingRequest): List<PaykitDestination>? {
+        val destinations = runSuspendCatching { requests.destinationsOf(request) }.getOrElse {
+            Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
+            return null
+        }
+        return destinations.takeIf { ContactPaymentContext(request.payee, request, it).warnings.isEmpty() }
     }
 
     /**

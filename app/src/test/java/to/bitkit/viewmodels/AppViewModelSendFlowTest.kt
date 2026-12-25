@@ -39,6 +39,8 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
@@ -226,6 +228,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
@@ -252,6 +255,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
@@ -260,6 +264,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.screens.wallets.send.HwSendResult
@@ -279,6 +284,7 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
@@ -386,6 +392,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { hasSentList(any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
+        on { refusal(any()) } doAnswer { (it.arguments.first() as? Refusal)?.result }
     }
     private val paykitRails = mock<PaykitLivePaymentRails>()
     private val paykitSavingsRetry = mock<PaykitSavingsRetry>()
@@ -409,6 +416,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val accountLoss = MutableStateFlow<PaykitAccountLoss.State>(PaykitAccountLoss.State.None)
+    private val contactRestartSheet = mock<ContactRestartTimedSheet> {
+        on { type } doReturn TimedSheetType.CONTACT_RESTART
+        on { priority } doReturn TimedSheetType.CONTACT_RESTART.priority
+        on { loss } doReturn accountLoss
+        onBlocking { shouldShow() } doReturn false
+    }
     private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val watchPairSheet = mock<WatchPairTimedSheet> {
         on { type } doReturn TimedSheetType.WATCH_PAIR
@@ -908,6 +922,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         usdtRepo = usdtRepo,
         samRockRepo = samRockRepo,
         appUpdateSheet = mock { on { type } doReturn TimedSheetType.APP_UPDATE },
+        contactRestartSheet = contactRestartSheet,
         backupSheet = backupSheet,
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
         nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
@@ -10183,6 +10198,60 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a lost account asks on Home before the USDT intro, and the sheet closes once it started again`() = test {
+        val loss = AccountLoss("https://dispatch.example", 1uL, AccountLossReason.DATA_LOST)
+        whenever(contactRestartSheet.shouldShow()).doSuspendableAnswer {
+            accountLoss.value is PaykitAccountLoss.State.Lost
+        }
+        useRealTimedSheets()
+        accountLoss.value = PaykitAccountLoss.State.Lost(loss)
+        sut.checkTimedSheets()
+        advanceTimeBy(2100)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+        verify(contactRestartSheet).onShown()
+
+        accountLoss.value = PaykitAccountLoss.State.Running(loss)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a loss found while Home shows is asked about then, and its sheet from the settings closes as well`() = test {
+        clearInvocations(timedSheetManager)
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        runCurrent()
+        verify(timedSheetManager).reevaluate()
+
+        sut.showSheet(Sheet.ContactRestart)
+        advanceUntilIdle()
+        assertEquals(Sheet.ContactRestart, sut.currentSheet.value)
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        // Another sheet stays.
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        sut.showSheet(Sheet.ConnectionClosed)
+        advanceUntilIdle()
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertEquals(Sheet.ConnectionClosed, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `the sheet to start contact payments again closes at once where nothing is lost any more`() = test {
+        sut.showSheet(Sheet.ContactRestart)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
         clearInvocations(timedSheetManager)
 
@@ -15587,7 +15656,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openRequest(incomingRequest().copy(note = "Lunch last week"), lightningDestination(bolt11))
 
         assertEquals("Lunch last week", sut.sendUiState.value.paymentRequestNote)
-        assertFalse(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertTrue(sut.sendUiState.value.requestWarnings.isEmpty())
     }
 
     @Test
@@ -15597,13 +15666,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
 
         openRequest(
-            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD),
+            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>()),
             lightningDestination(bolt11),
         )
 
-        assertTrue(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertEquals(listOf(PaymentRequestWarning.HELD_AFTER_RESTORE), sut.sendUiState.value.requestWarnings)
         assertTrue(sut.sendUiState.value.canSwipeToPay())
     }
+
+    @Test
+    fun `a request from before the server lost the account says so on its confirmation`() = test {
+        val shown = lightningDestination("lnbcrt1beforeloss").copy(confirmations = listOf(sinceLoss()))
+        stubLightningScan(bolt11 = shown.payload, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val request = incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD)
+
+        openRequest(request, shown)
+        assertEquals(listOf(PaymentRequestWarning.BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        openRequest(request.copy(held = mock<PaymentRefusal>()), shown)
+        assertEquals(
+            listOf(PaymentRequestWarning.HELD_AFTER_RESTORE, PaymentRequestWarning.BEFORE_LOSS),
+            sut.sendUiState.value.requestWarnings,
+        )
+    }
+
+    private fun sinceLoss() = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
 
     @Test
     fun `payment request keeps its preparing sheet through backoff until ready`() = test {
@@ -15909,6 +15999,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isFirstPayment)
         assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
         startFirstPayment()
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a first payment that may be made already waits for a swipe over that warning`() = test {
+        val shown = lightningDestination("lnbcrt1firstbeforeloss").copy(confirmations = listOf(sinceLoss()))
+
+        openFirstPayment(firstPeriod(), shown)
+        startFirstPayment()
+
+        assertEquals(listOf(PaymentRequestWarning.PERIOD_BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
         verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
     }
@@ -16910,6 +17014,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request on lightning ends the same when Paykit throws its refusal`() = test {
+        val bolt11 = "lnbcrt1thrownrefusal"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("cancelled") }
+
+        confirmCurrentPayment()
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+
+        clearInvocations(toastManager)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenAnswer { throw Refusal("may_be_paid", PaykitPayResult.MayBePaid) }
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a request whose destination changed shows the new one before it can be paid`() = test {
         val request = incomingRequest()
         stubLightningScan("lnbcrt1before", 2_000u)
@@ -17323,14 +17449,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
 
         sut.sendEffect.test {
-            assertFailsWith<PaykitPaymentChangedError> {
+            val left = assertFailsWith<PaykitPaymentChangedError> {
                 sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
             }
+            assertTrue(left.leavesReview)
             advanceUntilIdle()
             assertEquals(
                 SendEffect.NavigateToPending("", amount = 0L, observeResolution = false, isOnchain = false),
                 expectMostRecentItem(),
             )
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a USDT request something may have paid already is pending also when Paykit throws that`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { throw Refusal("attempt_failed", PaykitPayResult.MayBePaid) }
+
+        sut.sendEffect.test {
+            assertFailsWith<PaykitPaymentChangedError> {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+            assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
         }
         verify(toastManager, never()).enqueue(any())
     }
@@ -17352,6 +17495,137 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.currentSheet.value, code)
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
         }
+    }
+
+    @Test
+    fun `a USDT request that is over closes its review and says so, and the next opening can pay`() = test {
+        val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        for ((code, testTag) in requestEnded) {
+            openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            clearInvocations(toastManager)
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertFailsWith<PaykitPaymentChangedError>(code) { sut.sendPaykitUsdt(quote) }
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag, code) })
+            // The opening that was refused is over, though nothing was sent.
+            assertFailsWith<PaykitPaymentRefusedError>(code) { sut.sendPaykitUsdt(quote) }
+        }
+
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        sut.sendPaykitUsdt(quote)
+
+        verifyBlocking(paykitRequests, times(requestEnded.size + 1)) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `a USDT request canceled meanwhile closes its review also when Paykit throws that`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("cancelled") }
+
+        assertFailsWith<PaykitPaymentChangedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+    }
+
+    @Test
+    fun `a changed USDT request that leaves its review asks for no new quote there`() = test {
+        val changes = listOf<() -> List<PaykitDestination>>(
+            // More than there is goes back to the amount, and one that can't be paid any more closes.
+            { listOf(usdtDestination(60_000_000u)) },
+            { refuse("cancelled") },
+        )
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        whenever { payReviewedRequest() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+        changes.forEachIndexed { index, change ->
+            openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+            stubDestinations(change)
+
+            val changedError = assertFailsWith<PaykitPaymentChangedError>("$index") {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+
+            assertTrue(changedError.leavesReview, "$index")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a USDT payment refused as another phone goes on has the open wallet asked`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("paused") }
+
+        assertFailsWith<PaykitPaymentRefusedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+
+        verify(paykitWalletService).onPauseTold()
+    }
+
+    @Test
+    fun `a USDT payment that fails without a reason from Paykit keeps its review and its error`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { throw AppError("offline") }
+
+        val failure = assertFailsWith<AppError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+        advanceUntilIdle()
+
+        assertEquals("offline", failure.message)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a USDT transfer that was begun stays in its review when Paykit throws a refusal`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        val request = incomingRequest(PaykitUsdtProfile.amount(5_000_000u))
+        openRequest(request, usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer {
+            showUsdtTransfer(UsdtTransferStatus.PENDING)
+            refuse("cancelled")
+        }
+
+        assertFailsWith<Refusal> { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+        val ended = request.copy(status = PaykitIncomingRequest.Status.CANCELLED)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(ended))
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a USDT request that can still be paid keeps its review once refused`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        for (code in listOf("no_destination", "transfer", "waiting_for_list", "message_too_large")) {
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            assertFailsWith<PaykitPaymentRefusedError>(code) {
+                sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+            }
+            advanceUntilIdle()
+
+            assertIs<Sheet.Send>(sut.currentSheet.value, code)
+        }
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
@@ -18259,14 +18533,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { payReviewedContact() }
             .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
 
-        assertFailsWith<PaykitPaymentChangedError> {
+        val changedError = assertFailsWith<PaykitPaymentChangedError> {
             sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
         }
 
+        assertFalse(changedError.leavesReview)
         assertEquals(OTHER_USDT_ADDRESS, sut.sendUiState.value.usdtRecipient)
         assertEquals("5", sut.sendUiState.value.paykitAmount)
         verifyBlocking(paykitRequests) { payReviewedContact() }
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a contact's usdt payment isn't quoted again while where it goes now can't be read`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openContact(private = { listOf(usdtDestination(1u)) })
+        sut.onUsdtAmountChange("5")
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        stubContactDestinations(private = { refuse("no_destination") })
+        whenever { payReviewedContact() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+
+        // An error keeps the review from asking for a quote by itself.
+        assertFailsWith<PaykitPaymentRefusedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("ContactPaymentUnavailableToast", it.testTag) })
     }
 
     @Test
@@ -18454,7 +18749,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         "being_handled_by_other_wallet" to "PaymentRequestPendingToast",
     )
 
-    private class Refusal(val code: String) : AppError("refused")
+    /** What Paykit answers for a request that is over without a payment, with the message for it. */
+    private val requestEnded = mapOf(
+        "deadline_passed" to "PaymentRequestExpiredToast",
+        "cancelled" to "PaymentRequestUnavailableToast",
+        "rejected" to "PaymentRequestUnavailableToast",
+        "not_found" to "PaymentRequestUnavailableToast",
+    )
+
+    private class Refusal(
+        val code: String,
+        val result: PaykitPayResult = PaykitPayResult.Refused(code),
+    ) : AppError("refused")
 
     private fun refuse(code: String): Nothing = throw Refusal(code)
 

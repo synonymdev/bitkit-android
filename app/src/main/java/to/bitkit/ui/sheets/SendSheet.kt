@@ -274,7 +274,8 @@ internal fun NavDestination.isPaymentReview(): Boolean =
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
 private fun NavDestination.isOtherReview(): Boolean =
-    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>()
+    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() ||
+        hasRoute<SendRoute.WithdrawConfirm>() || hasRoute<SendRoute.WithdrawError>()
 
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
@@ -1092,7 +1093,7 @@ fun SendSheet(
                             if (sendUiState.isInitialSubscriptionPayment) {
                                 R.string.subscriptions__first_payment_failed
                             } else {
-                                route.failureTitle(sendUiState.payMethod)
+                                route.failureTitle(sendUiState)
                             }
                         ),
                         message = if (sendUiState.isInitialSubscriptionPayment) {
@@ -1140,7 +1141,7 @@ fun SendSheet(
                             }
                             appViewModel.navigateToReportIssue(
                                 route.supportMessage(
-                                    paymentMethod = route.supportPaymentMethod(sendUiState.payMethod),
+                                    paymentMethod = route.supportPaymentMethod(sendUiState),
                                     routingCacheResetAttempted = routingCacheResetAttempted,
                                 )
                             )
@@ -1309,10 +1310,12 @@ enum class SendRetryRoute(val sendRoute: SendRoute) {
     QuickPay(SendRoute.QuickPay),
 }
 
-private fun SendRoute.Error.failureTitle(payMethod: SendMethod): Int {
+// With USDT, the state still has the wallet that was picked for bitcoin before.
+internal fun SendRoute.Error.failureTitle(state: SendUiState): Int {
+    if (state.paykitUsesUsdt) return R.string.wallet__send_error_tx_failed
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> R.string.wallet__send_instant_failed
-        SendRetryRoute.Amount, SendRetryRoute.Confirm -> when (payMethod) {
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> when (state.payMethod) {
             SendMethod.LIGHTNING -> R.string.wallet__send_instant_failed
             SendMethod.ONCHAIN -> R.string.wallet__send_error_tx_failed
         }
@@ -1328,22 +1331,23 @@ private fun SendRoute.Error.shouldResetRoutingCaches(routingCacheResetAttempted:
     ).shouldResetRoutingCaches(routingCacheResetAttempted)
 }
 
-private fun SendRoute.Error.supportPaymentMethod(sendPayMethod: SendMethod): SendMethod {
+internal fun SendRoute.Error.supportPaymentMethod(state: SendUiState): String {
+    if (state.paykitUsesUsdt) return "usdt"
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> SendMethod.LIGHTNING
-        SendRetryRoute.Amount, SendRetryRoute.Confirm -> sendPayMethod
-    }
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> state.payMethod
+    }.supportLabel()
 }
 
 private fun SendRoute.Error.supportMessage(
-    paymentMethod: SendMethod,
+    paymentMethod: String,
     routingCacheResetAttempted: Boolean,
 ): String {
     return buildString {
         appendLine("I need help with a failed send payment.")
         appendLine()
         appendLine("Failure type: $failureType")
-        appendLine("Payment method: ${paymentMethod.supportLabel()}")
+        appendLine("Payment method: $paymentMethod")
         appendLine("Routing cache reset attempted: ${if (routingCacheResetAttempted) "Yes" else "No"}")
         appendLine()
         appendLine("Payment request: ${paymentRequest?.takeIf { it.isNotBlank() } ?: "Unavailable"}")
