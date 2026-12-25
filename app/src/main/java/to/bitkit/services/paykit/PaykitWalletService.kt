@@ -861,17 +861,7 @@ class PaykitWalletService @Inject constructor(
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
                 onEnd(it, tells)
-                val signer = when {
-                    it is WalletException.UpdateRequired -> OtherSigner.NEWER
-                    !isManagedElsewhere(it) -> null
-                    key.ringPubky != null -> OtherSigner.RING
-                    else -> OtherSigner.UNKNOWN
-                }
-                if (signer == OtherSigner.RING && tells) {
-                    ringManagedAnswer = RingManagedAnswer(key.ringPubky)
-                    key.ringPubky?.let { pubky -> noteSignedElsewhere(pubky) }
-                }
-                return@withLock signer
+                return@withLock otherSignerOf(it, key, tells)
             }
             isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
@@ -882,6 +872,22 @@ class PaykitWalletService @Inject constructor(
         // Once more, as the identity's own session can't be ensured under the lock. A stop or sign-out since the first
         // run began still wins.
         return startLocked(dispatchOrigin, startedAt, onEnd)
+    }
+
+    // Who signs for the identity of [key] instead of Bitkit, as the open that failed with [error] found. What a start
+    // that [tells] nothing found isn't kept.
+    private suspend fun otherSignerOf(error: Throwable, key: IdentityKey, tells: Boolean): OtherSigner? {
+        val signer = when {
+            error is WalletException.UpdateRequired -> OtherSigner.NEWER
+            !isManagedElsewhere(error) -> null
+            key.ringPubky != null -> OtherSigner.RING
+            else -> OtherSigner.UNKNOWN
+        }
+        if (signer == OtherSigner.RING && tells) {
+            ringManagedAnswer = RingManagedAnswer(key.ringPubky)
+            key.ringPubky?.let { noteSignedElsewhere(it) }
+        }
+        return signer
     }
 
     // Whether another key came since [key] was read: the start for that one tells what it found. One that can't be read
