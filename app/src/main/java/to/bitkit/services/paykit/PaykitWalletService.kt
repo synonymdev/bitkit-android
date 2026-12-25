@@ -799,9 +799,10 @@ class PaykitWalletService @Inject constructor(
         approvedAppId?.let { ringSignIn.cancelApp(it) }
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
-            shutdownRemoved(state)
-            // The identity may still list the app, so what it sent can be paid.
-            state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
+            shutdownRemoved(state) {
+                // The identity may still list the app, so what it sent can be paid.
+                state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
+            }
             disconnectRemoved(state, pubky)
         }
     }
@@ -2777,9 +2778,18 @@ class PaykitWalletService @Inject constructor(
     }.getOrDefault(false)
 
     // Nobody waits for this, so Ring can have approved Bitkit again before it gets the lock. The wallet of the next app
-    // stays open, and a start of it under way goes on.
-    private suspend fun shutdownRemoved(removed: PaykitEnrollmentState) {
-        if (isStillRemoved(removed)) stop { if (isStillRemoved(removed)) shutdownLocked(opensAgain = true) }
+    // stays open. It overtakes no start, as [stop] does: that opens the next app or finds the removal, and a wallet it
+    // opened before closes here. [onClosed] runs under the lock too, before the next app opens.
+    private suspend fun shutdownRemoved(removed: PaykitEnrollmentState, onClosed: () -> Unit = {}) {
+        val wallet = nativeWallet
+        if (!isStillRemoved(removed)) return
+        // The removed app's own then, which pays nothing any more.
+        if (wallet != null) closes.incrementAndGet()
+        mutex.withLock {
+            if (!isStillRemoved(removed)) return@withLock
+            shutdownLocked(opensAgain = true)
+            onClosed()
+        }
     }
 
     // An app Ring approved since has its own marker once it is installed.

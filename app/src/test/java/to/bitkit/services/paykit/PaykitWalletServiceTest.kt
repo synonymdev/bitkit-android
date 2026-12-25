@@ -2871,6 +2871,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertSame(wallet, service.nativeWallet)
         verifyBlocking(wallet, never()) { shutdown() }
+        // That also ends requests that name no app, which can be the next one's by now.
+        verify(requests, never()).onAppRemoved("0102", wallet = null, endsSent = false)
+    }
+
+    @Test
+    fun `the end of an app overtakes no start, which opens the next one ring approved`() = feedTest {
+        stubRingIdentity()
+        whenever(store.exists).thenReturn(true)
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(ringEnrollment())
+        val key = CompletableDeferred<Unit>()
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).doSuspendableAnswer {
+            key.await()
+            Result.success(RING_KEY)
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val enrolled = openWallet()
+
+        withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, _ ->
+            val start = launch { service.tryStart(DISPATCH_ORIGIN) }
+            runCurrent()
+            service.onSignInRevoked(RING_PUBKY)
+            stubRingSignIn(sessionSecret = "new_session")
+            runCurrent()
+            key.complete(Unit)
+            start.join()
+        }
+
+        assertSame(enrolled, service.nativeWallet)
+        assertEquals("0304", savedEnrollment()?.appId)
     }
 
     // Bitkit keeps the approval of the app it installed until the relay deleted its copy.
