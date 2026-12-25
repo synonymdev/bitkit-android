@@ -228,6 +228,23 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a proposal Paykit kept before its wallet closed, or before the call failed, isn't sent again`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
+        for (error in listOf(WalletException.Closed(), WalletException.Recovery(keptBatch))) {
+            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+
+            assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes: $error")
+        }
+
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenAnswer { throw WalletException.Recovery(mock()) }
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing of it is kept")
+        openWallet = null
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing was sent without a wallet")
+    }
+
+    @Test
     fun `a contact that takes no message from this identity can't be asked yet`() = runTest {
         val refused = WalletException.NeedsUser(
             mock<WalletFailure> { on { code() } doReturn "dispatch_not_admitted" },

@@ -381,33 +381,38 @@ class PaykitWalletAllowances internal constructor(
         limits: PaykitAllowanceLimits,
     ): Result<String?> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        try {
-            val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
-            // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
-            if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
-            // The proposal went out, so a failure to keep its limits never fails it.
-            runSuspendCatching {
-                limitsMutex.withLock {
-                    // A closed wallet names no identity, so its limits never reach the next wallet's backup.
-                    val identity = wallet.identity()
-                    walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
-                }
-            }.onFailure {
-                val description = PaykitWalletService.describe(it)
-                Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
-            }
-            sent.record.toHex()
-        } catch (error: WalletException.OutcomeUnknown) {
-            // It may have gone out, or goes out with this read. Asking for it again could make a second one, so this
-            // ends as a sent one does, and the list shows whether it is there.
-            val description = PaykitWalletService.describe(error)
+        val sent = runSuspendCatching {
+            proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
+        }.getOrElse {
+            if (!mayGoOut(it)) throw it
+            // It may have gone out, or goes out with this read or the first one of the wallet that opens next. Asking
+            // for it again could make a second one, so this ends as a sent one does, and the list shows whether it is
+            // there.
+            val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
-            runSuspendCatching { receive(wallet) }.onFailure {
-                Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
+            runSuspendCatching { receive(wallet) }.onFailure { error ->
+                Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(error)}'", context = TAG)
             }
-            null
+            return@act null
         }
+        // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
+        if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
+        // The proposal went out, so a failure to keep its limits never fails it.
+        runSuspendCatching {
+            limitsMutex.withLock {
+                // A closed wallet names no identity, so its limits never reach the next wallet's backup.
+                val identity = wallet.identity()
+                walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
+            }
+        }.onFailure {
+            val description = PaykitWalletService.describe(it)
+            Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
+        }
+        sent.record.toHex()
     }
+
+    /** Whether a proposal that failed can go out all the same, also one whose wallet closed before it could say. */
+    private fun mayGoOut(error: Throwable): Boolean = error.leavesMessage() || error is WalletException.Closed
 
     private suspend fun <T> proposing(propose: suspend () -> T): T {
         synchronized(lock) {
