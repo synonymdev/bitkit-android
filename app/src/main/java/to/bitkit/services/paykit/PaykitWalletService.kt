@@ -752,6 +752,8 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val saved = stateStore.load()
         val own = saved?.takeIf { it.isFor(pubky) }
+        // The wallet can have opened with a newer approval until this had the lock.
+        if (own?.appId != appId && ringSignIn.grant(pubky)?.appId != appId) return@withContext
         if (own?.isRemoved == false) {
             endRingSignIn(pubky, approvedAppId = appId)
         } else if (PubkyPublicKeyFormat.matches(ringPubky(), pubky)) {
