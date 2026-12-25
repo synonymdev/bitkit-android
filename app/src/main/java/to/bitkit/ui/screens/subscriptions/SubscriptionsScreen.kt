@@ -537,7 +537,14 @@ internal fun SubscriptionDetailContent(
             actions = { DrawerNavIcon() },
         )
         if (subscription == null) {
-            if (!hasLoaded) return@Column
+            if (!hasLoaded) {
+                ListLoading(
+                    testTag = "SubscriptionDetailLoading",
+                    topPadding = 0.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
             FillHeight()
             BodyM(
                 text = stringResource(R.string.subscriptions__unavailable),
