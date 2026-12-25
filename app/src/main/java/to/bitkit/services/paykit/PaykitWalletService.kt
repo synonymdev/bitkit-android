@@ -1385,11 +1385,15 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The identity's sign-in ended: the contacts' payment lists and the public endpoints are withdrawn, then the wallet
-     * shuts down.
+     * The identity's sign-in ended, also as Pubky Ring removed Bitkit, or the user turned Paykit off: the contacts'
+     * payment lists and the public endpoints are withdrawn, then the wallet shuts down. Where the server lost the
+     * account, the next open finds that again.
      */
     suspend fun close() {
-        stop { closeLocked() }
+        stop {
+            closeLocked()
+            accountLoss.reset()
+        }
     }
 
     /**

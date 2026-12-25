@@ -5083,6 +5083,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a loss is told of while the wallet is shut down, but not once it closed for good`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report(stopped = true) }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+        service.runWallet(wallet)
+        runCurrent()
+
+        service.shutdown()
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+
+        // As when Pubky Ring removed Bitkit, or the user turned Paykit off.
+        service.close()
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        assertFalse(service.startAccountAgain())
+    }
+
+    @Test
     fun `an account its server doesn't know is lost until a read works again, whatever fails meanwhile`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

@@ -53,7 +53,7 @@ class PaykitAccountLoss @Inject constructor(
     private val lock = Any()
     private val _state = MutableStateFlow<State>(State.None)
 
-    /** Stays as it is while the wallet is closed, as [PaykitWalletService.isPaused] does. */
+    /** Stays as it is while the wallet is shut down, until the sign-in ends or the user turns Paykit off. */
     val state: StateFlow<State> = _state.asStateFlow()
 
     /** Rises as a start or the sign-in ends, so what a read that began before that found doesn't count any more. */
@@ -89,7 +89,7 @@ class PaykitAccountLoss @Inject constructor(
         }
     }
 
-    /** The sign-in ended, or another phone goes on with the wallet. */
+    /** The sign-in ended, the user turned Paykit off, or another phone goes on with the wallet. */
     fun reset() = synchronized(lock) {
         version++
         lastAsked = null
