@@ -2253,6 +2253,12 @@ class PaykitWalletService @Inject constructor(
             }
             launch { contactLists.get().follow(wallet) }
             launch { locksReaders.get().run(wallet) }
+            // As the wallet opened they couldn't be read when its server was away, and nothing else reads them again.
+            launch {
+                reads.filterNotNull().filter { it.isAtEnd }.collect {
+                    besideFeed(wallet, "load the contacts") { pubkyRepo.get().loadContactsIfUnread() }
+                }
+            }
             // They go by the last read when several came meanwhile.
             launch {
                 reads.filterNotNull().collect { besideFeed(wallet, "follow a feed read") { followRead(wallet, it) } }

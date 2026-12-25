@@ -2789,6 +2789,14 @@ class PubkyRepo @Inject constructor(
         loadContactRecords()
     }
 
+    /** Loads the contacts as [loadContacts] does, unless they were loaded already. */
+    suspend fun loadContactsIfUnread() {
+        if (_contactsLoadVersion.value != 0L) return
+        awaitContactsRead()
+        // The load as the wallet opened may have got them meanwhile.
+        if (_contactsLoadVersion.value == 0L) loadContactRecords()
+    }
+
     /**
      * Readies the wallet as [awaitContactsAvailable] does, then waits while the open wallet still moves Ring contacts
      * onto its allow list and reads its contacts, so [contacts] holds them once it returns. Ring contacts still left,

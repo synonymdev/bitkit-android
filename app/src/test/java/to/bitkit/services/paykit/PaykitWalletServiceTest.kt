@@ -4009,6 +4009,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts that couldn't be read as the wallet opened are asked for after each whole read of the feed`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            service.runIfCurrent(wallet, isCurrent = true)
+
+            reports.send(report(more = true))
+            runCurrent()
+            verifyBlocking(pubkyRepo, never()) { loadContactsIfUnread() }
+
+            for (count in 1..2) {
+                reports.send(report())
+                runCurrent()
+                verifyBlocking(pubkyRepo, times(count)) { loadContactsIfUnread() }
+            }
+        }
+
+    @Test
     fun `the public endpoints go out again once the node runs and once it can receive`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)

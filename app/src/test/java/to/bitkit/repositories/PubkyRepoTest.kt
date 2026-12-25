@@ -4254,6 +4254,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts that couldn't be read as the wallet opened load when asked for again, once`() = test {
+        var isAway = true
+        whenever(paykitWalletService.contacts()).thenAnswer {
+            if (isAway) throw TestAppError("Unavailable")
+            listOf(VALID_CONTACT_KEY_A)
+        }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = null)
+        openWallet()
+        runCurrent()
+        sut.loadContactsIfUnread()
+        assertEquals(0L, sut.contactsLoadVersion.value)
+
+        isAway = false
+        repeat(2) { sut.loadContactsIfUnread() }
+
+        assertEquals(1L, sut.contactsLoadVersion.value)
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
     fun `an opened Paykit wallet counts as starting until its contacts are read`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val read = CompletableDeferred<Unit>()
