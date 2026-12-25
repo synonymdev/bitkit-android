@@ -4168,7 +4168,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a contact who wasn't gone is saved without their allowances starting anew`() = test {
-        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = false, reply = mock<ReplyGrant>())))
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         sut.keepContacts(listOf(ALICE))
@@ -4181,6 +4181,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a contact isn't saved again while their allowances can't be stopped`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+    @Test
+    fun `allowances start anew with a deleted contact saved again, though a reply grant admits them already`() = test {
+        val replied = listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = false, reply = mock<ReplyGrant>()) }
+        val list = allowList(peers = replied)
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.keepContacts(listOf(ALICE))
+        sut.importContacts(listOf(BOB))
+
+        val order = inOrder(wallet, automaticPayments)
+        order.verify(automaticPayments).noteGone(listOf(ALICE))
+        order.verify(wallet).keepPeer(ALICE_BYTES)
+        order.verify(automaticPayments).noteGone(listOf(BOB))
+        order.verify(wallet).keepPeer(BOB_BYTES)
+    }
+
         whenever(automaticPayments.noteGone(any())).thenAnswer { throw IOException("full") }
 
         assertFailsWith<IOException> { sut.keepContacts(listOf(ALICE)) }

@@ -1418,13 +1418,15 @@ class PaykitWalletService @Inject constructor(
         noteRemoved(wallet, peer)
     }
 
-    // Before any of [peers] is admitted again, unless [list] admits them already. When it can't be noted they stay
-    // gone: the Allowances with them would go on, and pay what was asked for meanwhile.
+    // Before any of [peers] is a contact again, unless [list] has them as one: a reply grant alone also admits someone
+    // deleted. When it can't be noted they stay gone: the Allowances with them would go on, and pay what was asked for
+    // meanwhile.
     private fun noteReturning(wallet: NativeWallet, peers: List<ByteArray>, list: AllowList) {
         requireStillOpen(wallet)
-        val admitted = list.peers.map { it.pubky.toList() }.toSet() - list.deny.map { it.toList() }.toSet()
+        val blocked = list.deny.map { it.toList() }.toSet()
+        val kept = list.peers.filter { it.kept }.map { it.pubky.toList() }.toSet() - blocked
         automaticPayments.get()
-            .noteGone(peers.filter { it.toList() !in admitted }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
+            .noteGone(peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
