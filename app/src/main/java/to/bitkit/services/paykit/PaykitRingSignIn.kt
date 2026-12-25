@@ -353,6 +353,8 @@ class PaykitRingSignIn<W>(
                 is WalletException.EnrollmentUnavailable, is WalletException.InvalidInput,
                 -> PaykitRingSignInResult.Refused
 
+                // As in [install]: the next sign-in gets the app another store.
+                is WalletException.Storage if PaykitStoreReplacement.isUnreadable(it) -> PaykitRingSignInResult.Refused
                 else -> throw it
             }
         }

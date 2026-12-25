@@ -357,6 +357,22 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertNotNull(relay.grant)
     }
 
+    // Trying again would fail the same way until the sign-in runs out.
+    @Test
+    fun `an approval that comes to an unreadable store ends the sign-in, and one to a busy store stays`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        steps.acceptError = WalletException.Storage(StorageException.Unavailable())
+        assertFailsWith<WalletException.Storage> { sut.await() }
+        assertTrue(sut.isOpenFor(IDENTITY))
+
+        steps.acceptError = WalletException.Storage(StorageException.Corrupt())
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        assertNull(signInStore.state)
+        assertNotNull(relay.grant)
+    }
+
     @Test
     fun `a grant of another identity is refused and revoked`() = test {
         sut.begin(IDENTITY, ORIGIN)
