@@ -126,9 +126,13 @@ class PaykitWalletAllowances internal constructor(
         private fun isPayable(view: AllowanceView): Boolean =
             view.status == AllowanceStatus.ACCEPTED && PaykitAllowance.from(view)?.isAllower == true
 
-        /** Whether no wait lets this wallet pay under an Allowance whose executor answered [error]. */
+        /**
+         * Whether no wait lets this wallet pay under an Allowance whose executor answered [error]. An account that the
+         * server lost can start again.
+         */
         fun isNotResumed(error: Throwable): Boolean =
-            error is WalletException.Permanent || error.walletFailure()?.code() == NOT_RESUMED
+            error is WalletException.Permanent && !PaykitWalletService.isAccountUnknown(error) ||
+                error.walletFailure()?.code() == NOT_RESUMED
     }
 
     @Inject
