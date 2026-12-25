@@ -302,6 +302,23 @@ class SubscriptionsScreenTest {
         assertTrue(ended.hasEnded(paidThrough))
     }
 
+    // It was told to be sent once possible, so nothing else says that it never was.
+    @Test
+    fun `a created proposal that never went out stays under expired as unavailable`() {
+        val failed = subscription(RecurrenceUnit.MONTH)
+            .copy(role = PaykitSubscriptionRole.Payee, state = State.REJECTED, isDelivered = false)
+        val declined = failed.copy(id = "declined", isDelivered = true)
+        val sections = subscriptionSections(listOf(failed, declined), now)
+
+        assertEquals(listOf(failed), sections.expired)
+        assertEquals(emptyList(), sections.created)
+        assertEquals(R.string.wallet__payment_request_status_unavailable, failed.statusRes(now))
+        assertEquals(R.string.wallet__payment_request_status_unavailable to null, failed.rowSubtitleSpec(now))
+        assertTrue(failed.hasEnded(now))
+        assertFalse(failed.shouldShowTiming(now))
+        assertFalse(failed.canCancel(now))
+    }
+
     @Test
     fun `canceled subscription without an end date shows no timing`() {
         val canceled = subscription(RecurrenceUnit.MONTH)

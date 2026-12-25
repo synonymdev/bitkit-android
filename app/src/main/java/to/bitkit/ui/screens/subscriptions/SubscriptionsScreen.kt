@@ -344,7 +344,7 @@ internal fun subscriptionSections(
     proposals = subscriptions.filter { it.isPayer && it.isProposalVisible(now) },
     active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) },
     expired = subscriptions.filter {
-        (it.isPayer && it.hasEnded(now) && it.wasAccepted) || it.isCreatedAndLapsed(now)
+        (it.isPayer && it.hasEnded(now) && it.wasAccepted) || it.isCreatedAndLapsed(now) || it.hasFailed
     },
     created = subscriptions.filter { it.isCreatedVisible(now) && !it.isCreatedAndLapsed(now) },
 )
@@ -1268,6 +1268,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 /** The string and date behind the row subtitle, or null when it shows the frequency. */
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     isProposalVisible(now) || !isRecurrenceSupported -> null
+    hasFailed -> R.string.wallet__payment_request_status_unavailable to null
     runsUntilPaidThrough(now) -> when {
         isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
         endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
@@ -1320,7 +1321,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     isProposalVisible(now) -> R.string.subscriptions__pending
-    isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
+    hasFailed || isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired
 }
