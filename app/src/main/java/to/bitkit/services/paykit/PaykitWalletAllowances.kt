@@ -411,8 +411,12 @@ class PaykitWalletAllowances internal constructor(
         sent.record.toHex()
     }
 
-    /** Whether a proposal that failed can go out all the same, also one whose wallet closed before it could say. */
-    private fun mayGoOut(error: Throwable): Boolean = error.leavesMessage() || error is WalletException.Closed
+    /**
+     * Whether a proposal that failed can go out all the same, also one whose wallet closed before it could say. Paykit
+     * can't tell of a store that failed whether it kept the proposal there.
+     */
+    private fun mayGoOut(error: Throwable): Boolean =
+        error.leavesMessage() || error is WalletException.Closed || error is WalletException.Storage
 
     private suspend fun <T> proposing(propose: suspend () -> T): T {
         synchronized(lock) {

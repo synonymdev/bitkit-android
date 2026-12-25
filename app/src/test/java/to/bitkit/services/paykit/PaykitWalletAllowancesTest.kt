@@ -17,6 +17,7 @@ import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.SentAllowance
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
@@ -228,10 +229,11 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a proposal Paykit kept before its wallet closed, or before the call failed, isn't sent again`() = runTest {
+    fun `a proposal Paykit may have kept before its wallet closed or the call failed isn't sent again`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList())
         val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
-        for (error in listOf(WalletException.Closed(), WalletException.Recovery(keptBatch))) {
+        val storeFailed = WalletException.Storage(StorageException.Full())
+        for (error in listOf(WalletException.Closed(), WalletException.Recovery(keptBatch), storeFailed)) {
             whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
 
             assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes: $error")
