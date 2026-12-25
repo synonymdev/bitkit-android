@@ -106,6 +106,7 @@ import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.description
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -3087,6 +3088,79 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(state.isRemoved && state.isRingApproved && state.isReplacement)
         verify(store, times(1)).replace(any())
         verify(store, never()).delete()
+    }
+
+    // Bitkit's own files, with the payments still open, follow the store only after it moved.
+    @Test
+    fun `a removed app's store that a start left halfway aside is finished before the next app is enrolled`() =
+        feedTest {
+            val removed = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed()
+            for (state in listOf(removed, PaykitEnrollmentState.fresh(ALICE).after(removed))) {
+                clearInvocations(store, requests)
+                leaveHalfwayAside(state) { it.tryStart(DISPATCH_ORIGIN) }
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                val enrolled = openWallet()
+
+                withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, enrollment ->
+                    service.tryStart(DISPATCH_ORIGIN)
+                    runCurrent()
+
+                    inOrder(store, enrollment, requests) {
+                        verify(store).replace("0102-1")
+                        verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+                        verifyBlocking(requests) { keepUnfinished() }
+                    }
+                }
+
+                assertSame(enrolled, service.nativeWallet)
+                val next = assertNotNull(savedEnrollment())
+                assertEquals("0304" to null, next.appId to next.refusedStore)
+                verify(store, never()).delete()
+            }
+        }
+
+    @Test
+    fun `ring is asked for the next app only once the store left halfway aside is finished`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        leaveHalfwayAside(ringEnrollment().removed()) { service ->
+            assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // Until then nothing opens the removed app either.
+        assertTrue(service.isRemovedByRing())
+        assertFalse(service.mayOpenAgain(ALICE))
+
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            inOrder(store, enrollment) {
+                verify(store).replace("0102-1")
+                verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+            }
+        }
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved && state.isReplacement)
+        assertNull(state.refusedStore)
+        verify(store, never()).delete()
+    }
+
+    // The app ends once the store has moved, so another name would be free now.
+    private suspend fun TestScope.leaveHalfwayAside(
+        state: PaykitEnrollmentState,
+        start: suspend (PaykitWalletService) -> Unit,
+    ) {
+        installUnreadable(state)
+        whenever(store.replace(any())).thenAnswer { throw AppError("ended") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            stubEnrolling(enrollment) { throw unreadable() }
+            start(service)
+        }
+        verify(store).replace("0102-1")
+        clearInvocations(store)
+        whenever(store.asideName("0102")).thenReturn("0102-2")
+        doNothing().whenever(store).replace(any())
     }
 
     @Test

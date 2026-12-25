@@ -2074,6 +2074,7 @@ class PaykitWalletService @Inject constructor(
     ): NativeWallet? {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        finishRemovedAside()
         // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
         // for other scopes needs a new approval.
         val isNew = stateStore.load()?.isFor(identity) != true
@@ -2126,8 +2127,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
-    suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? =
-        enrolling(setAside = { mutex.withLock { setRemovedAside(pubky) } }) { ringSignIn.begin(pubky, dispatchOrigin) }
+    suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? {
+        // Without one it waits for no start under way.
+        if (removedGoingAside() != null) mutex.withLock { finishRemovedAside() }
+        return enrolling(setAside = { mutex.withLock { setRemovedAside(pubky) } }) {
+            ringSignIn.begin(pubky, dispatchOrigin)
+        }
+    }
 
     /**
      * Runs a step that enrolls the next app, which Paykit does in the store the last one left. Once that was found
@@ -2150,12 +2156,26 @@ class PaykitWalletService @Inject constructor(
         val state = stateStore.load()?.takeIf { it.isFor(identity) && (it.isRemoved || it.appId == null) }
         if (state == null || !hasReplacedStore.compareAndSet(false, true)) return false
         Logger.error("Replacing the Paykit store a removed app left, which can't be read", context = TAG)
-        // First, so the next app warns of what only that store knew, also when this is cut short.
-        stateStore.save(
-            if (state.isRemoved) state.replaced() else PaykitEnrollmentState.fresh(identity).after(state.replaced()),
-        )
-        removeStore { store.replace(store.asideName(state.removedAppId ?: state.reference)) }
+        // Named before it moves, so a start cut short goes on with the same one.
+        stateStore.save(state.refused(store.asideName(state.removedAppId ?: state.reference)))
+        finishRemovedAside()
         return true
+    }
+
+    // The marker of a removed app, or of the one after it that isn't installed yet, whose store still goes aside.
+    private fun removedGoingAside(): PaykitEnrollmentState? =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.refusedStore != null && (it.isRemoved || it.appId == null) }
+
+    // Before anything is enrolled in the next store, which gets Bitkit's own files here. Only then the marker says that
+    // the next app has to warn of what the store that went knew.
+    private suspend fun finishRemovedAside() {
+        val state = removedGoingAside() ?: return
+        removeStore { store.replace(checkNotNull(state.refusedStore)) }
+        val replaced = state.replaced().let {
+            if (it.isRemoved) it else PaykitEnrollmentState.fresh(checkNotNull(it.identity)).after(it)
+        }
+        KeychainPaykitEnrollmentStateStore(keychain, json).save(replaced)
     }
 
     private fun replacementSteps(host: WalletHost) = object : PaykitStoreReplacementSteps<NativeWallet> {
