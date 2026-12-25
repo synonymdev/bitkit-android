@@ -545,15 +545,15 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
         }
     }
 
-    fun save(attemptId: String, send: PaykitRailOnchainSend) = synchronized(lock) {
-        file.save(file.load() + (attemptId to send))
+    fun save(attemptId: String, send: PaykitRailOnchainSend) {
+        synchronized(lock) { file.update { it + (attemptId to send) } }
     }
 
-    fun update(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend) = synchronized(lock) {
+    fun update(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend) {
         runCatching {
-            val sends = file.load()
-            val send = sends[attemptId] ?: return@runCatching
-            file.save(sends + (attemptId to change(send)))
+            synchronized(lock) {
+                file.update { sends -> sends[attemptId]?.let { sends + (attemptId to change(it)) } ?: sends }
+            }
         }.onFailure { Logger.warn("Failed to update Paykit on-chain send '$attemptId'", it, context = TAG) }
     }
 }

@@ -838,11 +838,13 @@ class PaykitContactLists internal constructor(
     }
 
     private fun change(edit: (PaykitContactListsRecord) -> PaykitContactListsRecord) = synchronized(recordLock) {
-        val current = record()
-        val changed = edit(current)
-        if (changed == current) return@synchronized
-        file.save(changed)
-        loaded = Loaded(changed)
+        file.withFile {
+            val current = record()
+            val changed = edit(current)
+            if (changed == current) return@withFile
+            file.save(changed)
+            loaded = Loaded(changed)
+        }
     }
 
     private fun warn(message: String, error: Throwable) = when (error) {

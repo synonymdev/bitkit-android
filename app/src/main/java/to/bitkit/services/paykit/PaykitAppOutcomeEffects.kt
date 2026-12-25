@@ -275,9 +275,7 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyList()) } }
 
     private fun write(change: (List<PaykitPaymentCheck>) -> List<PaykitPaymentCheck>) = synchronized(lock) {
-        val current = file.load()
-        val changed = change(current)
-        if (changed != current) file.save(changed)
+        val changed = file.update(change = change)
         state.update { changed }
     }
 }
@@ -345,12 +343,9 @@ class PaykitUsdtContacts internal constructor(
     private fun change(
         change: (Map<String, Map<String, String>>) -> Map<String, Map<String, String>>,
     ) = synchronized(lock) {
-        val current = file.load()
-        val changed = change(current)
-        if (changed != current) {
-            file.save(changed)
-            onBackupChanged()
-        }
+        var isChanged = false
+        val changed = file.update { contacts -> change(contacts).also { isChanged = it != contacts } }
+        if (isChanged) onBackupChanged()
         state.update { changed }
     }
 }
