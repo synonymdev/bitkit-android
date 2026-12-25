@@ -584,8 +584,8 @@ class PaykitWalletRequests internal constructor(
     suspend fun lightningAmountSats(paymentHash: String): ULong? = withContext(ioDispatcher) {
         runSuspendCatching {
             journal.attempts().lastOrNull {
-                it.paymentHash == paymentHash && it.rail == PaykitMethodAttempt.Rail.LIGHTNING &&
-                    it.state != PaykitMethodAttempt.State.FAILED
+                it.paymentHash.equals(paymentHash, ignoreCase = true) &&
+                    it.rail == PaykitMethodAttempt.Rail.LIGHTNING && it.state != PaykitMethodAttempt.State.FAILED
             }?.sats
         }.onFailure { Logger.warn("Failed to read what '$paymentHash' pays", it, context = TAG) }.getOrNull()
     }
