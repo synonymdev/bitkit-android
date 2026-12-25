@@ -4056,6 +4056,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a payment left by a start whose read was cut off is settled once, as the feed is read to its end`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            doAnswer { paymentNews.update { it.copy(returns = it.returns + 1) } }.whenever(requests).onReturn()
+            val wallet = mock<NativeWallet>()
+            var isOnline = true
+            var pagesLeft = 3
+            stubReads(wallet) {
+                if (pagesLeft == 0) awaitCancellation()
+                if (!isOnline) throw WalletException.RetryLater(failure("transport"))
+                report(more = --pagesLeft > 0).also { isOnline = pagesLeft != 2 }
+            }
+            var stage = PaymentStage.PAYING
+            val payment = paymentEntry { stage }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val paid = PaymentOutcome.Paid("first", "message")
+            val resumedAt = mutableListOf<Long>()
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                resumedAt += testScheduler.currentTime / 1_000
+                if (pagesLeft > 0) return@doSuspendableAnswer listOf(PaymentOutcome.Uncertain("first"))
+                stage = PaymentStage.FINISHED
+                listOf(paid)
+            }
+
+            service.runWallet(wallet)
+            repeat(2) {
+                advanceTimeBy(5.seconds)
+                service.onReturn()
+            }
+            advanceTimeBy(30.seconds)
+            assertEquals(emptyList(), resumedAt)
+            verifyBlocking(automaticPayments, never()) { onReceived(eq(true), any()) }
+            isOnline = true
+            advanceTimeBy(1.hours)
+
+            // The feed tries again every half a minute while it has no connection.
+            assertEquals(listOf(60L), resumedAt)
+            verify(requests).handleOutcomes(listOf(paid), wallet)
+            verifyBlocking(automaticPayments) { onReceived(eq(true), any()) }
+        }
+
+    @Test
     fun `a payment paykit calls uncertain resumes again right after the next whole read`() = feedTest {
         val wallet = mock<NativeWallet>()
         var reads = 0

@@ -1133,6 +1133,41 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `nothing is paid after a read cut off in the middle, and never what the rest of the feed cancels`() = runTest {
+        suspend fun readPage(more: Boolean) {
+            onReceive = { report(more = more) }
+            requests.onRead(nativeWallet, requests.receive(nativeWallet))
+            if (!more) requests.onSynced()
+            sut.onReceived(isAtEnd = !more, mayStart = !more)
+        }
+        for ((index, isStart) in listOf(true, false).withIndex()) {
+            received.clear()
+            startPaying()
+            nowMs += MINUTE
+            running = Running()
+            if (!isStart) requests.onSynced()
+            val following = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+            val canceled = receive(10 * index + 1)
+            readPage(more = true)
+            onReceive = { throw WalletException.RetryLater(failure("transport")) }
+            repeat(2) {
+                isAppOnScreen.value = false
+                isAppOnScreen.value = true
+            }
+            assertEquals(emptyList(), paid, "At the start: $isStart")
+
+            received[0] = received[0].copy(status = OneTimeRequestStatus.CANCELLED)
+            val open = receive(10 * index + 2)
+            readPage(more = false)
+
+            assertEquals(listOf(open), paid.map { it.first }, "At the start: $isStart")
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, status(canceled))
+            following.cancel()
+            paid.clear()
+        }
+    }
+
+    @Test
     fun `a request above the per-payment limit asks at once and tells the user once`() = runTest {
         val events = events()
         startPaying()
@@ -3010,11 +3045,13 @@ class PaykitAutomaticPaymentsTest {
 
     private fun report(
         vararg events: WalletEventData,
+        more: Boolean = false,
         stopped: Boolean = false,
         certificateRefused: PaymentRefusal? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.map { WalletEvent(ByteArray(1), emptyList(), it) }
+        on { this.more } doReturn more
         on { this.stopped } doReturn stopped
         on { this.certificateRefused } doReturn certificateRefused
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
