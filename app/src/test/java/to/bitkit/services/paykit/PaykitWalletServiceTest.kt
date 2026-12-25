@@ -1105,7 +1105,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(0, sends)
 
         prepare = {}
-        assertEquals(MethodOutcome.Failed, admitted.pay(payment("second")))
+        assertFailsWith<MethodException.NotSubmitted> { admitted.pay(payment("second")) }
+        assertNull(journal.attempt("second"))
         assertEquals(0, sends)
         assertEquals(MethodOutcome.Failed, sut.paymentMethod().pay(payment("third")))
         assertEquals(1, sends)
@@ -7722,6 +7723,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             activityRepo = Lazy { mock() },
             backupRepo = Lazy { mock() },
             requests = Lazy { requests },
+            pubkyStore = mock(),
             keychain = keychain,
             json = Json,
         )

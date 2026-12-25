@@ -113,9 +113,11 @@ interface PaykitPaymentRails {
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
      * with [viaSpending] from the spending balance (a Pubky Swap of [swapProvider], or a Spark withdrawal without one)
      * for at most [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for
-     * none, and [payee] whom it pays, never by two ways at once.
-     * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
-     * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
+     * none, and [payee] whom it pays, never by two ways at once. It doesn't start once [isWalletOpen] is false, so
+     * nothing of it is saved for the next wallet. [onBegun] runs once the send is saved and before anything of it is
+     * handed over; when it throws nothing is sent and this throws the same. [beforeSubmit] runs right before money
+     * leaves, and when it throws nothing is sent. [onTxid] runs with the txid as soon as it is known. Throws
+     * [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun sendOnchain(
@@ -129,20 +131,26 @@ interface PaykitPaymentRails {
         savings: PaykitSavingsChoice = PaykitSavingsChoice(),
         payee: String? = null,
         swapProvider: String? = null,
+        isWalletOpen: () -> Boolean = { true },
+        onBegun: () -> Unit = {},
         beforeSubmit: () -> Unit = {},
         onTxid: suspend (String) -> Unit,
     ): String
 
     /**
      * Broadcasts [transaction], which pays [address] exactly [sats], under the attempt's key and returns its txid. The
-     * same transaction can be broadcast again, another one for the attempt never is. [beforeSubmit] runs right before
-     * it goes out, and when it throws nothing is sent. Throws [PaykitRailNotSent] only when nothing went out.
+     * same transaction can be broadcast again, another one for the attempt never is. As [sendOnchain] it doesn't start
+     * once [isWalletOpen] is false, and [onBegun] runs once it is saved, also when an earlier send of the attempt was.
+     * [beforeSubmit] runs right before it goes out, and when it throws nothing is sent. Throws [PaykitRailNotSent] only
+     * when nothing went out.
      */
     suspend fun sendSigned(
         address: String,
         sats: ULong,
         transaction: PaykitSignedTransaction,
         attemptId: String,
+        isWalletOpen: () -> Boolean = { true },
+        onBegun: () -> Unit = {},
         beforeSubmit: () -> Unit = {},
     ): String
 
@@ -701,7 +709,9 @@ class PaykitWalletPaymentMethod(
     }
 
     private fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> =
-        runCatching { journal.begin(attempt) }.getOrElse { throw MethodException.NotSubmitted("journal unavailable") }
+        runCatching { journal.begin(attempt, isWalletOpen) }.getOrElse {
+            throw MethodException.NotSubmitted("journal unavailable")
+        }
 
     private suspend fun payLightning(
         attempt: PaykitMethodAttempt,
@@ -758,13 +768,17 @@ class PaykitWalletPaymentMethod(
                 .getOrElse { return markFailed(attempt, "payment history unavailable") }
             if (isPaid) return markFailed(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
         }
-        val saved = saveBeforeSend(attempt.attemptId) { it.copy(isUnsent = false) }
-        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         val txid = runSuspendCatching {
             if (signed != null) {
-                return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId) {
-                    ensurePayable(plan.request)
-                }
+                return@runSuspendCatching rails.sendSigned(
+                    address = attempt.payload,
+                    sats = sats,
+                    transaction = signed,
+                    attemptId = attempt.attemptId,
+                    isWalletOpen = isWalletOpen,
+                    onBegun = { markHandedOver(attempt.attemptId) },
+                    beforeSubmit = { ensurePayable(plan.request) },
+                )
             }
             rails.sendOnchain(
                 address = attempt.payload,
@@ -777,10 +791,14 @@ class PaykitWalletPaymentMethod(
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
                 payee = plan.payee,
                 swapProvider = attempt.swapProvider,
+                isWalletOpen = isWalletOpen,
+                onBegun = { markHandedOver(attempt.attemptId) },
                 beforeSubmit = { ensurePayable(plan.request) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
+            // The journal couldn't be saved, which is asked before anything is handed over.
+            if (it is MethodException) throw it
             // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
             return MethodOutcome.Pending
@@ -948,7 +966,8 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
-        // Saved as sent right before the rail is asked, so once `pay` stopped without that nothing went out.
+        // Saved right before anything is handed over, so once `pay` stopped without that nothing went out. The rail has
+        // its record by then, so an attempt never waits for one the rail refused to begin.
         if (attempt.isUnsent) return endUnpaid(lookup, "never sent")
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
@@ -1140,6 +1159,12 @@ class PaykitWalletPaymentMethod(
             .getOrElse { if (it is PaykitRailNotSent) throw it else null }
             ?: throw MethodException.NotSubmitted("journal unavailable")
         if (claimed.state != PaykitMethodAttempt.State.SUBMITTING) throw PaykitRailNotSent("attempt ended")
+    }
+
+    // Only once the rail saved its record, which tells from then on whether the payment went out.
+    private fun markHandedOver(attemptId: String) {
+        val saved = saveBeforeSend(attemptId) { it.copy(isUnsent = false) }
+        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) throw PaykitRailNotSent("attempt ended")
     }
 
     // Saved only on an attempt still submitting; nothing is sent unless it is.

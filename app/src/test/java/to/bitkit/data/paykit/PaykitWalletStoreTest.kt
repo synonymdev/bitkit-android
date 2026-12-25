@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.StoreWrite
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
@@ -16,6 +17,8 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitMethodJournal
+import to.bitkit.services.paykit.PaykitRailOnchainSend
+import to.bitkit.services.paykit.PaykitRailOnchainSends
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.ProviderException
@@ -640,13 +643,8 @@ class PaykitWalletStoreTest {
 
     @Test
     fun `an attempt is changed before the store is deleted, and never brought back into the next one`() {
-        val directory = tempFolder.newFolder()
-        val sut = PaykitWalletStore(directory, FakeCipher())
-        fun open() {
-            sut.acquire(NAMESPACE, owner)
-            sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
-        }
-        open()
+        val sut = newStore(tempFolder.newFolder())
+        open(sut)
         val file = PaykitJsonFile(
             sut.file("attempts.json"),
             ListSerializer(PaykitMethodAttempt.serializer()),
@@ -654,15 +652,10 @@ class PaykitWalletStoreTest {
         ) { emptyList() }
         val journal = PaykitMethodJournal(file)
         journal.begin(attempt("first"))
-        val next = Thread {
-            sut.delete()
-            open()
-        }
+        lateinit var next: Thread
 
         val changed = journal.update("first") {
-            next.start()
-            next.join(DELETION_MS)
-            assertTrue(next.isAlive)
+            next = replacing(sut)
             it.copy(state = PaykitMethodAttempt.State.PAID)
         }
         next.join()
@@ -672,6 +665,49 @@ class PaykitWalletStoreTest {
         assertNull(journal.update("first") { it })
         assertEquals(attempt("second") to true, journal.begin(attempt("second")))
         assertEquals(listOf(attempt("second")), journal.attempts())
+    }
+
+    @Test
+    fun `a send is begun or changed before the store is deleted, and never brought back into the next one`() {
+        val sut = newStore(tempFolder.newFolder())
+        open(sut)
+        val records = MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())
+        val sends = PaykitRailOnchainSends(PaykitJsonFile(sut.file("sends.json"), records, store = sut) { emptyMap() })
+        val send = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "address", 1_000uL, startedAtMs = 0L)
+        lateinit var next: Thread
+
+        sends.begin("attempt", send) {
+            next = replacing(sut)
+            true
+        }
+        next.join()
+        assertNull(sends.send("attempt"))
+
+        sends.begin("attempt", send) { true }
+        val isChanged = sends.replace("attempt") {
+            next = replacing(sut)
+            it.copy(candidateTxid = "txid")
+        }
+        next.join()
+
+        assertTrue(isChanged)
+        assertNull(sends.send("attempt"))
+        assertFalse(sends.replace("attempt") { it })
+    }
+
+    private fun open(store: PaykitWalletStore) {
+        store.acquire(NAMESPACE, owner)
+        store.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+    }
+
+    /** Deletes [store] and opens the next one in its place, which waits for the write under way to end. */
+    private fun replacing(store: PaykitWalletStore) = Thread {
+        store.delete()
+        open(store)
+    }.apply {
+        start()
+        join(DELETION_MS)
+        assertTrue(isAlive)
     }
 
     @Test
