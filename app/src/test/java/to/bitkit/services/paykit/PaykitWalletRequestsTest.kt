@@ -88,6 +88,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
@@ -1717,6 +1718,71 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request never goes to its payee's public endpoints, also tried again with nothing else left`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val asked = mutableListOf<PaymentOptions>()
+        val paid = mutableListOf<PaymentOptions>()
+        val failed = PaymentOutcome.Failed("attempt", "message")
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            paid += it.getArgument<PaymentOptions>(1)
+            PaymentResult(PaymentDecision.Outcome(failed), emptyList())
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(1)
+                listOf(shown(reviewed))
+            }
+            val way = sut.destinations(id, held = null).single()
+            assertFalse(way.isPublic)
+            assertEquals(PaykitPayResult.Outcome(failed), sut.pay(id, plan, way) { true }.result)
+
+            whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(1)
+                throw refusal
+            }
+            val thrown = assertFailsWith<WalletException> { sut.destinations(id, held = null) }
+            assertEquals(code, sut.refusalCode(thrown))
+        }
+
+        assertEquals(List(6) { false }, asked.map { it.publicEndpointsConfirmed })
+        assertEquals(List(3) { false }, paid.map { it.publicEndpointsConfirmed })
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a payment under an allowance goes to the request's invoice alone, also with nothing else left`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        val sut = createSut(canPayWithoutRequest = true)
+        val ends = mapOf(
+            "waiting_for_list" to PaykitAutomaticPayResult.WAITING,
+            "no_destination" to PaykitAutomaticPayResult.REFUSED,
+            "unsupported_endpoint" to PaykitAutomaticPayResult.REFUSED,
+        )
+
+        for ((code, end) in ends) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer { throw refusal }
+
+            repeat(2) { assertEquals(end, sut.payUnderAllowance(id, "0303", 5uL) { true }, code) }
+        }
+
+        // It takes no options, so nothing can confirm public endpoints to it.
+        verify(wallet, times(6)).payUnderAllowance(id, "0303".fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
+        verify(wallet, never()).payRequest(any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+    }
+
+    @Test
     fun `a blocked payee offers no way to pay, by request or without one`() = runTest {
         val rate = refusal(mock<RefusalKind.PricedByRate>())
         val blocked = refusal(mock<RefusalKind.Blocked>())
@@ -1963,7 +2029,75 @@ class PaykitWalletRequestsTest {
         assertNull(sut.endOf("unknown"))
     }
 
-    private fun recordingEffects(onApply: (PaymentOutcome, Boolean) -> Unit) = object : PaykitOutcomeEffects {
+    @Test
+    fun `every payment Paykit told no end of is kept to be checked once its store is gone`() = runTest {
+        val kept = mutableListOf<Triple<String, String?, ULong?>>()
+        sut = createSut(
+            effects = recordingEffects(
+                onKeep = { attempt, hash, period -> kept += Triple(attempt.attemptId, hash?.toHex(), period) },
+            ) { _, _ -> },
+        )
+        val id = RequestId(PAYER_BYTES, HASH)
+        val request = PaykitIncomingRequest.key(id)
+        val period = PaykitIncomingRequest.key(id, BillingPeriod(startsAt = 5uL, endsAt = 9uL))
+        val open = lightningAttempt()
+        listOf(
+            open.copy(attemptId = "request", paysFor = request),
+            open.copy(attemptId = "period", paysFor = period, allowance = "0303"),
+            open.copy(attemptId = "contact"),
+            open.copy(attemptId = "told", paysFor = request),
+            open.copy(attemptId = "paid", paysFor = request, state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "paid contact", state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "told paid", paysFor = request, state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "failed", paysFor = request, state = PaykitMethodAttempt.State.FAILED),
+        ).forEach(sut.journal::begin)
+        // Paykit told how these ended, though the rail never did for the first.
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val told = listOf(PaymentOutcome.Failed("told", "no route"), PaymentOutcome.Paid("told paid", "message"))
+        sut.handleOutcomes(told, wallet)
+
+        sut.keepUnfinished()
+
+        val hash = HASH.toHex()
+        val expected = listOf(
+            Triple("request", hash, null),
+            Triple("period", hash, 5uL),
+            Triple("contact", null, null),
+            Triple("paid", hash, null),
+        )
+        assertEquals<List<Triple<String, String?, ULong?>>>(expected, kept)
+    }
+
+    @Test
+    fun `a paid request is not offered again once the store that knew of its payment is gone`() = runTest {
+        val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+        journal().begin(lightningAttempt().copy(paysFor = key, state = PaykitMethodAttempt.State.PAID))
+        sut = createSut(effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = { _, _ -> }))
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val request = sut.incomingRequests().single()
+        assertEquals(key, PaymentRequestItem.from(request).payable?.key)
+
+        sut.keepUnfinished()
+
+        val item = PaymentRequestItem.from(request, needsCheck = checks().all().any { it.isFor(request) })
+        assertEquals(R.string.wallet__payment_request_needs_check, item.statusRes)
+        assertNull(item.payable)
+    }
+
+    @Test
+    fun `payments left open that can't be kept to be checked fail the caller`() = runTest {
+        sut = createSut(effects = recordingEffects(onKeep = { _, _, _ -> throw AppError("full") }) { _, _ -> })
+        sut.keepUnfinished()
+        sut.journal.begin(lightningAttempt())
+
+        assertFailsWith<AppError> { sut.keepUnfinished() }
+    }
+
+    private fun recordingEffects(
+        onKeep: (PaykitMethodAttempt, ByteArray?, ULong?) -> Unit = { _, _, _ -> },
+        onApply: (PaymentOutcome, Boolean) -> Unit,
+    ) = object : PaykitOutcomeEffects {
         override suspend fun apply(
             outcome: PaymentOutcome,
             payment: PaymentEntry?,
@@ -1976,8 +2110,8 @@ class PaykitWalletRequestsTest {
         override suspend fun keepUnanswered(
             attempt: PaykitMethodAttempt,
             requestHash: ByteArray?,
-            period: BillingPeriod?,
-        ) = Unit
+            periodStartsAt: ULong?,
+        ) = onKeep(attempt, requestHash, periodStartsAt)
     }
 
     @Test
@@ -3458,7 +3592,7 @@ class PaykitWalletRequestsTest {
                 reset(wallet)
                 whenever(wallet.messageDelivery("msg")).thenReturn(delivery)
 
-                sut.followDeliveries(wallet)
+                assertEquals(status != PaykitSentRequest.Status.SENDING, sut.followDeliveries(wallet), "$delivery")
 
                 assertEquals(listOf(status, answered.status), orders.load().map { it.status }, "$delivery")
                 verify(wallet, never()).receive()
@@ -4030,7 +4164,7 @@ class PaykitWalletRequestsTest {
             override suspend fun keepUnanswered(
                 attempt: PaykitMethodAttempt,
                 requestHash: ByteArray?,
-                period: BillingPeriod?,
+                periodStartsAt: ULong?,
             ) = Unit
         }
         val concurrent = createSut(effects = effects)
@@ -4150,6 +4284,28 @@ class PaykitWalletRequestsTest {
                 "The app left: $endsSent",
             )
         }
+    }
+
+    @Test
+    fun `what never went out also ends right after its app's store made way, before the next one is there`() = runTest {
+        val store = PaykitWalletStore(folder.newFolder(), mock())
+        store.file("paykit.sqlite").writeText("damaged")
+        orders = PaykitJsonFile(
+            store.file(PaykitWalletRequests.SENT_REQUESTS_FILE),
+            ListSerializer(PaykitSentRequest.serializer()),
+            store = store,
+        ) { emptyList() }
+        val sending = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        orders.save(listOf(sending))
+        store.replace("0102-1")
+        assertFalse(store.exists)
+        sut = createSut(openWallet = { null })
+
+        sut.onAppRemoved("0102", wallet = null, endsSent = false)
+
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        assertEquals(PaykitBackedUpRequest.Status.CANCELLED, sut.backup().getValue("id").status)
     }
 
     // As when the open that restored its store finds it removed.

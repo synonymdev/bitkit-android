@@ -161,7 +161,7 @@ class PaykitRingSignIn<W>(
         // stops here and listens again once Ring has answered and what it receives can be saved. Whole once started, as
         // the user may leave meanwhile, and then nothing is saved.
         val grant = withContext(NonCancellable) {
-            relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
+            relay.startGrant(info.capabilities, clientId, clientSecretKey = null, authSecret = null)
                 .also { relay.cancelGrant(it.requestId) }
         }
         currentCoroutineContext().ensureActive()

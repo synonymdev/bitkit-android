@@ -15912,25 +15912,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `unpayable request closes preparation with feedback and allows manual retry`() = test {
+    fun `a request with nowhere to pay it closes with the reason and can be opened again`() = test {
         val request = incomingRequest()
-        stubDestinations { refuse("no_destination") }
+        var code = ""
+        stubDestinations { refuse(code) }
         sut.setIsAuthenticated(true)
+        val toasts = mapOf(
+            // Still open, so its payee may name another way to pay it.
+            "no_destination" to "PaymentRequestRefusedToast",
+            "unsupported_endpoint" to "PaymentRequestRefusedToast",
+            // Ended.
+            "deadline_passed" to "PaymentRequestExpiredToast",
+            "cancelled" to "PaymentRequestUnavailableToast",
+            "rejected" to "PaymentRequestUnavailableToast",
+            "already_paid" to "AllowanceRequestPaidToast",
+        )
+        for ((refused, testTag) in toasts) {
+            clearInvocations(toastManager, paykitRequests)
+            code = refused
+            repeat(2) {
+                sut.openPaymentRequest(request)
+                advanceUntilIdle()
 
-        sut.openPaymentRequest(request)
-        advanceUntilIdle()
+                assertNull(sut.currentSheet.value, code)
+            }
 
-        assertNull(sut.currentSheet.value)
-        val toasts = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toasts.capture())
-        assertEquals("PaymentRequestUnavailableToast", toasts.lastValue.testTag)
-        assertEquals(Toast.ToastType.ERROR, toasts.lastValue.type)
-
-        sut.openPaymentRequest(request)
-        advanceUntilIdle()
-
-        verifyBlocking(paykitRequests, times(2)) { destinations(any(), anyOrNull()) }
-        verify(toastManager, times(2)).enqueue(any())
+            verifyBlocking(paykitRequests, times(2)) { destinations(any(), anyOrNull()) }
+            verify(toastManager, times(2)).enqueue(check { assertEquals(testTag, it.testTag, code) })
+        }
     }
 
     @Test
@@ -17053,6 +17062,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             "deadline_passed" to "PaymentRequestExpiredToast",
             "message_too_large" to "PaymentRequestRefusedToast",
             "endpoint_reused" to "PaymentRequestRefusedToast",
+            // Its payee names nowhere this wallet can pay it now, and may do so later.
+            "no_destination" to "PaymentRequestRefusedToast",
+            "unsupported_endpoint" to "PaymentRequestRefusedToast",
             // As by its payee or by another phone of the user meanwhile.
             "cancelled" to "PaymentRequestUnavailableToast",
             "rejected" to "PaymentRequestUnavailableToast",
@@ -17068,6 +17080,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag, code) })
             assertNull(sut.currentSheet.value, code)
         }
+    }
+
+    // Paykit takes the payee's waiting messages in only as the payment begins.
+    @Test
+    fun `a request its payee canceled ends as gone however it is paid`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val canceled = PaykitPayResult.Refused("cancelled")
+        for (way in PendingWay.entries) {
+            clearInvocations(toastManager)
+
+            openPending(way, canceled)
+
+            verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag, "$way") })
+            assertNull(sut.currentSheet.value, "$way")
+        }
+    }
+
+    @Test
+    fun `a subscription canceled before its first payment goes out ends as gone`() = test {
+        openFirstPayment(firstPeriod(), lightningDestination("lnbcrt1firstcanceled"))
+        whenever { paykitRequests.payPeriod(any(), any(), any(), any()) }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("cancelled"), null))
+
+        startFirstPayment()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRequests, times(1)) { payPeriod(any(), any(), any(), any()) }
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+        assertNull(sut.currentSheet.value)
     }
 
     @Test
@@ -17087,6 +17129,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val effect = assertIs<SendEffect.NavigateToError>(expectMostRecentItem())
             assertEquals("Invoice expired", effect.failure.message)
         }
+    }
+
+    @Test
+    fun `a failed request tried again when nothing is left is never looked up at its payee's public details`() = test {
+        val bolt11 = "lnbcrt1nothingleft"
+        val shown = lightningDestination(bolt11)
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }.thenReturn(listOf(shown))
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, null))
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            clearInvocations(toastManager)
+            openRequest(incomingRequest(), shown)
+            sut.sendEffect.test {
+                confirmCurrentPayment()
+                assertIs<SendEffect.NavigateToError>(expectMostRecentItem())
+            }
+
+            stubDestinations { refuse(code) }
+            sut.retryContactPayment()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            val toasts = argumentCaptor<Toast>()
+            verify(toastManager, atLeastOnce()).enqueue(toasts.capture())
+            assertEquals("PaymentRequestRefusedToast", toasts.lastValue.testTag, code)
+        }
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), any(), any()) }
+        verifyBlocking(paykitRequests, never()) { payContact(any(), any(), any(), any()) }
     }
 
     @Test

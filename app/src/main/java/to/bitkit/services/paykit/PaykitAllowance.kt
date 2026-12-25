@@ -179,7 +179,7 @@ data class PaykitAllowanceState(
     val unannouncedOffers: Set<String> = emptySet(),
     /**
      * Since when this wallet pays under each Allowance, by its ID: since it was accepted, or since it last went on
-     * paying. Null while it pays nothing, as while it is paused.
+     * paying. Null while it pays nothing, as while it is paused or a new one waits for a message of its contact.
      */
     val startedAtMs: Map<String, Long?> = emptyMap(),
     /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
@@ -191,9 +191,10 @@ data class PaykitAllowanceState(
     val goneAtMs: Map<String, Long> = emptyMap(),
 ) {
     /**
-     * Since when this wallet pays under [allowance], null for one that starts again only now. A new one starts with its
-     * acceptance: what its contact asked for after it can come in the same read. One the contact accepted counts as
-     * accepted after their removal only once their clock can't have been ahead, also where it was kept as the start.
+     * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. A new one that
+     * needn't wait starts with its acceptance: what its contact asked for after it can come in the same read. One the
+     * contact accepted counts as accepted after their removal only once their clock can't have been ahead, also where
+     * it was kept as the start.
      */
     fun startOf(allowance: PaykitAllowance): Long? {
         val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
@@ -206,6 +207,9 @@ data class PaykitAllowanceState(
     /** Whether [allowance] started and goes on, see [startOf]. */
     fun isPaying(allowance: PaykitAllowance): Boolean =
         startedAtMs[allowance.id] != null && startOf(allowance) != null
+
+    /** Whether [allowance] neither started nor stopped yet, so it starts with its acceptance. */
+    fun isNew(allowance: PaykitAllowance): Boolean = allowance.id !in startedAtMs && startOf(allowance) != null
 
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })

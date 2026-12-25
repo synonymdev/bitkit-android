@@ -136,6 +136,8 @@ class PaykitWalletRequests internal constructor(
     /** Paykit refused a payment because another phone goes on with the wallet. */
     private val onPaused: (NativeWallet) -> Unit = {},
     private val isExpected: suspend () -> Boolean = { false },
+    /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
+    private val onReading: suspend (NativeWallet) -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
@@ -354,6 +356,7 @@ class PaykitWalletRequests internal constructor(
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
+        onReading = { automaticPayments.get().onReading(it) },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
@@ -1275,7 +1278,7 @@ class PaykitWalletRequests internal constructor(
                 val attempt = journal.attempt(attemptId)?.takeIf { it.state != PaykitMethodAttempt.State.FAILED }
                 val rank = ledger.load()[attemptId] ?: PaykitOutcomeRank.OPEN
                 if (attempt != null && rank == PaykitOutcomeRank.OPEN) {
-                    effects()?.keepUnanswered(attempt, paid?.requestHash, paid?.period)
+                    effects()?.keepUnanswered(attempt, paid?.requestHash, paid?.period?.startsAt)
                 }
             }
         }.onFailure { Logger.warn("Failed to keep that a Paykit payment may have gone out", it, context = TAG) }
@@ -2126,6 +2129,7 @@ class PaykitWalletRequests internal constructor(
 
     /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
     suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
+        onReading(wallet)
         readsUnderWay.incrementAndGet()
         val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
         return try {
@@ -2263,6 +2267,29 @@ class PaykitWalletRequests internal constructor(
         openPayments().first { attemptId !in it }
         runCatching { journal.attempt(attemptId) }.getOrNull()
             ?.takeIf { it.state != PaykitMethodAttempt.State.SUBMITTING }
+    }
+
+    /**
+     * Warns of every payment whose end Paykit never told, as the store that knew it can't be opened any more: a new app
+     * never hears how they ended, and a restored one hears it later. The next store can list the request of one known
+     * to be paid as open.
+     */
+    suspend fun keepUnfinished() = withContext(ioDispatcher) {
+        outcomesMutex.withLock {
+            val outcomes = ledger.load()
+            journal.attempts()
+                .filter { it.state != PaykitMethodAttempt.State.FAILED }
+                .filter { it.state == PaykitMethodAttempt.State.SUBMITTING || it.paysFor != null }
+                .filter { (outcomes[it.attemptId] ?: PaykitOutcomeRank.OPEN) == PaykitOutcomeRank.OPEN }
+                .forEach { attempt ->
+                    effects()?.keepUnanswered(
+                        attempt = attempt,
+                        requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
+                        periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
+                    )
+                }
+        }
+        notifyChanged()
     }
 
     /** What happened around the payments since the app started. */
@@ -2574,10 +2601,11 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * After a flush: a request or receipt it delivered no longer shows as being sent. The feed says nothing of a
-     * delivery, so its next read can be long after. The caller tells the lists of the requests.
+     * delivery, so its next read can be long after. The caller tells the lists of the requests when this says that one
+     * of them changed.
      */
-    suspend fun followDeliveries(wallet: NativeWallet) {
-        runSuspendCatching {
+    suspend fun followDeliveries(wallet: NativeWallet): Boolean {
+        val hasChanged = runSuspendCatching {
             val ended = deliveriesUnderWay(wallet).mapValues { status(it.value) }
                 .filterValues { it != PaykitSentRequest.Status.SENDING }
             mutateOrders(wallet) { orders ->
@@ -2591,8 +2619,9 @@ class PaykitWalletRequests internal constructor(
                 "Failed to refresh Paykit requests just sent: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-        }
+        }.getOrDefault(false)
         refreshReceipts(wallet)
+        return hasChanged
     }
 
     private suspend fun refreshReceipts(wallet: NativeWallet) {
@@ -2711,7 +2740,7 @@ interface PaykitOutcomeEffects {
     fun leaveToScreen(attemptId: String, isShown: () -> Boolean)
 
     /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
-    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)
+    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, periodStartsAt: ULong? = null)
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {

@@ -1,6 +1,7 @@
 package to.bitkit.data.paykit
 
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
@@ -62,6 +63,7 @@ class PaykitWalletStore internal constructor(
 ) : WalletStore {
     companion object {
         private const val DATABASE = "paykit.sqlite"
+        private const val LOCK = ".lock"
         private const val ENTRIES = "entries"
         private const val SCHEMA = "CREATE TABLE IF NOT EXISTS $ENTRIES " +
             "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
@@ -114,8 +116,11 @@ class PaykitWalletStore internal constructor(
     private val writers = mutableMapOf<String, Writer>()
     private var openStore: OpenStore? = null
 
-    /** The stores of apps that ended, each under its App ID. */
+    /** The stores of apps that ended, each under its App ID, and those that couldn't be opened, each under its name. */
     private val asideDirectory = File("${directory.path}-removed")
+
+    /** Where the files for the next store are gathered. */
+    private val nextDirectory = File("${directory.path}-next")
 
     /** A host file kept next to the store, so it goes with the store when the store is deleted. */
     fun file(name: String): File = File(directory, name)
@@ -134,7 +139,7 @@ class PaykitWalletStore internal constructor(
         database().rawQuery(
             "SELECT value FROM $ENTRIES WHERE namespace = ? AND key = ${key.toBlobLiteral()}",
             arrayOf(namespace),
-        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getBlob(0)) else null }
+        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getSealed(0)) else null }
     }
 
     @Synchronized
@@ -147,7 +152,7 @@ class PaykitWalletStore internal constructor(
                 buildList {
                     while (cursor.moveToNext()) {
                         val key = cursor.getBlob(0)
-                        add(StoreEntry(key, unseal(namespace, key, cursor.getBlob(1))))
+                        add(StoreEntry(key, unseal(namespace, key, cursor.getSealed(1))))
                     }
                 }
             }
@@ -160,7 +165,7 @@ class PaykitWalletStore internal constructor(
             directory.mkdirs()
             // Hashed, so a long namespace still names a file the system accepts.
             val lockName = MessageDigest.getInstance("SHA-256").digest(namespace.encodeToByteArray()).toHexKey()
-            val channel = RandomAccessFile(File(directory, "$lockName.lock"), "rw")
+            val channel = RandomAccessFile(File(directory, "$lockName$LOCK"), "rw")
                 .channel
             val lock = runCatching { channel.tryLock() }.getOrElse {
                 if (it !is OverlappingFileLockException) {
@@ -220,13 +225,50 @@ class PaykitWalletStore internal constructor(
      * wallet is wiped. Without a store, or once one is there under [appId], nothing is moved.
      */
     @Synchronized
-    fun setAside(appId: String) = synchronized(filesLock) {
-        val target = File(asideDirectory, appId)
-        if (exists && !target.exists()) {
-            close()
-            asideDirectory.mkdirs()
-            check(directory.renameTo(target)) { "Failed to set the Paykit store of a removed app aside" }
-        }
+    fun setAside(appId: String) = synchronized(filesLock) { moveAside(File(asideDirectory, appId)) }
+
+    private fun moveAside(target: File) {
+        if (!exists || target.exists()) return
+        close()
+        asideDirectory.mkdirs()
+        check(directory.renameTo(target)) { "Failed to set the Paykit store aside" }
+    }
+
+    /** A name no store is kept under yet, for one of the app [appId]. */
+    fun asideName(appId: String): String =
+        generateSequence(1) { it + 1 }.map { "$appId-$it" }.first { !File(asideDirectory, it).exists() }
+
+    /**
+     * Moves a store that can't be opened out of the way of the next one, as [setAside] does, and leaves that one a copy
+     * of the files beside it. Where it is there under [name] already, only what is missing of that is done.
+     */
+    @Synchronized
+    fun replace(name: String) = synchronized(filesLock) {
+        val aside = File(asideDirectory, name)
+        moveAside(aside)
+        if (!directory.exists() && aside.exists()) copyFiles(aside)
+    }
+
+    // Into another directory first, so what a kill left of the copy never counts as all of it.
+    private fun copyFiles(from: File) {
+        nextDirectory.deleteRecursively()
+        check(nextDirectory.mkdirs()) { "Failed to make the next Paykit store" }
+        checkNotNull(from.listFiles()) { "Failed to list the files of a Paykit store" }
+            .filterNot { it.name.startsWith(DATABASE) || it.name.endsWith(LOCK) }
+            .forEach { file ->
+                File(nextDirectory, file.name).outputStream().use { copy ->
+                    file.inputStream().use { it.copyTo(copy) }
+                    copy.fd.sync()
+                }
+            }
+        check(nextDirectory.renameTo(directory)) { "Failed to put the next Paykit store in place" }
+    }
+
+    /** Closes the database, so the next read opens its file anew. */
+    @Synchronized
+    fun closeDatabase() {
+        openStore?.database?.close()
+        openStore = null
     }
 
     /**
@@ -236,7 +278,7 @@ class PaykitWalletStore internal constructor(
     @Synchronized
     fun wipe() = synchronized(filesLock) {
         close()
-        val areDeleted = listOf(asideDirectory, directory).map { it.deleteRecursively() }
+        val areDeleted = listOf(asideDirectory, nextDirectory, directory).map { it.deleteRecursively() }
         cipher.forget()
         check(areDeleted.all { it }) { "Failed to delete the Paykit stores" }
     }
@@ -244,16 +286,18 @@ class PaykitWalletStore internal constructor(
     private fun close() {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
-        openStore?.database?.close()
-        openStore = null
+        closeDatabase()
     }
 
     /** Runs [block] under the lock a deletion takes, so the files next to the store stay as they are for all of it. */
     fun <T> withFiles(block: () -> T): T = synchronized(filesLock) { block() }
 
-    /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */
+    /**
+     * Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. One that
+     * took the place of another, see [replace], has these files before its database.
+     */
     fun writeFile(block: () -> Unit) = synchronized(filesLock) {
-        check(exists) { "Failed to write next to a deleted Paykit store" }
+        check(hasFiles) { "Failed to write next to a deleted Paykit store" }
         block()
     }
 
@@ -281,7 +325,7 @@ class PaykitWalletStore internal constructor(
     }
 
     private fun savedCipher(db: SQLiteDatabase): PaykitDataCipher? =
-        db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getBlob(0) else null }
+        db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getSealed(0) else null }
             ?.let {
                 val key = opened { cipher.open(it) }
                 if (key.size != PaykitDataCipher.KEY_LENGTH) throw StorageException.Corrupt()
@@ -312,7 +356,8 @@ class PaykitWalletStore internal constructor(
     private fun sealAgain(db: SQLiteDatabase, new: PaykitDataCipher) =
         db.rawQuery("SELECT rowid, value FROM $ENTRIES ORDER BY rowid", null).use {
             while (it.moveToNext()) {
-                val value = opened { cipher.open(it.getBlob(1)) }
+                val sealed = it.getSealed(1)
+                val value = opened { cipher.open(sealed) }
                 db.execSQL("UPDATE $ENTRIES SET value = ? WHERE rowid = ?", arrayOf(new.seal(value), it.getLong(0)))
             }
         }
@@ -347,6 +392,10 @@ class PaykitWalletStore internal constructor(
         }
         return opened.copyOfRange(header.size, opened.size)
     }
+
+    // None is ever written empty: SQLite hands one out when it lacks the memory for it.
+    private fun Cursor.getSealed(column: Int): ByteArray =
+        getBlob(column)?.takeIf { it.isNotEmpty() } ?: throw StorageException.Unavailable()
 
     private inline fun opened(open: () -> ByteArray): ByteArray = runCatching(open).getOrElse {
         // Only what fails authentication, or is too short to hold one, is corrupt; a Keystore that fails now may work

@@ -107,11 +107,7 @@ class PaykitStoreRestore<W>(
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val copy = load(publicKey) ?: return null
         val missingSignerId = signerId(publicKey)
-        val wallet = runSuspendCatching { steps.restore(copy) }.getOrElse {
-            if (!isUnusable(it)) throw it
-            Logger.warn("Skipped a Paykit store backup that can't be used: '${describe(it)}'", context = TAG)
-            return null
-        }
+        val wallet = restoreUnlessUnusable(copy) ?: return null
         // Marked before the first read, so a kill from here on opens this app and never restores over it.
         closeUnlessDone(wallet, steps::close) {
             stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId))
@@ -119,6 +115,13 @@ class PaykitStoreRestore<W>(
         Logger.info("Restored the Paykit store from its backup", context = TAG)
         return wallet
     }
+
+    private suspend fun restoreUnlessUnusable(copy: PaykitStoreCopy): W? =
+        runSuspendCatching { steps.restore(copy) }.getOrElse {
+            if (!isUnusable(it)) throw it
+            Logger.warn("Skipped a Paykit store backup that can't be used: '${describe(it)}'", context = TAG)
+            null
+        }
 
     /**
      * Goes on with the app of [state] here after another phone did: opens it from that phone's backup [back], over the
@@ -137,6 +140,26 @@ class PaykitStoreRestore<W>(
             throw it
         }
         Logger.info("Took the Paykit store back from its backup", context = TAG)
+        return wallet
+    }
+
+    /**
+     * Opens the app of [state] from its backup [copy], as its store can't be opened any more. Null when Paykit can't
+     * use the backup. A start cut short before the marker says that the store was replaced restores it again.
+     */
+    suspend fun replace(
+        state: PaykitEnrollmentState,
+        copy: PaykitStoreCopy,
+        keepUnfinished: suspend () -> Unit,
+    ): W? {
+        val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
+        val missingSignerId = signerId(identity)
+        val wallet = restoreUnlessUnusable(copy) ?: return null
+        closeUnlessDone(wallet, steps::close) {
+            keepUnfinished()
+            stateStore.save(state.replaced().withMissingSigner(missingSignerId))
+        }
+        Logger.info("Replaced the Paykit store from its backup", context = TAG)
         return wallet
     }
 

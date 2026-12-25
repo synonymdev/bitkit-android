@@ -1,5 +1,6 @@
 package to.bitkit.data.backup
 
+import com.synonym.paykit.WalletException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import org.junit.Before
@@ -20,8 +21,10 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -161,6 +164,26 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
         assertContentEquals(later, stored?.value)
         assertNull(sut.load(identity))
         assertEquals(0, writes)
+    }
+
+    @Test
+    fun `an upload tells whether its copy is the stored one`() = test {
+        assertTrue(sut.save(identity, copy(5uL)))
+        assertFalse(sut.save(identity, copy(4uL)))
+
+        store("""{"version":2,"stores":[]}""".encodeToByteArray())
+        assertFalse(sut.save(identity, copy(6uL)))
+    }
+
+    @Test
+    fun `a backup only a later version can read is no missing one where the store depends on it`() = test {
+        assertNull(sut.loadOrRequireUpdate(identity))
+        sut.save(identity, copy(5uL))
+        assertEquals(5uL, sut.loadOrRequireUpdate(identity)?.sequence)
+
+        store("""{"version":2,"stores":[]}""".encodeToByteArray())
+
+        assertFailsWith<WalletException.UpdateRequired> { sut.loadOrRequireUpdate(identity) }
     }
 
     @Test

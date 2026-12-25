@@ -131,7 +131,7 @@ object PaykitBitcoin {
             private const val LIGHTNING_TYPE = "bitcoin-bolt11-preimage"
             private const val ONCHAIN_TYPE = "bitcoin-onchain-script"
             private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
-            private val PREIMAGE = Regex("^[0-9A-Fa-f]{64}$")
+            private val PREIMAGE = Regex("^[0-9a-f]{64}$")
             private val SCRIPT = Regex("^(?:[0-9a-f]{2})+$")
             private val SCRIPT_FORMS = mapOf(
                 "p2wpkh" to Regex("^0014[0-9a-f]{40}$"),

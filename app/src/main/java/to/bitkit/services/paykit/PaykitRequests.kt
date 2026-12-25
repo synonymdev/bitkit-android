@@ -26,6 +26,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
@@ -145,9 +146,14 @@ data class PaykitIncomingRequest(
         /** The Billing Period of [request] that [key] names, null for any other key. */
         fun period(key: String, request: RecurringRequest): BillingPeriod? {
             if (!isPeriod(key) || !isOf(key, key(request.id))) return null
-            val startsAt = key.substringAfter(PERIOD_SEPARATOR).toULongOrNull() ?: return null
-            return PaykitBillingPeriods.at(request.recurrence, startsAt)
+            return periodStartsAt(key)?.let { PaykitBillingPeriods.at(request.recurrence, it) }
         }
+
+        /** When the Billing Period that [key] names starts, null for a request's key. */
+        fun periodStartsAt(key: String): ULong? = key.substringAfter(PERIOD_SEPARATOR, "").toULongOrNull()
+
+        /** The hash of the request that [key] names. */
+        fun requestHash(key: String): ByteArray = key.substringAfter(':').substringBefore(PERIOD_SEPARATOR).fromHex()
 
         private const val PERIOD_SEPARATOR = '@'
 

@@ -237,6 +237,10 @@ class PaykitWalletAllowances internal constructor(
         _entries.value.takeIf { readFrom != null && readFrom === wallet() }
     } ?: allowances()
 
+    /** The Allowances [wallet] has right now, for a look that shows nothing: the last read can lack a new one. */
+    suspend fun listed(wallet: NativeWallet): List<PaykitAllowance> =
+        wallet.allowances().entries.mapNotNull { PaykitAllowance.from(it) }
+
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
         if (it !is PaykitWalletClosedError) {

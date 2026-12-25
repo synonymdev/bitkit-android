@@ -251,6 +251,7 @@ class PaykitBitcoinTest {
             "{\"type\":\"bitcoin-bolt12-preimage\",\"data\":\"$hex\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"${hex.dropLast(1)}\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"${"zz".repeat(32)}\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"${hex.uppercase()}\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\"}",
             "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"$hex\"}",
             "{\"type\":\"bitcoin-onchain-script\",\"data\":\"$SCRIPT\"}",

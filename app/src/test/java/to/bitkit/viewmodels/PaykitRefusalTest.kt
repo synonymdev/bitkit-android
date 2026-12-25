@@ -7,7 +7,8 @@ import kotlin.test.assertEquals
 class PaykitRefusalTest {
     @Test
     fun `a payment paykit can't make yet waits instead of ending as refused`() {
-        for (code in listOf("waiting_for_list", "client_not_now", "value_awaits_key")) {
+        val codes = listOf("waiting_for_list", "waiting_for_list_clock_behind", "client_not_now", "value_awaits_key")
+        for (code in codes) {
             for (isRequest in listOf(true, false)) {
                 assertEquals(PaykitRefusal.WAITING, PaykitRefusal.of(code, isRequest), code)
             }
@@ -35,6 +36,32 @@ class PaykitRefusalTest {
             assertEquals(R.string.subscriptions__phone_paused_title, refusal.title(isRequest))
             assertEquals(R.string.subscriptions__phone_paused_description, refusal.description(isRequest))
         }
+    }
+
+    @Test
+    fun `an open request with nowhere to pay it can't be paid right now, and only one that ended is gone`() {
+        for (code in listOf("no_destination", "unsupported_endpoint")) {
+            val refusal = PaykitRefusal.of(code)
+
+            assertEquals(R.string.wallet__payment_request_refused, refusal.description(isRequest = true), code)
+        }
+        val ended = mapOf(
+            "deadline_passed" to R.string.wallet__payment_request_expired,
+            "cancelled" to R.string.wallet__payment_request_unavailable,
+            "rejected" to R.string.wallet__payment_request_unavailable,
+            "not_found" to R.string.wallet__payment_request_unavailable,
+            "already_paid" to R.string.subscriptions__allowance_request_already_paid,
+        )
+        for ((code, description) in ended) {
+            assertEquals(description, PaykitRefusal.of(code).description(isRequest = true), code)
+        }
+    }
+
+    @Test
+    fun `a request paid otherwise than its record says can't be paid right now`() {
+        val refusal = PaykitRefusal.of("divergent")
+
+        assertEquals(R.string.wallet__payment_request_refused, refusal.description(isRequest = true))
     }
 
     @Test

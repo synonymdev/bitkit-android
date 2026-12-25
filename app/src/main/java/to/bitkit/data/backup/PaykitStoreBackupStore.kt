@@ -1,5 +1,6 @@
 package to.bitkit.data.backup
 
+import com.synonym.paykit.WalletException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import to.bitkit.models.PaykitStoreBackup
@@ -25,23 +26,32 @@ class PaykitStoreBackupStore @Inject constructor(
     }
 
     /** The backup of [identity]'s store, or null when there is none. Throws while that can't be found out. */
-    suspend fun load(identity: ByteArray): PaykitStoreCopy? {
-        client.ensureSetupForUpload()
-        val backup = PaykitStoreBackup.decode(fetch()?.value)
-        if (backup.isFromLaterVersion) {
-            Logger.warn("Found a Paykit store backup only a later version can read", context = TAG)
-        }
+    suspend fun load(identity: ByteArray): PaykitStoreCopy? = stored().copyOf(identity)
+
+    /** As [load], but throws [WalletException.UpdateRequired] for a backup only a later version can read. */
+    suspend fun loadOrRequireUpdate(identity: ByteArray): PaykitStoreCopy? {
+        val backup = stored()
+        if (backup.isFromLaterVersion) throw WalletException.UpdateRequired()
         return backup.copyOf(identity)
+    }
+
+    private suspend fun stored(): PaykitStoreBackup {
+        client.ensureSetupForUpload()
+        return PaykitStoreBackup.decode(fetch()?.value).also {
+            if (it.isFromLaterVersion) {
+                Logger.warn("Found a Paykit store backup only a later version can read", context = TAG)
+            }
+        }
     }
 
     /**
      * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
      * of a later version or from later in the app's feed: trying again changes none of that, so it is no failure. A
-     * [copy] too large for the server is one, as nothing holds what this one adds.
+     * [copy] too large for the server is one, as nothing holds what this one adds. Returns whether it is stored.
      */
-    suspend fun save(identity: ByteArray, copy: PaykitStoreCopy) {
+    suspend fun save(identity: ByteArray, copy: PaykitStoreCopy): Boolean {
         client.ensureSetupForUpload()
-        replace(fetch()) { build(it, identity, copy) }
+        return replace(fetch()) { build(it, identity, copy) }
     }
 
     /**
@@ -59,10 +69,10 @@ class PaykitStoreBackupStore @Inject constructor(
         }
     }
 
-    private suspend fun replace(item: VssItem?, build: (stored: ByteArray?) -> ByteArray) {
+    private suspend fun replace(item: VssItem?, build: (stored: ByteArray?) -> ByteArray): Boolean {
         // The client may call back on another thread each time.
         val stored = AtomicReference(item?.value)
-        client.putMerged(
+        return client.putMerged(
             key = PaykitStoreBackup.KEY,
             seen = item?.let { MergedCopy.of(it.value, it.version) } ?: MergedCopy(version = 0),
             merge = { stored.set(it) },
@@ -70,7 +80,7 @@ class PaykitStoreBackupStore @Inject constructor(
         ).onFailure {
             if (it !is PaykitStoreNotReplaced) throw it
             Logger.warn("Kept the stored backup of the Paykit store", it, context = TAG)
-        }
+        }.isSuccess
     }
 
     // One that can't be decrypted counts as none, as one that can't be decoded does. The client gives this error for

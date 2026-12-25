@@ -267,7 +267,7 @@ internal enum class PaykitRefusal(
 
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
-            "waiting_for_list", "records_unlisted", "records_not_listed", "read_again",
+            "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again",
             "call_again", "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
 
@@ -279,9 +279,7 @@ internal enum class PaykitRefusal(
             "no_private_lists" if !isRequest -> CHANGED
             "already_paid" if isRequest -> ALREADY_PAID
             "cancelled", "rejected", "not_found" -> ENDED
-            "no_destination", "unsupported_endpoint", "transfer", "destination",
-            "already_paid", "blocked", "counterparty_blocked",
-            -> UNAVAILABLE
+            "transfer", "destination", "already_paid", "blocked", "counterparty_blocked" -> UNAVAILABLE
 
             // After a conflict too: Paykit paid nothing, as its record of the payment kept changing.
             "destination_changed", "public_endpoint_changed", "conflict" -> CHANGED

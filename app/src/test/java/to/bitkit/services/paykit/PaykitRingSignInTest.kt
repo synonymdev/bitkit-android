@@ -50,6 +50,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
     companion object {
         private const val CLIENT_ID = "staging.bitkit.to"
         private const val ORIGIN = "https://dispatch.example"
+        private const val CAPABILITIES = "/pub/app/record:rw,/priv/app/payer/:rw"
         private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val OTHER_IDENTITY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oo"
         private val CLAIM = byteArrayOf(4, 2)
@@ -960,7 +961,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
                 sessionSecret = "session-$sessions",
                 publicKey = identity,
                 clientId = CLIENT_ID,
-                capabilities = "/pub/app/record:rw",
+                capabilities = CAPABILITIES,
             )
         }
 
@@ -1046,7 +1047,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
             write()
             begun++
-            return EnrollmentInfo(appId, "/pub/app/record")
+            return EnrollmentInfo(appId, CAPABILITIES)
         }
 
         override suspend fun prepare(
@@ -1056,7 +1057,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
             capabilities: String,
             authSecret: ByteArray,
         ): EnrollmentRequest {
-            assertEquals("/pub/app/record:rw", capabilities)
+            assertEquals(CAPABILITIES, capabilities)
             write()
             prepared++
             return EnrollmentRequest(appId, ByteArray(32), byteArrayOf(1))

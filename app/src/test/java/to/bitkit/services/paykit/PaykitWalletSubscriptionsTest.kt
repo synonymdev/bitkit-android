@@ -777,6 +777,29 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    // The payee's cancellation can wait to be judged until the payment asks for it.
+    @Test
+    fun `a subscription canceled before its first payment is refused it and isn't active any more`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
+            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+            assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
+            val canceled = subscription(acceptedAtMs = nowMs).copy(status = RecurringRequestStatus.CANCELLED)
+            whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+                doReturn(recurringRequestList(canceled)).whenever(wallet).recurringRequests()
+                PaymentResult(PaymentDecision.Error(WalletException.Permanent(failure("cancelled"))), emptyList())
+            }
+
+            val payment = sut.payPeriod(first.request, plan, reviewed) { true }
+
+            assertEquals(PaykitPayment(PaykitPayResult.Refused("cancelled"), attempt = null), payment)
+            assertEquals(PaykitSubscription.State.CANCELED, sut.recurringRequests().single().toSubscription()?.state)
+            assertTrue(sut.duePayments().none { it.isPayable })
+        }
+    }
+
     @Test
     fun `a subscription that tells only once accepted where it is paid is accepted all the same`() = runTest {
         withDays {
@@ -1401,6 +1424,41 @@ class PaykitWalletSubscriptionsTest {
         val plain = PaykitPreview(paysFor = duePeriod().key)
         val rated = plain.copy(hasRates = true)
         assertEquals(listOf<PaykitPreview?>(plain, rated, rated), previews)
+    }
+
+    @Test
+    fun `a period tried again after a failed payment is never paid in public, also with nothing else left`() = runTest {
+        val asked = mutableListOf<PaymentOptions>()
+        val paid = mutableListOf<PaymentOptions>()
+        val failed = PaymentOutcome.Failed("attempt", "message")
+        whenever(wallet.payPeriod(any(), any(), any())).thenAnswer {
+            paid += it.getArgument<PaymentOptions>(2)
+            PaymentResult(PaymentDecision.Outcome(failed), emptyList())
+        }
+        val due = duePeriod()
+
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(2)
+                listOf(shown())
+            }
+            val way = sut.destinationsOf(due).single()
+            assertFalse(way.isPublic)
+            assertEquals(PaykitPayResult.Outcome(failed), sut.payRequest(due, plan, way) { true }.result)
+
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(2)
+                throw refusal
+            }
+            val thrown = assertFailsWith<WalletException> { sut.destinationsOf(due) }
+            assertEquals(code, sut.refusalCode(thrown))
+        }
+
+        assertEquals(List(6) { false }, asked.map { it.publicEndpointsConfirmed })
+        assertEquals(List(3) { false }, paid.map { it.publicEndpointsConfirmed })
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
     }
 
     @Test

@@ -54,8 +54,14 @@ class PaykitEnrollmentState(
     val removedAppId: String? = null,
     /** Enrolled, and the feed not read whole since: until then the new store doesn't know whom the user blocked. */
     val isEnrolledUnread: Boolean = false,
+    /** Enrolled, and not told yet what the identity's earlier apps paid. */
+    val isUnreconciled: Boolean = false,
     /** Whether Pubky Ring approved the app, which stays so when its session ends. */
     val isRingApproved: Boolean = ringSession != null,
+    /** The name the app's store goes aside under, as Paykit can't open it, until another one takes its place. */
+    val refusedStore: String? = null,
+    /** The store took the place of one Paykit couldn't open, and hasn't opened again itself since. */
+    val isReplacement: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -74,12 +80,17 @@ class PaykitEnrollmentState(
         fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
     }
 
-    fun installed(appId: ByteArray) = changed(appId = appId.toHex(), isEnrolledUnread = true)
+    fun installed(appId: ByteArray) =
+        changed(appId = appId.toHex(), isEnrolledUnread = true, isUnreconciled = true)
+
+    fun reconciled() = changed(isUnreconciled = false)
 
     fun restored(appId: ByteArray, missingSignerId: ByteArray?) =
         changed(appId = appId.toHex(), isRestoredUnread = true, missingSignerId = missingSignerId?.toHex())
 
     fun read() = changed(isRestoredUnread = false, isEnrolledUnread = false)
+
+    fun withMissingSigner(signerId: ByteArray?) = changed(missingSignerId = signerId?.toHex())
 
     fun withSigner() = changed(missingSignerId = null)
 
@@ -87,10 +98,23 @@ class PaykitEnrollmentState(
 
     fun withoutRingSession() = changed(ringSession = null)
 
-    fun removed() = changed(removedAppId = appId)
+    fun removed() = changed(removedAppId = appId, isReplacement = false)
 
-    /** This enrollment in the store of [earlier], which may hold what a removed app left. */
-    fun after(earlier: PaykitEnrollmentState?) = changed(removedAppId = earlier?.removedAppId)
+    fun refused(storeName: String) = changed(refusedStore = storeName)
+
+    /** When the app turns out removed, it ends as an installed one, so what Bitkit keeps beside the store stays. */
+    fun replaced() = changed(refusedStore = null, isReplacement = true, isRestoredUnread = false)
+
+    fun openedAgain() = changed(isReplacement = false)
+
+    /**
+     * This enrollment in the store of [earlier], which may hold what a removed app left. One given up with a store
+     * Paykit couldn't open left nothing there, and the identity still lists it.
+     */
+    fun after(earlier: PaykitEnrollmentState?) = changed(
+        removedAppId = earlier?.removedAppId?.takeUnless { earlier.isReplacement },
+        isReplacement = earlier?.isReplacement == true,
+    )
 
     private fun changed(
         appId: String? = this.appId,
@@ -99,7 +123,10 @@ class PaykitEnrollmentState(
         missingSignerId: String? = this.missingSignerId,
         removedAppId: String? = this.removedAppId,
         isEnrolledUnread: Boolean = this.isEnrolledUnread,
+        isUnreconciled: Boolean = this.isUnreconciled,
         isRingApproved: Boolean = this.isRingApproved,
+        refusedStore: String? = this.refusedStore,
+        isReplacement: Boolean = this.isReplacement,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -112,7 +139,10 @@ class PaykitEnrollmentState(
         missingSignerId,
         removedAppId,
         isEnrolledUnread,
+        isUnreconciled,
         isRingApproved,
+        refusedStore,
+        isReplacement,
     )
 
     val isRemoved: Boolean get() = appId != null && removedAppId == appId
@@ -232,7 +262,8 @@ class PaykitSdkEnrollmentSteps(
     private val enrollment: WalletEnrollment,
     private val host: WalletHost,
 ) : PaykitEnrollmentSteps<NativeWallet> {
-    override suspend fun begin(reference: ByteArray) = enrollment.beginEnrollment(reference)
+    override suspend fun begin(reference: ByteArray) =
+        enrollment.beginEnrollment(reference, bitkitWalletScopes)
 
     override suspend fun prepare(
         reference: ByteArray,
@@ -280,8 +311,8 @@ class PaykitSdkEnrollmentSteps(
 
 /**
  * Self-enrollment with the user's identity key (Paykit FFI README, "Enroll with the user's identity key"). Pay only,
- * with no extensions, so `paykit_prune` is never requested. Every step is idempotent for the same reference and auth
- * values, so a kill at any step resumes by running the steps again.
+ * with no extensions. Every step is idempotent for the same reference and auth values, so a kill at any step resumes by
+ * running the steps again.
  */
 class PaykitEnrollmentFlow<W>(
     private val steps: PaykitEnrollmentSteps<W>,
@@ -318,9 +349,8 @@ class PaykitEnrollmentFlow<W>(
         val authSecret = state.authSecret.fromHex()
 
         val info = steps.begin(reference)
-        val capabilities = "${info.appRecordPath}:rw"
         val request = try {
-            steps.prepare(reference, clientId, clientKey, capabilities, authSecret)
+            steps.prepare(reference, clientId, clientKey, info.capabilities, authSecret)
         } catch (_: WalletException.EnrollmentUnavailable) {
             // The app joined, but its start ended before the marker said so. Completing it again opens the same app.
             return steps.install(state, info.appId, stateStore)
@@ -332,7 +362,7 @@ class PaykitEnrollmentFlow<W>(
                 signedRequest = request.signedRequest,
                 clientId = clientId,
                 clientKey = clientKey,
-                capabilities = capabilities,
+                capabilities = info.capabilities,
                 authSecret = authSecret,
             )
         }
