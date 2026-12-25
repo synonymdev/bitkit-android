@@ -214,7 +214,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> {
-        onBlocking { activeCounterparties() } doReturn emptySet()
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
     private val automaticPayments = mock<PaykitAutomaticPayments>()
@@ -4327,18 +4326,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact with an active subscription or allowance stays, and others can still be deleted`() = test {
+    fun `a contact with an active subscription stays, and others can still be deleted`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
         var subscribed = setOf(ALICE)
-        var allowed = emptySet<String>()
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
-        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
-        subscribed = emptySet()
-        allowed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
@@ -4347,19 +4340,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
-        // Once ended, nothing pays the contact any more and it goes.
-        allowed = emptySet()
+        // Once it ended, the contact goes.
+        subscribed = emptySet()
+        sut.requireNoActiveSubscription()
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
 
     @Test
-    fun `a profile can go only while no subscription or allowance runs by what a new read brought`() = test {
+    fun `a profile can go only while no subscription runs by what a new read brought`() = test {
         var subscribed = emptySet<String>()
-        var allowed = emptySet<String>()
         var brought: () -> Unit = {}
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
-        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
         whenever(requests.bringUpToDate(any())).thenAnswer {
             brought()
             PaykitFeedReadEnd.COMPLETE
@@ -4371,12 +4363,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // The other phone accepted it, which the list kept here doesn't know before the read.
         brought = { subscribed = setOf(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
-        brought = {
-            subscribed = emptySet()
-            allowed = setOf(BOB)
-        }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
-        brought = { allowed = emptySet() }
+        brought = { subscribed = emptySet() }
         sut.requireDeletableProfile()
     }
 

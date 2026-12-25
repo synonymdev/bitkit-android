@@ -329,9 +329,6 @@ class PaykitWalletAllowances internal constructor(
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
 
-    /** The other side of each Allowance that runs or that this identity still offers. */
-    suspend fun activeCounterparties(): Set<String> = allowances().filter { it.canEnd }.map { it.counterparty }.toSet()
-
     /** The user confirmed the counterparty, the limits and that this wallet pays under them. */
     suspend fun propose(
         publicKey: String,

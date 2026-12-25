@@ -764,7 +764,6 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
         sut.afterReceive(wallet)
         assertEquals(listOf(read.copy(isReadyToPay = false)), sut.entries.value)
-        assertEquals(setOf(read.counterparty), sut.activeCounterparties())
 
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
         sut.afterReceive(wallet)
@@ -999,24 +998,6 @@ class PaykitWalletAllowancesTest {
 
         assertEquals(true, sut.entries.value?.single()?.canPayHere)
         verify(wallet).resumeAllowanceExecutor(RECORD)
-    }
-
-    @Test
-    fun `an allowance that runs or is still offered keeps its counterparty`() = runTest {
-        val counterparty = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 })
-        val offered = allowance(AllowanceStatus.PROPOSED)
-        listOf(
-            allowance(AllowanceStatus.ACCEPTED) to true,
-            allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true) to true,
-            offered.copy(proposedHere = true) to true,
-            offered to false,
-            allowance(AllowanceStatus.REJECTED) to false,
-            allowance(AllowanceStatus.ENDED) to false,
-        ).forEach { (view, isActive) ->
-            whenever(wallet.allowances()).thenReturn(allowanceList(view))
-
-            assertEquals(setOfNotNull(counterparty.takeIf { isActive }), sut.activeCounterparties(), "${view.status}")
-        }
     }
 
     @Test

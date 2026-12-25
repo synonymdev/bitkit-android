@@ -153,7 +153,7 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
     data object NotSaved : PubkyContactError("Contact is no longer saved")
-    data object ActiveSubscription : PubkyContactError("An active subscription or Allowance needs the contact")
+    data object ActiveSubscription : PubkyContactError("An active subscription needs the contact")
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =

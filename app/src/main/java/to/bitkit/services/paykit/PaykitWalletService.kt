@@ -1340,12 +1340,12 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Refuses, as 3.2.0 did, while a subscription or Allowance runs with [publicKey], or with anyone when it is null:
-     * neither ends without the user ending it, and a deleted contact is never paid by itself.
+     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: none ends
+     * without the user ending it. An Allowance refuses nothing, as it pays no deleted contact.
      */
     suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
         whileOpen {
-            val counterparties = requests.get().activeSubscriptions() + allowances.get().activeCounterparties()
+            val counterparties = requests.get().activeSubscriptions()
             val isActive = if (publicKey == null) {
                 counterparties.isNotEmpty()
             } else {
@@ -1388,8 +1388,8 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
-     * until the user adds it back. It is not blocked, so a request it sent before can still be paid. Refused while a
-     * subscription or Allowance runs with it.
+     * until the user adds it back. It is not blocked, so a request it sent before can still be paid by hand. Refused
+     * while a subscription runs with it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
