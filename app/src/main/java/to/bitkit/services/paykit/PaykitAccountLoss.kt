@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.serialization.builtins.serializer
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,12 +67,13 @@ class PaykitAccountLoss @Inject constructor(
     @Volatile
     private var lastAsked: String? = null
 
-    /** What a read of the feed that began at [version] found. Nothing it finds ends a start that runs. */
-    fun found(state: State, version: Int) = synchronized(lock) {
+    /** What a read of the feed that began at [version] found. It never ends a start that runs. True for news. */
+    fun found(state: State, version: Int): Boolean = synchronized(lock) {
         val current = _state.value
         // Paykit already refused to start this one again here.
         val isRefused = current is State.InRing && state == State.Lost(current.loss)
         if (version == this.version && current !is State.Running && !isRefused) _state.update { state }
+        _state.value != current
     }
 
     /**
@@ -81,12 +84,14 @@ class PaykitAccountLoss @Inject constructor(
         (_state.value as? State.Lost)?.let { State.Running(it.loss) }?.also { running -> _state.update { running } }
     }
 
-    /** The start [begun] ended, and leaves [state] unless the sign-in ended first. */
-    fun ended(begun: State.Running, state: State) = synchronized(lock) {
-        if (_state.value === begun) {
+    /** The start [begun] ended, and leaves [state]. False where the sign-in ended first, as it counts no more then. */
+    fun ended(begun: State.Running, state: State): Boolean = synchronized(lock) {
+        val isCurrent = _state.value === begun
+        if (isCurrent) {
             version++
             _state.update { state }
         }
+        isCurrent
     }
 
     /** The sign-in ended, the user turned Paykit off, or another phone goes on with the wallet. */
@@ -121,20 +126,24 @@ class PaykitAccountLoss @Inject constructor(
     private fun askedMark(): String? = _state.value.takeUnless { it is State.Running }?.loss
         ?.let { "${it.dispatchOrigin} ${it.generation}" }
 
-    /** Whether the account started again before, and [onReconciled] was called for its [generation]. */
-    suspend fun isReconciled(generation: ULong): Boolean {
+    /** Whether the account started again before, and [onReconciled] was called for [wallet] at its [generation]. */
+    suspend fun isReconciled(wallet: NativeWallet, generation: ULong): Boolean {
         if (generation == FIRST_GENERATION) return false
         return withContext(ioDispatcher) {
-            runSuspendCatching { reconciled.load() == generation.toString() }.getOrDefault(false)
+            runSuspendCatching { reconciled.load() == reconciledMark(wallet, generation) }.getOrDefault(false)
         }
     }
 
-    /** All records of the account at this [generation] were listed here and reconciled after that. */
-    suspend fun onReconciled(generation: ULong) {
+    /** All records of the account at this [generation] were listed for [wallet] and reconciled after that. */
+    suspend fun onReconciled(wallet: NativeWallet, generation: ULong) {
         if (generation == FIRST_GENERATION) return
-        withContext(ioDispatcher) { runSuspendCatching { reconciled.save(generation.toString()) } }
+        withContext(ioDispatcher) { runSuspendCatching { reconciled.save(reconciledMark(wallet, generation)) } }
             .onFailure { Logger.warn("Failed to keep that a started account was reconciled", it, context = TAG) }
     }
+
+    // An app set up after this one was removed takes over its store, and has reconciled nothing yet.
+    private suspend fun reconciledMark(wallet: NativeWallet, generation: ULong) =
+        "$generation ${wallet.appId().toHex()}"
 
     // Next to the store, so they go with the identity.
     private val reconciled by lazy {

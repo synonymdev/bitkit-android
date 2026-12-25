@@ -2076,7 +2076,7 @@ class PubkyRepo @Inject constructor(
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             requireCurrentAfterFailure(signIn)
             if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
-            if (canOpen) throw it
+            if (canOpen || paykitWalletService.mayHoldWallet(signIn.publicKey)) throw it
             Logger.debug("Skipped deleting contacts of a Paykit wallet that can't open", context = TAG)
         }
     }

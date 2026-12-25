@@ -6166,6 +6166,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile stays with its contacts when the wallet closes on the way and can't open again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(true)
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { closeWallet() }
+        whenever(paykitWalletService.contacts()).thenAnswer { throw PaykitWalletClosedError() }
+
+        assertIs<PaykitWalletClosedError>(sut.deleteProfile().exceptionOrNull())
+
+        verify(paykitWalletService).withdrawPublicEndpoints()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
     fun `a profile deletion fails when the wallet that can open never does`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
