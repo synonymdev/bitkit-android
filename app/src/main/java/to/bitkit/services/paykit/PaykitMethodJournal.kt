@@ -114,6 +114,17 @@ class PaykitJsonFile<T>(
         store?.writeFile(guarded) ?: guarded()
     }
 
+    /**
+     * Saves what [change] makes of the file, unless that is the same, and returns it. The file can't become the next
+     * identity's in between.
+     */
+    fun update(canWrite: () -> Boolean = this.canWrite, change: (T) -> T): T = withFile {
+        val current = load()
+        change(current).also { if (it != current) save(it, canWrite) }
+    }
+
+    private fun withFile(block: () -> T): T = if (store == null) block() else store.withFiles(block)
+
     private fun write(value: T) {
         file.parentFile?.mkdirs()
         val temporary = File(file.parentFile, "${file.name}.tmp")

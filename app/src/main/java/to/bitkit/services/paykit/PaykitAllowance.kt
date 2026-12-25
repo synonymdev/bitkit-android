@@ -249,10 +249,7 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
     fun update(
         canWrite: () -> Boolean = file.canWrite,
         change: (PaykitAllowanceState) -> PaykitAllowanceState,
-    ): PaykitAllowanceState = synchronized(lock) {
-        val current = file.load()
-        change(current).also { if (it != current) file.save(it, canWrite) }
-    }
+    ): PaykitAllowanceState = synchronized(lock) { file.update(canWrite, change) }
 }
 
 sealed class PaykitAllowanceError(message: String) : AppError(message) {

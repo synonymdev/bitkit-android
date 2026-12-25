@@ -29,6 +29,9 @@ import kotlin.test.assertTrue
 class PaykitWalletStoreTest {
     companion object {
         private const val NAMESPACE = "paykit-test"
+
+        /** Long enough for a deletion that waits for nothing to end. */
+        private const val DELETION_MS = 200L
     }
 
     @get:Rule
@@ -520,6 +523,31 @@ class PaykitWalletStoreTest {
         sut.delete()
 
         assertFailsWith<IllegalStateException> { file.save("after") }
+        assertFalse(directory.exists())
+    }
+
+    @Test
+    fun `a file next to the store is updated before the store is deleted, or not at all`() {
+        val directory = tempFolder.newFolder()
+        val sut = PaykitWalletStore(directory, FakeCipher())
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        val file = PaykitJsonFile(sut.file("sends.json"), String.serializer(), store = sut) { "" }
+        file.save("before")
+        val deletion = Thread { sut.delete() }
+
+        val updated = file.update {
+            deletion.start()
+            deletion.join(DELETION_MS)
+            assertTrue(deletion.isAlive)
+            "$it, after"
+        }
+        deletion.join()
+
+        assertEquals("before, after", updated)
+        assertFalse(directory.exists())
+        assertEquals("", file.update { it })
+        assertFailsWith<IllegalStateException> { file.update { "late" } }
         assertFalse(directory.exists())
     }
 
