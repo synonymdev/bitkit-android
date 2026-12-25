@@ -2808,10 +2808,12 @@ class PaykitWalletService @Inject constructor(
     // stays open. It overtakes no start, as [stop] does: that opens the next app or finds the removal, and a wallet it
     // opened before closes here. [onClosed] runs under the lock too, before the next app opens.
     private suspend fun shutdownRemoved(removed: PaykitEnrollmentState, onClosed: () -> Unit = {}) {
+        // First: once it moved on, that wallet closes already, and the one open by then can be the next app's.
+        val closesBefore = closes.get()
         val wallet = nativeWallet
         if (!isStillRemoved(removed)) return
         // The removed app's own then, which pays nothing any more.
-        if (wallet != null) closes.incrementAndGet()
+        if (wallet != null) closes.compareAndSet(closesBefore, closesBefore + 1)
         mutex.withLock {
             if (!isStillRemoved(removed)) return@withLock
             // Also for a wallet that a start opened meanwhile.
