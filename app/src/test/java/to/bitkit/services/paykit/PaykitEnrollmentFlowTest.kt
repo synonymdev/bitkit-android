@@ -91,6 +91,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertTrue(next.isReplacement)
         // One removed for real after it opened again is named.
         assertEquals("0102", next.after(given.replaced().removed()).removedAppId)
+        assertEquals("0102", next.after(given.replaced().revoked()).removedAppId)
     }
 
     @Test

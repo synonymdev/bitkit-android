@@ -3170,6 +3170,37 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(pubkyService, times(1)) { initialize() }
         verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
         verify(store, never()).delete()
+
+        // Ring taking the access back after that changes nothing of it.
+        service.onSignInRevoked(RING_PUBKY)
+        runCurrent()
+
+        assertEquals(true, savedEnrollment()?.isReplacement)
+        verify(requests, times(1)).onAppRemoved(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `an app whose store waits for its backup as ring takes the access back is given up`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        installUnreadable(ringEnrollment())
+        whenever(storeBackupStore.loadOrRequireUpdate(any())).doSuspendableAnswer { throw AppError("offline") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        withHost(onLoad = { throw unreadable() }) { _, _ -> service.tryStart(DISPATCH_ORIGIN) }
+        assertNotNull(savedEnrollment()?.refusedStore)
+        assertFalse(service.isRemovedByRing())
+
+        service.onSignInRevoked(RING_PUBKY)
+        runCurrent()
+
+        assertTrue(service.isRemovedByRing())
+        verify(requests, times(1)).onAppRemoved("0102", wallet = null, endsSent = false)
+        // The next app warns of the payments only that store knew, and what this one sent stays open.
+        val next = PaykitEnrollmentState.fresh(ALICE).after(savedEnrollment())
+        assertTrue(next.isReplacement)
+        assertNull(next.removedAppId)
+        assertNull(next.refusedStore)
     }
 
     @Test
