@@ -1820,10 +1820,13 @@ class PubkyRepo @Inject constructor(
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
-        // A fresh session ends neither a subscription nor that another phone goes on with the wallet.
+        // A fresh session ends neither a subscription nor that another phone goes on with the wallet, and brings
+        // nothing the wallet still waits for, as reading its feed takes none.
         val error = initialResult.exceptionOrNull()
         val isPaused = error != null && PaykitWalletService.isFromPause(error)
-        if (isPaused || error == PubkyContactError.ActiveSubscription) return@withContext initialResult
+        if (isPaused || error == PubkyContactError.ActiveSubscription || error is PaykitRequestsError.NotUpToDate) {
+            return@withContext initialResult
+        }
 
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (!isStillOn(signIn)) return@withContext Result.failure(PubkyContactError.SignInChanged)

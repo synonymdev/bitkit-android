@@ -5794,7 +5794,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pause the check of a profile deletion finds refuses it once, before anything of the profile goes`() = test {
+    fun `a check that no fresh session changes refuses a profile deletion once, before anything goes`() = test {
         val secretKey = "local_secret"
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         // A fresh session is there to be had.
@@ -5803,12 +5803,19 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw PaykitRequestsError.WalletPaused() }
+        val refusals = listOf(PaykitRequestsError.WalletPaused(), PaykitRequestsError.NotUpToDate())
+        var refusal: PaykitRequestsError = refusals.first()
+        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw refusal }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for (expected in refusals) {
+            refusal = expected
 
-        assertIs<PaykitRequestsError.WalletPaused>(result.exceptionOrNull())
-        verify(paykitWalletService, times(1)).requireDeletableProfile()
+            val error = assertNotNull(sut.deleteProfileWithSessionRetry().exceptionOrNull())
+
+            assertEquals(expected::class, error::class)
+        }
+
+        verify(paykitWalletService, times(refusals.size)).requireDeletableProfile()
         verifyBlocking(pubkyService, never()) { signIn(any()) }
         verifyNothingDeleted()
     }
