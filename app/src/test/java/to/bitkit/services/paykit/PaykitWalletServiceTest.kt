@@ -2219,6 +2219,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(mayHold(), "Another app signs")
         backup = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
         assertTrue(mayHold(), "Another phone with this wallet has an app")
+        backup = null
+        service.signOut()
+        assertTrue(mayHold(), "Not started yet since the sign-out")
 
         error = WalletException.RetryLater(failure("transport"))
         assertFalse(service.start(DISPATCH_ORIGIN))

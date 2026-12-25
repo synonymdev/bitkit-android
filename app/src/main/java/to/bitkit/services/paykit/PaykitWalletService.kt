@@ -1599,6 +1599,9 @@ class PaykitWalletService @Inject constructor(
 
     private fun forgetWallet() {
         accountLoss.reset()
+        // What a start found is of the identity it was for.
+        isOpenRefused = false
+        isSignedElsewhere = false
         _isPaused.update { false }
         _mayOpenLater.update { false }
         allowances.get().reset()
