@@ -1,5 +1,7 @@
 package to.bitkit.services.paykit
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.LightningRepo
@@ -9,6 +11,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Lets the user send a Paykit payment from savings again after the network refused or dropped it. A retry spends the
@@ -21,23 +24,31 @@ class PaykitSavingsRetry @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val clock: Clock,
 ) {
+    companion object {
+        /** How long a wallet that is still opening, or waits for keys, has to list the payment's request. */
+        private val REQUEST_WAIT = 10.seconds
+        private val REQUEST_READ_INTERVAL = 1.seconds
+    }
+
     fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = attempt.paykitAttemptId != null
 
     /** Whether to offer it: a transaction that may be out is only waited for. */
     suspend fun isOffered(attempt: OnchainSendAttempt): Boolean = when {
-        !attempt.isUnresolved || !mayGoOutAgain(attempt) -> false
+        !attempt.isUnresolved || !isOpen(attempt) -> false
         attempt.evidence == OnchainSendEvidence.Rejected -> true
         else -> runSuspendCatching { lightningRepo.onchainCandidatesNeverReachedNetwork(attempt) }.getOrDefault(false)
     }
 
     /**
-     * Whether to offer to cancel it: only once it can't go out again, as on Bitkit 3.2, where its request had to be
-     * over. The approval of a cancel already ends the retry. A request that can't be read isn't over, unless no wallet
-     * opens to read it.
+     * Whether to offer to cancel it: always, except while it can be sent again and the wallet lists its request as open
+     * until a deadline, where it ends as on Bitkit 3.2. Any other payment could block the savings for good, also one
+     * whose request can't be read. A cancel spends the payment's own coins, so nothing is paid twice.
      */
-    suspend fun isCancelOffered(attempt: OnchainSendAttempt): Boolean =
-        runSuspendCatching { !isOpen(attempt) }
-            .getOrElse { it is PaykitWalletClosedError && !requests.isWalletExpected() }
+    suspend fun isCancelOffered(attempt: OnchainSendAttempt): Boolean {
+        val paysFor = undecidedPayment(attempt)?.paysFor ?: return true
+        val request = listedRequest(paysFor) ?: return true
+        return request.expiresAtMs == null || !isOpen(request)
+    }
 
     /**
      * Runs right before [attempt] goes out again, and throws when it no longer may. Keeps the new transaction with the
@@ -45,7 +56,7 @@ class PaykitSavingsRetry @Inject constructor(
      */
     suspend fun authorize(attempt: OnchainSendAttempt) {
         val attemptId = attempt.paykitAttemptId ?: return
-        if (!mayGoOutAgain(attempt)) throw OnchainSendBlockedError(attempt)
+        if (!isOpen(attempt)) throw OnchainSendBlockedError(attempt)
         rails.noteSavingsRetried(attemptId, attempt.candidateTxids)
     }
 
@@ -70,21 +81,40 @@ class PaykitSavingsRetry @Inject constructor(
         rails.noteSavingsReleased(attemptId, attempt.releaseTxid, attempt.originalInputs.orEmpty())
     }
 
-    private suspend fun mayGoOutAgain(attempt: OnchainSendAttempt): Boolean =
-        runSuspendCatching { isOpen(attempt) }.getOrDefault(false)
-
     /**
      * Whether the payment is undecided, not being released, and its request can still be paid. Never while the wallet
      * is paused: the node sends a retry without asking Paykit, and the phone that goes on with the wallet may pay too.
-     * Throws when its request can't be read.
      */
     private suspend fun isOpen(attempt: OnchainSendAttempt): Boolean {
-        if (attempt.releaseApproved || requests.isWalletPaused) return false
-        val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
-        if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
+        val payment = undecidedPayment(attempt) ?: return false
         val paysFor = payment.paysFor ?: return true
-        val request = request(paysFor)
-        return request != null && !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
+        val request = runSuspendCatching { request(paysFor) }.getOrNull()
+        return request != null && isOpen(request)
+    }
+
+    private fun isOpen(request: PaykitIncomingRequest): Boolean =
+        !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
+
+    private fun undecidedPayment(attempt: OnchainSendAttempt): PaykitMethodAttempt? {
+        if (attempt.releaseApproved || requests.isWalletPaused) return null
+        return attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
+            ?.takeIf { it.state == PaykitMethodAttempt.State.SUBMITTING }
+    }
+
+    /** The request once the wallet lists it, null when it doesn't have it or still can't tell after [REQUEST_WAIT]. */
+    private suspend fun listedRequest(paysFor: String): PaykitIncomingRequest? = withTimeoutOrNull(REQUEST_WAIT) {
+        var listed: PaykitIncomingRequest? = null
+        var isTold = false
+        while (!isTold) {
+            // Asked first: the requests don't tell when some are left out, as while their keys are awaited.
+            val isWhole = runSuspendCatching { requests.listedKeys() }.getOrNull() != null
+            runSuspendCatching { request(paysFor) }.onSuccess {
+                listed = it
+                isTold = it != null || isWhole
+            }
+            if (!isTold) delay(REQUEST_READ_INTERVAL)
+        }
+        listed
     }
 
     /**

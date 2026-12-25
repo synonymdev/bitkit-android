@@ -797,10 +797,17 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceTimeBy(31.seconds)
         runCurrent()
         val abandonableOnceOver = sut.uiState.value.abandonableAttempt
+
+        // The wallet listed the request only now.
+        isCancelOffered = false
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        val abandonableOnceListed = sut.uiState.value.abandonableAttempt
         // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
         sut.viewModelScope.cancel()
         assertNull(abandonableWhileOpen)
         assertEquals(original, abandonableOnceOver)
+        assertNull(abandonableOnceListed)
     }
 
     @Test

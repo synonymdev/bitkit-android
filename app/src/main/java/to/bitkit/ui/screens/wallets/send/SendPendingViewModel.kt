@@ -226,9 +226,7 @@ class SendPendingViewModel @Inject constructor(
                 return@launch
             }
             var current = attempt
-            while (_uiState.value.recoveryAttempt?.attemptId == attempt.attemptId &&
-                _uiState.value.abandonableAttempt == null
-            ) {
+            while (_uiState.value.recoveryAttempt?.attemptId == attempt.attemptId) {
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
@@ -237,17 +235,20 @@ class SendPendingViewModel @Inject constructor(
                     isPaykitSend -> paykitRetry.isCancelOffered(current)
                     else -> runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
                 }
-                if (hasEnded) {
-                    _uiState.update { it.copy(abandonableAttempt = current) }
-                    return@launch
+                _uiState.update {
+                    if (it.isAbandoning || it.recoveryAttempt == null) return@update it
+                    it.copy(abandonableAttempt = current.takeIf { hasEnded })
                 }
+                // The request of a Paykit payment can still be listed after a cancel was offered without it.
+                if (hasEnded && !isPaykitSend) return@launch
                 delay(ABANDON_CHECK_INTERVAL)
             }
         }
     }
 
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
-        val attempt = _uiState.value.abandonableAttempt ?: return
+        // A check can take the button away while the user confirms.
+        val attempt = _uiState.value.run { abandonableAttempt ?: recoveryAttempt } ?: return
         if (_uiState.value.isAbandoning) return
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
         viewModelScope.launch {
