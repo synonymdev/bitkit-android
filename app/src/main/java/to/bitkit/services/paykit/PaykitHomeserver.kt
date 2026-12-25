@@ -19,6 +19,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
  * app was removed.
  *
  * Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
+ * After `Refused` it goes on without the file for good, so only a session that doesn't cover the path answers that. One
+ * that has to be opened again, or isn't there, is `Unavailable`, for Paykit to ask again later.
  *
  * Each call runs in [scope], see [runPaykitCall]. It must not return before its request is over, so it has no time
  * limit of its own: Paykit starts the next write on a path once this one has returned, and the older could land last.
@@ -33,25 +35,15 @@ class PaykitHomeserver(
         /** Largest file Paykit reads from a homeserver. */
         const val MAX_READ_BYTES: ULong = 5_242_880uL
 
-        fun readError(error: Throwable): HomeserverException = when (error) {
-            is HomeserverException -> error
-            is PubkyException -> when (error) {
-                is PubkyException.Identity, is PubkyException.AuthFailed, is PubkyException.Refused ->
-                    HomeserverException.Refused()
+        /** How bitkit-core words the homeserver's answer 403 (`pubky/session.rs`). */
+        private const val FORBIDDEN_REASON = "Pubky session rejected (HTTP 403)"
 
-                // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
-                is PubkyException.InvalidInput if error.isOverReadLimit() ->
-                    HomeserverException.TooLarge(MAX_READ_BYTES)
-
-                is PubkyException.InvalidInput -> HomeserverException.Refused()
-                is PubkyException.ConcurrentUpdate, is PubkyException.FetchFailed,
-                is PubkyException.InvalidCapabilities, is PubkyException.KeyException,
-                is PubkyException.NoActiveFlow, is PubkyException.ProfileNotFound,
-                is PubkyException.ProfileParseFailed, is PubkyException.ResolutionFailed,
-                is PubkyException.SignupCodeRejected, is PubkyException.Transport,
-                is PubkyException.WriteFailed,
-                -> HomeserverException.Unavailable()
-            }
+        fun readError(error: Throwable): HomeserverException = when {
+            error is HomeserverException -> error
+            isForbidden(error) -> HomeserverException.Refused()
+            // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
+            error is PubkyException.InvalidInput && error.isOverReadLimit() ->
+                HomeserverException.TooLarge(MAX_READ_BYTES)
 
             else -> HomeserverException.Unavailable()
         }
@@ -60,8 +52,9 @@ class PaykitHomeserver(
         fun writeError(error: Throwable): HomeserverException = when (error) {
             is HomeserverException -> error
             is PubkyException -> when (error) {
+                is PubkyException.Identity if isForbidden(error) -> HomeserverException.Refused()
                 is PubkyException.Identity, is PubkyException.AuthFailed, is PubkyException.Refused ->
-                    HomeserverException.Refused()
+                    HomeserverException.Unavailable()
 
                 is PubkyException.ConcurrentUpdate, is PubkyException.FetchFailed,
                 is PubkyException.InvalidCapabilities, is PubkyException.InvalidInput,
@@ -79,6 +72,9 @@ class PaykitHomeserver(
         fun isMissingFile(error: Throwable): Boolean =
             error is PubkyException.WriteFailed && "responded with an error: 404 " in error.reason
 
+        private fun isForbidden(error: Throwable): Boolean =
+            error is PubkyException.Identity && error.reason == FORBIDDEN_REASON
+
         /** bitkit-core answers `Identity` for a refused call and `AuthFailed` once restoring the session is refused. */
         private fun isRefusedSession(error: Throwable): Boolean =
             error is PubkyException.Identity || error is PubkyException.AuthFailed
@@ -88,7 +84,7 @@ class PaykitHomeserver(
         private fun isPublic(path: String) = path.startsWith("/pub/")
 
         private fun publicKey(identity: ByteArray): String =
-            runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Refused() }
+            runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Unavailable() }
     }
 
     override suspend fun get(identity: ByteArray, path: String): ByteArray? = runPaykitCall(scope) {
@@ -114,12 +110,12 @@ class PaykitHomeserver(
     }
 
     private suspend fun getPublic(publicKey: String, path: String): ByteArray? {
-        if (!isPublic(path)) throw HomeserverException.Refused()
+        if (!isPublic(path)) throw HomeserverException.Unavailable()
         val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
-            ?: throw HomeserverException.Refused()
+            ?: throw HomeserverException.Unavailable()
         return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, timeoutMs = null)
     }
 
     private suspend fun ownSessionSecret(identity: ByteArray): String =
-        restoredSessionSecret(publicKey(identity)) ?: throw HomeserverException.Refused()
+        restoredSessionSecret(publicKey(identity)) ?: throw HomeserverException.Unavailable()
 }
