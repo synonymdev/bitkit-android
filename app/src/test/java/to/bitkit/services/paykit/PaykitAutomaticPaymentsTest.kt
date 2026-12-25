@@ -73,6 +73,7 @@ import to.bitkit.CurrentActivity
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
@@ -145,6 +146,7 @@ class PaykitAutomaticPaymentsTest {
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
+    private var checks: () -> List<PaykitPaymentCheck> = { emptyList() }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
@@ -236,6 +238,36 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(later), paid.map { it.first })
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(earlier))
+    }
+
+    @Test
+    fun `a request that a saved warning names is the user's, wherever the warning came from`() = runTest {
+        startPaying()
+        val named = receive(1)
+        val warning = PaykitPaymentCheck("earlier", requestHash = received.single().id.requestHash.toHex())
+        checks = { listOf(warning) }
+        val other = receive(2)
+
+        sut.afterReceive()
+
+        assertEquals(listOf(other), paid.map { it.first })
+        assertLeftToUser(named)
+    }
+
+    @Test
+    fun `nothing is paid while the saved warnings can't be read, and the requests show`() = runTest {
+        startPaying()
+        checks = { throw IOException() }
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        checks = { emptyList() }
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
     }
 
     @Test
@@ -686,6 +718,7 @@ class PaykitAutomaticPaymentsTest {
                 },
                 pubkyStore = mock { on { data } doAnswer { flowOf(stored) } },
                 contactLists = Lazy { contactLists },
+                paymentChecks = mock(),
                 ioDispatcher = ioDispatcher,
             )
             App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
@@ -835,6 +868,7 @@ class PaykitAutomaticPaymentsTest {
             },
             pubkyStore = mock { on { data } doAnswer { flowOf(stored) } },
             contactLists = Lazy { contactLists },
+            paymentChecks = mock(),
             ioDispatcher = ioDispatcher,
         )
         val request = receive(1)
@@ -2569,6 +2603,7 @@ class PaykitAutomaticPaymentsTest {
             },
             pubkyStore = mock { on { data } doReturn flowOf(PubkyStoreData()) },
             contactLists = Lazy { mock() },
+            paymentChecks = mock(),
             ioDispatcher = ioDispatcher,
         )
         requests.onSynced()
@@ -3345,6 +3380,7 @@ class PaykitAutomaticPaymentsTest {
         contacts = { readContacts() },
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
+        checks = { checks() },
         clock = clock,
     )
 

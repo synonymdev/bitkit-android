@@ -353,6 +353,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             deletedContacts = { emptySet() },
             contacts = { emptyList() },
             hasPendingRemoval = { false },
+            checks = { emptyList() },
         )
 
     private fun allowances() = PaykitWalletAllowances(

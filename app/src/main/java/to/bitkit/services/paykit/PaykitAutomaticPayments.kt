@@ -93,6 +93,8 @@ class PaykitAutomaticPayments internal constructor(
     private val contacts: suspend (NativeWallet) -> List<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
+    /** The payments that may have paid. */
+    private val checks: suspend () -> List<PaykitPaymentCheck>,
     /** The contacts of the wallet as the server has them now. */
     private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
     private val clock: Clock = Clock.System,
@@ -162,6 +164,7 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
+        paymentChecks: PaykitPaymentChecks,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().payingWallet },
@@ -178,6 +181,7 @@ class PaykitAutomaticPayments internal constructor(
         deletedContacts = { pubkyStore.deletedContacts(it) },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
+        checks = { withContext(ioDispatcher) { paymentChecks.all() } },
         contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 
@@ -493,7 +497,10 @@ class PaykitAutomaticPayments internal constructor(
         val kept = journal.read()
         val covering = coveringAllowances()
         val sinceMs = enabledAtMs.first()
-        val covered = incoming.filter { isUnanswered(it, tried, kept, covering, sinceMs) && covering.anyCovers(it) }
+        val warned = warnedPayments()
+        val covered = incoming.filter {
+            isUnanswered(it, tried, kept, covering, sinceMs, warned) && covering.anyCovers(it)
+        }
         val wallet = wallet()?.takeIf { requests().isSynced && isReconciled(it) }
         val ready = covering.filter {
             wallet != null && it.isReadyToPay && (kept.isPaying(it) || !it.awaitsMessage(wallet))
@@ -519,10 +526,18 @@ class PaykitAutomaticPayments internal constructor(
         kept: PaykitAllowanceState,
         paying: List<PaykitAllowance>,
         sinceMs: Long,
+        warned: List<PaykitPaymentCheck>?,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
         request.createdAtMs >= sinceMs &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != paying.ids && !paying.anyStartedAfter(request, kept)
+        refusedUnder[request.key] != paying.ids && !paying.anyStartedAfter(request, kept) &&
+        warned?.none { it.isFor(request) } == true
+
+    // The payments the user is told may have gone out, also what an earlier app of the identity left. Null while they
+    // can't be read: an Allowance pays nothing then.
+    private suspend fun warnedPayments(): List<PaykitPaymentCheck>? = runSuspendCatching { checks() }.onFailure {
+        Logger.warn("Failed to read which payments may have gone out", it, context = TAG)
+    }.getOrNull()
 
     private suspend fun unanswered(
         requests: List<PaykitIncomingRequest>,
@@ -531,7 +546,8 @@ class PaykitAutomaticPayments internal constructor(
         val tried = requests().triedRequests()
         val kept = journal.read()
         val sinceMs = enabledAtMs.first()
-        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs) }
+        val warned = warnedPayments()
+        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs, warned) }
     }
 
     /**
