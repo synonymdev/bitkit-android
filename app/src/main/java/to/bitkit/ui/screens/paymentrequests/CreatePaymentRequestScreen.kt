@@ -2,6 +2,7 @@
 
 package to.bitkit.ui.screens.paymentrequests
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -410,6 +411,8 @@ fun PaymentRequestDetailsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    // The system's Back leaves a request being sent just as the button does.
+    BackHandler(enabled = uiState.isSending, onBack = onBack)
     PaymentRequestDetailsContent(
         uiState = uiState,
         contact = contacts.contactFor(uiState.payer.orEmpty()),
@@ -445,7 +448,7 @@ internal fun PaymentRequestDetailsContent(
     ) {
         SheetTopBar(
             titleText = stringResource(R.string.wallet__payment_request),
-            onBack = onBack.takeUnless { uiState.isSending },
+            onBack = onBack,
         )
         Column(
             modifier = Modifier
@@ -812,6 +815,7 @@ internal fun PaymentRequestSentContent(
     modifier: Modifier = Modifier,
 ) {
     val isFailed = sent.status == PaykitSentRequest.Status.FAILED
+    val isQueued = sent.status == PaykitSentRequest.Status.SENDING
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -822,7 +826,11 @@ internal fun PaymentRequestSentContent(
     ) {
         SheetTopBar(
             titleText = stringResource(
-                if (isFailed) R.string.wallet__payment_request else R.string.wallet__payment_request_sent_title
+                when {
+                    isFailed -> R.string.wallet__payment_request
+                    isQueued -> R.string.subscriptions__proposal_queued_title
+                    else -> R.string.wallet__payment_request_sent_title
+                }
             )
         )
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
@@ -860,7 +868,7 @@ internal fun PaymentRequestSentContent(
                     VerticalSpacer(12.dp)
                     BodyM(
                         text = stringResource(
-                            if (sent.status == PaykitSentRequest.Status.SENDING) {
+                            if (isQueued) {
                                 R.string.wallet__payment_request_queued_description
                             } else {
                                 R.string.wallet__payment_request_sent_description

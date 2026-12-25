@@ -33,6 +33,7 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -1705,13 +1706,17 @@ class PaykitWalletRequests internal constructor(
 
     // region Payee
 
-    /** Sends a request to [payer] for [price], payable to [endpoints], and keeps the order. */
+    /**
+     * Sends a request to [payer] for [price], payable to [endpoints], and keeps the order. When [watch] lets it keep
+     * none, nothing goes out, and this ends as canceled.
+     */
     suspend fun sendRequest(
         payer: String,
         price: PaykitRequestPrice,
         note: String,
         expiresAtMs: Long?,
         endpoints: List<ListEndpoint>,
+        watch: PaykitSendWatch? = null,
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val wallet = openWallet()
         val order = PaykitSentRequest(
@@ -1727,7 +1732,7 @@ class PaykitWalletRequests internal constructor(
             usdtUnits = price.usdtUnits,
             appId = runSuspendCatching { wallet.appId().toHex() }.getOrNull(),
         )
-        send(order, price.rates, endpoints, wallet)
+        send(order, price.rates, endpoints, wallet, watch)
     }
 
     /** Where a request asks for USDT: this wallet's own address, the same for every request. */
@@ -1738,11 +1743,13 @@ class PaykitWalletRequests internal constructor(
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
      * payer finds then, of the kinds the user accepts. The sign-in it is made in can end first, as [isCurrent] tells:
-     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out.
+     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out. [watch] is asked as for
+     * [sendRequest].
      */
     suspend fun sendSubscription(
         payer: String,
         draft: PaykitSubscriptionDraft,
+        watch: PaykitSendWatch? = null,
         isCurrent: () -> Boolean,
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
@@ -1765,7 +1772,7 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        runSuspendCatching { send(order, rates, endpoints = null, openWallet(), isCurrent) }
+        runSuspendCatching { send(order, rates, endpoints = null, openWallet(), watch, isCurrent) }
             .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
     }
 
@@ -1781,17 +1788,23 @@ class PaykitWalletRequests internal constructor(
         rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>?,
         wallet: NativeWallet,
+        watch: PaykitSendWatch?,
         isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
         if (!isCurrent()) throw PubkyContactError.SignInChanged
+        // The last thing before the order is kept: from here on the request goes out, whether or not the user leaves.
+        if (watch?.mayKeep() == false) throw CancellationException("The send ended before its order was kept")
         synchronized(ordersLock) { sendsInFlight += order.id }
         return try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
-            // "Selling with a request").
+            // "Selling with a request"). It is listed as being sent meanwhile, as the user can have left. What was read
+            // of the wallet still holds, and is all the lists get until the wallet has sent it.
             mutateOrders(wallet) { it + order }
-            sendNow(order, draft(order, rates, endpoints), peer, wallet)
+            watch?.onKept(order)
+            _changes.tryEmit(Unit)
+            sendNow(order, draft(order, rates, endpoints), peer, wallet, watch)
         } finally {
             synchronized(ordersLock) { sendsInFlight -= order.id }
         }
@@ -1822,9 +1835,10 @@ class PaykitWalletRequests internal constructor(
         draft: RequestDraft,
         peer: ByteArray,
         wallet: NativeWallet,
+        watch: PaykitSendWatch?,
     ): PaykitSentRequest {
         val sent = runSuspendCatching { wallet.sendRequest(peer, draft) }
-            .getOrElse { return lookedUp(order, it, wallet) }
+            .getOrElse { return lookedUp(order, it, wallet, watch) }
         onStoreChanged()
 
         // A payment to the request's own address may have been found meanwhile, which stays.
@@ -1847,12 +1861,14 @@ class PaykitWalletRequests internal constructor(
      * What became of [order], whose send ended in [error]. Any error Paykit answered with says that no request exists,
      * but [MAYBE_SENT]. After that one, or an error that isn't Paykit's, a second send could reach the payer beside the
      * first, so this throws only once the feed shows that there is no first one. While that can't be read, the order
-     * stays sending, and the feed decides it later.
+     * stays sending, and the feed decides it later. An order without a request goes, unless [watch] says that the user
+     * took it as on its way: that one stays, as failed.
      */
     private suspend fun lookedUp(
         order: PaykitSentRequest,
         error: Throwable,
         wallet: NativeWallet,
+        watch: PaykitSendWatch?,
     ): PaykitSentRequest {
         if (error is WalletException.Closed) throw error
         val isRefused = error is WalletException && failure(error)?.code() != MAYBE_SENT
@@ -1875,7 +1891,8 @@ class PaykitWalletRequests internal constructor(
             recordOf(order, activity.records, saved)?.let { return link(order, it, wallet) }
             if (!activity.isComplete) return order
         }
-        runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
+        val staysListed = watch?.mayDrop() == false
+        runCatching { endUnsent(order, staysListed) }.onSuccess { isChanged -> if (isChanged) notifyChanged() }
         val isRecipientUnavailable = (error as? WalletException)?.let(::failure)?.code() in RECIPIENT_REFUSALS
         throw if (isRecipientUnavailable) PaykitRequestsError.RecipientUnavailable() else error
     }
@@ -2702,13 +2719,20 @@ class PaykitWalletRequests internal constructor(
         if (backedUp(changed) != backedUp(current)) onBackupChanged()
     }
 
-    // A shutdown clears the open wallet before it closes the one sending, so the unsent order is dropped while its file
-    // still holds it, whether or not that wallet is still open: only the file it was saved to holds its random ID.
-    private fun dropUnsent(order: PaykitSentRequest): Boolean = synchronized(ordersLock) {
+    // A shutdown clears the open wallet before it closes the one sending, so the unsent order is dropped, or fails when
+    // it [staysListed], while its file still holds it, whether or not that wallet is still open: only the file it was
+    // saved to holds its random ID.
+    private fun endUnsent(order: PaykitSentRequest, staysListed: Boolean): Boolean = synchronized(ordersLock) {
         val current = orders.load()
-        val changed = current.filterNot { it.id == order.id }
-        (changed != current).also { isDropped ->
-            if (isDropped) save(current, changed) { orders.load().any { it.id == order.id } }
+        val changed = current.mapNotNull {
+            when {
+                it.id != order.id -> it
+                staysListed -> it.neverSent()
+                else -> null
+            }
+        }
+        (changed != current).also { isChanged ->
+            if (isChanged) save(current, changed) { orders.load().any { it.id == order.id } }
         }
     }
 
@@ -2791,6 +2815,8 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
+    class Offline : PaykitRequestsError("The phone has no network, so nothing was sent")
+    class PreparationTimeout : PaykitRequestsError("The request wasn't prepared in time, so nothing was sent")
     class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }

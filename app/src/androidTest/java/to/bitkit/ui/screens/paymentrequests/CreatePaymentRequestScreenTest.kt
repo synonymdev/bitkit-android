@@ -92,6 +92,30 @@ class CreatePaymentRequestScreenTest {
     }
 
     @Test
+    fun detailsCanBeLeftWhileTheRequestIsSent() {
+        var backs = 0
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestDetailsContent(
+                    uiState = state.copy(isSending = true),
+                    contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                    onBack = { backs++ },
+                    onEditAmount = {},
+                    onNoteChange = {},
+                    onExpirationChange = {},
+                    onToggleMethod = {},
+                    onSend = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("NavigationBack").performClick()
+
+        assertEquals(1, backs)
+    }
+
+    @Test
     fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
         val savings = MethodId.P2wpkh.rawValue
         val spending = MethodId.Bolt11.rawValue
@@ -290,9 +314,12 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Queued").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sent").assertDoesNotExist()
 
         composeTestRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.REQUESTED) }
 
+        composeTestRule.onNodeWithText("Sent").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically")
             .assertDoesNotExist()
