@@ -3587,6 +3587,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
                     inOrder(store, enrollment, requests) {
                         verify(store).replace("0102-1")
+                        // Ring can revoke while the files are away: what was never sent ends now that they are back.
+                        verify(requests).onAppRemoved("0102", wallet = null, endsSent = false)
                         verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
                         verifyBlocking(requests) { keepUnfinished() }
                     }

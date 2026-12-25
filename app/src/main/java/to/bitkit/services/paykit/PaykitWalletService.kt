@@ -2309,6 +2309,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun finishRemovedAside() {
         val state = removedGoingAside() ?: return
         removeStore { store.replace(checkNotNull(state.refusedStore)) }
+        // Again, as the removal can have come while the files were away.
+        state.removedAppId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         val replaced = state.replaced().let {
             if (it.isRemoved) it else PaykitEnrollmentState.fresh(checkNotNull(it.identity)).after(it)
         }
