@@ -2988,6 +2988,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval taken back goes also when the removal is recorded by another caller meanwhile`() = test {
+        stubRingIdentity()
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        val (installed, removed) = listOf(ringEnrollment(), ringEnrollment().removed()).map { Json.encodeToString(it) }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(installed, removed)
+        stubRingSignIn(sessionSecret = "new_session")
+
+        assertEquals(RingApproval.ENDED, sut.checkApproval(RING_PUBKY))
+
+        assertNull(sut.ringSignIn.grant(RING_PUBKY))
+        assertTrue(sut.isRemovedByRing(RING_PUBKY))
+    }
+
+    @Test
     fun `an approval taken back before anybody signed in with it changes nothing for another identity`() = test {
         keepEnrollment(ringEnrollment(BOB))
         stubRingSignIn(sessionSecret = "new_session")

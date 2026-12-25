@@ -790,7 +790,12 @@ class PaykitWalletService @Inject constructor(
     // With the approval of [approvedAppId], when one waits that ended too.
     private suspend fun endRingSignIn(pubky: String, approvedAppId: String?): Unit = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved } ?: return@withContext
+        val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved }
+        if (state == null) {
+            // Another caller can have ended it just now, without that approval.
+            approvedAppId?.let { ringSignIn.cancelApp(it) }
+            return@withContext
+        }
         // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
         state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.revoked())
