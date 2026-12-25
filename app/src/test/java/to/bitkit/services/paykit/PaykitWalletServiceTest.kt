@@ -238,6 +238,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val receipts = mock<PaykitReceipts>()
     private val locksReaders = mock<PaykitLocksReaders>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
+    private val leftRecords = mock<PaykitLeftRecords>()
     private val contactLists = mock<PaykitContactLists> {
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
@@ -5358,6 +5359,91 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity's requests are put away while its marker says whose they are, or the next one never opens`() =
+        test {
+            whenever(store.exists).thenReturn(true)
+            whenever(store.hasFiles).thenReturn(true)
+            val removed = ringEnrollment(BOB).revoked()
+            for (marker in listOf(ownEnrollment(BOB), ringEnrollment(BOB), removed)) {
+                clearInvocations(leftRecords, store, requests)
+                val stateStore = MemoryStateStore(marker)
+                doAnswer { throw AppError("full") }.whenever(leftRecords).putAway(any())
+
+                assertFailsWith<AppError> { sut.resumableEnrollment(stateStore, ALICE) }
+
+                assertSame(marker, stateStore.load())
+                verify(store, never()).delete()
+                verify(store, never()).setAside(any())
+
+                var putAway: PaykitEnrollmentState? = null
+                doAnswer { putAway = stateStore.load() }.whenever(leftRecords).putAway(marker)
+                assertNull(sut.resumableEnrollment(stateStore, ALICE))
+                assertSame(marker, putAway)
+                assertNull(stateStore.load())
+                // The lists are read again without them.
+                verify(requests, atLeastOnce()).onReset()
+            }
+        }
+
+    @Test
+    fun `an identity's own requests are never put away as it signs in again`() = test {
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        val own = listOf(
+            ownEnrollment(ALICE.removePrefix("pubky")),
+            ringEnrollment().revoked(),
+            PaykitEnrollmentState("ref", "key", "auth", appId = "app", "pay", ALICE),
+        )
+        for (marker in own) sut.resumableEnrollment(MemoryStateStore(marker), ALICE)
+
+        verify(leftRecords, never()).putAway(any())
+    }
+
+    @Test
+    fun `an identity whose approval ended is out only once the requests of the one before it are put away`() = test {
+        stubRingIdentity()
+        whenever(store.hasFiles).thenReturn(true)
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        whenever(pubkyRepo.disconnectRemovedIdentity(any())).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment(BOB))
+        stubRingSignIn(sessionSecret = "new_session")
+        doAnswer { throw AppError("full") }.whenever(leftRecords).putAway(any())
+
+        assertFailsWith<AppError> { sut.checkApproval(RING_PUBKY) }
+
+        assertTrue(assertNotNull(savedEnrollment()).isFor(BOB))
+        doNothing().whenever(leftRecords).putAway(any())
+        assertEquals(RingApproval.ENDED, sut.checkApproval(RING_PUBKY))
+        assertTrue(assertNotNull(savedEnrollment()).run { isFor(ALICE) && isRemoved })
+    }
+
+    @Test
+    fun `an identity gets back what it left before its wallet shows, also when that fails`() = feedTest {
+        keepEnrollment(ownEnrollment())
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(store.exists).thenReturn(true)
+        for (error in listOf(null, AppError("full"))) {
+            clearInvocations(leftRecords)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            var wasOpen: Boolean? = null
+            doAnswer {
+                wasOpen = service.nativeWallet != null
+                error?.let { throw it }
+            }.whenever(leftRecords).bringBack(any())
+            val loaded = openWallet()
+
+            withHost(onLoad = { loaded }) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
+
+            assertSame(loaded, service.nativeWallet)
+            assertEquals(false, wasOpen)
+            verify(leftRecords).bringBack(argThat { isFor(ALICE) && appId == "0102" })
+        }
+    }
+
+    @Test
     fun `a store that nothing says whose it is leaves no records, and one that can't be read is replaced`() = test {
         whenever(store.exists).thenReturn(true)
         whenever(store.hasFiles).thenReturn(true)
@@ -8456,6 +8542,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepContactPaymentsOn = Lazy { keepContactPaymentsOn },
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },
+        leftRecords = Lazy { leftRecords },
         storeBackups = storeBackups,
         storeBackupStore = storeBackupStore,
         settingsStore = settingsStore,

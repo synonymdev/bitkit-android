@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -2023,8 +2024,27 @@ class PaykitWalletRequests internal constructor(
     fun backup(receipts: List<PaykitReceipt> = emptyList()): Map<String, PaykitBackedUpRequest> =
         backedUp(synchronized(ordersLock) { orders.load() }, receipts)
 
-    /** Adds a backup's [requests] missing here. The feed finds their records by request hash. */
-    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet) {
+    /**
+     * Has [keep] keep the sent requests elsewhere and then forgets them, as another identity goes on with their file.
+     * No wallet may be open.
+     */
+    fun putAwaySent(keep: (List<PaykitSentRequest>) -> Unit) = synchronized(ordersLock) {
+        val sent = try {
+            orders.load()
+        } catch (e: SerializationException) {
+            Logger.warn("Failed to decode the sent requests: '${PaykitWalletService.describe(e)}'", context = TAG)
+            emptyList()
+        }
+        keep(sent)
+        if (sent.isNotEmpty()) orders.save(emptyList()) { isOpen(null) }
+        receivedContacts = null
+    }
+
+    /**
+     * Adds a backup's [requests] missing here. The feed finds their records by request hash. [wallet] is the open one,
+     * null while none is.
+     */
+    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
         val isChanged = mutateOrders(wallet) { orders ->
             val known = orders.mapTo(mutableSetOf()) { it.id }
             orders + requests.filter { it.id !in known }
@@ -2315,28 +2335,29 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun keepUnfinished() = withContext(ioDispatcher) {
         outcomesMutex.withLock {
-            val outcomes = ledger.load()
-            for (attempt in journal.attempts()) {
-                val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
-                val isKept = when (told) {
-                    PaykitOutcomeRank.OPEN ->
-                        attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
-                            attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
-
-                    PaykitOutcomeRank.PAID -> attempt.paysFor != null
-                    // One to check was kept as it was told.
-                    PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.FAILED -> false
-                }
-                if (!isKept) continue
-                effects()?.keepUnanswered(
-                    attempt = attempt,
-                    requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
-                    periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
-                    isToldPaid = told == PaykitOutcomeRank.PAID,
-                )
+            unfinishedPayments().forEach { (attempt, isToldPaid) ->
+                effects()?.keepUnanswered(attempt, attempt.requestHash, attempt.periodStartsAt, isToldPaid)
             }
         }
         notifyChanged()
+    }
+
+    /** The payments [keepUnfinished] warns of, each with whether Paykit told that it was paid. */
+    fun unfinishedPayments(): List<Pair<PaykitMethodAttempt, Boolean>> {
+        val outcomes = ledger.load()
+        return journal.attempts().mapNotNull { attempt ->
+            val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
+            val isKept = when (told) {
+                PaykitOutcomeRank.OPEN ->
+                    attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
+                        attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
+
+                PaykitOutcomeRank.PAID -> attempt.paysFor != null
+                // One to check was kept as it was told.
+                PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.FAILED -> false
+            }
+            if (isKept) attempt to (told == PaykitOutcomeRank.PAID) else null
+        }
     }
 
     /** What happened around the payments since the app started. */

@@ -325,6 +325,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         locksReaders = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        leftRecords = Lazy { mock() },
         storeBackups = mock(),
         storeBackupStore = mock(),
         settingsStore = settingsStore,

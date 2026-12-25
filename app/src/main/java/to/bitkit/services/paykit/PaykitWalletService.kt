@@ -131,6 +131,7 @@ class PaykitWalletService @Inject constructor(
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val leftRecords: Lazy<PaykitLeftRecords>,
     private val storeBackups: PaykitStoreBackups,
     private val storeBackupStore: PaykitStoreBackupStore,
     private val settingsStore: SettingsStore,
@@ -1903,8 +1904,13 @@ class PaykitWalletService @Inject constructor(
     private suspend fun removeStore(remove: () -> Unit) {
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
+        changeStore(remove)
+    }
+
+    // Everything read of the store and the files beside it is read again after [change].
+    private suspend fun changeStore(change: () -> Unit) {
         requests.get().betweenOutcomes {
-            val removal = runCatching(remove)
+            val result = runCatching(change)
             storeBackups.forgetReads()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
@@ -1915,7 +1921,7 @@ class PaykitWalletService @Inject constructor(
             usdtContacts.get().reload()
             receipts.get().reload()
             contactLists.get().reload()
-            removal.getOrThrow()
+            result.getOrThrow()
         }
     }
 
@@ -2099,12 +2105,14 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
-    // marker goes, which says whose the requests are.
+    // marker goes, which says whose the requests are. Another identity's are put away besides: its store can also stay,
+    // for an app of [identity] that Ring approved. While they can't be, that one never opens on them.
     private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
         if (marker == null || !store.hasFiles) return
         val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
         if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
         keepRecords()
+        if (!isOwn) changeStore { leftRecords.get().putAway(marker) }
     }
 
     private suspend fun keepRecords(identity: ByteArray? = null) {
@@ -2222,6 +2230,7 @@ class PaykitWalletService @Inject constructor(
         val installed = approved ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             if (opened == null) keepUnfinishedOfReplaced()
+            bringBackRecords()
             scope.launch { ringSignIn.finish() }
             return installed
         }
@@ -2239,7 +2248,10 @@ class PaykitWalletService @Inject constructor(
                 flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
                     mayRestoreSigner(isCurrent)
                 }
-            }.also { keepUnfinishedOfReplaced() }
+            }.also {
+                keepUnfinishedOfReplaced()
+                bringBackRecords()
+            }
         } finally {
             identitySecret.fill(0)
         }
@@ -2343,6 +2355,14 @@ class PaykitWalletService @Inject constructor(
             val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()
             if (state?.isReplacement == true) requests.get().keepUnfinished()
         }.onFailure { Logger.warn("Failed to keep the payments of a replaced store", it, context = TAG) }
+    }
+
+    // Of the identity whose wallet is about to show, from when another one signed in. After a failure the next open
+    // tries it.
+    private fun bringBackRecords() {
+        runCatching {
+            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.let { leftRecords.get().bringBack(it) }
+        }.onFailure { Logger.warn("Failed to bring back what an identity left: '${describe(it)}'", context = TAG) }
     }
 
     /**

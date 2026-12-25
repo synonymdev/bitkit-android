@@ -122,8 +122,14 @@ class PaykitWalletStore internal constructor(
     /** Where the files for the next store are gathered. */
     private val nextDirectory = File("${directory.path}-next")
 
+    /** What stays when a store goes. */
+    private val lastingDirectory = File("${directory.path}-left")
+
     /** A host file kept next to the store, so it goes with the store when the store is deleted. */
     fun file(name: String): File = File(directory, name)
+
+    /** A host file that stays when a store is deleted or set aside, until the wallet is wiped. */
+    fun lastingFile(name: String): File = File(lastingDirectory, name)
 
     private val filesLock = Any()
 
@@ -272,13 +278,14 @@ class PaykitWalletStore internal constructor(
     }
 
     /**
-     * Deletes every store and the key, for a wallet wipe. Fails when some of it is left, which nothing can read without
-     * the key.
+     * Deletes every store, the lasting files and the key, for a wallet wipe. Fails when some of it is left. Nothing can
+     * read a store without the key.
      */
     @Synchronized
     fun wipe() = synchronized(filesLock) {
         close()
-        val areDeleted = listOf(asideDirectory, nextDirectory, directory).map { it.deleteRecursively() }
+        val areDeleted = listOf(asideDirectory, nextDirectory, lastingDirectory, directory)
+            .map { it.deleteRecursively() }
         cipher.forget()
         check(areDeleted.all { it }) { "Failed to delete the Paykit stores" }
     }

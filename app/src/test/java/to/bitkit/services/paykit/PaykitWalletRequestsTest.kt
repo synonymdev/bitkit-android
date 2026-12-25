@@ -2351,6 +2351,7 @@ class PaykitWalletRequestsTest {
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        leftRecords = Lazy { mock() },
         storeBackups = mock(),
         storeBackupStore = mock(),
         settingsStore = mock(),

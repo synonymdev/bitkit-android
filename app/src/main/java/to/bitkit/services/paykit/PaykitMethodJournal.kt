@@ -75,6 +75,12 @@ data class PaykitMethodAttempt(
     /** The record of the Allowance it was paid under, as hex; null for a payment the user made. */
     val allowance: String? = null,
 ) {
+    /** The hash of the request it pays. */
+    val requestHash: ByteArray? get() = paysFor?.let(PaykitIncomingRequest::requestHash)
+
+    /** When the Billing Period it pays starts, in epoch milliseconds. */
+    val periodStartsAt: ULong? get() = paysFor?.let(PaykitIncomingRequest::periodStartsAt)
+
     @Serializable
     enum class Rail { LIGHTNING, ONCHAIN, USDT }
 
