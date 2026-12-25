@@ -1024,8 +1024,10 @@ class AppViewModel @Inject constructor(
                     // A payment or request that is open or still opening is the lost identity's, and would cover the
                     // screen this goes to
                     cancelContactPaymentOpening()
-                    // A scan that waits would cover it as well
-                    hideSheet(shouldFlushDeferredScan = false)
+                    // A scan that waits would cover it as well, also once the app is unlocked. The user can open its
+                    // link again
+                    dropDeferredScans()
+                    hideSheet()
                     mainScreenEffect(MainScreenEffect.NavigateToPubkyChoice)
                     pubkyRepo.clearAdoptedSourceLost()
                 }
@@ -4269,6 +4271,16 @@ class AppViewModel @Inject constructor(
 
     private fun hasDeferredScan() = synchronized(deferredScanLock) {
         deferredScan != null || scanAfterPubkyAuth != null
+    }
+
+    private fun dropDeferredScans() {
+        val dropped = synchronized(deferredScanLock) {
+            listOfNotNull(deferredScan, scanAfterPubkyAuth).also {
+                deferredScan = null
+                scanAfterPubkyAuth = null
+            }
+        }
+        dropped.forEach { it.admission.cancel() }
     }
 
     private fun isScanPendingOrActive(): Boolean {

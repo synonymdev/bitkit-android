@@ -9495,7 +9495,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a scan that waits opens nothing over the choice of a pubky once the identity is gone`() = test {
+    fun `a scan that waits is dropped once the identity is gone, and holds nothing up`() = test {
         val bolt11 = "lnbcrt1sourcelost"
         enablePaykitUi()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
@@ -9512,10 +9512,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.currentSheet.value)
 
-        // It isn't lost: whatever closes next lets it open.
-        sut.hideSheet()
+        // Nor does it open later, such as after an unlock.
+        sut.setIsAuthenticated(false)
+        sut.setIsAuthenticated(true)
         advanceUntilIdle()
-        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertNull(sut.currentSheet.value)
+        assertTrue(presentTimedSheet(TimedSheetType.BACKUP))
     }
 
     @Test
