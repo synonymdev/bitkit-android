@@ -1574,7 +1574,7 @@ class PaykitWalletRequestsTest {
             val wallet = mock<NativeWallet>()
             whenever(wallet.requests()).thenReturn(requestList())
             whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer { throw error }
-            sut = createSut { wallet }
+            sut = createSut(openWallet = { wallet })
 
             val thrown = assertFailsWith<WalletException.NeedsUser> {
                 sut.destinations(RequestId(PAYER_BYTES, HASH), held = null)
