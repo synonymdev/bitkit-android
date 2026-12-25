@@ -3084,7 +3084,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals("stops here", failure.message)
         }
         val state = assertNotNull(savedEnrollment())
-        assertTrue(state.isRemoved && state.isManagedByRing && state.isReplacement)
+        assertTrue(state.isRemoved && state.isRingApproved && state.isReplacement)
         verify(store, times(1)).replace(any())
         verify(store, never()).delete()
     }
