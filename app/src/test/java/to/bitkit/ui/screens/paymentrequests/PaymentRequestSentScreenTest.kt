@@ -26,7 +26,7 @@ class PaymentRequestSentScreenTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `a request whose delivery fails while the screen is open no longer reads sent`() {
+    fun `a queued request doesn't read sent, and reads failed once its delivery fails while the screen is open`() {
         var sent by mutableStateOf(
             PaykitSentRequest("sent", PAYER, 25_000uL, "", createdAtMs = 0, status = PaykitSentRequest.Status.SENDING)
         )
@@ -35,13 +35,15 @@ class PaymentRequestSentScreenTest {
                 PaymentRequestSentContent(sent = sent, contact = PubkyProfile.placeholder(PAYER), onDone = {})
             }
         }
-        composeRule.onNodeWithText("Sent").assertExists()
+        composeRule.onNodeWithText("Queued").assertExists()
+        composeRule.onNodeWithText("Sent").assertDoesNotExist()
         composeRule.onNodeWithTag("PaymentRequestSentCheck").assertExists()
 
         composeRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.FAILED) }
 
         composeRule.onNodeWithText("Failed To Send", ignoreCase = true).assertExists()
         composeRule.onNodeWithText("Unavailable").assertExists()
+        composeRule.onNodeWithText("Queued").assertDoesNotExist()
         composeRule.onNodeWithText("Sent").assertDoesNotExist()
         composeRule.onNodeWithTag("PaymentRequestSentCheck").assertDoesNotExist()
         composeRule.onNodeWithText("Payment Requested", ignoreCase = true).assertDoesNotExist()

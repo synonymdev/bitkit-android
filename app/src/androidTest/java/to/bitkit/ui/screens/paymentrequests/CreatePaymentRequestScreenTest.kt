@@ -314,9 +314,12 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Queued").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sent").assertDoesNotExist()
 
         composeTestRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.REQUESTED) }
 
+        composeTestRule.onNodeWithText("Sent").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically")
             .assertDoesNotExist()

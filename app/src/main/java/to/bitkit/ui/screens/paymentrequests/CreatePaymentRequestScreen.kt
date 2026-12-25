@@ -815,6 +815,7 @@ internal fun PaymentRequestSentContent(
     modifier: Modifier = Modifier,
 ) {
     val isFailed = sent.status == PaykitSentRequest.Status.FAILED
+    val isQueued = sent.status == PaykitSentRequest.Status.SENDING
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -825,7 +826,11 @@ internal fun PaymentRequestSentContent(
     ) {
         SheetTopBar(
             titleText = stringResource(
-                if (isFailed) R.string.wallet__payment_request else R.string.wallet__payment_request_sent_title
+                when {
+                    isFailed -> R.string.wallet__payment_request
+                    isQueued -> R.string.subscriptions__proposal_queued_title
+                    else -> R.string.wallet__payment_request_sent_title
+                }
             )
         )
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
@@ -863,7 +868,7 @@ internal fun PaymentRequestSentContent(
                     VerticalSpacer(12.dp)
                     BodyM(
                         text = stringResource(
-                            if (sent.status == PaykitSentRequest.Status.SENDING) {
+                            if (isQueued) {
                                 R.string.wallet__payment_request_queued_description
                             } else {
                                 R.string.wallet__payment_request_sent_description
