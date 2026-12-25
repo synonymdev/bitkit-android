@@ -99,6 +99,29 @@ class PaykitActionsUnderWayTest {
         }
     }
 
+    // The call can have the feed read itself, or that begins as Paykit keeps what the call was to do.
+    @Test
+    fun `what the list doesn't show has the feed read once more, after a read that began during its call`() = runTest {
+        var reads = 0
+        lateinit var underWay: PaykitActionsUnderWay
+        underWay = PaykitActionsUnderWay(
+            onAwaitsRead = {
+                reads++
+                underWay.feedWasRead(underWay.feedReadBegins())
+            },
+        )
+        val subject: Subject = Subject.Contact("1")
+
+        underWay.run(Action.PROPOSE, subject, { false }) { underWay.feedWasRead(underWay.feedReadBegins()) }
+
+        assertEquals(1, reads)
+        assertTrue(underWay.actions.value.isEmpty())
+
+        underWay.run(Action.PROPOSE, subject) {}
+        underWay.run<Unit>(Action.PROPOSE, subject, { false }) { throw AppError("Refused") }
+        assertEquals(1, reads, "Nothing waits for one after these")
+    }
+
     @Test
     fun `what Paykit may have refused closes no sheet as it ends, except the one that could propose again`() = runTest {
         val told = told()
