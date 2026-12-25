@@ -79,6 +79,7 @@ import to.bitkit.utils.asNodeException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
@@ -114,6 +115,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** Well below the 30 seconds Paykit waits for a payment method. */
         private val ADDRESS_LOOKUP_TIMEOUT = 10.seconds
+
+        /** Spark has no limit of its own for a quote, which can take it minutes. */
+        private val SPENDING_QUOTE_TIMEOUT = 3.minutes
 
         /** Which of the wallet's calls to a Lightning send's check comes right before the send leaves. */
         private const val LAST_CHECK = 2
@@ -231,14 +235,18 @@ class PaykitLivePaymentRails @Inject constructor(
 
     /**
      * What paying [sats] to [address] from spending costs now, shown for review and then the payment's cap, or why
-     * spending can't pay it. A swap never pays a request. Reserves and commits nothing.
+     * spending can't pay it, as when no quote comes in time. A swap never pays a request. Reserves and commits nothing.
      */
     suspend fun spendingOnchainQuote(
         address: String,
         sats: ULong,
         contact: String?,
         isRequest: Boolean,
-    ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
+    ): PaykitSpendingQuote =
+        withTimeoutOrNull(SPENDING_QUOTE_TIMEOUT) { spending.quote(address, sats, contact, allowsSwap = !isRequest) }
+            ?: PaykitSpendingQuote.NoRoute.also {
+                Logger.warn("Timed out quoting an on-chain payment from spending", context = TAG)
+            }
 
     override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
