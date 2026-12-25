@@ -2781,8 +2781,8 @@ class PubkyRepo @Inject constructor(
                     requireContactWritable(signIn)
                     // Read again, as the user can have deleted one while the profiles were looked up.
                     val stored = pubkyStore.data.first().ringContacts[key].orEmpty().map { it.publicKey }.toSet()
-                    val moved = contacts.map { it.publicKey }.filter { it in stored }
-                    paykitWalletService.importContacts(moved)
+                    val moved = contacts.map { it.publicKey }.filterTo(mutableSetOf()) { it in stored }
+                    paykitWalletService.importContacts(moved.toList())
                     // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
                     val kept = if (unresolved.isEmpty()) {
                         emptySet()
