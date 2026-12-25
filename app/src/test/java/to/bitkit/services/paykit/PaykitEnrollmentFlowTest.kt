@@ -75,6 +75,21 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the app after one whose store can't be read doesn't take that one for removed`() = test {
+        val given = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY)
+        stateStore.state = given.removed().replaced()
+        assertTrue(assertNotNull(stateStore.state).isRemoved)
+
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+
+        val next = assertNotNull(stateStore.state)
+        assertEquals(APP_ID.toHex() to null, next.appId to next.removedAppId)
+        assertTrue(next.isReplacement)
+        // One removed for real after it opened again is named.
+        assertEquals("0102", next.after(given.replaced().removed()).removedAppId)
+    }
+
+    @Test
     fun `an identity whose app was removed enrolls a new one, which a kill resumes`() = test {
         val removed = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY).removed()
         stateStore.state = removed

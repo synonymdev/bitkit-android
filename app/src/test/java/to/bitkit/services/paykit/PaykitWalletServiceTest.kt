@@ -86,6 +86,7 @@ import org.mockito.InOrder
 import org.mockito.Mockito.after
 import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.timeout
+import org.mockito.Mockito.withSettings
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -147,6 +148,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -172,6 +174,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val BOB = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
         private val CAROL = checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES))
         private val RING_PUBKY = ALICE.removePrefix("pubky")
+        private val OWN_COPY = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
     }
 
     @get:Rule
@@ -2334,6 +2337,242 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(store).delete()
             // Revoking the session sets the client up first.
             verifyBlocking(pubkyService) { initialize() }
+        }
+    }
+
+    @Test
+    fun `a wallet whose store paykit can't read opens by itself from the copy this phone stored last`() = feedTest {
+        installUnreadable()
+        whenever(storeBackupStore.loadOrRequireUpdate(any())).thenReturn(OWN_COPY)
+        whenever(storeBackups.isOwn(OWN_COPY)).thenReturn(true)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val restored = openWallet()
+
+        withHost(onLoad = { throw unreadable() }, onRestore = { restored }) { host, _ ->
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+
+            assertSame(restored, service.nativeWallet)
+            assertFalse(service.isPaused.value)
+            inOrder(host, store, requests) {
+                verifyBlocking(host) { load(byteArrayOf(1, 2)) }
+                verify(store).closeDatabase()
+                verifyBlocking(host) { load(byteArrayOf(1, 2)) }
+                verify(store).replace("0102-1")
+                verifyBlocking(host) { restore(byteArrayOf(1, 2), OWN_COPY.data) }
+                verifyBlocking(requests) { keepUnfinished() }
+            }
+        }
+        verify(store, never()).delete()
+        verify(store, never()).setAside(any())
+        assertEquals("0102", savedEnrollment()?.appId)
+        assertEquals(false, savedEnrollment()?.isRemoved)
+    }
+
+    @Test
+    fun `whatever else keeps the wallet closed leaves its store and its enrollment as they are`() = feedTest {
+        val temporary = listOf(
+            WalletException.Storage(StorageException.Full()),
+            WalletException.Storage(StorageException.Unavailable()),
+            WalletException.Storage(StorageException.InUse()),
+            WalletException.Storage(StorageException.Unknown()),
+            StorageException.Unavailable(),
+            KeychainError.FailedToLoad("key"),
+            WalletException.RetryLater(failure("transport_no_connection")),
+            WalletException.Recovery(failure("not_now")),
+            WalletException.NotJoined(),
+            WalletException.UpdateRequired(),
+            WalletException.RuntimeUnavailable(),
+            OutOfMemoryError(),
+        )
+        for (error in temporary) {
+            installUnreadable()
+            val before = assertNotNull(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withHost(onLoad = { throw error }) { host, enrollment ->
+                repeat(3) { service.tryStart(DISPATCH_ORIGIN) }
+
+                verifyBlocking(host, times(3).description("$error")) { load(any()) }
+                verifyBlocking(host, never().description("$error")) { restore(any(), any()) }
+                verifyBlocking(enrollment, never().description("$error")) { beginEnrollment(any()) }
+            }
+            assertNull(service.nativeWallet, "$error")
+            assertFalse(service.isPaused.value, "$error")
+            assertEquals(before, keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name), "$error")
+        }
+        verify(store, never()).replace(any())
+        verify(store, never()).setAside(any())
+        verify(store, never()).delete()
+        verifyBlocking(storeBackupStore, never()) { loadOrRequireUpdate(any()) }
+    }
+
+    @Test
+    fun `without a usable copy an identity made in bitkit gets a new app, and what the last one sent stays open`() =
+        feedTest {
+            for (copy in listOf(null, OWN_COPY)) {
+                installUnreadable()
+                clearInvocations(requests)
+                whenever(storeBackupStore.loadOrRequireUpdate(any())).thenReturn(copy)
+                whenever(storeBackups.isOwn(OWN_COPY)).thenReturn(true)
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                val enrolled = openWallet()
+
+                val restore = { throw WalletException.NeedsUser(failure("backup_unusable")) }
+                withHost(onLoad = { throw unreadable() }, onRestore = restore, enrolled = enrolled) { _, _ ->
+                    assertNull(service.tryStart(DISPATCH_ORIGIN))
+                    runCurrent()
+                }
+
+                assertSame(enrolled, service.nativeWallet)
+                val state = assertNotNull(savedEnrollment())
+                // The identity still lists the last one, so what it sent can be paid.
+                assertEquals("0304" to null, state.appId to state.removedAppId)
+                assertNull(state.refusedStore)
+                assertTrue(state.isReplacement)
+                verifyBlocking(requests) { keepUnfinished() }
+                verify(requests, times(1)).onAppRemoved(any(), anyOrNull(), any(), any())
+                verify(requests).onAppRemoved("0102", wallet = null, endsSent = false)
+                verify(store, never()).delete()
+            }
+        }
+
+    @Test
+    fun `without a usable copy an identity of ring is disconnected as after ring removed bitkit`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        installUnreadable(ringEnrollment())
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { throw unreadable() }) { host, enrollment ->
+            assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+            runCurrent()
+            assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+
+            verifyBlocking(host, times(2)) { load(any()) }
+            verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+        }
+
+        assertTrue(service.isRemovedByRing())
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRingApproved && state.isReplacement)
+        verify(requests, times(1)).onAppRemoved("0102", wallet = null, endsSent = false)
+        assertNull(state.ringSession)
+        // Revoking the session sets the client up first.
+        verifyBlocking(pubkyService, times(1)) { initialize() }
+        verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `an unreadable wallet that another phone goes on with is paused until the user goes on here`() = feedTest {
+        installUnreadable()
+        whenever(storeBackupStore.loadOrRequireUpdate(any())).thenReturn(OWN_COPY)
+        whenever(storeBackupStore.load(any())).thenReturn(OWN_COPY)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        suspend fun isExpected() = service.isWalletExpected(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        val restored = openWallet()
+
+        withHost(onLoad = { throw unreadable() }, onRestore = { restored }) { host, enrollment ->
+            assertTrue(isExpected())
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+
+            assertNull(service.nativeWallet)
+            assertTrue(service.isPaused.value)
+            assertFalse(isExpected(), "The lists end their loading")
+            assertFalse(service.mayOpenLater.value)
+            verify(requests, atLeastOnce()).notifyChanged()
+            verifyBlocking(host, never()) { restore(any(), any()) }
+
+            assertTrue(service.useThisPhone { service.tryStart(DISPATCH_ORIGIN) }.isSuccess)
+
+            assertSame(restored, service.nativeWallet)
+            assertFalse(service.isPaused.value)
+            assertTrue(isExpected())
+            verifyBlocking(host, times(2)) { load(any()) }
+            verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+        }
+    }
+
+    @Test
+    fun `while the backup can't be had, or only a later version reads it, an unreadable wallet waits`() = feedTest {
+        val offline = AppError("offline")
+        val cases = listOf(
+            offline to null,
+            WalletException.UpdateRequired() to OtherSigner.NEWER,
+        )
+        for ((error, signer) in cases) {
+            installUnreadable()
+            whenever(storeBackupStore.loadOrRequireUpdate(any())).thenAnswer { throw error }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withHost(onLoad = { throw unreadable() }) { host, enrollment ->
+                repeat(2) { assertEquals(signer, service.tryStart(DISPATCH_ORIGIN)) }
+
+                verifyBlocking(host, times(2)) { load(any()) }
+                verifyBlocking(host, never()) { restore(any(), any()) }
+                verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+            }
+
+            val state = assertNotNull(savedEnrollment())
+            assertEquals("0102", state.appId)
+            assertFalse(state.isRemoved)
+            assertEquals("0102-1", state.refusedStore)
+            assertFalse(service.isPaused.value)
+        }
+    }
+
+    /** Has the app of [state] installed for the signed-in identity, in a store no wallet opens. */
+    private suspend fun installUnreadable(
+        state: PaykitEnrollmentState =
+            PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE),
+    ) {
+        keepEnrollment(state)
+        if (state.ringSession == null) {
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+            whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        }
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(store.asideName("0102")).thenReturn("0102-1")
+        var exists = true
+        whenever(store.exists).thenAnswer { exists }
+        whenever(store.replace(any())).thenAnswer { exists = false }
+    }
+
+    private fun savedEnrollment(): PaykitEnrollmentState? =
+        keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)?.let { Json.decodeFromString(it) }
+
+    private fun unreadable() = WalletException.Storage(StorageException.Corrupt())
+
+    private suspend fun openWallet() = mock<NativeWallet>().also { wallet -> stubReads(wallet) { awaitCancellation() } }
+
+    /** Runs [block] with the objects of the native library that a start makes, which unit tests lack. */
+    private suspend fun withHost(
+        onLoad: () -> NativeWallet,
+        onRestore: () -> NativeWallet = { error("Nothing to restore") },
+        enrolled: NativeWallet? = null,
+        block: suspend (host: WalletHost, enrollment: WalletEnrollment) -> Unit,
+    ) {
+        // Every start makes its own, and all of them count as one here.
+        val host = mock<WalletHost>()
+        host.stub {
+            onBlocking { load(any()) } doSuspendableAnswer { onLoad() }
+            onBlocking { restore(any(), any()) } doSuspendableAnswer { onRestore() }
+            onBlocking { completeEnrollment(any()) } doSuspendableAnswer { checkNotNull(enrolled) }
+        }
+        val enrollment = mock<WalletEnrollment>()
+        enrollment.stub {
+            onBlocking { beginEnrollment(any()) } doReturn EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record")
+            // Has the app of this reference opened, without an approval.
+            onBlocking { prepareEnrollment(any(), any(), any(), any(), any(), any()) } doSuspendableAnswer {
+                throw WalletException.EnrollmentUnavailable()
+            }
+        }
+        val asHost = withSettings().defaultAnswer(AdditionalAnswers.delegatesTo<WalletHost>(host))
+        val asEnrollment = withSettings().defaultAnswer(AdditionalAnswers.delegatesTo<WalletEnrollment>(enrollment))
+        mockConstruction(WalletHost::class.java, asHost).use {
+            mockConstruction(WalletEnrollment::class.java, asEnrollment).use { block(host, enrollment) }
         }
     }
 
