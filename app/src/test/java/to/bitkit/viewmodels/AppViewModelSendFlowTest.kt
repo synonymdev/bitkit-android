@@ -27882,39 +27882,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a swiped request is paid while a link opened meanwhile is still read`() = test {
+    fun `a swiped request is paid while a link opened during its checks is still read`() = test {
+        verifySwipedRequestIsPaidWhileLinkIsRead(holdsChecks = true)
+    }
+
+    @Test
+    fun `a swiped request is paid while a link opened during its acceptance is still read`() = test {
+        verifySwipedRequestIsPaidWhileLinkIsRead(holdsChecks = false)
+    }
+
+    private suspend fun TestScope.verifySwipedRequestIsPaidWhileLinkIsRead(holdsChecks: Boolean) {
         val request = paymentRequest()
-        val privateContext = privatePaymentContext(7uL)
         val bolt11 = "lnbcrt1swipedrequest"
+        val reached = CompletableDeferred<Unit>()
         whenever(lightningRepo.payInvoice(any(), anyOrNull())).thenReturn(Result.success("010203"))
-        for (openedAt in listOf("proof", "acceptance")) {
-            val reached = CompletableDeferred<Unit>()
-            val link = reviewAndGetLink()
-            reviewLightningRequest(request, privateContext, bolt11)
-            whenever { paykitPaymentRequestRepo.syncPaymentProofs() }.doSuspendableAnswer {
-                if (openedAt == "proof") reached.await()
-            }
-            whenever { paykitPaymentRequestRepo.accept(request) }.doSuspendableAnswer {
-                reached.await()
-                Result.success(Unit)
-            }
-            whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { awaitCancellation() }
-            clearInvocations(lightningRepo, paykitPaymentProofRepo)
-            sut.setSendEvent(SendEvent.PayConfirmed)
-            advanceUntilIdle()
-            sut.onScanResult(link)
-            advanceUntilIdle()
-            assertNull(activeContactPaymentContext(), openedAt)
-
-            reached.complete(Unit)
-            advanceUntilIdle()
-
-            verify(paykitPaymentProofRepo)
-                .associateLightningPayment(request, "010203", MethodId.Bolt11.rawValue, "bitkit")
-            verify(lightningRepo)
-                .payInvoiceRecheckedAtSubmission(eq(bolt11), anyOrNull(), anyOrNull(), anyOrNull(), any())
-            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, openedAt)
+        val link = reviewAndGetLink()
+        reviewLightningRequest(request, privatePaymentContext(7uL), bolt11)
+        whenever { paykitPaymentRequestRepo.syncPaymentProofs() }.doSuspendableAnswer {
+            if (holdsChecks) reached.await()
         }
+        whenever { paykitPaymentRequestRepo.accept(request) }.doSuspendableAnswer {
+            reached.await()
+            Result.success(Unit)
+        }
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { awaitCancellation() }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        sut.onScanResult(link)
+        advanceUntilIdle()
+        assertNull(activeContactPaymentContext())
+
+        reached.complete(Unit)
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo)
+            .associateLightningPayment(request, "010203", MethodId.Bolt11.rawValue, "bitkit")
+        verify(lightningRepo)
+            .payInvoiceRecheckedAtSubmission(eq(bolt11), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
     @Test
@@ -27932,10 +27937,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 isPaymentRequest = true,
                 incomingPaymentRequestId = request.id,
                 hardwareWalletId = "hardware-wallet",
+                onchainFeeUi = OnchainFeeUi(sats = 100L),
             )
         )
         sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.PayConfirmed)
+            confirmCurrentPayment()
             assertEquals(SendEffect.NavigateToHardwareSign(sut.sendUiState.value.session), awaitItem())
             ended.complete(Unit)
             advanceUntilIdle()
@@ -27972,7 +27978,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             savedTags += it.getArgument<String>(3) to it.getArgument<List<String>>(5)
             Result.success(Unit)
         }
-        for (read in 1..REPLACED_SEND_READS) {
+        var read = 0
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)).thenAnswer {
+            replaceSendAtRead(read)
+            Result.success(Unit)
+        }
+        repeat(REPLACED_SEND_READS) {
+            read++
             sut.showSheet(Sheet.Send(SendRoute.Confirm))
             advanceUntilIdle()
             setActiveContactPaymentContext(testPublicKey, privateContext)
@@ -27985,10 +27997,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     paykitSwapRoute = PaykitSwapRouteUi(endpoint, swapRouteQuote()),
                 ),
             )
-            whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)).thenAnswer {
-                replaceSendAtRead(read)
-                Result.success(Unit)
-            }
 
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
@@ -28020,7 +28028,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             paid += it.getArgument<List<String>>(2) to it.getArgument<Instant?>(3)
             Result.success("txid-${paid.size}")
         }
-        for (read in 1..REPLACED_SEND_READS) {
+        var read = 0
+        whenever(paykitPaymentRequestRepo.accept(request)).thenAnswer {
+            setPaymentTerms(terms)
+            replaceSendAtRead(read)
+            Result.success(Unit)
+        }
+        repeat(REPLACED_SEND_READS) {
+            read++
             sut.showSheet(Sheet.Send(SendRoute.Confirm))
             advanceUntilIdle()
             setPaymentTerms(null)
@@ -28039,11 +28054,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     ),
                 ),
             )
-            whenever(paykitPaymentRequestRepo.accept(request)).thenAnswer {
-                setPaymentTerms(terms)
-                replaceSendAtRead(read)
-                Result.success(Unit)
-            }
 
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
