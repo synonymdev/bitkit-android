@@ -1710,7 +1710,7 @@ class PaykitLivePaymentRailsTest {
         val sends = store.file("")
         for (result in listOf(
             Result.success(OnchainSendOutcome.Unknown(TXID)),
-            Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID)),
+            Result.failure<OnchainSendOutcome>(OnchainSendPendingError(AppError("connection lost"), TXID)),
         )) {
             val repo = mock<LightningRepo>()
             stubPreparedSend(repo) {
