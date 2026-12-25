@@ -1647,16 +1647,11 @@ class PaykitWalletService @Inject constructor(
             forgetOffer()
             return Withdrawal(mayBePaused = isPaused.value)
         }
-        if (wallet === nativeWallet) {
-            withdraw(wallet)
-            // Its first write after an open may be what finds the other phone.
-            return Withdrawal(mayBePaused(wallet))
-        }
+        if (wallet === nativeWallet) return Withdrawal(withdrawFrom(wallet, withdraw))
         withdrawingWallet = wallet
         var hasLeft = false
         val mayBePaused = try {
-            withdraw(wallet)
-            mayBePaused(wallet)
+            withdrawFrom(wallet, withdraw)
         } finally {
             withdrawingWallet = null
             withContext(NonCancellable) {
@@ -1666,6 +1661,15 @@ class PaykitWalletService @Inject constructor(
             }
         }
         return Withdrawal(mayBePaused, hasLeft)
+    }
+
+    // Whether another phone may go on with [wallet]. Its first write after an open may be what finds that phone, and is
+    // then refused, so the pause is noted before the failure goes on to the caller.
+    private suspend fun withdrawFrom(wallet: NativeWallet, withdraw: suspend (NativeWallet) -> Unit): Boolean {
+        val withdrawal = runSuspendCatching { withdraw(wallet) }
+        val mayBePaused = mayBePaused(wallet)
+        withdrawal.onFailure { if (isPaused(it)) _isPaused.update { true } }.getOrThrow()
+        return mayBePaused
     }
 
     private suspend fun mayBePaused(wallet: NativeWallet): Boolean =

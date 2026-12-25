@@ -12,6 +12,8 @@ import com.synonym.bitkitcore.PubkyProfileUpdate
 import com.synonym.paykit.AppRequestView
 import com.synonym.paykit.AppScope
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -5843,12 +5845,21 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { isWalletPaused.value = true }
+        val failure = mock<WalletFailure> { on { code() } doReturn "paused" }
+        // Paykit refuses it, or the wallet hears of the other phone without that.
+        val findings = listOf<() -> Unit>({ throw WalletException.Recovery(failure) }, { isWalletPaused.value = true })
+        var finding = findings.first()
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { finding() }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for ((index, next) in findings.withIndex()) {
+            finding = next
 
-        assertIs<PaykitRequestsError.WalletPaused>(result.exceptionOrNull())
-        verify(paykitWalletService, times(1)).withdrawPublicEndpoints()
+            val error = assertNotNull(sut.deleteProfileWithSessionRetry().exceptionOrNull(), "$index")
+
+            assertTrue(PaykitWalletService.isFromPause(error), "$index")
+        }
+
+        verify(paykitWalletService, times(findings.size)).withdrawPublicEndpoints()
         verify(paykitWalletService, never()).deleteAllContacts()
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
         verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }

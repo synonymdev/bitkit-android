@@ -1918,10 +1918,13 @@ class PubkyRepo @Inject constructor(
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
                 progress.hasWithdrawn = true
-                runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }
-                    .onFailure { Logger.warn("Failed to withdraw public endpoints", it, context = TAG) }
+                runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }.onFailure {
+                    // Another phone took over since the check.
+                    if (PaykitWalletService.isFromPause(it)) throw it
+                    Logger.warn("Failed to withdraw public endpoints", it, context = TAG)
+                }
             }
-            // Another phone can have taken over since the check, and the withdrawal can be what finds it.
+            // The wallet can also hear of the other phone without a refusal.
             requireNotPaused()
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {

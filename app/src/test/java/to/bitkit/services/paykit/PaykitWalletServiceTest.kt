@@ -6166,6 +6166,37 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pause that refuses the withdrawal of a profile deletion is known from then on`() = feedTest {
+        val refused = refusal("paused")
+        for (isOpen in listOf(true, false)) {
+            val service = createSut(testDispatcher)
+            val wallet = if (isOpen) runningWallet(service) else installedWallet(service)
+            whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { throw refused }
+            assertFalse(service.isPaused.value)
+
+            assertFailsWith<WalletException.Recovery>("Open: $isOpen") { service.withdrawPublicEndpoints() }
+
+            assertTrue(service.isPaused.value, "Open: $isOpen")
+        }
+    }
+
+    @Test
+    fun `a pause the wallet knows of once its withdrawal failed otherwise is known too`() = feedTest {
+        val offline = WalletException.RetryLater(failure("transport"))
+        val service = createSut(testDispatcher)
+        var pause: WalletPause? = null
+        val wallet = runningWallet(service) { whenever(it.paused()).thenAnswer { pause } }
+        whenever(publicEndpoints.withdraw(wallet)).thenAnswer {
+            pause = WalletPause(1uL, 2uL)
+            throw offline
+        }
+
+        assertFailsWith<WalletException.RetryLater> { service.withdrawPublicEndpoints() }
+
+        assertTrue(service.isPaused.value)
+    }
+
+    @Test
     fun `the pause stays while the wallet is closed and ends with the sign-in`() = feedTest {
         val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave(ALICE) })
         for (end in ends) {
