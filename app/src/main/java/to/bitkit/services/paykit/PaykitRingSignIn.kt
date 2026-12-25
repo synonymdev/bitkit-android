@@ -309,10 +309,12 @@ class PaykitRingSignIn<W>(
 
     /**
      * Forgets an installed sign-in after deleting its approval from the relay. The relay drops it by itself after some
-     * minutes, so one it doesn't delete is left to that.
+     * minutes, so one it doesn't delete is left to that. An approval newer than the installed app stays: that one is
+     * still to be installed.
      */
     suspend fun finish() {
-        val state = signInStore.load()?.takeIf { it.sessionSecret != null } ?: return
+        val installedAppId = enrollmentStore.load()?.appId
+        val state = signInStore.load()?.takeIf { it.sessionSecret != null && it.appId == installedAppId } ?: return
         var receipt = state.receipt()
         for (attempt in 1..ACKNOWLEDGE_ATTEMPTS) {
             val result = runSuspendCatching { paykit { relay.acknowledge(state.approvalLink, receipt) } }
