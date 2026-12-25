@@ -163,8 +163,10 @@ class RingSignInRepo @Inject constructor(
     ): Boolean = signInMutex.withLock {
         resuming?.cancelAndJoin()
         val pubky = paykitWalletService.ringPubky() ?: return@withLock true
+        // Also with an approval that is here already: Ring isn't opened for that one, see [askRing].
         val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
-        val mustAsk = isOpen || paykitWalletService.isRemovedByRing(pubky) || isManagedByRing()
+        // What is known already comes first: a start that can't reach anybody doesn't tell that Ring manages it.
+        val mustAsk = isOpen || paykitWalletService.needsApproval(pubky) || isManagedByRing()
         // The identity may have signed out, or another signed in, before the wallet answered.
         if (!mustAsk || paykitWalletService.ringPubky() != pubky) return@withLock true
         askRing(pubky, awaitRing).also { if (it) openApproved(open) }
