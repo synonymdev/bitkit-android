@@ -4096,6 +4096,7 @@ class SparkRepoTest : BaseUnitTest() {
             .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL))
         sut.estimateWithdrawAllFeeSats(ADDRESS).getOrThrow()
         sut.estimateWithdrawAllFeeSats("bcrt1qother").getOrThrow()
+        sut.estimateWithdrawAllFeeSats("BCRT1QOTHER").getOrThrow()
         verify(sparkService, times(4)).prepareSend(any(), anyOrNull(), anyOrNull())
     }
 

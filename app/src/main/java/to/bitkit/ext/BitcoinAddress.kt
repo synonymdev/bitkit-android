@@ -6,5 +6,6 @@ private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1")
 fun String.comparableAddress(): String =
     lowercase().takeIf { lower -> BECH32_PREFIXES.any { lower.startsWith(it) } } ?: this
 
-/** Whether both stand for the same address. */
-fun String?.isSameAddress(other: String?): Boolean = this?.comparableAddress() == other?.comparableAddress()
+/** Whether both are there and stand for the same address. */
+fun String?.isSameAddress(other: String?): Boolean =
+    this != null && comparableAddress() == other?.comparableAddress()

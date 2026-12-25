@@ -1394,7 +1394,7 @@ class SparkRepo @Inject constructor(
         val balanceSats = sparkService.getInfo().balanceSats
         val nowSecs = clock.now().epochSeconds.toULong()
         preparedWithdrawal
-            ?.takeIf { it.address == address && it.balanceSats == balanceSats }
+            ?.takeIf { it.address.isSameAddress(address) && it.balanceSats == balanceSats }
             ?.takeIf { it.response.withdrawalQuote().expiresAt > nowSecs.safe() + QUOTE_EXPIRY_MARGIN_SECS.safe() }
             ?.let { return it }
         val response = try {

@@ -15,5 +15,7 @@ class BitcoinAddressTest : BaseUnitTest() {
         listOf("1", "3", "m", "2").forEach { assertFalse("${it}Address".isSameAddress("${it}address"), it) }
         assertFalse("bc1qaddress".isSameAddress("bc1qother"))
         assertFalse(null.isSameAddress("bc1qaddress"))
+        assertFalse("bc1qaddress".isSameAddress(null))
+        assertFalse(null.isSameAddress(null))
     }
 }
