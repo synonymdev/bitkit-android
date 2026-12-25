@@ -339,7 +339,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
         advanceUntilIdle()
         assertEquals(listOf(SENT), sut.uiState.value.sent)
-        assertEquals(listOf("ab"), sut.uiState.value.checks.map { it.requestHash })
+        assertEquals(listOf("ab"), sut.uiState.value.checks?.map { it.requestHash })
 
         isClosed = true
         changes.emit(Unit)
@@ -347,7 +347,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertTrue(sut.uiState.value.incoming.isEmpty())
         assertTrue(sut.uiState.value.sent.isEmpty())
-        assertTrue(sut.uiState.value.checks.isEmpty())
+        assertEquals(0, sut.uiState.value.checks?.size)
     }
 
     @Test

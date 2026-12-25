@@ -172,8 +172,10 @@ class PaymentRequestsViewModel @Inject constructor(
         }
     }
 
-    // The warnings that hold a request back, so they come with the requests.
-    private suspend fun openChecks() = walletService.warnedPayments().toImmutableList()
+    // The warnings that hold a request back, so they come with the requests. Null while one can be missing.
+    private suspend fun openChecks() = runSuspendCatching { walletService.warnedPayments().toImmutableList() }
+        .onFailure { Logger.warn("Failed to read which payments may have gone out", it, context = TAG) }
+        .getOrNull()
 
     private fun hasLists(store: Long) = parts.all { it.isFrom(store) }
 
@@ -241,8 +243,8 @@ data class PaymentRequestsUiState(
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-    /** The payments that may already have been made and need checking. */
-    val checks: ImmutableList<PaykitPaymentCheck> = persistentListOf(),
+    /** The payments that may already have been made and need checking, null while they can't all be read. */
+    val checks: ImmutableList<PaykitPaymentCheck>? = persistentListOf(),
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
@@ -254,7 +256,8 @@ data class PaymentRequestsUiState(
             incoming.map { request ->
                 PaymentRequestItem.from(
                     request = request,
-                    needsCheck = checks.any { it.isFor(request) },
+                    // One that can't be ruled out holds each request back that could be paid.
+                    needsCheck = checks?.any { it.isFor(request) } ?: request.isOpen,
                     isBusy = request.key in busyKeys,
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
