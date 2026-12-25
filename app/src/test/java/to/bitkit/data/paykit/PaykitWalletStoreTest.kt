@@ -486,6 +486,30 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a lasting file stays whatever becomes of the store, until the wipe`() {
+        val directory = tempFolder.newFolder()
+        val sut = PaykitWalletStore(directory, FakeCipher())
+        val lasting = PaykitJsonFile(sut.lastingFile("left.json"), String.serializer()) { "" }
+        val removals = listOf<() -> Unit>({ sut.delete() }, { sut.setAside("app") }, { sut.replace("app-1") })
+        for ((index, remove) in removals.withIndex()) {
+            sut.acquire(NAMESPACE, owner)
+            sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+            lasting.save("$index")
+
+            remove()
+
+            assertFalse(sut.exists)
+            assertFalse(sut.file("left.json").exists())
+            assertEquals("$index", lasting.load())
+        }
+
+        sut.wipe()
+
+        assertEquals("", lasting.load())
+        assertFalse(sut.lastingFile("left.json").exists())
+    }
+
+    @Test
     fun `a store that can't be opened makes way for the next one, which gets the files beside it`() {
         val directory = tempFolder.newFolder()
         fun aside(name: String) = File("${directory.path}-removed/$name")

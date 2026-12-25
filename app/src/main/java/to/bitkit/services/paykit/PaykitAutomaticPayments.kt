@@ -93,6 +93,8 @@ class PaykitAutomaticPayments internal constructor(
     private val contacts: suspend (NativeWallet) -> List<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
+    /** The payments that may have paid. */
+    private val checks: suspend () -> List<PaykitPaymentCheck>,
     /** The contacts of the wallet as the server has them now. */
     private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
     private val clock: Clock = Clock.System,
@@ -162,6 +164,7 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
+        paymentChecks: PaykitPaymentChecks,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().payingWallet },
@@ -178,6 +181,7 @@ class PaykitAutomaticPayments internal constructor(
         deletedContacts = { pubkyStore.deletedContacts(it) },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
+        checks = { withContext(ioDispatcher) { paymentChecks.all() } },
         contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 
@@ -242,6 +246,9 @@ class PaykitAutomaticPayments internal constructor(
     @Volatile
     private var heldBack = emptySet<String>()
 
+    // Counts the reads that brought all there is. Only used under [reviewMutex].
+    private var wholeReads = 0L
+
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
@@ -285,7 +292,10 @@ class PaykitAutomaticPayments internal constructor(
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
-                    if (mayStart) heldBack = emptySet()
+                    if (mayStart) {
+                        heldBack = emptySet()
+                        wholeReads++
+                    }
                     review(if (mayStart) unstarted else emptySet())
                     val found = findUnstarted()
                     unstarted = found.ids
@@ -317,13 +327,16 @@ class PaykitAutomaticPayments internal constructor(
     // One that became active between two reads needs a read of its own to start, or its first request would come with
     // the next one and be the user's.
     private suspend fun startNew(wallet: NativeWallet): List<PaykitAllowance> {
-        val (paying, new) = reviewMutex.withLock { review() to findUnstarted().startable(wallet).ids }
+        val (paying, new, readsBefore) = reviewMutex.withLock {
+            Triple(review(), findUnstarted().startable(wallet).ids, wholeReads)
+        }
         if (new.isEmpty() || !requests().isSynced) return paying
         if (heldBack.containsAll(new) || !requests().readToEnd(wallet)) {
-            heldBack = new
+            // One that brought all meanwhile lets them read again.
+            reviewMutex.withLock { if (wholeReads == readsBefore) heldBack = new }
             return paying.also { awaitEnd(coveringAllowances()) }
         }
-        return reviewMutex.withLock { review(starting = new) }
+        return reviewMutex.withLock { review(starting = new).also { heldBack = emptySet() } }
     }
 
     private suspend fun logged(failure: String = "Failed to pay automatically", block: suspend () -> Unit) {
@@ -493,7 +506,10 @@ class PaykitAutomaticPayments internal constructor(
         val kept = journal.read()
         val covering = coveringAllowances()
         val sinceMs = enabledAtMs.first()
-        val covered = incoming.filter { isUnanswered(it, tried, kept, covering, sinceMs) && covering.anyCovers(it) }
+        val warned = warnedPayments()
+        val covered = incoming.filter {
+            isUnanswered(it, tried, kept, covering, sinceMs, warned) && covering.anyCovers(it)
+        }
         val wallet = wallet()?.takeIf { requests().isSynced && isReconciled(it) }
         val ready = covering.filter {
             wallet != null && it.isReadyToPay && (kept.isPaying(it) || !it.awaitsMessage(wallet))
@@ -519,10 +535,18 @@ class PaykitAutomaticPayments internal constructor(
         kept: PaykitAllowanceState,
         paying: List<PaykitAllowance>,
         sinceMs: Long,
+        warned: List<PaykitPaymentCheck>?,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
         request.createdAtMs >= sinceMs &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != paying.ids && !paying.anyStartedAfter(request, kept)
+        refusedUnder[request.key] != paying.ids && !paying.anyStartedAfter(request, kept) &&
+        warned?.none { it.isFor(request) } == true
+
+    // The payments the user is told may have gone out, also what an earlier app of the identity left. Null while they
+    // can't be read: an Allowance pays nothing then.
+    private suspend fun warnedPayments(): List<PaykitPaymentCheck>? = runSuspendCatching { checks() }.onFailure {
+        Logger.warn("Failed to read which payments may have gone out", it, context = TAG)
+    }.getOrNull()
 
     private suspend fun unanswered(
         requests: List<PaykitIncomingRequest>,
@@ -531,7 +555,8 @@ class PaykitAutomaticPayments internal constructor(
         val tried = requests().triedRequests()
         val kept = journal.read()
         val sinceMs = enabledAtMs.first()
-        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs) }
+        val warned = warnedPayments()
+        return requests.filter { !it.isUnread && isUnanswered(it, tried, kept, paying, sinceMs, warned) }
     }
 
     /**
@@ -702,10 +727,15 @@ class PaykitAutomaticPayments internal constructor(
      * wallet closed: the file can be the next identity's by then.
      */
     fun leaveToUser(key: String, canWrite: () -> Boolean) {
+        runCatching { keepForUser(key, canWrite) }
+            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
+    }
+
+    /** As [leaveToUser], but throws when that can't be kept for after a restart. */
+    fun keepForUser(key: String, canWrite: () -> Boolean) {
         settled += key
         waitingSince -= key
-        runCatching { journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) } }
-            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
+        journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) }
     }
 
     /** An automatic payment of [sats] to [counterparty] went through. */
@@ -713,8 +743,12 @@ class PaykitAutomaticPayments internal constructor(
         _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
     }
 
-    /** Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. */
+    /**
+     * Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. No Allowance waits
+     * for a read any more either.
+     */
     fun reset() {
+        heldBack = emptySet()
         while (_events.tryReceive().isSuccess) Unit
     }
 }
