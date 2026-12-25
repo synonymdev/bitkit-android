@@ -374,6 +374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val adoptedSourceLost = MutableStateFlow(false)
     private val contactImportFailure = MutableStateFlow<Throwable?>(null)
     private val requestChanges = MutableSharedFlow<Unit>()
     private val expiredRequests = MutableSharedFlow<List<PaykitIncomingRequest>>()
@@ -802,7 +803,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.adoptedSourceLost).thenReturn(adoptedSourceLost)
         whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
@@ -9476,6 +9477,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         wipeState.value = WipeState.Idle
         advanceUntilIdle()
         assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `a payment on review closes once its wallet is wiped or its identity is gone`() = test {
+        val endings = listOf<() -> Unit>({ adoptedSourceLost.value = true }, { wipeState.value = WipeState.Running })
+        for (end in endings) {
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+
+            end()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+        }
     }
 
     @Test

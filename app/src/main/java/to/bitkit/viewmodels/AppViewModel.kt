@@ -910,6 +910,8 @@ class AppViewModel @Inject constructor(
                     // launch auth state stale
                     wasGateUp -> resetIsAuthenticatedStateInternal()
                 }
+                // An open payment or request is the wiped wallet's
+                if (it == WipeState.Running || it is WipeState.Failed) hideSheet(shouldFlushDeferredScan = false)
                 wasGateUp = it.isGateUp
             }
         }
@@ -1019,6 +1021,8 @@ class AppViewModel @Inject constructor(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__source_lost),
                     )
+                    // An open payment or request is the lost identity's, and would cover the screen this goes to
+                    hideSheet()
                     mainScreenEffect(MainScreenEffect.NavigateToPubkyChoice)
                     pubkyRepo.clearAdoptedSourceLost()
                 }
