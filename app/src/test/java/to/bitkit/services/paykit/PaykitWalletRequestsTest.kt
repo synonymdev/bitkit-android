@@ -1646,6 +1646,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the amount of a Lightning payment made for Paykit is known by its payment hash`() = runTest {
+        sut.journal.begin(lightningAttempt())
+        sut.journal.begin(
+            lightningAttempt().copy(
+                attemptId = "swap",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                paymentHash = "cdef",
+            )
+        )
+        val failed = PaykitMethodAttempt.State.FAILED
+        sut.journal.begin(lightningAttempt().copy(attemptId = "failed", paymentHash = "0123", state = failed))
+
+        assertEquals(1_000uL, sut.lightningAmountSats("abcd"))
+        listOf("cdef", "0123", "unknown").forEach { assertNull(sut.lightningAmountSats(it), it) }
+    }
+
+    @Test
     fun `a payment answers with the attempt it began, also while its outcome is unknown`() = runTest {
         val id = RequestId(PAYER_BYTES, HASH)
         whenever(wallet.payments()).thenReturn(emptyList())
