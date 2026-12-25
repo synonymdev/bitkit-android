@@ -13,6 +13,9 @@ class ContactRestartTimedSheet @Inject constructor(
     override val type = TimedSheetType.CONTACT_RESTART
     override val priority = type.priority
 
+    // The server can lose the account a second time.
+    override val canShowAgain = true
+
     /** For the sheet to be shown as soon as there is something to start again, and closed once nothing is. */
     val loss: StateFlow<PaykitAccountLoss.State> get() = accountLoss.state
 
