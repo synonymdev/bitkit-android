@@ -25,6 +25,7 @@ import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import kotlin.concurrent.thread
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -84,9 +85,9 @@ class PaykitHomeserverTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
             core.`when`<String> { pubkyPublicKeyFromBytes(OTHER) }.thenReturn("pubky$OTHER_KEY")
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(1))
-            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OTHER_KEY$PATH"), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OTHER_KEY$PATH"), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(2))
             val sut = PaykitHomeserver(
                 appScope(),
@@ -106,9 +107,9 @@ class PaykitHomeserverTest {
     fun `only what a session alone can do waits for one that is being restored`() = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
-            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(2))
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(1))
             val restored = CompletableDeferred<String?>()
             val sut = PaykitHomeserver(appScope(), sessionSecret = { null }) { restored.await() }
@@ -134,10 +135,10 @@ class PaykitHomeserverTest {
     fun `an own public file is read publicly once the homeserver refuses the session`() = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX), isNull()) } }
                 .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 401)") }
                 .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
-            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(2))
             val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
@@ -150,11 +151,12 @@ class PaykitHomeserverTest {
     fun `an own private file is never read publicly`() = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PRIVATE_PATH), eq(MAX), isNull()) } }
                 .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 403)") }
                 .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 401)") }
-            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PRIVATE_PATH"), eq(MAX)) } }
-                .thenReturn(byteArrayOf(2))
+            core.`when`<Any> {
+                runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PRIVATE_PATH"), eq(MAX), isNull()) }
+            }.thenReturn(byteArrayOf(2))
             val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
             assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
@@ -166,10 +168,10 @@ class PaykitHomeserverTest {
     fun `any other failed read of an own public file stays an error`() = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX), isNull()) } }
                 .thenAnswer { throw PubkyException.Transport("read Pubky file (request timeout)") }
                 .thenAnswer { throw PubkyException.FetchFailed("read Pubky file (HTTP 400)") }
-            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { fetchPubkyFileBounded(eq("pubky://$OWN_KEY$PATH"), eq(MAX), isNull()) } }
                 .thenReturn(byteArrayOf(2))
             val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
@@ -188,7 +190,7 @@ class PaykitHomeserverTest {
         }
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
-            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX)) } }
+            core.`when`<Any> { runBlocking { pubkySessionGet(eq("secret"), eq(PATH), eq(MAX), isNull()) } }
                 .doSuspendableAnswer { hang() }
             core.`when`<Any> { runBlocking { pubkySessionPut(eq("secret"), eq(PATH), eq(BYTES)) } }
                 .doSuspendableAnswer { hang() }
