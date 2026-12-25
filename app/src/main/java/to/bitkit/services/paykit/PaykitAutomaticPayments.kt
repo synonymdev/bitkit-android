@@ -480,10 +480,20 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     /**
-     * Notes which Allowances stopped with their contact's removal, as [review] does: once the contact is back, nothing
-     * tells that they were gone. So this runs before a contact is saved as well.
+     * Notes that the [contacts] are deleted or blocked: every Allowance with them starts anew once they are back. It
+     * reads none of these, and throws when that can't be kept, as they mustn't come back then.
      */
-    suspend fun noteRemovedContacts() = withContext(ioDispatcher) {
+    fun noteGone(contacts: Collection<String>) {
+        if (contacts.isEmpty()) return
+        val nowMs = clock.nowMs()
+        journal.update { it.copy(goneAtMs = it.goneAtMs + contacts.associateWith { nowMs }) }
+    }
+
+    /**
+     * Notes which Allowances stopped with their contact's removal, as [review] does: once the contact is back, nothing
+     * tells that they were gone.
+     */
+    private suspend fun noteRemovedContacts() = withContext(ioDispatcher) {
         runSuspendCatching {
             reviewMutex.withLock {
                 // One that closed meanwhile stopped nothing.

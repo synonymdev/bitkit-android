@@ -404,9 +404,8 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
 
-        isAdmitted = false
-        sut.noteRemovedContacts()
-        isAdmitted = true
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
@@ -417,12 +416,39 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `an allowance goes on when its contact is saved without having been gone`() = runTest {
+    fun `an allowance that can't be read as its contact is saved again starts over`() = runTest {
         startPaying()
         nowMs += MINUTE
         val request = receive(1)
 
-        sut.noteRemovedContacts()
+        restart()
+        whenever { allowances.current() }
+            .doSuspendableAnswer { throw WalletException.RetryLater(failure("records_not_listed")) }
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        whenever { allowances.current() }.doSuspendableAnswer { entries.value.orEmpty() }
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `an allowance accepted after its contact was saved pays from its acceptance`() = runTest {
+        entries.value = emptyList()
+        startPaying()
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        nowMs += MINUTE
+        val request = receive(1)
+
         sut.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
