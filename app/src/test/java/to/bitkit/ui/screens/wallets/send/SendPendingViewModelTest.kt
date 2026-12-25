@@ -36,6 +36,7 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
@@ -811,15 +812,22 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
         whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
-            .thenReturn(Result.failure(OnchainSendAbandonSyncError()), Result.success(Unit))
+            .thenReturn(
+                Result.failure(OnchainSendAbandonSyncError()),
+                // The node stopped at the fee question, so nothing went out.
+                Result.failure(OnchainSendReviewInterruptedError()),
+                Result.success(Unit),
+            )
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
         assertEquals(original, sut.uiState.value.abandonableAttempt)
 
-        sut.abandonExpired(requiresPin = false, useBiometrics = false)
-        advanceUntilIdle()
-        assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
-        assertEquals(false, sut.uiState.value.abandoned)
+        repeat(2) {
+            sut.abandonExpired(requiresPin = false, useBiometrics = false)
+            advanceUntilIdle()
+            assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
+            assertEquals(false, sut.uiState.value.abandoned)
+        }
 
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()

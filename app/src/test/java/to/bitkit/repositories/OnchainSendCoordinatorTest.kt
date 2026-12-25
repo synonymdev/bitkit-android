@@ -386,6 +386,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         )
         var prepares = 0
         var broadcasts = 0
+        var releases = 0
         val sender = object : OnchainPreparedSender {
             override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error(
                 "not requested",
@@ -396,7 +397,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 paymentDeadlineAt: Instant?,
             ): PreparedOnchainSend {
                 prepares++
-                return PreparedOnchainSend(f.receipt(nextTxid)) {
+                return PreparedOnchainSend(f.receipt(nextTxid), discard = { releases++ }) {
                     it()
                     broadcasts++
                     OnchainSendOutcome.Accepted(nextTxid)
@@ -414,6 +415,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(1, prepares)
         assertEquals(0, broadcasts)
+        assertEquals(1, releases)
         assertEquals(listOf(firstTxid), f.store.current()?.candidateTxids)
         assertEquals(firstTxid, f.store.current()?.txid)
         assertEquals(OnchainSendEvidence.Rejected, f.store.current()?.evidence)
@@ -428,6 +430,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             OnchainSendOutcome.Rejected(firstTxid, "mempool min fee not met"),
             0,
         )
+        var releases = 0
         val sender = object : OnchainPreparedSender {
             override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error(
                 "not requested",
@@ -436,7 +439,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 attempt: OnchainSendAttempt,
                 feeRateSatsPerVByte: ULong,
                 paymentDeadlineAt: Instant?,
-            ) = PreparedOnchainSend(f.receipt(nextTxid)) {
+            ) = PreparedOnchainSend(f.receipt(nextTxid), discard = { releases++ }) {
                 it()
                 error("a refused transaction must not go out")
             }
@@ -455,6 +458,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
 
         assertTrue(result.exceptionOrNull()?.cause is OnchainSendBlockedError)
         assertEquals(listOf("authorize", "recheck"), steps)
+        assertEquals(1, releases)
         assertEquals(attempt, f.store.current())
     }
 

@@ -31,6 +31,7 @@ import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -285,7 +286,8 @@ class SendPendingViewModel @Inject constructor(
                     isAbandoning = false,
                     abandonError = when (error) {
                         is CancellationException -> null
-                        is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
+                        is OnchainSendAbandonSyncError, is OnchainSendReviewInterruptedError ->
+                            AbandonError.SyncUnavailable
                         is OnchainSendAbandonPendingError -> AbandonError.ReleasePending
                         else -> AbandonError.MayStillConfirm
                     },
