@@ -168,10 +168,30 @@ class PaykitWalletRequests internal constructor(
         private const val LIMIT_REACHED = "allowance_limit"
 
         /**
-         * Refusals that say nothing of the request. The next read can lift most: the payee's payment details, or a
-         * record, haven't arrived yet. A pause ends when the user goes on with the wallet here.
+         * Refusals that say nothing of the request. A later read can lift most: the payee's payment details, or a
+         * record, haven't arrived yet. Also while the server lost the account or contradicts what it showed before, and
+         * until all records are listed after it started again. What was asked for before the loss Paykit never pays by
+         * itself then. A pause ends when the user goes on with the wallet here.
          */
-        private val WAITING = setOf("waiting_for_list", "record_read_owed", "read_again", "paused")
+        private val WAITING = setOf(
+            "waiting_for_list",
+            "record_read_owed",
+            "read_again",
+            "client_not_now",
+            "value_awaits_key",
+            "records_unlisted",
+            "records_not_listed",
+            "floor_unreadable",
+            "stopped",
+            "alarm",
+            "chain",
+            "recovery_required",
+            "own_recovery_required",
+            "dispatch_recovery_required",
+            "dispatch_not_found",
+            "dispatch_stale_generation",
+            "paused",
+        )
 
         /** Refusals of the payee's details: they were replaced or withdrawn since they were looked up. */
         private val CHANGED_DETAILS = setOf("destination", DESTINATION_CHANGED)

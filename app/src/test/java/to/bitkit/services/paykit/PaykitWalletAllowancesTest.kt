@@ -897,6 +897,21 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an allowance goes on after the server lost the account and it started again`() = runTest {
+        val accountUnknown = mock<WalletFailure> { on { code() } doReturn "dispatch_not_found" }
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        doThrow(WalletException.Permanent(accountUnknown)).doReturn(Unit)
+            .whenever(wallet).resumeAllowanceExecutor(any())
+        sut.afterReceive(wallet)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, times(2)).resumeAllowanceExecutor(RECORD)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
+    }
+
+    @Test
     fun `an allowance restored from before this wallet paid under it needs a new one once all is read`() = runTest {
         stubHeld(isExecutor = true, resume = { AllowanceResume.NotOffered(ResumeUnavailable.NO_EXECUTOR_STATE) })
 

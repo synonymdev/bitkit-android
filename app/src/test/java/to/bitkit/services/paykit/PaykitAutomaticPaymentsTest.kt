@@ -1539,6 +1539,43 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request waits while the account is lost, or its records aren't all listed yet`() = runTest {
+        startPaying()
+        val waits = listOf(
+            "client_not_now",
+            "value_awaits_key",
+            "records_unlisted",
+            "records_not_listed",
+            "floor_unreadable",
+        ).associateWith { WalletException.RetryLater(failure(it)) }
+        val losses = listOf(
+            "stopped",
+            "alarm",
+            "chain",
+            "recovery_required",
+            "own_recovery_required",
+            "dispatch_recovery_required",
+        ).associateWith { WalletException.Recovery(failure(it)) }
+        val answers = mapOf(
+            "dispatch_not_found" to WalletException.Permanent(failure("dispatch_not_found")),
+            "dispatch_stale_generation" to WalletException.NotSent(failure("dispatch_stale_generation")),
+        )
+
+        val handedBack = (waits + losses + answers).entries.mapIndexedNotNull { index, (code, refusal) ->
+            pay = { refused(refusal) }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            val isWaiting = status(request) == PaykitIncomingRequest.Status.BEING_PAID
+
+            pay = { paidResult(it) }
+            sut.afterReceive()
+            code.takeUnless { isWaiting && status(request) == PaykitIncomingRequest.Status.PAID }
+        }
+
+        assertEquals(emptyList<String>(), handedBack)
+    }
+
+    @Test
     fun `payment details that take longer than a minute show the request, and still pay it once they arrive`() =
         runTest {
             startPaying()
