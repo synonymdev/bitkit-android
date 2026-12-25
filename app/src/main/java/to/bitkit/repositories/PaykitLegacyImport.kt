@@ -88,7 +88,7 @@ class PaykitLegacyImport @Inject constructor(
         /** Fails once the identity signed out. */
         fun requireCurrent()
 
-        /** Null when Pubky Ring holds the key and doesn't share it. */
+        /** Null when Pubky Ring holds the key and doesn't share it. Fails while Ring can't be read. */
         suspend fun secretKey(): String?
 
         /** The contacts the user deleted since, here or on another device. */
@@ -283,9 +283,8 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     // What the homeserver holds, else what it held when it was [lastRead], else the backup's copy. That one is older,
-    // so an import from it is complete only when Ring doesn't share the key the homeserver's copy is read with. It is
-    // outdated unless the homeserver's answer is final, or the wait [isOver]: then what can't be read counts as
-    // nothing.
+    // so the next start tries again. It is outdated unless Ring doesn't share the key the homeserver's state is read
+    // with, the homeserver's answer is final, or the wait [isOver]: then what can't be read counts as nothing.
     private suspend fun read(
         contacts: ContactList,
         kept: Result<PaykitLegacyBackup>,
@@ -294,13 +293,17 @@ class PaykitLegacyImport @Inject constructor(
     ): Source {
         val publicKey = contacts.publicKey
         val generation = keychain.loadString("${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey")?.toULongOrNull()
-        val current = contacts.secretKey()?.let {
-            runSuspendCatching { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
+        var isShared = true
+        val current = runSuspendCatching {
+            val secretKey = contacts.secretKey()
+            isShared = secretKey != null
+            secretKey?.let { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
-        current?.getOrNull()?.let {
+        current.getOrNull()?.let {
             return Source(importState(it), publicKey, isComplete = true, receipts = it.receipts, isNew = true)
         }
-        current?.onFailure {
+        current.onFailure {
+            contacts.requireCurrent()
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
@@ -308,15 +311,15 @@ class PaykitLegacyImport @Inject constructor(
         val export = kept.mapCatching { backup ->
             readExport(backup, publicKey)?.let { importState(it) to it.receipts }
         }
-        if (!isOver && export.getOrThrow() == null) current?.getOrThrow()
+        if (!isOver && export.getOrThrow() == null) current.getOrThrow()
         val copy = export.getOrNull()
-        val hasNothing = current?.isSuccess == true && copy == null && generation == null
         return Source(
             copy?.first,
             publicKey,
-            isComplete = export.isSuccess && (current == null || hasNothing),
+            // Nothing tells of 3.2: neither the homeserver nor the backup nor this phone.
+            isComplete = isShared && current.isSuccess && export.isSuccess && copy == null && generation == null,
             receipts = copy?.second.orEmpty(),
-            isOutdated = !isOver && current?.exceptionOrNull()?.isFinal() == false,
+            isOutdated = !isOver && current.exceptionOrNull()?.isFinal() == false,
         )
     }
 

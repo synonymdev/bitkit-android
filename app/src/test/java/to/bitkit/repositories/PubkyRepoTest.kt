@@ -5335,6 +5335,33 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the import from 3_2 goes without the key only when Ring answers that it doesn't share it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        val ringPubky = VALID_SELF_KEY.removePrefix("pubky")
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        sut.importLegacyContacts()
+        whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.failure(TestAppError("Unavailable")))
+
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.failure(TestAppError("Unavailable")))
+        assertFailsWith<TestAppError> { contacts.secretKey() }
+
+        // Ring lists the identity also when it can't read its key.
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(ringPubky)))
+        assertFails { contacts.secretKey() }
+
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf("another")))
+        assertNull(contacts.secretKey())
+
+        whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("ring_secret"))
+        assertEquals("ring_secret", contacts.secretKey())
+    }
+
+    @Test
     fun `a failed import from 3_2 has to be tried again`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever { paykitLegacyImport.run(any()) }.thenAnswer { throw TestAppError("offline") }

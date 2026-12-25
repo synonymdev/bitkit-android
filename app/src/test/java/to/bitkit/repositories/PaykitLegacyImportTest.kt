@@ -195,7 +195,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var contacts = setOf<String>()
         var blocked = setOf<String>()
         var deleted = setOf<String>()
-        var secretKey: String? = SECRET_KEY
+        var secretKey: () -> String? = { SECRET_KEY }
         var beforeChange: suspend (String) -> Unit = {}
         var onDeletedRead: () -> Unit = {}
         var isCurrent = true
@@ -204,7 +204,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         val changes = mutableListOf<String>()
 
         override val publicKey = ACCOUNT
-        override suspend fun secretKey() = secretKey
+        override suspend fun secretKey() = secretKey.invoke()
         override fun requireCurrent() = check(isCurrent) { "Signed out" }
         override suspend fun deleted() = deleted.also { onDeletedRead() }
 
@@ -931,8 +931,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity whose key Ring doesn't share takes the backup's contacts and is done`() = test {
-        list.secretKey = null
+    fun `an identity whose key Ring doesn't share takes the backup's copy, until a start that finds the key`() = test {
+        list.secretKey = { null }
         keep(export = true)
         reader.export = { UPLOADED }
 
@@ -940,7 +940,60 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(emptyList(), reader.fetches)
         assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertTrue(sut.areBlocksIn())
+        assertFalse(isDone())
+
+        openToken.value = 2
+        list.secretKey = { SECRET_KEY }
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
         assertTrue(isDone())
+    }
+
+    @Test
+    fun `while Ring can't be read the backup's older copy blocks nobody and the homeserver is asked again`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        list.secretKey = { throw AppError("Ring unavailable") }
+
+        assertFalse(sut.run(list))
+
+        assertEquals(emptyList(), reader.fetches)
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(emptySet(), list.blocked)
+        assertFalse(sut.areBlocksIn())
+        assertFalse(isDone())
+
+        // After that backup one contact was deleted on 3.2, the blocked one added back and a request paid.
+        openToken.value = 2
+        sut = createSut()
+        list.secretKey = { SECRET_KEY }
+        reader.server = {
+            state(CURRENT.contacts + contact(BLOCKED, "Bob"), REMOVED, attempts = CURRENT.paymentAttempts)
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, BLOCKED), list.peers().contacts)
+        assertEquals(setOf(REMOVED), list.blocked)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a sign-out while the key is read ends the import`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        list.secretKey = {
+            list.isCurrent = false
+            throw AppError("Signed out")
+        }
+
+        assertFails { sut.run(list) }
+
+        assertEquals(emptyList(), list.changes)
+        assertEquals(emptyMap(), names())
     }
 
     @Test
