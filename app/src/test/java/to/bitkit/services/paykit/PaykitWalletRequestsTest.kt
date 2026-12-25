@@ -3839,6 +3839,26 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // The identity still lists the app then. What waits to be sent goes with the store.
+    @Test
+    fun `an app that may not have left with its profile ends only the requests that never went out`() = runTest {
+        val sending = PaykitSentRequest("sending", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        val sent = sending.copy(id = "sent", status = PaykitSentRequest.Status.REQUESTED)
+        val all = listOf(sent, sending).flatMap { listOf(it, it.copy(id = "unknown app's ${it.id}", appId = null)) }
+        for ((endsSent, ended) in listOf(false to all.filter { it.status == sending.status }, true to all)) {
+            orders.save(all)
+
+            sut.onAppRemoved("0102", wallet, endsUnknown = true, endsSent = endsSent)
+
+            assertEquals(
+                all.map { if (it in ended) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it },
+                orders.load(),
+                "The app left: $endsSent",
+            )
+        }
+    }
+
     // As when the open that restored its store finds it removed.
     @Test
     fun `the open requests of a removed app end while no wallet is open too`() = runTest {

@@ -1335,7 +1335,7 @@ class PaykitWalletService @Inject constructor(
         }
         val hasLeft = closeLocked(leaving = state)
         // Only now, as the leave can be the first to find another phone, which goes on with the open requests.
-        if (state != null && !isPaused.value) endRequests(state)
+        if (state != null && !isPaused.value) endRequests(state, hasLeft)
         state?.ringSession?.let { ringSignIn.revoke(it) }
         forgetWallet()
         allowSignerRestore()
@@ -1347,11 +1347,12 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
     }
 
-    // What the backup carries doesn't say which app sent a request, so it is kept again once they ended.
-    private suspend fun endRequests(state: PaykitEnrollmentState) {
+    // What the backup carries doesn't say which app sent a request, so it is kept again once they ended. While the app
+    // may not have left, only what never went out ends: it goes with the store.
+    private suspend fun endRequests(state: PaykitEnrollmentState, hasLeft: Boolean) {
         val identity = state.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
         val appId = state.appId ?: return
-        requests.get().onAppRemoved(appId, wallet = null, endsUnknown = true)
+        requests.get().onAppRemoved(appId, wallet = null, endsUnknown = true, endsSent = hasLeft)
         keepRecords(identity)
     }
 
