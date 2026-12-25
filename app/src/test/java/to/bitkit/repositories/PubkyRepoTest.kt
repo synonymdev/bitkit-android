@@ -5444,10 +5444,12 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
         assertEquals(emptySet(), deleted())
 
-        // Paykit sends it again later.
+        // Paykit sends it again later, so the backup has to hold it too.
         error = WalletException.OutcomeUnknown(kept)
+        val backupVersion = sut.backupStateVersion.value
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
         assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+        assertTrue(sut.backupStateVersion.value > backupVersion)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
         error = WalletException.Recovery(kept)
         assertTrue(sut.deleteProfile().isFailure)
@@ -5514,9 +5516,11 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
 
         isOnline = true
+        val backupVersion = sut.backupStateVersion.value
         assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
         assertEquals(emptySet(), deleted())
         assertEquals(List(2) { setOf(VALID_CONTACT_KEY_A) }, noted)
+        assertTrue(sut.backupStateVersion.value > backupVersion)
     }
 
     @Test
