@@ -100,7 +100,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         val next = PaykitEnrollmentState.fresh(IDENTITY)
         assertFalse(next.after(null).isManagedByRing)
         assertFalse(next.after(given.removed()).isManagedByRing)
-        for (earlier in listOf(given.withRingSession("session").withoutRingSession(), given.signedElsewhere())) {
+        val signedOut = given.withRingSession("session").withoutRingSession()
+        for (earlier in listOf(signedOut, given.signedElsewhere(), next.revoked())) {
             assertTrue(next.after(earlier).isManagedByRing)
         }
         val ended = next.after(next.signedElsewhere().revoked())

@@ -724,10 +724,6 @@ class PaykitWalletService @Inject constructor(
         return PaykitRingGrant(state.ringSessionOf(pubky) ?: return null, state.appId ?: return null)
     }
 
-    // The app whose approval stood when it was last asked about, so installing it doesn't ask once more.
-    @Volatile
-    private var standingAppId: String? = null
-
     /**
      * Whether the approval of [pubky] that is kept can be used, or null when none is. It can have waited while Ring was
      * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
@@ -739,7 +735,7 @@ class PaykitWalletService @Inject constructor(
         // Bitkit revokes the session itself when the approval is cancelled.
         if (ringSignIn.grant(pubky)?.appId != grant.appId) return null
         return when (isStanding) {
-            true -> RingApproval.STANDING.also { standingAppId = grant.appId }
+            true -> RingApproval.STANDING
             false -> RingApproval.ENDED.also { endApproval(pubky, grant.appId) }
             null -> RingApproval.UNKNOWN
         }
@@ -765,17 +761,12 @@ class PaykitWalletService @Inject constructor(
         Logger.warn("Ended an approval of Pubky Ring's that was taken back before its use", context = TAG)
     }
 
-    private suspend fun installApproved(identity: String): NativeWallet? {
-        val appId = ringSignIn.grant(identity)?.appId ?: return null
-        val approval = if (appId == standingAppId) RingApproval.STANDING else checkApproval(identity)
-        // The user can end it before the next try, if this one fails.
-        standingAppId = null
-        return when (approval) {
-            RingApproval.STANDING -> ringSignIn.install(identity)
-            RingApproval.ENDED -> throw WalletException.NotSigner()
-            RingApproval.UNKNOWN -> throw RingApprovalUnanswered
-            null -> null
-        }
+    // Asked right before, also when the sign-in just did: the wallet can open long after that.
+    private suspend fun installApproved(identity: String): NativeWallet? = when (checkApproval(identity)) {
+        RingApproval.STANDING -> ringSignIn.install(identity)
+        RingApproval.ENDED -> throw WalletException.NotSigner()
+        RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+        null -> null
     }
 
     /**
@@ -2221,9 +2212,11 @@ class PaykitWalletService @Inject constructor(
             taken ?: PaykitStoreReplacement(replacementSteps(host), stateStore, restore).open(app, back)
         }
         if (opened == null && own?.appId != null) giveUpApp(key.ringPubky)
-        val installed = opened
-            ?: installApproved(identity)
-            ?: if (isNew) restore.restore(identity) else null
+        val approved = opened ?: installApproved(identity)
+        // Another caller can have ended the approval meanwhile. The key Ring shares enrolls nothing then.
+        val isOut = key.ringPubky != null && isRemovedByRing(key.ringPubky)
+        if (approved == null && isOut) throw WalletException.NotSigner()
+        val installed = approved ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             if (opened == null) keepUnfinishedOfReplaced()
             scope.launch { ringSignIn.finish() }

@@ -1044,7 +1044,10 @@ class PubkyRepo @Inject constructor(
     private suspend fun checkRefusedSignIn(pubky: String, sessionSecret: String, refusal: Throwable): RefusedSignIn {
         // An approval Bitkit still keeps is newer than the session, whatever became of that one.
         when (paykitWalletService.checkApproval(pubky)) {
-            RingApproval.STANDING -> return RefusedSignIn.ApprovedSince
+            RingApproval.STANDING -> {
+                askAgainForRevocation()
+                return RefusedSignIn.ApprovedSince
+            }
             RingApproval.ENDED -> return RefusedSignIn.Ended
             RingApproval.UNKNOWN -> return RefusedSignIn.Unknown
             null -> Unit

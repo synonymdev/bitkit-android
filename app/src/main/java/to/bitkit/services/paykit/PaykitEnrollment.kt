@@ -131,7 +131,8 @@ class PaykitEnrollmentState(
     fun after(earlier: PaykitEnrollmentState?) = changed(
         removedAppId = earlier?.removedAppId?.takeUnless { earlier.isReplacement },
         isReplacement = earlier?.isReplacement == true,
-        isSignedElsewhere = earlier != null && (earlier.isRingApproved || earlier.isSignedElsewhere),
+        isSignedElsewhere = earlier != null &&
+            (earlier.isRingApproved || earlier.isSignedElsewhere || earlier.isSignInRevoked),
     )
 
     private fun changed(
