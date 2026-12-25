@@ -59,6 +59,7 @@ class SendErrorNavigationTest {
                 composable<SendRoute.HardwareSign> {}
                 composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
+                composable<SendRoute.WithdrawError> {}
                 composable<SendRoute.FeeRate> {}
                 composable<SendRoute.FeeCustom> {}
                 composable<SendRoute.AddTag> {}
@@ -252,14 +253,20 @@ class SendErrorNavigationTest {
             "review" to { navigateToSendConfirm() },
             "amount" to { navigateToSendAmount(SendRoute.Recipient) },
         )
-        for (earlier in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+        val shown = listOf(
+            listOf(SendRoute.QuickPay),
+            listOf(SendRoute.WithdrawConfirm),
+            listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+        )
+        for (earlier in shown) {
             for ((payment, open) in payments) {
-                show(listOf(earlier))
+                show(earlier)
 
                 composeRule.runOnUiThread { navController.open() }
                 composeRule.waitForIdle()
 
-                assertFalse(navController.currentDestination?.hasRoute(earlier::class) == true, "$payment, $earlier")
+                val current = navController.currentDestination
+                assertFalse(earlier.any { current?.hasRoute(it::class) == true }, "$payment, $earlier")
                 assertNull(navController.previousBackStackEntry, "$payment over $earlier")
             }
         }

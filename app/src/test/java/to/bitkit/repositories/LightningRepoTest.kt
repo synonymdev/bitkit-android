@@ -235,6 +235,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private var releasesPrepared = 0
     private var releasesBroadcast = 0
+    private var releasesDropped = 0
 
     @get:Rule
     val exitStorage = TemporaryFolder()
@@ -6093,6 +6094,34 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertEquals(attempt, store.current(), "It can still be sent again")
         assertEquals(1, releasesPrepared)
+        assertEquals(1, releasesDropped)
+        assertEquals(0, releasesBroadcast)
+    }
+
+    @Test
+    fun `a node that stops while a cancel waits for its fee leaves the payment as it was`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet()
+
+        val asked = CompletableDeferred<Unit>()
+        val release = async {
+            repo.releaseEndedOnchainSend(
+                attempt,
+                approveRelease = {
+                    asked.complete(Unit)
+                    awaitCancellation()
+                },
+            )
+        }
+        asked.await()
+        repo.stop()
+
+        assertIs<OnchainSendReviewInterruptedError>(release.await().exceptionOrNull())
+        assertEquals(attempt, store.current(), "Neither an approval nor a release is saved")
+        assertEquals(1, releasesPrepared)
+        assertEquals(1, releasesDropped)
         assertEquals(0, releasesBroadcast)
     }
 
@@ -6436,6 +6465,7 @@ class LightningRepoTest : BaseUnitTest() {
                     amountSats = 500uL,
                     miningFeeSats = attempt.highestCandidateFee + 1uL,
                 ),
+                discard = { releasesDropped++ },
             ) { beforeDispatch ->
                 beforeDispatch()
                 releasesBroadcast++

@@ -31,6 +31,7 @@ import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -267,8 +268,7 @@ class SendPendingViewModel @Inject constructor(
 
     private suspend fun releaseExpired(shown: OnchainSendAttempt, requiresPin: Boolean, useBiometrics: Boolean) {
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
-        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
-            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        val attempt = savedAttempt(shown)
         lightningRepo.releaseEndedOnchainSend(
             attempt = attempt,
             approveRelease = { approveRelease(it, requiresPin, useBiometrics) },
@@ -280,12 +280,17 @@ class SendPendingViewModel @Inject constructor(
             }
         }.onFailure { error ->
             Logger.warn("Could not release on-chain payment '${attempt.txid}'", error, context = TAG)
+            // An approval saved before it failed ends the retry now, not with its next check.
+            val saved = savedAttempt(attempt)
             _uiState.update {
                 it.copy(
                     isAbandoning = false,
+                    abandonableAttempt = saved,
                     abandonError = when (error) {
                         is CancellationException -> null
                         is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
+                        // The node stopped at the fee, before anything was saved or sent.
+                        is OnchainSendReviewInterruptedError -> AbandonError.SyncUnavailable
                         is OnchainSendAbandonPendingError -> AbandonError.ReleasePending
                         else -> AbandonError.MayStillConfirm
                     },
@@ -293,6 +298,10 @@ class SendPendingViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun savedAttempt(shown: OnchainSendAttempt): OnchainSendAttempt =
+        runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
 
     private suspend fun approveRelease(receipt: OnchainPreparedReceipt, requiresPin: Boolean, useBiometrics: Boolean) =
         withContext(Dispatchers.Main.immediate) {
@@ -429,7 +438,7 @@ data class SendPendingUiState(
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
-            if (isPaykitSend) return isPaykitRetryOffered
+            if (isPaykitSend) return isPaykitRetryOffered && abandonableAttempt?.releaseApproved != true
             // A v0.1 request's send cannot be paid again; it resolves or is released instead.
             if (attempt.requestId != null) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))

@@ -1958,6 +1958,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start whose key another one replaced leaves what the start for that one found out`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var key = SECRET_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
+        val asked = CompletableDeferred<Unit>()
+        val session = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).doSuspendableAnswer {
+            if (it.getArgument<String>(0) != SECRET_KEY) {
+                Result.failure(PubkyException.Transport("offline"))
+            } else {
+                asked.complete(Unit)
+                session.await()
+            }
+        }
+        val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+        asked.await()
+
+        key = "bb"
+        service.start(DISPATCH_ORIGIN)
+        session.complete(Result.success(Unit))
+        overtaken.join()
+
+        assertTrue(service.mayOpenLater.value)
+    }
+
+    @Test
     fun `an open the server asked to wait with is not tried again by itself before that`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val limited = mock<WalletFailure> {
@@ -4145,6 +4171,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact change the wallet stops during is not noted for the next identity`() = test {
+        val stopping = runningWallet {
+            whenever(it.allowList()).doSuspendableAnswer {
+                sut.shutdown()
+                allowList()
+            }
+        }
+        assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
+        sut.runWallet(stopping)
+        assertFailsWith<PaykitWalletClosedError> { sut.importContacts(listOf(ALICE)) }
+
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.removeKeptPeer(ALICE_BYTES)).doSuspendableAnswer { sut.shutdown() }
+            whenever(it.block(BOB_BYTES)).doSuspendableAnswer { sut.shutdown() }
+        }
+        sut.deleteContact(ALICE)
+        sut.runWallet(wallet)
+        sut.importBlocks(listOf(BOB), takenOver = emptySet())
+
+        verify(wallet).block(BOB_BYTES)
+        verify(automaticPayments, never()).noteGone(any())
+    }
+
+    @Test
     fun `a contact kept as the wallet stops is not unblocked`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         val wallet = runningWallet {
@@ -5127,6 +5179,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a loss found before shows as the wallet opens, and only a read ends one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val read = CompletableDeferred<WalletReceiveReport>()
+        stubReads(wallet) { read.await() }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+        service.shutdown()
+
+        whenever(wallet.accountLoss()).thenReturn(null)
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+
+        read.complete(report())
+        runCurrent()
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+    }
+
+    @Test
+    fun `no loss shows for a wallet that a stop overtook as it opened, or that another phone goes on with`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val overtaken = mock<NativeWallet>()
+            val paused = pausedWallet()
+            for (wallet in listOf(overtaken, paused)) whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+
+            service.runIfCurrent(overtaken, isCurrent = false)
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+
+            service.runIfCurrent(paused, isCurrent = true)
+            runCurrent()
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        }
+
+    @Test
     fun `no account is lost on a healthy wallet, in an outage or where the feed waits for something else`() = feedTest {
         val healthy = suspend { report() }
         val outage = suspend { throw WalletException.RetryLater(failure("dispatch_unavailable")) }
@@ -5220,6 +5311,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(ACCOUNT_LOSS), accountLoss.state.value)
         assertFalse(service.startAccountAgain())
+    }
+
+    @Test
+    fun `the return to the app reads a lost account at once, which ring may have started again`() = feedTest {
+        stubRingIdentity()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val reads = ArrayDeque(listOf(report(stopped = true), report(), report()))
+        stubReads(wallet, reads)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+        service.runWallet(wallet)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(ACCOUNT_LOSS), accountLoss.state.value)
+
+        service.onReturn()
+        runCurrent()
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+
+        // While nothing is lost the feed waits for news as usual.
+        service.onReturn()
+        runCurrent()
+        assertEquals(1, reads.size)
     }
 
     @Test
@@ -5409,6 +5523,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the allowances hear whether a read brought all there is`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report(more = true), report(stopped = true), report())))
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
+
+        repeat(3) { readOnce(wallet) }
+
+        inOrder(allowances) {
+            verifyBlocking(allowances, times(2)) { afterReceive(wallet, null, isAtEnd = false) }
+            verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true) }
+        }
+    }
+
+    @Test
     fun `a start whose end isn't known is made again only by the user, and then the same`() = feedTest {
         val host = mock<WalletHost>()
         val unknown = WalletException.OutcomeUnknown(failure("transport_no_answer"))
@@ -5463,6 +5591,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(2, calls)
         assertContentEquals(NEW_SIGNER.signerId, walletBackup.load().signerId(ALICE_BYTES))
+    }
+
+    @Test
+    fun `a start tells of no failure once the sign-in ended or another phone went on, but does after a shutdown`() =
+        feedTest {
+            val ends = listOf<suspend (PaykitWalletService) -> Unit>(
+                { it.signOut() },
+                { it.tearingDown { it.wipe() } },
+                { it.close() },
+                // As the wallet stands still for the other phone.
+                { accountLoss.reset() },
+            )
+            for ((index, end) in ends.withIndex()) {
+                assertEquals(false, startCutShortBy(end).getOrThrow(), "$index")
+            }
+
+            assertIs<WalletException.Closed>(startCutShortBy { it.shutdown() }.exceptionOrNull())
+        }
+
+    /** What a start that fails after [end] began answers. */
+    private suspend fun TestScope.startCutShortBy(end: suspend (PaykitWalletService) -> Unit): Result<Boolean> {
+        accountLoss.reset()
+        val host = mock<WalletHost>()
+        val answer = CompletableDeferred<LocalSigner>()
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer { answer.await() }
+        val (service, _) = losingWallet(host) { report(stopped = true) }
+        runCurrent()
+        val result = CompletableDeferred<Result<Boolean>>()
+        // After an earlier start the test's own dispatcher begins a launch only once the test waits.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        enrolling {
+            launch(dispatcher) { result.complete(runCatching { service.startAccountAgain() }) }
+            runCurrent()
+            assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
+            val ending = launch(dispatcher) { end(service) }
+            runCurrent()
+            answer.completeExceptionally(WalletException.Closed())
+            ending.join()
+            result.join()
+        }
+        service.shutdown()
+        return result.await()
     }
 
     @Test

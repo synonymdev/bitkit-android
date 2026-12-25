@@ -2953,28 +2953,31 @@ class LightningRepo @Inject constructor(
         if (receipt.amountSats != sats || miningFee == null) throw OnchainSendChangedError(miningFee)
         if (miningFee <= approvedMiningFeeSats) return
         reviewHigherFee ?: throw OnchainSendChangedError(miningFee)
+        prepared.orRelease { awaitReview(prepared) { reviewHigherFee(receipt) } }
+    }
+
+    /**
+     * Waits for [review], which returns once this exact [prepared] send is approved and throws to send nothing. A node
+     * that stops meanwhile can no longer submit it, so the review ends there.
+     */
+    private suspend fun awaitReview(prepared: PreparedOnchainSend, review: suspend () -> Unit) {
         reviewedPreparedSend.set(prepared)
-        var isKept = false
         try {
-            // Returns once this exact prepared send is approved again, throws to send nothing. A node that stops
-            // meanwhile can no longer submit it, so the review ends there.
             val isApproved = coroutineScope {
-                val review = async { reviewHigherFee(receipt) }
+                val approval = async { review() }
                 val stop = async { _lightningState.first { !it.nodeLifecycleState.isRunning() } }
                 select {
-                    review.onAwait { true }
+                    approval.onAwait { true }
                     stop.onAwait { false }
                 }.also {
-                    review.cancel()
+                    approval.cancel()
                     stop.cancel()
                 }
             }
             // Nothing of a send its node cannot submit is persisted.
             if (!isApproved || !prepared.isUsable) throw OnchainSendReviewInterruptedError()
-            isKept = true
         } finally {
-            // An unapproved send frees its inputs and change now, not when its handle is collected.
-            if (reviewedPreparedSend.compareAndSet(prepared, null) && !isKept) prepared.release()
+            reviewedPreparedSend.compareAndSet(prepared, null)
         }
     }
 
@@ -3246,7 +3249,11 @@ class LightningRepo @Inject constructor(
     }
 
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =
-        PreparedOnchainSend(prepared.receipt) { beforeDispatch ->
+        PreparedOnchainSend(
+            prepared.receipt,
+            isCurrent = { prepared.isUsable },
+            discard = prepared::release,
+        ) { beforeDispatch ->
             requireWalletRestoreComplete()
             prepared.broadcast {
                 requireWalletRestoreComplete()
@@ -3304,12 +3311,13 @@ class LightningRepo @Inject constructor(
                 return@runSuspendCatching finishRelease(approved, notePaykitRelease)
             }
             val prepared = prepareRelease(attempt)
-            check(releaseOutbids(prepared.receipt, attempt))
-            approveRelease(prepared.receipt)
-            // Not before the user's yes: a payment whose release is approved can't be sent again.
-            val approved = approveOnchainRelease(attempt) ?: throw OnchainSendBlockedError(attempt)
-            val recorded = recordOnchainRelease(approved, prepared.receipt.txid)
-                ?: throw OnchainSendBlockedError(attempt)
+            val recorded = prepared.orRelease {
+                check(releaseOutbids(prepared.receipt, attempt))
+                awaitReview(prepared) { approveRelease(prepared.receipt) }
+                // Not before the user's yes: a payment whose release is approved can't be sent again.
+                val approved = approveOnchainRelease(attempt) ?: throw OnchainSendBlockedError(attempt)
+                recordOnchainRelease(approved, prepared.receipt.txid) ?: throw OnchainSendBlockedError(attempt)
+            }
             when (prepared.broadcast()) {
                 is OnchainSendOutcome.Accepted -> finishRelease(recorded, notePaykitRelease)
                 // A conflicting candidate may be in a mempool; keep the guard until a sync resolves it.

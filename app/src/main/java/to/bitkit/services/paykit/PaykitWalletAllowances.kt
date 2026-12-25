@@ -92,6 +92,15 @@ class PaykitWalletAllowances internal constructor(
         const val MONTH_ANCHOR = "2025-01-01T00:00:00Z"
         private const val MONTH = "month"
         private const val NOT_RESUMED = "allowance_not_resumed_after_restore"
+        private const val HELD = "allowance_execution_held"
+
+        /** Why Paykit offers no resume where only a new Allowance pays again, see [canGoOn]. */
+        private val NEEDS_NEW_ONE = setOf(
+            ResumeUnavailable.NO_EXECUTOR_STATE,
+            ResumeUnavailable.PROVIDER_LOSS,
+            ResumeUnavailable.GRANT_CHANGED,
+            ResumeUnavailable.LEDGER_NOT_ACCEPTED,
+        )
 
         /** Refusals of a proposal that say the contact takes no message from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -145,7 +154,7 @@ class PaykitWalletAllowances internal constructor(
 
     private val lock = Any()
 
-    /** The Allowances whose executor doesn't resume, see [isNotResumed]: it isn't asked again. */
+    /** The Allowances whose executor doesn't resume, see [isNotResumed] and [canGoOn]: it isn't asked again. */
     private val notResumed = mutableSetOf<String>()
 
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
@@ -440,10 +449,11 @@ class PaykitWalletAllowances internal constructor(
     /**
      * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
-     * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's, and
-     * null until the wallet accounted for the payments from before it.
+     * [isNotResumed] and [canGoOn], stops; any other failure goes again after the next `receive`. [generation] is the
+     * account's, and null until the wallet accounted for the payments from before it. [isAtEnd] tells whether that
+     * `receive` left nothing to read.
      */
-    suspend fun afterReceive(wallet: NativeWallet, generation: ULong? = null) {
+    suspend fun afterReceive(wallet: NativeWallet, generation: ULong? = null, isAtEnd: Boolean = true) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -461,7 +471,7 @@ class PaykitWalletAllowances internal constructor(
                 if (generation != null) synchronized(lock) { resumedIn[id] = generation }
                 hasAnswered = true
             }.onFailure {
-                if (isNotResumed(it)) {
+                if (isNotResumed(it) || (isAtEnd && !canGoOn(view, it, wallet))) {
                     synchronized(lock) { notResumed.add(id) }
                     hasAnswered = true
                 }
@@ -477,6 +487,17 @@ class PaykitWalletAllowances internal constructor(
         offers.forEach { acceptOffer(it, wallet) }
         if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
+    }
+
+    /**
+     * Whether a later read may still let this wallet pay under [view], whose executor answered [error]. Something
+     * passing can hold it, as right after its acceptance. But only a restore from a backup made before this app became
+     * its executor leaves a record that names the app beside a store that knows nothing of it, which stays so.
+     */
+    private suspend fun canGoOn(view: AllowanceView, error: Throwable, wallet: NativeWallet): Boolean {
+        if (view.executorAppId == null || error.walletFailure()?.code() != HELD) return true
+        val resume = runSuspendCatching { wallet.allowanceResume(view.record) }.getOrNull()
+        return resume !is AllowanceResume.NotOffered || resume.reason !in NEEDS_NEW_ONE
     }
 
     /**

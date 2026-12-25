@@ -417,6 +417,10 @@ class PaykitWalletService @Inject constructor(
     // generation it stays while a reset fails before it closed the wallet, which then goes on paying.
     private val closes = AtomicLong(0L)
 
+    // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
+    // profile, and the user who turns Paykit off. A shutdown keeps it.
+    private val identityEnds = AtomicLong(0L)
+
     private val _signInId = MutableStateFlow(0L)
 
     /**
@@ -715,7 +719,11 @@ class PaykitWalletService @Inject constructor(
                 onEnd(null, false)
                 return@withLock null
             }
-            if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
+            // The start for the key that came meanwhile tells what it found.
+            if (identityKey()?.secretKeyHex != key.secretKeyHex) {
+                onEnd(null, false)
+                return@withLock null
+            }
             if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
@@ -981,7 +989,10 @@ class PaykitWalletService @Inject constructor(
      */
     @VisibleForTesting
     internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean, openedWith: String? = null) {
-        withContext(NonCancellable) { checkPause(wallet) }
+        withContext(NonCancellable) {
+            // Another phone that goes on with the wallet starts a lost account again.
+            if (!checkPause(wallet) && isCurrent) noteLoss(wallet)
+        }
         // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
         if (isCurrent && currentCoroutineContext().isActive) {
             uncheckedOpen = openedWith?.let { UncheckedOpen(wallet, it) }
@@ -1048,12 +1059,14 @@ class PaykitWalletService @Inject constructor(
     /**
      * Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start
      * that had begun when it is asked for the same loss again, so one that failed is made again as it was. It runs to
-     * its end without its caller too. False without one to begin, as while another one runs.
+     * its end without its caller too. False without one to begin, as while another one runs, and for one that failed as
+     * the user signed out, wiped the wallet or turned Paykit off, or as another phone went on with the wallet.
      */
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
-        scope.async {
-            runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
+        val endsBefore = identityEnds.get()
+        return scope.async {
+            val start = runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
                 // Nothing is paid by itself before a read of the account that started accounted for what was paid.
                 reconciled = null
@@ -1062,12 +1075,15 @@ class PaykitWalletService @Inject constructor(
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
                 val isElsewhere = isManagedElsewhere(it)
                 accountLoss.ended(begun, if (isElsewhere) State.InRing(begun.loss) else State.Lost(begun.loss))
-            }.also {
-                // It tells how the account stands, also after a start whose answer was lost.
-                feedReads.trySend(Unit)
-            }.getOrThrow()
+            }
+            // What ends the identity's use of Paykit forgets the loss only once the wallet is closed.
+            val isCutShort = identityEnds.get() != endsBefore || accountLoss.state.value == State.None
+            // It tells how the account stands, also after a start whose answer was lost.
+            feedReads.trySend(Unit)
+            if (start.isFailure && isCutShort) return@async false
+            start.getOrThrow()
+            true
         }.await()
-        return true
     }
 
     private suspend fun startAccountAgain(loss: AccountLoss?) {
@@ -1235,7 +1251,7 @@ class PaykitWalletService @Inject constructor(
             savingContacts {
                 contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
                 val list = allowList(wallet)
-                noteReturning(peers, list)
+                noteReturning(wallet, peers, list)
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
@@ -1259,7 +1275,7 @@ class PaykitWalletService @Inject constructor(
                 val list = allowList(wallet)
                 val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
                 val new = distinctPeers(publicKeys).filter { it.toList() !in known }
-                noteReturning(new, list)
+                noteReturning(wallet, new, list)
                 new.mapNotNull { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
@@ -1277,7 +1293,7 @@ class PaykitWalletService @Inject constructor(
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
                     contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
-                    noteRemoved(peer(publicKey))
+                    noteRemoved(wallet, peer(publicKey))
                     requests.get().notifyChanged()
                 }
             }
@@ -1344,19 +1360,22 @@ class PaykitWalletService @Inject constructor(
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
             if (allowed?.kept == true) wallet.removeKeptPeer(peer)
         }
-        noteRemoved(peer)
+        noteRemoved(wallet, peer)
     }
 
     // Before any of [peers] is admitted again, unless [list] admits them already. When it can't be noted they stay
     // gone: the Allowances with them would go on, and pay what was asked for meanwhile.
-    private fun noteReturning(peers: List<ByteArray>, list: AllowList) {
+    private fun noteReturning(wallet: NativeWallet, peers: List<ByteArray>, list: AllowList) {
+        requireStillOpen(wallet)
         val admitted = list.peers.map { it.pubky.toList() }.toSet() - list.deny.map { it.toList() }.toSet()
         automaticPayments.get()
             .noteGone(peers.filter { it.toList() !in admitted }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
-    private fun noteRemoved(peer: ByteArray) {
+    // Once the wallet closed, the notes are the next identity's.
+    private fun noteRemoved(wallet: NativeWallet, peer: ByteArray) {
+        if (nativeWallet !== wallet) return
         runCatching { automaticPayments.get().noteGone(listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))) }
             .onFailure { Logger.warn("Failed to note a removed contact", it, context = TAG) }
     }
@@ -1414,6 +1433,7 @@ class PaykitWalletService @Inject constructor(
      * account, the next open finds that again.
      */
     suspend fun close() {
+        identityEnds.incrementAndGet()
         stop {
             closeLocked()
             accountLoss.reset()
@@ -1670,6 +1690,7 @@ class PaykitWalletService @Inject constructor(
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
     suspend fun <T> tearingDown(block: suspend () -> T): T {
         isTearingDown = true
+        identityEnds.incrementAndGet()
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
@@ -1682,6 +1703,7 @@ class PaykitWalletService @Inject constructor(
 
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
+        identityEnds.incrementAndGet()
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.
@@ -2163,6 +2185,17 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // A loss that an earlier read found shows as [wallet] opens, before the feed is read. That there is none any more,
+    // as once Pubky Ring started the account again, only a read says.
+    private suspend fun noteLoss(wallet: NativeWallet) {
+        val version = accountLoss.version
+        runSuspendCatching { wallet.accountLoss()?.let(::lossState) }
+            .onSuccess { if (it != null) accountLoss.found(it, version) }
+            .onFailure {
+                Logger.warn("Failed to read whether the Paykit account was lost: '${describe(it)}'", context = TAG)
+            }
+    }
+
     // Notes whether a read of the feed that stopped, or failed with [error], did so as the server lost the account. The
     // wallet tells that from what it keeps, without asking anybody.
     private suspend fun lookForLoss(wallet: NativeWallet, version: Int, error: Throwable? = null) {
@@ -2172,13 +2205,11 @@ class PaykitWalletService @Inject constructor(
         }
         // Any other failure, as without a connection, tells nothing of the account.
         if (loss == null && error != null && !isAccountUnknown(error)) return
-        val found = when {
-            loss == null && error == null -> State.None
-            ringPubky() == null -> State.Lost(loss)
-            else -> State.InRing(loss)
-        }
-        accountLoss.found(found, version)
+        accountLoss.found(if (loss == null && error == null) State.None else lossState(loss), version)
     }
+
+    private fun lossState(loss: AccountLoss?): State =
+        if (ringPubky() == null) State.Lost(loss) else State.InRing(loss)
 
     // The sign-in of a wallet that opened without a connection shows that there is one again.
     private suspend fun awaitRetry() {
@@ -2432,7 +2463,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun followRead(wallet: NativeWallet, read: FeedRead) {
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
-        allowances.get().afterReceive(wallet, reconciled?.takeIf { isReconciled(wallet) }?.generation)
+        allowances.get().afterReceive(wallet, reconciled?.takeIf { isReconciled(wallet) }?.generation, read.isAtEnd)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
@@ -2453,10 +2484,14 @@ class PaykitWalletService @Inject constructor(
         if (read.isRead) publicEndpoints.get().syncIfOwed(wallet)
     }
 
-    /** The user came back to the app, or the app got back online. What couldn't be sent before is tried again. */
+    /**
+     * The user came back to the app, or the app got back online. What couldn't be sent before is tried again. While the
+     * account is lost the feed is read at once, as Pubky Ring may have started the account again meanwhile.
+     */
     fun onReturn() {
         requests.get().onReturn()
         sendQueued()
+        if (accountLoss.state.value != State.None) feedReads.trySend(Unit)
     }
 
     /** Has all that waits to be sent go out now, beside whatever runs. */

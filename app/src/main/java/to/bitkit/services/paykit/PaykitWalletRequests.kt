@@ -651,13 +651,16 @@ class PaykitWalletRequests internal constructor(
     suspend fun triedRequests(): Set<String> =
         withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + answeredByHand }
 
-    /** What a Lightning payment made for Paykit pays, without its routing fee; null for any other payment. */
+    /**
+     * What a Lightning payment made for Paykit pays without its routing fee, rounded up as Send shows it; null for any
+     * other payment.
+     */
     suspend fun lightningAmountSats(paymentHash: String): ULong? = withContext(ioDispatcher) {
         runSuspendCatching {
             journal.attempts().lastOrNull {
                 it.paymentHash.equals(paymentHash, ignoreCase = true) &&
                     it.rail == PaykitMethodAttempt.Rail.LIGHTNING && it.state != PaykitMethodAttempt.State.FAILED
-            }?.sats
+            }?.let { PaykitBitcoin.satsRoundedUp(Amount(PaykitBitcoin.ASSET, it.amountValue)) }
         }.onFailure { Logger.warn("Failed to read what '$paymentHash' pays", it, context = TAG) }.getOrNull()
     }
 

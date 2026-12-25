@@ -984,6 +984,12 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // Its sheet can appear just after the loss is gone.
+            currentSheet.collect {
+                if (contactRestartSheet.loss.value == PaykitAccountLoss.State.None) hideContactRestart()
+            }
+        }
+        viewModelScope.launch {
             combine(
                 currentSheet,
                 isAuthenticated,
@@ -4009,11 +4015,13 @@ class AppViewModel @Inject constructor(
                     // USDT has no amount in bitcoin.
                     val state = _sendUiState.value.copy(amount = 0uL)
                     showContactPayment(PaykitPayment(result, attempt = null), payment, state, session)
-                    throw PaykitPaymentChangedError(leavesReview = refusal != PaykitRefusal.CHANGED)
+                    throw usdtReviewEnd(refusal, payment, session)
                 }
 
                 else -> {
                     if (session == sendSession) isContactPaymentUnderWay = false
+                    // The review says so itself, without the toast that has the wallet asked elsewhere.
+                    if (refusal == PaykitRefusal.PAUSED) paykitWalletService.onPauseTold()
                     throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
                 }
             }
@@ -4032,6 +4040,17 @@ class AppViewModel @Inject constructor(
             finishSubmission()
             paymentSubmission.compareAndSet(submission, null)
         }
+    }
+
+    /** Tells the USDT review of [payment], once Send acted on its [refusal], whether to ask for a new quote. */
+    private fun usdtReviewEnd(refusal: PaykitRefusal, payment: ContactPaymentContext, session: Long): AppError {
+        if (refusal != PaykitRefusal.CHANGED) return PaykitPaymentChangedError(leavesReview = true)
+        // Where it goes now couldn't be read, so another quote would be for where it went before.
+        if (activeContactPayment === payment) {
+            return PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
+        }
+        val isReviewed = session == sendSession && isContactPaymentReviewed && _sendUiState.value.paykitUsesUsdt
+        return PaykitPaymentChangedError(leavesReview = !isReviewed)
     }
 
     // endregion

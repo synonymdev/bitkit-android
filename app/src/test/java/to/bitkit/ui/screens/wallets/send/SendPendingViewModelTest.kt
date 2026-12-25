@@ -36,6 +36,7 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
@@ -811,15 +812,22 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
         whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
-            .thenReturn(Result.failure(OnchainSendAbandonSyncError()), Result.success(Unit))
+            .thenReturn(
+                Result.failure(OnchainSendAbandonSyncError()),
+                // The node stopped at the fee question, so nothing went out.
+                Result.failure(OnchainSendReviewInterruptedError()),
+                Result.success(Unit),
+            )
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
         assertEquals(original, sut.uiState.value.abandonableAttempt)
 
-        sut.abandonExpired(requiresPin = false, useBiometrics = false)
-        advanceUntilIdle()
-        assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
-        assertEquals(false, sut.uiState.value.abandoned)
+        repeat(2) {
+            sut.abandonExpired(requiresPin = false, useBiometrics = false)
+            advanceUntilIdle()
+            assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
+            assertEquals(false, sut.uiState.value.abandoned)
+        }
 
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()
@@ -916,6 +924,36 @@ class SendPendingViewModelTest : BaseUnitTest() {
         runCurrent()
         assertFalse(sut.uiState.value.canRetry)
         sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a cancel that fails ends a Paykit payment's retry at once if it was approved`() = test {
+        val original = pendingOriginal()
+        var stored = original
+        var saves: () -> Unit = {}
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { stored }
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever { paykitRetry.isOffered(any()) }.thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            saves()
+            Result.failure(OnchainSendAbandonSyncError())
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterFailedSync = sut.uiState.value
+        saves = { stored = original.copy(releaseApproved = true) }
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterApproval = sut.uiState.value
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
+        sut.viewModelScope.cancel()
+
+        assertTrue(afterFailedSync.canRetry)
+        assertFalse(afterApproval.canRetry)
+        assertEquals(stored, afterApproval.abandonableAttempt)
     }
 
     @Test
