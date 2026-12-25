@@ -625,7 +625,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     private fun check(request: PaykitIncomingRequest) =
-        PaykitPaymentCheck.of("attempt", request.id.requestHash, request.period, activity = null)
+        PaykitPaymentCheck.of("attempt", request.id.requestHash, request.period?.startsAt, activity = null)
 
     @Test
     fun `a request being paid waits on the bell no more`() = test {

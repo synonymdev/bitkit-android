@@ -1,7 +1,6 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
-import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import dagger.Lazy
@@ -150,7 +149,12 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
                 checks.save(
-                    PaykitPaymentCheck.of(attemptId, payment?.requestHash, payment?.period, attempt?.let(::activityOf)),
+                    PaykitPaymentCheck.of(
+                        attemptId = attemptId,
+                        requestHash = payment?.requestHash,
+                        periodStartsAt = payment?.period?.startsAt,
+                        activity = attempt?.let(::activityOf),
+                    ),
                 )
                 if (!isShown) notify(Notice.NEEDS_CHECK, null)
             }
@@ -164,8 +168,8 @@ class PaykitAppOutcomeEffects internal constructor(
     override suspend fun keepUnanswered(
         attempt: PaykitMethodAttempt,
         requestHash: ByteArray?,
-        period: BillingPeriod?,
-    ) = checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, period, activityOf(attempt)))
+        periodStartsAt: ULong?,
+    ) = checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activityOf(attempt)))
 
     private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {
         val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
@@ -220,14 +224,14 @@ data class PaykitPaymentCheck(
         fun of(
             attemptId: String,
             requestHash: ByteArray?,
-            period: BillingPeriod?,
+            periodStartsAt: ULong?,
             activity: PaykitAppOutcomeEffects.Activity?,
         ) = PaykitPaymentCheck(
             attemptId = attemptId,
             requestHash = requestHash?.toHex(),
             activityId = (activity as? PaykitAppOutcomeEffects.Activity.Wallet)?.id,
             usdtTransferId = (activity as? PaykitAppOutcomeEffects.Activity.Usdt)?.transferId,
-            periodStartsAt = period?.startsAt?.toLong(),
+            periodStartsAt = periodStartsAt?.toLong(),
         )
     }
 

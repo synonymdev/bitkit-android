@@ -1691,7 +1691,54 @@ class PaykitWalletRequestsTest {
         assertNull(sut.endOf("unknown"))
     }
 
-    private fun recordingEffects(onApply: (PaymentOutcome, Boolean) -> Unit) = object : PaykitOutcomeEffects {
+    @Test
+    fun `every payment left open is kept to be checked once its store is gone, and none that ended`() = runTest {
+        val kept = mutableListOf<Triple<String, String?, ULong?>>()
+        sut = createSut(
+            effects = recordingEffects(
+                onKeep = { attempt, hash, period -> kept += Triple(attempt.attemptId, hash?.toHex(), period) },
+            ) { _, _ -> },
+        )
+        val id = RequestId(PAYER_BYTES, HASH)
+        val request = PaykitIncomingRequest.key(id)
+        val period = PaykitIncomingRequest.key(id, BillingPeriod(startsAt = 5uL, endsAt = 9uL))
+        val open = lightningAttempt()
+        listOf(
+            open.copy(attemptId = "request", paysFor = request),
+            open.copy(attemptId = "period", paysFor = period, allowance = "0303"),
+            open.copy(attemptId = "contact"),
+            open.copy(attemptId = "told", paysFor = request),
+            open.copy(attemptId = "paid", paysFor = request, state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "failed", paysFor = request, state = PaykitMethodAttempt.State.FAILED),
+        ).forEach(sut.journal::begin)
+        // Paykit told how this one ended, though the rail never did.
+        whenever(wallet.payments()).thenReturn(emptyList())
+        sut.handleOutcomes(listOf(PaymentOutcome.Failed("told", "no route")), wallet)
+
+        sut.keepUnfinished()
+
+        val hash = HASH.toHex()
+        val expected = listOf(
+            Triple("request", hash, null),
+            Triple("period", hash, 5uL),
+            Triple("contact", null, null),
+        )
+        assertEquals<List<Triple<String, String?, ULong?>>>(expected, kept)
+    }
+
+    @Test
+    fun `payments left open that can't be kept to be checked fail the caller`() = runTest {
+        sut = createSut(effects = recordingEffects(onKeep = { _, _, _ -> throw AppError("full") }) { _, _ -> })
+        sut.keepUnfinished()
+        sut.journal.begin(lightningAttempt())
+
+        assertFailsWith<AppError> { sut.keepUnfinished() }
+    }
+
+    private fun recordingEffects(
+        onKeep: (PaykitMethodAttempt, ByteArray?, ULong?) -> Unit = { _, _, _ -> },
+        onApply: (PaymentOutcome, Boolean) -> Unit,
+    ) = object : PaykitOutcomeEffects {
         override suspend fun apply(
             outcome: PaymentOutcome,
             payment: PaymentEntry?,
@@ -1704,8 +1751,8 @@ class PaykitWalletRequestsTest {
         override suspend fun keepUnanswered(
             attempt: PaykitMethodAttempt,
             requestHash: ByteArray?,
-            period: BillingPeriod?,
-        ) = Unit
+            periodStartsAt: ULong?,
+        ) = onKeep(attempt, requestHash, periodStartsAt)
     }
 
     @Test
@@ -3690,7 +3737,7 @@ class PaykitWalletRequestsTest {
             override suspend fun keepUnanswered(
                 attempt: PaykitMethodAttempt,
                 requestHash: ByteArray?,
-                period: BillingPeriod?,
+                periodStartsAt: ULong?,
             ) = Unit
         }
         val concurrent = createSut(effects = effects)

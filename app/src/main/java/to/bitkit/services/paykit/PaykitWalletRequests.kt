@@ -1066,7 +1066,7 @@ class PaykitWalletRequests internal constructor(
                 val attempt = journal.attempt(attemptId)?.takeIf { it.state != PaykitMethodAttempt.State.FAILED }
                 val rank = ledger.load()[attemptId] ?: PaykitOutcomeRank.OPEN
                 if (attempt != null && rank == PaykitOutcomeRank.OPEN) {
-                    effects()?.keepUnanswered(attempt, paid?.requestHash, paid?.period)
+                    effects()?.keepUnanswered(attempt, paid?.requestHash, paid?.period?.startsAt)
                 }
             }
         }.onFailure { Logger.warn("Failed to keep that a Paykit payment may have gone out", it, context = TAG) }
@@ -2019,6 +2019,27 @@ class PaykitWalletRequests internal constructor(
             ?.takeIf { it.state != PaykitMethodAttempt.State.SUBMITTING }
     }
 
+    /**
+     * Warns of every payment whose end isn't known, as the store that knew it can't be opened any more: a new app never
+     * hears how they ended, and a restored one hears it later.
+     */
+    suspend fun keepUnfinished() = withContext(ioDispatcher) {
+        outcomesMutex.withLock {
+            val outcomes = ledger.load()
+            journal.attempts()
+                .filter { it.state == PaykitMethodAttempt.State.SUBMITTING }
+                .filter { (outcomes[it.attemptId] ?: PaykitOutcomeRank.OPEN) == PaykitOutcomeRank.OPEN }
+                .forEach { attempt ->
+                    effects()?.keepUnanswered(
+                        attempt = attempt,
+                        requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
+                        periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
+                    )
+                }
+        }
+        notifyChanged()
+    }
+
     /** What happened around the payments since the app started. */
     val paymentNews: StateFlow<PaykitPaymentNews> get() = journal.news
 
@@ -2431,7 +2452,7 @@ interface PaykitOutcomeEffects {
     fun leaveToScreen(attemptId: String, isShown: () -> Boolean)
 
     /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
-    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)
+    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, periodStartsAt: ULong? = null)
 }
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {
