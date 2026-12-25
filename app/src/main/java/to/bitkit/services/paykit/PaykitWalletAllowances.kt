@@ -36,6 +36,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -159,6 +160,9 @@ class PaykitWalletAllowances internal constructor(
 
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
     private val resumedIn = mutableMapOf<String, ULong>()
+
+    // The proposals under way, which Paykit may not list yet.
+    private val proposals = AtomicInteger(0)
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -294,8 +298,11 @@ class PaykitWalletAllowances internal constructor(
         allowances
     }
 
-    /** A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. */
-    fun onReading(): Map<String, Long> = journal.load().goneAtMs
+    /**
+     * A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. None while a proposal
+     * is under way, as Paykit may not list that one after this read yet.
+     */
+    fun onReading(): Map<String, Long> = if (proposals.get() > 0) emptyMap() else journal.load().goneAtMs
 
     /** Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays. */
     private fun forgetGone(gone: Map<String, Long>, except: List<AllowanceView>) {
@@ -345,7 +352,7 @@ class PaykitWalletAllowances internal constructor(
     ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         try {
-            val sent = sending { wallet.proposeExecutableAllowance(peer, terms, true) }
+            val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
             // The proposal went out, so a failure to keep its limits never fails it.
             runSuspendCatching {
                 limitsMutex.withLock {
@@ -365,6 +372,15 @@ class PaykitWalletAllowances internal constructor(
             runSuspendCatching { receive(wallet) }.onFailure {
                 Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
+        }
+    }
+
+    private suspend fun <T> proposing(propose: suspend () -> T): T {
+        proposals.incrementAndGet()
+        return try {
+            propose()
+        } finally {
+            proposals.decrementAndGet()
         }
     }
 
