@@ -12,6 +12,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
@@ -750,16 +751,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    var isPaykitUsdtBusy by mutableStateOf(false)
-        private set
+    /** The busy USDT reviews on screen, two while one takes the other's place, with whether each payment is sent. */
+    private val busyUsdtReviews = mutableStateMapOf<Any, Boolean>()
+    val isPaykitUsdtBusy get() = busyUsdtReviews.isNotEmpty()
 
-    /** Whether the contact's USDT payment on screen is on its way, not only being prepared or approved. */
-    var isPaykitUsdtUnderWay = false
-        private set
+    /** Whether a contact's USDT payment on screen is on its way, not only being prepared or approved. */
+    val isPaykitUsdtUnderWay get() = busyUsdtReviews.containsValue(true)
 
-    fun updatePaykitUsdtBusy(busy: Boolean, isUnderWay: Boolean = false) {
-        isPaykitUsdtBusy = busy
-        isPaykitUsdtUnderWay = isUnderWay
+    fun updatePaykitUsdtBusy(review: Any, busy: Boolean, isUnderWay: Boolean = false) {
+        if (busy) busyUsdtReviews[review] = isUnderWay else busyUsdtReviews.remove(review)
     }
 
     val paykitReceivingMethods = combine(

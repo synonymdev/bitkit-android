@@ -69,9 +69,9 @@ fun PaykitUsdtReview(
             }
         }
     }
-    DisposableEffect(paymentActive, isUnderWay) {
-        app.updatePaykitUsdtBusy(paymentActive, isUnderWay)
-        onDispose { app.updatePaykitUsdtBusy(false) }
+    DisposableEffect(viewModel, paymentActive, isUnderWay) {
+        app.updatePaykitUsdtBusy(viewModel, paymentActive, isUnderWay)
+        onDispose { app.updatePaykitUsdtBusy(viewModel, false) }
     }
     var details by remember { mutableStateOf(false) }
     var automaticPayment by remember { mutableStateOf(false) }

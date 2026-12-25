@@ -9849,6 +9849,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT review that leaves the screen keeps the one that is shown busy`() = test {
+        // Both are on screen while one takes the other's place.
+        sut.updatePaykitUsdtBusy("under way", busy = true, isUnderWay = true)
+        sut.updatePaykitUsdtBusy("later", busy = true)
+        sut.updatePaykitUsdtBusy("under way", busy = false)
+        assertTrue(sut.isPaykitUsdtBusy)
+        assertFalse(sut.isPaykitUsdtUnderWay)
+
+        sut.updatePaykitUsdtBusy("under way", busy = true, isUnderWay = true)
+        sut.updatePaykitUsdtBusy("later", busy = false)
+        assertTrue(sut.isPaykitUsdtBusy)
+        assertTrue(sut.isPaykitUsdtUnderWay)
+
+        sut.updatePaykitUsdtBusy("under way", busy = false)
+        assertFalse(sut.isPaykitUsdtBusy)
+        assertFalse(sut.isPaykitUsdtUnderWay)
+    }
+
+    @Test
     fun `pending lightning success leaves the contact of the next send alone`() = test {
         val paymentHash = "pending_hash"
         val nextContactKey = "pubkynext"

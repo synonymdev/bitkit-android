@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -91,8 +92,10 @@ class PaykitUsdtReviewSessionTest {
     private val sendUiState = MutableStateFlow(send)
     private val settings = MutableStateFlow(SettingsData())
     private val sent = CompletableDeferred<Unit>()
-    private var isUnderWay = false
-    private var isShown by mutableStateOf(true)
+    private val busyReviews = mutableMapOf<Any, Boolean>()
+    private val isUnderWay get() = busyReviews.containsValue(true)
+    private val presenters = mutableSetOf<Any>()
+    private var shown by mutableStateOf(emptyList<UsdtViewModel>())
 
     private val repo = mock<UsdtRepo> { on { state } doReturn MutableStateFlow(UsdtWalletState()) }
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
@@ -114,8 +117,15 @@ class PaykitUsdtReviewSessionTest {
         core.`when`<String> { usdtFormatAmount(quote.amount) }.thenReturn("1.25")
         whenever { repo.quote(any(), any(), any(), any()) }.thenReturn(Result.success(quote))
         whenever { app.sendPaykitUsdt(any()) }.doSuspendableAnswer { sent.await() }
-        doAnswer { isUnderWay = it.getArgument(1) }.whenever(app).updatePaykitUsdtBusy(any(), any())
-        viewModel = UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+        doAnswer {
+            val review = it.getArgument<Any>(0)
+            if (it.getArgument(1)) busyReviews.put(review, it.getArgument(2)) else busyReviews.remove(review)
+        }.whenever(app).updatePaykitUsdtBusy(any(), any(), any())
+        doAnswer {
+            val presenter = it.getArgument<Any>(0)
+            if (it.getArgument(1)) presenters.add(presenter) else presenters.remove(presenter)
+        }.whenever(repo).setSendPresented(any(), any())
+        viewModel = createViewModel()
     }
 
     @After
@@ -193,20 +203,50 @@ class PaykitUsdtReviewSessionTest {
         assertTrue(isUnderWay)
     }
 
+    @Test
+    fun `a review that leaves the screen takes back only its own marks`() {
+        setContent()
+        pay()
+        assertTrue(isUnderWay)
+        val later = createViewModel()
+
+        composeRule.runOnUiThread { sendUiState.value = send.copy(session = 2L) }
+        // Both are on screen while one takes the other's place.
+        show(viewModel, later)
+        show(later)
+        assertFalse(isUnderWay)
+        assertTrue(presenters.isNotEmpty())
+
+        show(later, viewModel)
+        show(viewModel)
+        assertTrue(isUnderWay)
+        assertTrue(presenters.isNotEmpty())
+    }
+
+    private fun createViewModel() = UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+
     private fun setContent() {
+        shown = listOf(viewModel)
         composeRule.setContent {
             AppThemeSurface {
-                if (isShown) {
-                    PaykitUsdtReview(
-                        uiState = sendUiState.collectAsState().value,
-                        app = app,
-                        onBack = {},
-                        onDone = {},
-                        viewModel = viewModel,
-                    )
+                for (review in shown) {
+                    key(review) {
+                        PaykitUsdtReview(
+                            uiState = sendUiState.collectAsState().value,
+                            app = app,
+                            onBack = {},
+                            onDone = {},
+                            viewModel = review,
+                        )
+                    }
                 }
             }
         }
+        composeRule.waitForIdle()
+    }
+
+    private fun show(vararg reviews: UsdtViewModel) {
+        composeRule.runOnUiThread { shown = reviews.toList() }
         composeRule.waitForIdle()
     }
 
@@ -226,14 +266,11 @@ class PaykitUsdtReviewSessionTest {
     /** Opens [other] over the review, which leaves the screen with its view model kept. */
     private fun cover(other: SendUiState) {
         composeRule.runOnUiThread {
-            isShown = false
+            shown = emptyList()
             sendUiState.value = other
         }
         composeRule.waitForIdle()
     }
 
-    private fun uncover() {
-        composeRule.runOnUiThread { isShown = true }
-        composeRule.waitForIdle()
-    }
+    private fun uncover() = show(viewModel)
 }
