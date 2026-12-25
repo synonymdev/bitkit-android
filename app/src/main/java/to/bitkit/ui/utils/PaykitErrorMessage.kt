@@ -54,6 +54,8 @@ suspend fun ToastEventBus.sendDescribed(error: Throwable, context: Context) {
 fun Throwable.toastDescription(context: Context): String? {
     if (this is PaykitRequestsError.Unavailable) return context.getString(R.string.wallet__payment_request_unavailable)
     if (this is PaykitRequestsError.Expired) return context.getString(R.string.wallet__payment_request_expired)
+    if (this is PaykitRequestsError.Offline) return context.getString(R.string.hardware__send_broadcast_failed_text)
+    if (this is PaykitRequestsError.PreparationTimeout) return context.getString(R.string.other__try_again)
     val error = generateSequence(this) { it.cause }.firstOrNull { it.isPaykitError() } ?: return message
     Logger.error("Showed a retry hint for '${PaykitWalletService.describe(error)}'", this, context = TAG)
     return context.getString(R.string.other__try_again)

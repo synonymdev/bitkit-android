@@ -1,0 +1,129 @@
+package to.bitkit.services.paykit
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
+import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.repositories.ConnectivityRepo
+import to.bitkit.repositories.ConnectivityState
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Sends payment requests and subscription proposals. Until its order is kept, a send is only prepared: it ends with
+ * nothing sent when the user leaves, when the connection is lost and after [PREPARATION_LIMIT]. From then on it goes on
+ * without its screen and without a limit, as only Paykit can tell whether the request went out: its call to a Dispatch
+ * that doesn't answer can take a minute. A second call meanwhile would be a second request.
+ */
+@Singleton
+class PaykitRequestSender @Inject constructor(
+    private val connectivityRepo: ConnectivityRepo,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+) {
+    companion object {
+        private const val TAG = "PaykitRequestSender"
+
+        /** How long all that comes before the order may take together, such as its invoice, addresses and icon. */
+        private val PREPARATION_LIMIT = 10.seconds
+
+        /** How long the user waits for Paykit's answer once the order is kept, before it is shown as queued. */
+        private val ANSWER_WAIT = 5.seconds
+    }
+
+    private val scope = appScope(ioDispatcher, TAG)
+
+    /** Whether the phone has no network at all. */
+    val isOffline: Boolean get() = connectivityRepo.isOnline.value == ConnectivityState.DISCONNECTED
+
+    /**
+     * Prepares and sends one request with [send], which asks its [PaykitSendWatch] before it keeps the order and when
+     * Paykit refuses it. [onQueued] is given the order when Paykit's answer takes longer than [ANSWER_WAIT], and
+     * [onEnd] is told how the send ended, also once its screen is gone. Neither is called for one the user left before
+     * its order was kept.
+     */
+    fun start(
+        send: suspend (PaykitSendWatch) -> PaykitSentRequest,
+        onQueued: suspend (PaykitSentRequest) -> Unit,
+        onEnd: suspend (Result<PaykitSentRequest>) -> Unit,
+    ): PaykitRequestSend {
+        val started = PaykitRequestSend()
+        // On its own, as a call to the node can't be canceled: without a network it waits for its remote store.
+        val sending = scope.async { send(started).also { started.mayKeep(it) } }
+        sending.invokeOnCompletion {
+            when (it) {
+                null -> Unit
+                // Nothing canceled it from here, so a time limit of one of its own calls did.
+                is CancellationException -> started.kept.completeExceptionally(PaykitRequestsError.PreparationTimeout())
+                else -> started.kept.completeExceptionally(it)
+            }
+        }
+        val limit = scope.launch { started.kept.completeExceptionally(awaitLimit()) }
+        started.kept.invokeOnCompletion {
+            limit.cancel()
+            if (it != null) sending.cancel()
+        }
+        scope.launch {
+            val result = runSuspendCatching {
+                val order = started.kept.await()
+                val isAnswered = withTimeoutOrNull(ANSWER_WAIT) { sending.join() } != null
+                if (!isAnswered && started.markTold()) onQueued(order)
+                sending.await()
+            }
+            onEnd(result)
+        }
+        return started
+    }
+
+    private suspend fun awaitLimit(): PaykitRequestsError {
+        val lost = withTimeoutOrNull(PREPARATION_LIMIT) {
+            connectivityRepo.isOnline.first { it == ConnectivityState.DISCONNECTED }
+        }
+        return if (lost != null) PaykitRequestsError.Offline() else PaykitRequestsError.PreparationTimeout()
+    }
+}
+
+/** What the wallet asks about a request it sends, as its user can leave meanwhile. */
+interface PaykitSendWatch {
+    /** Asked right before [order] is kept: when this says no, nothing may be kept or sent. */
+    fun mayKeep(order: PaykitSentRequest): Boolean
+
+    /**
+     * Asked once Paykit refused the request whose order is kept: whether the order may just go, as the user still waits
+     * for the answer. One the user left behind, or saw as queued, stays listed as failed.
+     */
+    fun mayDrop(): Boolean
+}
+
+/** A payment request or subscription proposal on its way out, see [PaykitRequestSender]. */
+class PaykitRequestSend internal constructor() : PaykitSendWatch {
+    private enum class Told { NOTHING, ON_ITS_WAY, REFUSED }
+
+    /** Completed once, by whichever comes first: the order that is kept, or what ends the send before that. */
+    internal val kept = CompletableDeferred<PaykitSentRequest>()
+    private val told = AtomicReference(Told.NOTHING)
+
+    override fun mayKeep(order: PaykitSentRequest): Boolean = kept.complete(order)
+
+    override fun mayDrop(): Boolean = told.compareAndSet(Told.NOTHING, Told.REFUSED)
+
+    /** The user goes back. Returns whether that ended it with nothing sent; one whose order is kept goes on. */
+    fun leave(): Boolean {
+        if (kept.completeExceptionally(CancellationException("The user left"))) return true
+        markTold()
+        return false
+    }
+
+    /** The user takes the request as on its way. Returns whether that is so: not when it was refused before. */
+    internal fun markTold(): Boolean {
+        told.compareAndSet(Told.NOTHING, Told.ON_ITS_WAY)
+        return told.get() == Told.ON_ITS_WAY
+    }
+}

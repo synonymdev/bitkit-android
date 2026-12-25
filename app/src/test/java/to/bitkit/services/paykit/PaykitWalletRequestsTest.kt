@@ -40,6 +40,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -95,6 +96,8 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.ConnectivityRepo
+import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -3223,6 +3226,115 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request that may no longer be kept leaves no order and never reaches Paykit`() = runTest {
+        val changes = changesSeen()
+
+        assertFailsWith<CancellationException> {
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), PaykitRequestSend().also { it.leave() })
+        }
+
+        assertTrue(orders.load().isEmpty())
+        assertTrue(changes.isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
+    }
+
+    @Test
+    fun `a request is listed as being sent once its order is kept, and goes out once also when the user leaves`() =
+        runTest {
+            val paykit = CompletableDeferred<Unit>()
+            whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+                paykit.await()
+                SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+            }
+            val online = MutableStateFlow(ConnectivityState.CONNECTED)
+            val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
+            val sender = PaykitRequestSender(connectivityRepo, UnconfinedTestDispatcher(testScheduler))
+            val changes = changesSeen()
+            val ends = mutableListOf<PaykitSentRequest>()
+
+            val send = sender.start(
+                send = { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), it) },
+                onQueued = {},
+                onEnd = { ends += it.getOrThrow() },
+            )
+            assertEquals(1, changes.size)
+            assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+            assertFalse(send.leave())
+            online.value = ConnectivityState.DISCONNECTED
+            paykit.complete(Unit)
+            runCurrent()
+
+            verify(wallet, times(1)).sendRequest(any(), any())
+            assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+            assertEquals(orders.load(), ends)
+        }
+
+    @Test
+    fun `a refused request the user took as on its way stays listed as failed, and is never sent again`() = runTest {
+        for (code in listOf("not_now", "dispatch_not_admitted")) {
+            reset(wallet)
+            orders.save(emptyList())
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure(code)) }
+
+            assertFailsWith<Exception>(code) {
+                sut.sendRequest(
+                    PAYER,
+                    bitcoin(1uL),
+                    "",
+                    null,
+                    emptyList(),
+                    object : PaykitSendWatch {
+                        override fun mayKeep(order: PaykitSentRequest) = true
+                        override fun mayDrop() = false
+                    },
+                )
+            }
+
+            assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status, code)
+            assertFalse(orders.load().single().isSendUnclear, code)
+            verify(wallet, times(1)).sendRequest(any(), any())
+        }
+    }
+
+    @Test
+    fun `a request is listed while the wallet still sends it, which answers nothing else meanwhile`() = runTest {
+        val paykit = CompletableDeferred<Unit>()
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            paykit.await()
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+        assertTrue(sut.sentRequests().isEmpty())
+        verify(wallet).blockedCounterparties()
+
+        val sending = launch { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        runCurrent()
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sut.sentRequests().single().status)
+        verify(wallet).blockedCounterparties()
+        paykit.complete(Unit)
+        sending.join()
+        assertEquals(PaykitSentRequest.Status.REQUESTED, sut.sentRequests().single().status)
+    }
+
+    @Test
+    fun `a retry of a request that wasn't sent is one new order with a reference of its own`() = runTest {
+        val references = mutableListOf<String?>()
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            references += it.getArgument<RequestDraft>(1).paymentReference
+            if (references.size == 1) throw WalletException.NotJoined()
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+
+        assertFailsWith<WalletException.NotJoined> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        assertTrue(orders.load().isEmpty())
+        val sent = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+
+        assertEquals(listOf(sent), orders.load())
+        assertEquals(2, references.distinct().size)
+        assertEquals(PaykitPaymentReference.of("", sent.id), references.last())
+    }
+
+    @Test
     fun `a request's address names its payer before it goes out, after a restart and until a wipe`() = runTest {
         fun payers(of: PaykitWalletRequests) = of.receivedPaymentContacts().contactsForAddresses(listOf("bc1"))
         assertTrue(payers(sut).isEmpty())
@@ -3463,7 +3575,11 @@ class PaykitWalletRequestsTest {
                 WalletException.Permanent(failure("divergent")),
             )
             var call = 0
-            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw errors[call++] }
+            whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+                // Lets the lists take the first of the two news.
+                yield()
+                throw errors[call++]
+            }
             val changes = changesSeen()
 
             errors.forEach { error ->
@@ -3473,7 +3589,7 @@ class PaykitWalletRequestsTest {
                 assertEquals(error, thrown)
                 assertTrue(orders.load().isEmpty())
             }
-            assertEquals(errors.size, changes.size)
+            assertEquals(2 * errors.size, changes.size, "Once when an order is kept, and once when it is dropped")
         }
 
     @Test
