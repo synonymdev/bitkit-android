@@ -1957,7 +1957,7 @@ class PaykitWalletRequests internal constructor(
         // The last thing before the order is kept: from here on the request goes out, whether or not the user leaves.
         if (watch?.mayKeep() == false) throw CancellationException("The send ended before its order was kept")
         synchronized(ordersLock) { sendsInFlight += order.id }
-        return try {
+        val sent = try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
             // "Selling with a request"). It is listed as being sent meanwhile, as the user can have left. What was read
             // of the wallet still holds, and is all the lists get until the wallet has sent it.
@@ -1968,6 +1968,27 @@ class PaykitWalletRequests internal constructor(
         } finally {
             synchronized(ordersLock) { sendsInFlight -= order.id }
         }
+        return tried(sent, wallet)
+    }
+
+    /**
+     * [order] as it stands once Paykit tried its request, which it does right after the call that keeps it. The payer's
+     * server can take long to answer, so this holds up no other send and not the close of the wallet, and the screen
+     * goes on before it ends, see [PaykitRequestSender]. The request goes out whatever becomes of this.
+     */
+    private suspend fun tried(order: PaykitSentRequest, wallet: NativeWallet): PaykitSentRequest {
+        val msgId = order.msgId?.takeIf { order.status == PaykitSentRequest.Status.SENDING } ?: return order
+        return runSuspendCatching {
+            if (status(wallet.messageDeliveryAfterTry(msgId)) != PaykitSentRequest.Status.SENDING) {
+                if (followDeliveries(wallet)) notifyChanged()
+            }
+            order(order.id)
+        }.onFailure {
+            Logger.debug(
+                "Stopped following a Paykit request's first try: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+        }.getOrNull() ?: order
     }
 
     private fun draft(order: PaykitSentRequest, rates: List<ConversionRate>, endpoints: List<ListEndpoint>?) =

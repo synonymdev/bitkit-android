@@ -3857,6 +3857,55 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request counts as sent once its first try ended, and holds up no other send until then`() = runTest {
+        val queued = MessageDelivery.Queued(0uL, null)
+        val tries = listOf("a", "b").associateWith { CompletableDeferred<MessageDelivery?>() }
+        whenever(wallet.sendRequest(any(), any())).thenReturn(
+            SentRequest("a", queued, RequestId(PAYER_BYTES, HASH)),
+            SentRequest("b", queued, RequestId(PAYER_BYTES, OTHER_HASH)),
+        )
+        whenever(wallet.messageDelivery(any())).thenReturn(queued)
+        whenever(wallet.messageDeliveryAfterTry(any())).doSuspendableAnswer { call ->
+            tries.getValue(call.getArgument(0)).await()
+        }
+        suspend fun answer(msgId: String, delivery: MessageDelivery) {
+            whenever(wallet.messageDelivery(msgId)).thenReturn(delivery)
+            tries.getValue(msgId).complete(delivery)
+        }
+
+        val first = async { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        val second = async { sut.sendRequest(PAYER, bitcoin(2uL), "", null, emptyList()) }
+        runCurrent()
+        verify(wallet, times(2)).sendRequest(any(), any())
+        assertEquals(List(2) { PaykitSentRequest.Status.SENDING }, orders.load().map { it.status })
+        assertFalse(first.isCompleted || second.isCompleted)
+
+        answer("b", MessageDelivery.Accepted(1uL))
+        assertEquals(PaykitSentRequest.Status.REQUESTED, second.await().status)
+        assertFalse(first.isCompleted)
+        answer("a", queued)
+        assertEquals(PaykitSentRequest.Status.SENDING, first.await().status)
+
+        assertEquals(setOf(first.await(), second.await()), orders.load().toSet())
+        verify(wallet).messageDeliveryAfterTry("a")
+        verify(wallet).messageDeliveryAfterTry("b")
+        verify(wallet, times(2)).sendRequest(any(), any())
+    }
+
+    @Test
+    fun `a request whose first try can't be followed stays as being sent`() = runTest {
+        whenever(wallet.sendRequest(any(), any()))
+            .thenReturn(SentRequest("msg", MessageDelivery.Queued(0uL, null), RequestId(PAYER_BYTES, HASH)))
+        whenever(wallet.messageDeliveryAfterTry("msg")).thenThrow(WalletException.Closed())
+
+        val sent = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sent.status)
+        assertEquals(listOf(sent), orders.load())
+        verify(wallet, times(1)).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a request that may no longer be kept leaves no order and never reaches Paykit`() = runTest {
         val changes = changesSeen()
 
