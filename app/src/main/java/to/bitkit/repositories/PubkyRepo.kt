@@ -328,7 +328,7 @@ class PubkyRepo @Inject constructor(
     private val completedRestoreVersion = AtomicLong()
     private var completedRestoreSignInGeneration = -1L
 
-    // Once per start of the app, sign-in and tap on "Reconnect", see [PubkyService.isGrantOver].
+    // Once per start of the app, sign-in and tap on "Try Again", see [PubkyService.isGrantOver].
     private val hasAskedForRevocation = AtomicBoolean()
     private val loadProfileMutex = Mutex()
     private val completedProfileLoadVersion = AtomicLong()
@@ -508,6 +508,8 @@ class PubkyRepo @Inject constructor(
 
     val cachedProfile: StateFlow<PubkyCachedProfile?> = pubkyStore.data.map { it.cachedProfile() }
         .stateIn(scope, SharingStarted.Eagerly, null)
+
+    private enum class RefusedSignIn { Ended, ApprovedSince, Unknown }
 
     private sealed interface InitResult {
         data object NoSession : InitResult
@@ -1012,16 +1014,15 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Before Bitkit signs the identity in again by itself. When Pubky Ring manages it, the session Bitkit has must
-     * still stand, so that a sign-in the user ended in Ring stays ended. Fails with what refused it, and signs out when
-     * Ring ended it.
+     * still stand, or Ring have approved Bitkit since, so that a sign-in the user ended in Ring stays ended. Fails with
+     * what refused it, and signs out when Ring ended it.
      */
     private suspend fun requireStandingSignIn() {
         val pubky = managedRingPubky() ?: return
         val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name).takeUnless { isRemovedByRing() }
         if (sessionSecret.isNullOrEmpty()) throw PubkySignInEndedError
         runSuspendCatching { pubkyService.importSession(sessionSecret) }.onFailure {
-            endIfRevoked(pubky, sessionSecret, it)
-            throw it
+            if (checkRefusedSignIn(pubky, sessionSecret, it) != RefusedSignIn.ApprovedSince) throw it
         }
     }
 
@@ -1032,15 +1033,21 @@ class PubkyRepo @Inject constructor(
     fun askAgainForRevocation() = hasAskedForRevocation.set(false)
 
     /**
-     * Whether Pubky Ring ended Bitkit's sign-in with [pubky], which it manages, as the homeserver just answered with
-     * [refusal] when [sessionSecret] was restored. If so, Bitkit stays out until Ring approves it again. Without that
-     * proof the session stays, and the next start of the app or [askAgainForRevocation] asks again.
+     * What became of Bitkit's sign-in with [pubky], which Pubky Ring manages, as the homeserver just answered with
+     * [refusal] when [sessionSecret] was restored. If Ring ended it, Bitkit stays out until Ring approves it again.
+     * Without that proof the session stays, and the next start of the app or [askAgainForRevocation] asks again.
      */
-    private suspend fun endIfRevoked(pubky: String, sessionSecret: String, refusal: Throwable): Boolean {
-        if (!refusal.isPubkySessionUnauthorized() || hasAskedForRevocation.getAndSet(true)) return false
-        if (!pubkyService.isGrantOver(sessionSecret)) return false
+    private suspend fun checkRefusedSignIn(pubky: String, sessionSecret: String, refusal: Throwable): RefusedSignIn {
+        if (!refusal.isPubkySessionUnauthorized() || hasAskedForRevocation.getAndSet(true)) return RefusedSignIn.Unknown
+        if (!pubkyService.isGrantOver(sessionSecret)) return RefusedSignIn.Unknown
+        // The session can be from before the user ended the sign-in and approved Bitkit again. A revoke also ends the
+        // one Ring granted with the installed app, so that one decides.
+        paykitWalletService.ringSession(pubky)?.let {
+            val isStanding = pubkyService.isAppGrantStanding(it) ?: return RefusedSignIn.Unknown
+            if (isStanding) return RefusedSignIn.ApprovedSince
+        }
         paykitWalletService.onSignInRevoked(pubky)
-        return true
+        return RefusedSignIn.Ended
     }
 
     /**
@@ -1104,8 +1111,11 @@ class PubkyRepo @Inject constructor(
                 }
                 managedRingPubky()?.let { pubky ->
                     Logger.warn("Failed to restore the session of a pubky Ring manages", it, context = TAG)
-                    val isRevoked = endIfRevoked(pubky, savedSessionSecret, it)
-                    return@getOrElse if (isRevoked) InitResult.Revoked else InitResult.RestorationFailed
+                    when (checkRefusedSignIn(pubky, savedSessionSecret, it)) {
+                        RefusedSignIn.Ended -> return@getOrElse InitResult.Revoked
+                        RefusedSignIn.Unknown -> return@getOrElse InitResult.RestorationFailed
+                        RefusedSignIn.ApprovedSince -> Unit
+                    }
                 }
                 Logger.warn("Failed to restore Pubky session, attempting re-sign-in", it, context = TAG)
                 resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex())

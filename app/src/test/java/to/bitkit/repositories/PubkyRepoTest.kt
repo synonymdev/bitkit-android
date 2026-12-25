@@ -3497,6 +3497,33 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
 
+    // Ring can approve a new app before Bitkit found that the user had ended the sign-in before.
+    @Test
+    fun `an old session that is over ends no app ring approved since, whose own session tells`() = test {
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+        whenever(paykitWalletService.ringSession(ringPubky)).thenReturn("app_session")
+        for ((isStanding, signIns) in listOf(null to 0, true to 1)) {
+            whenever(pubkyService.isAppGrantStanding("app_session")).thenReturn(isStanding)
+
+            restoreRingIdentity(unauthorized())
+
+            assertEquals(VALID_SELF_KEY.takeIf { isStanding == true }, sut.publicKey.value)
+            verifyBlocking(pubkyService, times(signIns)) { signIn("ring_secret") }
+            verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
+        }
+
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+        verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
+
+        whenever(pubkyService.isAppGrantStanding("app_session")).thenReturn(false)
+        restoreRingIdentity(unauthorized())
+        assertNull(sut.publicKey.value)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+        verifyBlocking(pubkyService, times(1)) { signIn(any()) }
+    }
+
     @Test
     fun `the user's tap asks again whether ring ended the sign-in`() = test {
         val ringPubky = stubManagedByRing()

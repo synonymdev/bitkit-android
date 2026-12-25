@@ -269,6 +269,33 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app's grant that stands isn't ended by asking, and is over only when the homeserver says so`() = test {
+        val unauthorized = PubkyException.Identity("restore Pubky grant session (HTTP 401)")
+        val cases = listOf(
+            Triple(null, null, true),
+            Triple(unauthorized, null, false),
+            Triple(unauthorized, PubkyException.Transport("offline"), null),
+            Triple(PubkyException.Transport("offline"), null, null),
+            Triple(PubkyException.Identity("restore Pubky grant session (authentication failure)"), null, null),
+        )
+        for ((restore, revoke, isStanding) in cases) {
+            val asked = mutableListOf<String>()
+            val answer = ServiceQueue.PUBKY.background {
+                mockCoreFunctions { call ->
+                    val name = call.method.name.substringBefore('-').also { asked += it }
+                    (if (name == REVOKE) revoke else restore)?.let { throw it }
+                    if (name == REVOKE) Unit else grantSession("app-secret", "/priv/paykit/v1/payer/:rw")
+                }.use { sut.isAppGrantStanding("app-secret") }
+            }
+
+            assertEquals(isStanding, answer)
+            assertEquals(restore == unauthorized, REVOKE in asked)
+        }
+        verify(keychain, never()).upsertString(any(), any())
+        verify(keychain, never()).delete(any())
+    }
+
+    @Test
     fun `the session sign-out deletes no Paykit v0_1 payment endpoints`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
 

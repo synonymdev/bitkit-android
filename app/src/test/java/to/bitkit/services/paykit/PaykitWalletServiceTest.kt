@@ -2755,6 +2755,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val service = createSut(StandardTestDispatcher(testScheduler))
             val wallet = if (state.appId != null) runningWallet(service) else null
             assertFalse(service.isRemovedByRing())
+            assertEquals(state.ringSession, service.ringSession(RING_PUBKY))
+            assertNull(service.ringSession(BOB))
 
             repeat(2) { service.onSignInRevoked(RING_PUBKY) }
             runCurrent()

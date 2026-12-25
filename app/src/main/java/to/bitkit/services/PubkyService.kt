@@ -44,6 +44,7 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.ext.isPubkyConnectionFailure
+import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
@@ -92,6 +93,9 @@ class PubkyService @Inject constructor(
         /** Where Paykit v0.1 kept Bitkit's profile copy; every v0.1 session holds it. */
         private const val BITKIT_PROFILE_COPY_CAPABILITY = "/pub/paykit/:rw"
 
+        /** Paykit's folder for the paying role, which Pubky Ring grants with Bitkit's app. */
+        private const val PAYER_CAPABILITY = "/priv/paykit/v1/payer/:rw"
+
         /** Where Paykit v0.1 published payment endpoints, one file per method, beside its own state files. */
         private const val LEGACY_PAYKIT_PATH = "/pub/paykit/v0/"
         private val LEGACY_PAYKIT_STATE_FILES = setOf("app-registry.json", "shared-state.bin")
@@ -120,7 +124,7 @@ class PubkyService @Inject constructor(
         private val DISPATCH_CAPABILITIES = listOf(
             "/pub/pubky-dispatch/v1/:rw",
             "/priv/pubky-dispatch/v1/signer-backup.json:rw",
-            "/priv/paykit/v1/payer/:rw",
+            PAYER_CAPABILITY,
             "/priv/paykit/v1/payee/:rw",
             "/priv/paykit/v1/settlements/:rw",
         )
@@ -211,6 +215,17 @@ class PubkyService @Inject constructor(
     suspend fun isGrantOver(sessionSecret: String): Boolean = runSuspendCatching {
         pubkyCall { pubkyRevokeGrantSession(sessionSecret, clientId) }
     }.onFailure { Logger.warn("Failed to learn why a session was refused", it, context = TAG) }.isSuccess
+
+    /**
+     * Whether the homeserver still takes [sessionSecret], which Pubky Ring granted with Bitkit's app, or says that its
+     * grant is over. Null when it says neither.
+     */
+    suspend fun isAppGrantStanding(sessionSecret: String): Boolean? = runSuspendCatching {
+        pubkyCall { pubkyImportGrantSession(sessionSecret, clientId, PAYER_CAPABILITY, secretKeyHex = null) }
+    }.fold(
+        onSuccess = { true },
+        onFailure = { if (it.isPubkySessionUnauthorized() && isGrantOver(sessionSecret)) false else null },
+    )
 
     /**
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would

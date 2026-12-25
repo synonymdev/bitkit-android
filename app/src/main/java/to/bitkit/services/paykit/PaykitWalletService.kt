@@ -717,6 +717,10 @@ class PaykitWalletService @Inject constructor(
             ?.takeIf { it.isFor(pubky) && !ringSignIn.isApprovedFor(pubky, installedAppId = it.appId) }
     }
 
+    /** The session Ring granted with the app installed for [pubky], or null, as once a sign-out ended it. */
+    fun ringSession(pubky: String): String? =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.ringSessionOf(pubky)
+
     /**
      * Pubky Ring ended every sign-in of Bitkit for [pubky], which it manages, though its Dispatch may not know yet. So
      * Bitkit stays out as after a removal, until Ring approves it again. What follows isn't awaited, as the caller can
