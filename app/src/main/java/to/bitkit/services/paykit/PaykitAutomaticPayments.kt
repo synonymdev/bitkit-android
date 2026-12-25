@@ -436,7 +436,7 @@ class PaykitAutomaticPayments internal constructor(
             when {
                 payers.isEmpty() -> Unit
                 !isStillUnanswered(request, paying) -> Unit
-                fitting.isEmpty() -> onLimitReached(request, sats)
+                fitting.isEmpty() -> onLimitReached(request, sats, paying)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
@@ -461,7 +461,7 @@ class PaykitAutomaticPayments internal constructor(
         when (result) {
             PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED ->
-                if (isStillUnanswered(request, paying)) onLimitReached(request, sats)
+                if (isStillUnanswered(request, paying)) onLimitReached(request, sats, paying)
 
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.REFUSED -> {
@@ -518,9 +518,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
-    private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
-        // Its contact can be removed while the request is looked at again.
-        if (wallet()?.admitsContact(request.payee) != true) return
+    private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong, paying: List<PaykitAllowance>) {
+        // Its contact can be removed while the request is looked at again, and be back before the next review.
+        if (wallet()?.admitsContact(request.payee) != true) return noteRemovedContacts(paying)
         settle(request)
         _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }

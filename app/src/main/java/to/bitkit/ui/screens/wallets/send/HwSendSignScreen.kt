@@ -87,7 +87,7 @@ fun HwSendSignScreen(
     BackHandler(onBack = onBackRequest)
 
     val signAndBroadcast = {
-        viewModel.signAndBroadcast(request, payRequest, beginPaymentSubmission)
+        viewModel.signAndBroadcast(request, payRequest, beginPaymentSubmission, sendUiState.session)
     }
 
     HwSendSignContent(

@@ -44,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -133,6 +134,7 @@ class PaykitWalletSubscriptionsTest {
 
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
+    private var onMessageLeft: () -> Unit = {}
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
@@ -194,7 +196,10 @@ class PaykitWalletSubscriptionsTest {
         clock = clock,
         scheduleReminders = scheduleReminders,
         onStoreChanged = { storeChanges++ },
-        onMessageLeft = { messagesLeft += it },
+        onMessageLeft = {
+            messagesLeft += it
+            onMessageLeft()
+        },
         isReconciledSinceLoss = isReconciledSinceLoss,
     )
 
@@ -505,6 +510,23 @@ class PaykitWalletSubscriptionsTest {
 
         // Its record may be older than the cancel that went out.
         assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+    }
+
+    @Test
+    fun `a kept cancel that the read asked for at once finds refused leaves the subscription open`() = runTest {
+        orders.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        read()
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        // Read to its end before the call that asks for it returns.
+        onMessageLeft = { runBlocking { read() } }
+
+        sut.cancelSubscription("id")
+
+        assertEquals(listOf(true), messagesLeft)
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status)
+        assertFalse(orders.load().single().isCancelKept)
     }
 
     @Test

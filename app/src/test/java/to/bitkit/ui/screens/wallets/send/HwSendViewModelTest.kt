@@ -298,6 +298,20 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a result says for which send it was signed`() = test {
+        stubSuccessfulPayment()
+
+        sut.signAndBroadcast(request(), session = 7L)
+        advanceUntilIdle()
+        assertEquals(7L, sut.results.first().session)
+        sut.completeBroadcast()
+
+        sut.signAndBroadcast(request())
+        advanceUntilIdle()
+        assertNull(sut.results.first().session)
+    }
+
+    @Test
     fun `broadcast connectivity failure unblocks navigation`() = test {
         whenever(context.getString(any())).thenReturn("message")
         val fixture = stubSuccessfulPayment()
