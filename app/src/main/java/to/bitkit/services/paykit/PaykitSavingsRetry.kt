@@ -23,7 +23,7 @@ class PaykitSavingsRetry @Inject constructor(
 ) {
     fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = attempt.paykitAttemptId != null
 
-    /** The key of the request or Billing Period that [attempt] pays, null for another send or one that can't be read. */
+    /** The key of the request or period that [attempt] pays, null for another send or one that can't be read. */
     suspend fun paysFor(attempt: OnchainSendAttempt): String? = runSuspendCatching {
         attempt.paykitAttemptId?.let { requests.journal.attempt(it)?.paysFor }
     }.getOrNull()

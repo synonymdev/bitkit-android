@@ -15635,7 +15635,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val answer = CompletableDeferred<PaykitPayment>()
         whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
         confirmCurrentPayment()
-        verifyBlocking(paykitRequests) { payRequest(any(), any(), any(), any()) }
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
         val expired = request.copy(status = PaykitIncomingRequest.Status.EXPIRED, expiresAtMs = 1)
         whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(expired))
         clearInvocations(toastManager)
