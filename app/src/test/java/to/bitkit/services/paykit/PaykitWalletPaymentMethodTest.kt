@@ -1584,6 +1584,27 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a payment without a request is confirmed by what the list offered for it`() = runTest {
+        val lightning = PaykitBitcoin.Proof.Lightning(PREIMAGE)
+        val sent = PaykitBitcoin.Proof.Onchain(SCRIPT)
+        val amount = PaykitBitcoin.amount(1_000uL)
+        suspend fun verify(endpoint: String, payload: String, proof: PaykitBitcoin.Proof) =
+            sut.verify(methodProof(endpoint, payload, amount, "a", proof.json, PaidFor.UNREQUESTED))
+        assertNull(verify(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, lightning))
+        rails.receivedOnchain[SCRIPT] = 999uL to PaykitOnchainReceived(3L, listOf(TXID))
+        assertNull(verify(onchain, ADDRESS, sent))
+
+        rails.received[HASH] = 9L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        assertEquals(9uL, verify(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, lightning))
+        assertEquals(3uL, verify(onchain, ADDRESS, sent))
+        assertNull(verify(onchain, OTHER_ADDRESS, sent))
+
+        rails.receivedError = PaykitRailUnavailable()
+        assertFailsWith<MethodException.Unknown> { verify(onchain, ADDRESS, sent) }
+    }
+
+    @Test
     fun `settlement ID names the settlement of a proof made for the endpoint`() {
         val proof = PaykitBitcoin.Proof.Onchain(SCRIPT, TXID)
         assertContentEquals(proof.settlementId, sut.settlementId(onchain, proof.json))
