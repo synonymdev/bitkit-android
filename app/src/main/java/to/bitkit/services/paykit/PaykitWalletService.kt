@@ -2569,6 +2569,11 @@ class PaykitWalletService @Inject constructor(
             pubkyRepo.get().awaitRingAdoption()
             launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
+                reads.filterNotNull().filter { it.isAtEnd }.collect {
+                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, it) }
+                }
+            }
+            launch {
                 besideFeed(wallet, "follow whether public endpoints are shared") {
                     publicEndpoints.get().followSharing(wallet)
                 }
@@ -2635,13 +2640,28 @@ class PaykitWalletService @Inject constructor(
             besideFeed(wallet, "reconcile a new Paykit app") {
                 isOwed = unreconciledEnrollment(wallet) != null
                 if (!isOwed) return@besideFeed
-                followedRead.first { it >= read.number }
-                letListsBeRead(wallet)
-                storeBackups.awaitPayScreenClosed()
-                requests.get().paymentNews.first { !it.isPaying }
+                awaitIdle(wallet, read)
                 reconciling.withLock { if (unreconciledEnrollment(wallet) != null) reconcile(wallet, read) }
             }
         }
+    }
+
+    // Until nobody waits for the wallet any more, neither the lists after [read] nor a payment.
+    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead) {
+        followedRead.first { it >= read.number }
+        letListsBeRead(wallet)
+        storeBackups.awaitPayScreenClosed()
+        requests.get().paymentNews.first { !it.isPaying }
+    }
+
+    /**
+     * Keeps what the wallet knows of the records of old payments at the user's homeserver current, after a [read] that
+     * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
+     */
+    private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
+        do {
+            awaitIdle(wallet, read)
+        } while (wallet.updateHistory())
     }
 
     /**

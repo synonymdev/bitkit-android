@@ -6209,6 +6209,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet) { reconcile() }
     }
 
+    @Test
+    fun `the records of old payments are updated until nothing is left, only while nobody waits for the wallet`() =
+        feedTest {
+            val isPayScreenOpen = MutableStateFlow(false)
+            whenever(storeBackups.awaitPayScreenClosed()).doSuspendableAnswer {
+                isPayScreenOpen.first { !it }
+                Unit
+            }
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            var asked = 0
+            stubReads(wallet) { reports.receive() }
+            whenever(wallet.updateHistory()).doSuspendableAnswer {
+                asked++
+                if (asked == 2) isPayScreenOpen.value = true
+                if (asked == 4) throw refusal("alarm")
+                asked < 3
+            }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runWallet(wallet)
+            suspend fun read(report: WalletReceiveReport) {
+                reports.send(report)
+                advanceTimeBy(1.minutes)
+            }
+
+            read(report(more = true))
+            assertEquals(0, asked)
+            read(report())
+            assertEquals(2, asked)
+
+            isPayScreenOpen.value = false
+            advanceTimeBy(1.minutes)
+            assertEquals(3, asked)
+
+            repeat(2) { read(report()) }
+            assertEquals(5, asked, "One that failed follows the next read")
+        }
+
     /** Keeps [state] as the keychain does, and what is saved in its place. */
     private suspend fun keepEnrollment(state: PaykitEnrollmentState?) {
         var saved = state?.let { Json.encodeToString(it) }
