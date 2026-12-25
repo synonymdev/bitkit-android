@@ -113,6 +113,7 @@ import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
 import to.bitkit.services.paykit.leavesMessage
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -1038,6 +1039,13 @@ class PubkyRepo @Inject constructor(
      * Without that proof the session stays, and the next start of the app or [askAgainForRevocation] asks again.
      */
     private suspend fun checkRefusedSignIn(pubky: String, sessionSecret: String, refusal: Throwable): RefusedSignIn {
+        // An approval Bitkit still keeps is newer than the session, whatever became of that one.
+        when (paykitWalletService.checkApproval(pubky)) {
+            RingApproval.STANDING -> return RefusedSignIn.ApprovedSince
+            RingApproval.ENDED -> return RefusedSignIn.Ended
+            RingApproval.UNKNOWN -> return RefusedSignIn.Unknown
+            null -> Unit
+        }
         if (!refusal.isPubkySessionUnauthorized() || hasAskedForRevocation.getAndSet(true)) return RefusedSignIn.Unknown
         if (!pubkyService.isGrantOver(sessionSecret)) return RefusedSignIn.Unknown
         // The session can be from before the user ended the sign-in and approved Bitkit again. A revoke also ends the

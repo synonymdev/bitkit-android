@@ -26,6 +26,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -231,7 +233,12 @@ class RingSignInRepo @Inject constructor(
 
     // Null when the approved sign-in ended before it was used, as in a wipe.
     private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean? {
-        if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
+        when (paykitWalletService.checkApproval(pubky)) {
+            RingApproval.STANDING -> Unit
+            RingApproval.ENDED -> throw RingSignInError()
+            RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+            null -> return null
+        }
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         pubkyRepo.completeRingAdoption()
         paykitWalletService.startIfInUse()

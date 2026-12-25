@@ -2694,7 +2694,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         // An approval that waits is finished, not asked for again.
         stubRingSignIn(sessionSecret = "new_session")
-        assertFalse(sut.isManagedByRing(RING_PUBKY) || sut.needsApproval(RING_PUBKY))
+        assertTrue(sut.isManagedByRing(RING_PUBKY))
+        assertFalse(sut.needsApproval(RING_PUBKY))
     }
 
     @Test
@@ -2796,7 +2797,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 keepEnrollment(ringEnrollment())
                 stubRingSignIn(sessionSecret = "ring_session", appId = approvedAppId)
                 val service = createSut(StandardTestDispatcher(testScheduler))
-                assertEquals(isOut, service.isManagedByRing(), approvedAppId)
+                assertTrue(service.isManagedByRing(), approvedAppId)
 
                 service.onSignInRevoked(RING_PUBKY)
                 runCurrent()
@@ -2808,6 +2809,81 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 assertEquals(!isOut, restarted.ringSignIn.isOpenFor(RING_PUBKY), approvedAppId)
                 assertEquals("0102", savedEnrollment()?.removedAppId)
             }
+        }
+
+    // Ring can answer while it is in front, and the user end Bitkit's sign-in before returning.
+    @Test
+    fun `an approval taken back before its use installs nothing, and bitkit is out over restarts`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        val removed = ringEnrollment().removed()
+        val signedElsewhere = PaykitEnrollmentState.fresh(ALICE).signedElsewhere()
+        for (state in listOf(null, ringEnrollment(BOB), removed, signedElsewhere)) {
+            clearInvocations(pubkyRepo)
+            keepEnrollment(state)
+            stubRingSignIn(sessionSecret = "new_session")
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            assertTrue(service.isManagedByRing())
+            assertFalse(service.isRemovedByRing() || service.needsApproval(RING_PUBKY))
+
+            withHost(onLoad = { error("Nothing is installed") }, enrolled = openWallet()) { host, _ ->
+                assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+                runCurrent()
+                verifyBlocking(host, never()) { completeEnrollment(any()) }
+            }
+
+            assertNull(service.nativeWallet)
+            verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+            val restarted = createSut(StandardTestDispatcher(testScheduler))
+            assertTrue(restarted.isRemovedByRing() && restarted.needsApproval(RING_PUBKY))
+            // The next try asks Ring.
+            assertFalse(restarted.ringSignIn.isOpenFor(RING_PUBKY))
+        }
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+    }
+
+    @Test
+    fun `an approval taken back before anybody signed in with it changes nothing for another identity`() = test {
+        keepEnrollment(ringEnrollment(BOB))
+        stubRingSignIn(sessionSecret = "new_session")
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+
+        assertEquals(RingApproval.ENDED, sut.checkApproval(RING_PUBKY))
+
+        assertNull(sut.checkApproval(RING_PUBKY))
+        assertEquals(true, savedEnrollment()?.isFor(BOB))
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
+    fun `an approval waits while nobody can say whether it stands, and is asked about once before its use`() =
+        feedTest {
+            stubRingIdentity()
+            whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+            whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+            keepEnrollment(ringEnrollment().removed())
+            stubRingSignIn(sessionSecret = "new_session")
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val enrolled = openWallet()
+
+            withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { host, _ ->
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+                assertTrue(service.mayOpenLater.value)
+                assertEquals(RingApproval.UNKNOWN, service.checkApproval(RING_PUBKY))
+                assertTrue(service.ringSignIn.isApprovedFor(RING_PUBKY))
+                verifyBlocking(host, never()) { completeEnrollment(any()) }
+
+                whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+                assertEquals(RingApproval.STANDING, service.checkApproval(RING_PUBKY))
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+            }
+
+            assertSame(enrolled, service.nativeWallet)
+            assertEquals("0304", savedEnrollment()?.appId)
+            verifyBlocking(pubkyService, times(3)) { isAppGrantStanding(any(), any()) }
         }
 
     @Test
@@ -4842,8 +4918,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */
-    private suspend fun keepEnrollment(state: PaykitEnrollmentState) {
-        var saved = Json.encodeToString(state)
+    private suspend fun keepEnrollment(state: PaykitEnrollmentState?) {
+        var saved = state?.let { Json.encodeToString(it) }
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()))
             .thenAnswer { saved = it.getArgument(1) }

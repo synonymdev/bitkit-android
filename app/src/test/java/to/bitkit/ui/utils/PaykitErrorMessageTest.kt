@@ -15,6 +15,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -39,6 +40,7 @@ class PaykitErrorMessageTest : BaseUnitTest() {
             InternalException("panicked"),
             PubkyException.Transport("lost"),
             PaykitWalletClosedError(),
+            RingApprovalUnanswered,
         )
 
         for (error in errors) {

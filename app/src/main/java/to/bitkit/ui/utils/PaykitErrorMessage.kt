@@ -13,6 +13,7 @@ import to.bitkit.models.Toast
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 
@@ -61,7 +62,7 @@ fun Throwable.toastDescription(context: Context): String? {
 
 private fun Throwable.isPaykitError(): Boolean = when (this) {
     is WalletException, is DispatchApprovalException, is MethodException, is StorageException, is HomeserverException,
-    is InternalException, is PubkyException, is PaykitWalletClosedError,
+    is InternalException, is PubkyException, is PaykitWalletClosedError, is RingApprovalUnanswered,
     -> true
 
     else -> false

@@ -232,7 +232,7 @@ class PaykitWalletService @Inject constructor(
         /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater ||
             error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE ||
-            error.isTemporaryBackupFailure()
+            error is RingApprovalUnanswered || error.isTemporaryBackupFailure()
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
@@ -698,9 +698,10 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether Ring manages [pubky], the signed-in one by default. Bitkit then uses the key Ring shares by itself only
-     * while its sign-in stands, or to finish one that Ring just approved.
+     * while its sign-in stands, or to finish one that Ring approved, see [checkApproval].
      */
-    fun isManagedByRing(pubky: String? = ringPubky()): Boolean = unapproved(pubky)?.isManagedByRing == true
+    fun isManagedByRing(pubky: String? = ringPubky()): Boolean = pubky != null &&
+        (ringSignIn.isApprovedFor(pubky) || unapproved(pubky)?.isManagedByRing == true)
 
     /**
      * Whether only Ring's approval signs [pubky] in: Ring removed Bitkit from it, or manages it and no app is installed
@@ -723,6 +724,56 @@ class PaykitWalletService @Inject constructor(
         return PaykitRingGrant(state.ringSessionOf(pubky) ?: return null, state.appId ?: return null)
     }
 
+    // The app whose approval stood when it was last asked about, so installing it doesn't ask once more.
+    @Volatile
+    private var standingAppId: String? = null
+
+    /**
+     * Whether the approval of [pubky] that is kept can be used, or null when none is. It can have waited while Ring was
+     * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
+     * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it.
+     */
+    suspend fun checkApproval(pubky: String): RingApproval? {
+        val grant = ringSignIn.grant(pubky) ?: return null
+        val isStanding = pubkyService.isAppGrantStanding(grant.sessionSecret, grant.appId)
+        // Bitkit revokes the session itself when the approval is cancelled.
+        if (ringSignIn.grant(pubky)?.appId != grant.appId) return null
+        return when (isStanding) {
+            true -> RingApproval.STANDING.also { standingAppId = grant.appId }
+            false -> RingApproval.ENDED.also { endApproval(pubky, grant.appId) }
+            null -> RingApproval.UNKNOWN
+        }
+    }
+
+    // The approval goes last: without a marker of the end, the next start would sign in with the key Ring shares.
+    private suspend fun endApproval(pubky: String, appId: String) = withContext(NonCancellable) {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val saved = stateStore.load()
+        val own = saved?.takeIf { it.isFor(pubky) }
+        if (own?.isRemoved == false) {
+            onSignInRevoked(pubky)
+        } else if (PubkyPublicKeyFormat.matches(ringPubky(), pubky)) {
+            val ended = own ?: PaykitEnrollmentState.fresh(pubky).revoked()
+            if (own == null) {
+                keepRecordsUnlessResumable(saved, pubky)
+                stateStore.save(ended)
+            }
+            // The approval can have signed the identity in before.
+            scope.launch { disconnectRemoved(ended, pubky) }
+        }
+        ringSignIn.cancelApp(appId)
+        Logger.warn("Ended an approval of Pubky Ring's that was taken back before its use", context = TAG)
+    }
+
+    private suspend fun installApproved(identity: String): NativeWallet? {
+        val appId = ringSignIn.grant(identity)?.appId ?: return null
+        return when (if (appId == standingAppId) RingApproval.STANDING else checkApproval(identity)) {
+            RingApproval.STANDING -> ringSignIn.install(identity)
+            RingApproval.ENDED -> throw WalletException.NotSigner()
+            RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+            null -> null
+        }
+    }
 
     /**
      * Pubky Ring ended every sign-in of Bitkit for [pubky], which it manages, though its Dispatch may not know yet. So
@@ -2168,7 +2219,7 @@ class PaykitWalletService @Inject constructor(
         }
         if (opened == null && own?.appId != null) giveUpApp(key.ringPubky)
         val installed = opened
-            ?: ringSignIn.install(identity)
+            ?: installApproved(identity)
             ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             if (opened == null) keepUnfinishedOfReplaced()
@@ -2909,6 +2960,11 @@ internal enum class OtherSigner {
 
     fun error(): WalletException = if (this == NEWER) WalletException.UpdateRequired() else WalletException.NotSigner()
 }
+
+/** What the homeserver says of an approval of Pubky Ring's that Bitkit kept. */
+enum class RingApproval { STANDING, ENDED, UNKNOWN }
+
+data object RingApprovalUnanswered : AppError("The homeserver didn't say whether Pubky Ring's approval stands")
 
 /** The identities on the allow list as `pubky` and z32: the [contacts], none of them blocked, and the [blocked]. */
 class PaykitPeers(val contacts: Set<String>, val blocked: Set<String>) {

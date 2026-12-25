@@ -269,9 +269,13 @@ class PaykitRingSignIn<W>(
     /** The link of the sign-in of [identity] that still waits for Ring, to open it with again. */
     fun openLink(identity: String): String? = signInStore.load()?.takeIf { it.isOpenFor(identity) }?.ringLink()
 
+    /** What Ring granted [identity] with the approval that is saved, until [finish] forgets it. */
+    fun grant(identity: String): PaykitRingGrant? = signInStore.load()?.takeIf { it.isFor(identity) }
+        ?.let { state -> state.sessionSecret?.let { PaykitRingGrant(it, state.appId) } }
+
     /** Whether Ring has approved [identity], so its app can be installed, unless that is [installedAppId] already. */
-    fun isApprovedFor(identity: String, installedAppId: String? = null): Boolean = signInStore.load()
-        ?.let { it.isFor(identity) && it.sessionSecret != null && it.appId != installedAppId } == true
+    fun isApprovedFor(identity: String, installedAppId: String? = null): Boolean =
+        grant(identity)?.let { it.appId != installedAppId } == true
 
     /**
      * Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. When

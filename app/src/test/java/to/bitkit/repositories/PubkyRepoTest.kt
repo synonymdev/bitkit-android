@@ -119,6 +119,7 @@ import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
@@ -3496,6 +3497,33 @@ class PubkyRepoTest : BaseUnitTest() {
         doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("stale_session")
         assertTrue(sut.restoreSessionIfNeeded())
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    // It can have waited while Ring was in front or Bitkit closed.
+    @Test
+    fun `an approval that waited signs in, whatever refused the session before, only while it stands`() = test {
+        val ringPubky = stubManagedByRing()
+        val refusals = listOf(unauthorized(), AppError(PubkyException.Identity("restore grant session (HTTP 404)")))
+        for (refusal in refusals) {
+            for (approval in RingApproval.entries) {
+                clearInvocations(pubkyService)
+                whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(approval)
+                val isStanding = approval == RingApproval.STANDING
+
+                restoreRingIdentity(refusal)
+
+                assertEquals(VALID_SELF_KEY.takeIf { isStanding }, sut.publicKey.value, "$approval")
+                assertEquals(!isStanding, sut.sessionRestorationFailed.value, "$approval")
+                assertTrue(sut.hasIdentity())
+                verifyBlocking(pubkyService, times(if (isStanding) 1 else 0)) { signIn("ring_secret") }
+                verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
+            }
+
+            // The next try asks again.
+            whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(RingApproval.STANDING)
+            assertTrue(sut.restoreSessionIfNeeded())
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        }
     }
 
     // Ring can approve a new app before Bitkit found that the user had ended the sign-in before.

@@ -32,6 +32,8 @@ import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -74,6 +76,9 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(ringSignIn.await()).doSuspendableAnswer { ending ?: approval.await() }
         whenever(ringSignIn.isApprovedFor(PUBKY)).thenAnswer {
             (ending ?: if (approval.isCompleted) approval.getCompleted() else null) is PaykitRingSignInResult.Approved
+        }
+        whenever(paykitWalletService.checkApproval(PUBKY)).thenAnswer {
+            RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
     }
 
@@ -180,6 +185,27 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         verify(paykitWalletService, never()).startIfInUse()
+    }
+
+    @Test
+    fun `an approval taken back in ring, or that nobody can vouch for now, signs nobody in`() = test {
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        ending = PaykitRingSignInResult.Approved("session")
+        val cases = listOf(RingApproval.ENDED to RingSignInError(), RingApproval.UNKNOWN to RingApprovalUnanswered)
+        for ((answer, error) in cases) {
+            whenever(paykitWalletService.checkApproval(PUBKY)).thenReturn(answer)
+
+            assertEquals(error::class, sut.signIn(PUBKY).exceptionOrNull()?.let { it::class })
+            // As after a restart.
+            sut.resume()
+            runCurrent()
+        }
+
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).startIfInUse()
+        // It goes on waiting, unless the check ended it.
+        verify(ringSignIn, never()).cancel()
     }
 
     @Test
