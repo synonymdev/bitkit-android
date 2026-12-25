@@ -137,7 +137,7 @@ class PaykitWalletRequests internal constructor(
     private val onPaused: (NativeWallet) -> Unit = {},
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
-    private val onReading: suspend (NativeWallet) -> Unit = {},
+    private val onReading: suspend (NativeWallet, isAlone: Boolean) -> Unit = { _, _ -> },
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
@@ -359,7 +359,7 @@ class PaykitWalletRequests internal constructor(
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
-        onReading = { automaticPayments.get().onReading(it) },
+        onReading = { wallet, isAlone -> automaticPayments.get().onReading(wallet, isAlone) },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
@@ -401,7 +401,10 @@ class PaykitWalletRequests internal constructor(
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
-    private val readsUnderWay = AtomicInteger()
+    private val reads = AtomicReference(PaykitFeedReads())
+
+    /** The reads of the feed so far. One counts from what is looked at before it until it is over. */
+    val feedReads: PaykitFeedReads get() = reads.get()
 
     @Volatile
     private var blockedAtRead: BlockList? = null
@@ -1104,7 +1107,7 @@ class PaykitWalletRequests internal constructor(
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
-    private fun mayBringMore(wallet: NativeWallet) = readsUnderWay.get() > 0 || behind === wallet
+    private fun mayBringMore(wallet: NativeWallet) = feedReads.underWay > 0 || behind === wallet
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
@@ -2145,16 +2148,16 @@ class PaykitWalletRequests internal constructor(
 
     /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
     suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
-        onReading(wallet)
-        readsUnderWay.incrementAndGet()
-        val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
+        val isAlone = reads.updateAndGet { it.copy(begun = it.begun + 1, underWay = it.underWay + 1) }.underWay == 1
         return try {
+            onReading(wallet, isAlone)
+            val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
             }
         } finally {
-            readsUnderWay.decrementAndGet()
+            reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }
     }
 

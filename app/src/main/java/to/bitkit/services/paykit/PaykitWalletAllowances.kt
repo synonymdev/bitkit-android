@@ -83,6 +83,7 @@ class PaykitWalletAllowances internal constructor(
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
     /** The keys of the one-time requests a contact made so far. */
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
+    private val feedReads: () -> PaykitFeedReads = { PaykitFeedReads() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -159,6 +160,7 @@ class PaykitWalletAllowances internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
         requestsOf = { requests.get().requestsOf(it) },
+        feedReads = { requests.get().feedReads },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
@@ -237,9 +239,14 @@ class PaykitWalletAllowances internal constructor(
         _entries.value.takeIf { readFrom != null && readFrom === wallet() }
     } ?: allowances()
 
-    /** The Allowances [wallet] has right now, for a look that shows nothing: the last read can lack a new one. */
-    suspend fun listed(wallet: NativeWallet): List<PaykitAllowance> =
-        wallet.allowances().entries.mapNotNull { PaykitAllowance.from(it) }
+    /**
+     * The Allowances [wallet] has right now, and whether Paykit left none out. It is for a look that shows nothing: the
+     * last read can lack a new one.
+     */
+    suspend fun listed(wallet: NativeWallet): Pair<List<PaykitAllowance>, Boolean> {
+        val list = wallet.allowances()
+        return list.entries.mapNotNull { PaykitAllowance.from(it) } to (list.leftOut == 0uL)
+    }
 
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
@@ -414,13 +421,26 @@ class PaykitWalletAllowances internal constructor(
     /** Accepting as the payer lets this wallet pay under it, on the user's yes. */
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.isAnswerable }
-        if (allowance.isAllower) {
-            // What is open stays the user's. Noted before, as what comes once the acceptance is out is paid.
-            val earlier = requestsOf(allowance.counterparty)
-            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
-            sending { wallet.acceptExecutableAllowance(id.fromHex(), true) }
-        } else {
-            sending { wallet.acceptAllowance(id.fromHex()) }
+        if (allowance.isAllower) acceptToPay(allowance, wallet) else sending { wallet.acceptAllowance(id.fromHex()) }
+    }
+
+    /**
+     * What is open stays the user's. Noted before, as what comes once the acceptance is out is paid. A read of the feed
+     * beside this can bring more that was sent before, so [allowance] starts anew then, as it does when this fails:
+     * Paykit can have kept the acceptance. A message that only waits is seen before the next read, see
+     * [PaykitAutomaticPayments.onReading].
+     */
+    private suspend fun acceptToPay(allowance: PaykitAllowance, wallet: NativeWallet) {
+        val canWrite = { this.wallet() === wallet }
+        val reads = feedReads()
+        val earlier = requestsOf(allowance.counterparty)
+        journal.update(canWrite) {
+            it.copy(manualRequests = it.manualRequests + earlier).withStopped(setOf(allowance.id))
+        }
+        sending { wallet.acceptExecutableAllowance(allowance.id.fromHex(), true) }
+        if (reads.underWay > 0 || feedReads() != reads) return
+        runCatching { journal.update(canWrite) { it.withoutStop(allowance.id) } }.onFailure {
+            Logger.warn("Failed to keep that an allowance starts with its acceptance", it, context = TAG)
         }
     }
 
