@@ -3760,9 +3760,9 @@ class AppViewModel @Inject constructor(
         isContactPaymentUnderWay = false
         when (attempt?.failure) {
             PaykitPaymentFailure.EARLIER_SEND_OPEN -> if (showEarlierOnchainSend(session)) return
-            // The prepared transaction costs more than the review showed.
+            // The prepared transaction costs more than the review showed, as with other coins than it was shown for.
             PaykitPaymentFailure.FEE_CHANGED -> if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) {
-                refreshOnchainSendIfNeeded()?.join()
+                refreshOnchainSendIfNeeded { dropAutoSelectedCoins() }?.join()
                 if (session == sendSession) dropFeeApproval()
                 return
             }
@@ -7201,11 +7201,13 @@ class AppViewModel @Inject constructor(
         if (!isSendSheetShownOrPending() || confirmedSendSession == sendSession) return
         // A hardware wallet's send does not depend on the Savings sync
         if (_sendUiState.value.hardwareWalletId != null) return
-        refreshOnchainSendIfNeeded {
-            // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
-            if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
-            _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
-        }
+        refreshOnchainSendIfNeeded { dropAutoSelectedCoins() }
+    }
+
+    /** Coins picked automatically before a sync may be gone after it, so they are picked again. The user's stay. */
+    private suspend fun dropAutoSelectedCoins() {
+        if (!settingsStore.data.first().coinSelectAuto) return
+        _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
     }
 
     /** Recheck the max sendable, reselect utxos for current amount & speed, then refresh fees using updated utxos */

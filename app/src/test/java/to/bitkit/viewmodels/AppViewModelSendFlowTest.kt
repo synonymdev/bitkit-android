@@ -17728,6 +17728,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request whose fee rose with other coins is reviewed at theirs unless the user picked the old ones`() = test {
+        val coin = SpendableUtxo(OutPoint("aa".repeat(32), 1u), 50_000u)
+        val other = SpendableUtxo(OutPoint("cc".repeat(32), 0u), 60_000u)
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN).copy(failure = PaykitPaymentFailure.FEE_CHANGED)
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(coin, other)))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((isAuto, reviewed) in listOf(true to other, false to coin)) {
+            settingsData.value = settingsData.value.copy(coinSelectAuto = isAuto)
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(coin))
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            setSendState(sut.sendUiState.value.copy(selectedUtxos = persistentListOf(coin)))
+            // Another phone spent the coin before the swipe.
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(other))
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+
+            confirmCurrentPayment()
+
+            verifyBlocking(paykitRequests) { payReviewedRequest() }
+            assertEquals<List<SpendableUtxo>?>(listOf(reviewed), sut.sendUiState.value.selectedUtxos)
+            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            sut.hideSheet()
+            clearInvocations(paykitRequests)
+        }
+    }
+
+    @Test
     fun `a request gets every payment warning of an ordinary send`() = test {
         settingsData.value = settingsData.value.copy(enableSendAmountWarning = true)
         balanceState.value = BalanceState(maxSendOnchainSats = 3_000u)
