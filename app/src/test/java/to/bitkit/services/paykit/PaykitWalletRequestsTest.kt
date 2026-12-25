@@ -227,6 +227,7 @@ class PaykitWalletRequestsTest {
         isOpen: (NativeWallet?) -> Boolean = { it === openWallet() },
         listedWallet: () -> NativeWallet? = openWallet,
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
+        underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -256,6 +257,7 @@ class PaykitWalletRequestsTest {
         listedWallet = listedWallet,
         isOpen = isOpen,
         isReconciledSinceLoss = isReconciledSinceLoss,
+        underWay = underWay,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -528,6 +530,25 @@ class PaykitWalletRequestsTest {
                 assertEquals(isAtEnd, sut.readToEnd(wallet), "$index")
             }
         }
+
+    @Test
+    fun `an action is over once a read sent all that was kept, also while the wallet waits for a key`() = runTest {
+        val actions = PaykitActionsUnderWay()
+        val sut = createSut(underWay = actions)
+        val allowance = PaykitActionsUnderWay.Subject.Allowance("id")
+        actions.run(PaykitActionsUnderWay.Action.END, allowance, isListed = { false }) {}
+        val reads = listOf(
+            receiveReport(more = true) to false,
+            receiveReport(keptBatches(), scopeKeysAwaited = true) to false,
+            receiveReport(scopeKeysAwaited = true) to true,
+        )
+
+        for ((report, isOver) in reads) {
+            whenever(wallet.receive()).thenReturn(report)
+            sut.receive(wallet)
+            assertEquals(isOver, actions.actions.value.isEmpty())
+        }
+    }
 
     @Test
     fun `a payment call tells that it runs, and whether Paykit knows how it ended`() = runTest {

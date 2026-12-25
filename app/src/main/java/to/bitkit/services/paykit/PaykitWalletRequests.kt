@@ -2238,7 +2238,7 @@ class PaykitWalletRequests internal constructor(
                 onKeptSent(ends, cancels, end)
                 // Also in a read that leaves more, as what was kept is sent before the feed is read.
                 if (report.hasRefusedKept()) underWay.onRefused()
-                if (end.hasSentAll) underWay.feedWasRead(start)
+                if (PaykitFeedReadEnd.hasAllOwn(report)) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
