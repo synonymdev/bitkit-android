@@ -154,7 +154,7 @@ internal fun ContactsContent(
                 contacts = uiState.contacts,
                 myProfile = uiState.myProfile,
                 showMyProfile = uiState.searchText.isBlank(),
-                needsApproval = uiState.needsApproval,
+                needsApproval = uiState.needsApproval && uiState.searchText.isBlank(),
                 isWalletOpening = uiState.isWalletOpening,
                 onClickMyProfile = onClickMyProfile,
                 onClickContact = onClickContact,
