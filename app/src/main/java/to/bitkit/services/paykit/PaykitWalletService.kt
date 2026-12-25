@@ -2247,7 +2247,8 @@ class PaykitWalletService @Inject constructor(
 
     /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
     suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? {
-        // Without one it waits for no start under way.
+        // Also one of another identity, whose files go where this app's store will be. Without one it waits for no
+        // start under way.
         if (removedGoingAside() != null) mutex.withLock { finishRemovedAside() }
         return enrolling(setAside = { mutex.withLock { setRemovedAside(pubky) } }) {
             ringSignIn.begin(pubky, dispatchOrigin)

@@ -3383,11 +3383,53 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(service.isRemovedByRing())
         verify(requests, times(1)).onAppRemoved("0102", wallet = null, endsSent = false)
-        // The next app warns of the payments only that store knew, and what this one sent stays open.
+        beginNextWithRing(service)
+        assertNextWarns()
+    }
+
+    // The files with the payments still open are beside the store that moved, until the next one has them.
+    @Test
+    fun `an app that ended as its store went aside, and whose access ring took back, leaves its open payments`() =
+        feedTest {
+            stubRingIdentity()
+            whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+            whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+            leaveHalfwayAside(ringEnrollment()) { it.tryStart(DISPATCH_ORIGIN) }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                service.onSignInRevoked(RING_PUBKY)
+                Result.failure(AppError("refused"))
+            }
+
+            assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+            runCurrent()
+
+            assertTrue(service.isRemovedByRing())
+            verify(store, never()).replace(any())
+            beginNextWithRing(service)
+            verify(store).replace("0102-1")
+            assertNextWarns()
+        }
+
+    // It warns of the payments only the store that went knew, and what the app before it sent stays open.
+    private fun assertNextWarns() {
         val next = PaykitEnrollmentState.fresh(ALICE).after(savedEnrollment())
         assertTrue(next.isReplacement)
         assertNull(next.removedAppId)
         assertNull(next.refusedStore)
+    }
+
+    /** Begins a sign-in through Ring up to where Bitkit Core asks the relay, once no store goes aside any more. */
+    private suspend fun beginNextWithRing(service: PaykitWalletService) {
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            stubEnrolling(enrollment) { assertNull(savedEnrollment()?.refusedStore) }
+
+            val failure = assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            assertEquals("stops here", failure.message)
+            verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+        }
     }
 
     // Paykit enrolls the next app in the store the removed one left.
@@ -3501,6 +3543,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).delete()
     }
 
+    @Test
+    fun `a sign-in with another pubky finishes the store left halfway aside too`() = feedTest {
+        stubRingIdentity()
+        keepEnrollment(ringEnrollment(BOB).removed().refused("0102-1"))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+
+        beginNextWithRing(createSut(StandardTestDispatcher(testScheduler)))
+
+        verify(store).replace("0102-1")
+        val left = assertNotNull(savedEnrollment())
+        assertTrue(left.isFor(BOB) && left.isRemoved && left.isReplacement)
+    }
+
     // The app ends once the store has moved, so another name would be free now.
     private suspend fun TestScope.leaveHalfwayAside(
         state: PaykitEnrollmentState,
@@ -3509,12 +3564,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         installUnreadable(state)
         whenever(store.replace(any())).thenAnswer { throw AppError("ended") }
         val service = createSut(StandardTestDispatcher(testScheduler))
-        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+        withHost(onLoad = { throw unreadable() }) { _, enrollment ->
             stubEnrolling(enrollment) { throw unreadable() }
             start(service)
         }
         verify(store).replace("0102-1")
         clearInvocations(store)
+        whenever(store.exists).thenReturn(false)
         whenever(store.asideName("0102")).thenReturn("0102-2")
         doNothing().whenever(store).replace(any())
     }
