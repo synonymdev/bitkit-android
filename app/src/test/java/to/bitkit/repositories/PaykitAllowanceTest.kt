@@ -21,13 +21,13 @@ import com.synonym.paykit.PaymentOccurrenceRecord
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.Network
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.test.BaseUnitTest

@@ -1,7 +1,7 @@
 package to.bitkit.services
 
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.repositories.WatchOnlyAccountError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

@@ -22,7 +22,6 @@ import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -41,6 +40,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.di.json
 import to.bitkit.models.ConvertedAmount
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.QuickPayLedgerRecord
 import to.bitkit.models.QuickPayRecordPhase
@@ -1014,7 +1014,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         }.doSuspendableAnswer { Result.failure(PaymentPendingException(hash)) }
         whenever { lightningRepo.settledSparkSendEvent(hash) }
-            .thenReturn(Event.PaymentSuccessful("pid", hash, null, null))
+            .thenReturn(PaymentEvent.Successful("pid", hash, null, null))
         val session = QuickPaySession()
 
         sut.attach(session).test {

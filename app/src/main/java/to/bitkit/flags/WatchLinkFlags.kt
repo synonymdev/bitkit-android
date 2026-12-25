@@ -1,6 +1,6 @@
 package to.bitkit.flags
 
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 
 object WatchLinkFlags {
     /**

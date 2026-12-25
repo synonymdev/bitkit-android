@@ -2,8 +2,8 @@ package to.bitkit.ext
 
 import android.content.Context
 import breez_sdk_spark.SdkException
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SendFailureDetails
 import to.bitkit.services.SparkError
 import to.bitkit.utils.LdkError

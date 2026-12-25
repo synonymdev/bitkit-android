@@ -17,12 +17,12 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.env.Env
+import to.bitkit.models.Network
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo

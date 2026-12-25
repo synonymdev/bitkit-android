@@ -16,10 +16,10 @@ import org.junit.After
 import org.junit.AfterClass
 import org.junit.BeforeClass
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.ext.nowMillis
 import to.bitkit.models.ElectrumProtocol
 import to.bitkit.models.ElectrumServer
+import to.bitkit.models.Network
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import java.io.BufferedReader

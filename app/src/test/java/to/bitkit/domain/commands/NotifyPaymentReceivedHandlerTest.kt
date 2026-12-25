@@ -22,8 +22,10 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.models.ConvertedAmount
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
@@ -108,7 +110,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `lightning payment returns ShowSheet`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -136,7 +138,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `lightning payment returns ShowNotification when includeNotification is true`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -255,7 +257,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `lightning payment does not call onchain-specific methods`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -272,7 +274,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `lightning payment returns Skip when already seen`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -290,7 +292,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `lightning payment returns Skip when paymentId is null`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn null
@@ -306,7 +308,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `recordPresentation keeps the claim when marking as seen fails`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -322,7 +324,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `present retains the claim after marking as seen succeeds`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { paymentId } doReturn "paymentId123"
         }
         val command = NotifyPaymentReceived.Command.Lightning(event = event)
@@ -338,7 +340,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `invoke returns Skip after the payment presentation is claimed`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { amountMsat } doReturn 1000000uL
             on { paymentHash } doReturn "hash123"
             on { paymentId } doReturn "paymentId123"
@@ -354,7 +356,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
     @Test
     fun `claimPresentation leaves the payment available when presentation is not allowed`() = test {
-        val event = mock<Event.PaymentReceived> {
+        val event = mock<PaymentEvent.Received> {
             on { paymentId } doReturn "paymentId123"
         }
         val command = NotifyPaymentReceived.Command.Lightning(event = event)
@@ -643,12 +645,14 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
     @Test
     fun `from maps a confirmed onchain event to a confirmed-only command`() {
         val details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList())
-        val event = Event.OnchainTransactionConfirmed(
-            txid = "txidMapped",
-            blockHash = "blockHash",
-            blockHeight = 100u,
-            confirmationTime = 1_700_000_000uL,
-            details = details,
+        val event = LdkNodeEvent(
+            Event.OnchainTransactionConfirmed(
+                txid = "txidMapped",
+                blockHash = "blockHash",
+                blockHeight = 100u,
+                confirmationTime = 1_700_000_000uL,
+                details = details,
+            ),
         )
 
         val command = NotifyPaymentReceived.Command.from(event, includeNotification = true)

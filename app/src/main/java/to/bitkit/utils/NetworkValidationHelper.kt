@@ -1,6 +1,6 @@
 package to.bitkit.utils
 
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 
 /**
  * Helper for validating Bitcoin network compatibility of addresses and invoices

@@ -3,9 +3,14 @@ package to.bitkit.models
 import com.synonym.bitkitcore.JadeNetwork
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.TrezorCoinType
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.utils.AppError
 import com.synonym.bitkitcore.Network as BitkitCoreNetwork
+
+/**
+ * The bitcoin network the app runs on. Its names are part of storage paths, backup keys and saved records, so they
+ * must not change.
+ */
+enum class Network { BITCOIN, TESTNET, SIGNET, REGTEST }
 
 fun Network.networkUiText(): String = when (this) {
     Network.BITCOIN -> "Mainnet"
@@ -43,7 +48,7 @@ fun Network.toCoreNetworkType(): NetworkType = when (this) {
     Network.REGTEST -> NetworkType.REGTEST
 }
 
-fun NetworkType.toLdkNetwork(): Network = when (this) {
+fun NetworkType.toNetwork(): Network = when (this) {
     NetworkType.BITCOIN -> Network.BITCOIN
     NetworkType.TESTNET -> Network.TESTNET
     NetworkType.SIGNET -> Network.SIGNET

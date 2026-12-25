@@ -1,7 +1,7 @@
 package to.bitkit.flags
 
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 

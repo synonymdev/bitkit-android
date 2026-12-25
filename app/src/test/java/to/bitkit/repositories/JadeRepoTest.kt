@@ -23,7 +23,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -43,6 +42,7 @@ import to.bitkit.env.Env
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
+import to.bitkit.models.Network
 import to.bitkit.models.TransportType
 import to.bitkit.services.JadeService
 import to.bitkit.services.JadeTransport

@@ -9,10 +9,10 @@ import breez_sdk_spark.RecoveryFunding
 import breez_sdk_spark.RecoveryTxKind
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import to.bitkit.models.FeeRate
+import to.bitkit.models.Network
 import to.bitkit.utils.SignedTransactionId
 import kotlin.random.Random
 import kotlin.test.assertContentEquals

@@ -23,7 +23,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -43,6 +42,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -67,8 +67,8 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn contacts }
-    private val nodeEvents = MutableSharedFlow<Event>()
-    private val lightningRepo = mock<LightningRepo> { on { nodeEvents } doReturn nodeEvents }
+    private val paymentEvents = MutableSharedFlow<PaymentEvent>()
+    private val lightningRepo = mock<LightningRepo> { on { paymentEvents } doReturn paymentEvents }
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private lateinit var sut: PubkySwapsRouteRepo
@@ -413,7 +413,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             sut.resumeUnfinishedSwaps()
             runCurrent()
-            nodeEvents.emit(Event.PaymentFailed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
+            paymentEvents.emit(PaymentEvent.Failed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
             runCurrent()
             val callsAtFailure = calls
             advanceTimeBy(10.minutes)
@@ -465,7 +465,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             // A restore tracks the swap with no hold payment on record, so the failure event matches nothing.
             cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
-            nodeEvents.emit(Event.PaymentFailed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
+            paymentEvents.emit(PaymentEvent.Failed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
             runCurrent()
             val claim = sut.awaitClaim(SWAP_ID)
             val cache = cacheData.value

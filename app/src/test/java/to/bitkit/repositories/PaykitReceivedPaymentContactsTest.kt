@@ -12,12 +12,11 @@ import com.synonym.paykit.PaymentRequestRecord
 import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
 import org.junit.Test
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Currency
-import org.lightningdevkit.ldknode.Network
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -251,10 +250,8 @@ class PaykitReceivedPaymentContactsTest {
     private fun index(vararg records: PaymentRequestRecord) =
         PaykitReceivedPaymentContacts.from(records.toList(), Network.REGTEST) { value ->
             require(value == INVOICE || value == MAINNET_INVOICE)
-            mock<Bolt11Invoice> {
-                on { currency() }.thenReturn(if (value == INVOICE) Currency.REGTEST else Currency.BITCOIN)
-                on { paymentHash() }.thenReturn(HASH)
-            }
+            val network = if (value == INVOICE) Network.REGTEST else Network.BITCOIN
+            Bolt11(paymentHash = HASH, amountMsat = null, network = network, routeHintChannelIds = emptyList())
         }
 
     private fun withDecoder(block: () -> Unit) {

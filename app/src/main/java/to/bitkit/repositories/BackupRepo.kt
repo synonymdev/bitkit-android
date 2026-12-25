@@ -114,7 +114,7 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
 import to.bitkit.models.tagRowIds
-import to.bitkit.models.toLdkNetwork
+import to.bitkit.models.toNetwork
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
@@ -2369,7 +2369,7 @@ class BackupRepo @Inject constructor(
                     walletIndex,
                 )
                 val recipient = coreService.validateBitcoinAddress(attempt.address)
-                require(!NetworkValidationHelper.isNetworkMismatch(recipient.network.toLdkNetwork(), Env.network)) {
+                require(!NetworkValidationHelper.isNetworkMismatch(recipient.network.toNetwork(), Env.network)) {
                     "Restored payment recipient is on another network"
                 }
                 check(backupWalletIndex() == walletIndex) { "Backup wallet changed during restore" }

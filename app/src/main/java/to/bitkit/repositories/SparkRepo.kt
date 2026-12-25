@@ -53,9 +53,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.PaymentFailureReason
-import org.lightningdevkit.ldknode.PaymentId
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -69,6 +66,8 @@ import to.bitkit.ext.create
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
@@ -97,7 +96,7 @@ import breez_sdk_spark.PaymentType as SparkPaymentType
 /**
  * Lightning without channels, through the Breez SDK on Spark. Savings to Spending funds this wallet,
  * receives fall back to it when no channel has the inbound capacity, and sends fall back to it when no
- * channel has the outbound capacity. Its payments surface as ldk-node [Event]s through [nodeEvents], so the
+ * channel has the outbound capacity. Its payments surface as [PaymentEvent]s through [paymentEvents], so the
  * receive and send flows built on node events work for both rails.
  */
 @Singleton
@@ -296,8 +295,8 @@ class SparkRepo @Inject constructor(
     private val _state = MutableStateFlow(SparkState(isSupported = sparkService.isSupported))
     val state: StateFlow<SparkState> = _state.asStateFlow()
 
-    private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
-    val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
+    private val _paymentEvents = MutableSharedFlow<PaymentEvent>(extraBufferCapacity = 64)
+    val paymentEvents: SharedFlow<PaymentEvent> = _paymentEvents.asSharedFlow()
 
     private val _exitStateGeneration = MutableStateFlow(0L)
     private val _withdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -658,7 +657,7 @@ class SparkRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         maxTotalFeeMsat: ULong? = null,
         onBeforeSend: suspend () -> Boolean = { true },
-    ): Result<PaymentId> = withContext(bgDispatcher) {
+    ): Result<String> = withContext(bgDispatcher) {
         runSuspendCatching {
             ensurePaymentDeadline(paymentDeadlineAt)
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
@@ -865,7 +864,7 @@ class SparkRepo @Inject constructor(
         }
         if (wasHeld && reportedSendIds.add(payment.id)) {
             recordActivity(payment, isOwnAttempt = true)
-            payment.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            payment.toPaymentEvent()?.let { _paymentEvents.emit(it) }
         }
         // Spark's failure event during its send call was left to this result, so the result reports it.
         if (payment.status == PaymentStatus.FAILED) {
@@ -1004,8 +1003,8 @@ class SparkRepo @Inject constructor(
             SparkLightningSend.NotFound -> {
                 // A retry that entered Spark's send call since the hold was taken reports its own outcome.
                 if (!sendsInFlight.containsKey(key)) {
-                    _nodeEvents.emit(
-                        Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.UNEXPECTED_ERROR)
+                    _paymentEvents.emit(
+                        PaymentEvent.Failed(paymentHash, paymentHash, PaymentFailureReason.UNEXPECTED_ERROR)
                     )
                 }
             }
@@ -1040,18 +1039,18 @@ class SparkRepo @Inject constructor(
         when {
             // Spark's event for the same payment, which can follow a reconnect, reports nothing either.
             !isReported -> Unit
-            listed == null -> settledSendEvent(paymentHash)?.let { _nodeEvents.emit(it) }
+            listed == null -> settledSendEvent(paymentHash)?.let { _paymentEvents.emit(it) }
             // A retry started after the hold was taken reads as pending, and its own event reports it.
             listed.status == PaymentStatus.PENDING -> Unit
             // A retry that entered Spark's send call since the hold was taken reports its own outcome.
             listed.status == PaymentStatus.FAILED && isHeldFrom(listed) -> Unit
             // The send's own outcome is claimed, so Spark's event for the same payment reports nothing more.
-            listed === own -> if (reportedSendIds.add(own.id)) own.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            listed === own -> if (reportedSendIds.add(own.id)) own.toPaymentEvent()?.let { _paymentEvents.emit(it) }
             // A paid attempt is claimed, so Spark's event for the same payment reports nothing more.
             listed.status == PaymentStatus.COMPLETED ->
-                if (reportedSendIds.add(listed.id)) listed.toNodeEvent()?.let { _nodeEvents.emit(it) }
+                if (reportedSendIds.add(listed.id)) listed.toPaymentEvent()?.let { _paymentEvents.emit(it) }
             // Another attempt's failure ends the send at its expiry, so it claims no payment.
-            else -> listed.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            else -> listed.toPaymentEvent()?.let { _paymentEvents.emit(it) }
         }
     }
 
@@ -2324,7 +2323,7 @@ class SparkRepo @Inject constructor(
      * The completion event of a Spark Lightning send that has already settled. A Spark-to-Spark payment settles inside
      * the send call, so its event can fire before the caller starts watching for it.
      */
-    suspend fun settledSendEvent(paymentHash: String): Event? = withContext(bgDispatcher) {
+    suspend fun settledSendEvent(paymentHash: String): PaymentEvent? = withContext(bgDispatcher) {
         if (!sparkService.isConnected) return@withContext null
         // Read before the list, so a hold its success event ends while the list is read still keeps it pending.
         val held = sendHold(paymentHash.lowercase())
@@ -2335,7 +2334,7 @@ class SparkRepo @Inject constructor(
             // A send in doubt or in Spark's send call is pending until Spark settles it, so a listed failure, which
             // may be an earlier attempt's, settles nothing yet.
             ?.takeUnless { it.status == PaymentStatus.FAILED && isHeldFrom(it, held) }
-            ?.toNodeEvent()
+            ?.toPaymentEvent()
     }
 
     /**
@@ -2899,7 +2898,7 @@ class SparkRepo @Inject constructor(
         if (isRetried) return
         // The poll may have reported this payment's outcome already.
         if (payment.sendHash() != null && !reportedSendIds.add(payment.id)) return
-        payment.toNodeEvent()?.let { _nodeEvents.emit(it) }
+        payment.toPaymentEvent()?.let { _paymentEvents.emit(it) }
     }
 
     /**
@@ -3065,22 +3064,22 @@ class SparkRepo @Inject constructor(
             .getOrNull()
     }
 
-    private fun Payment.toNodeEvent(): Event? {
+    private fun Payment.toPaymentEvent(): PaymentEvent? {
         val lightning = details as? PaymentDetails.Lightning ?: return null
         val hash = lightning.htlcDetails.paymentHash
         val amountMsat = amount.toLong().toULong() * MSATS_PER_SAT
         return when (paymentType to status) {
             SparkPaymentType.RECEIVE to PaymentStatus.COMPLETED ->
-                Event.PaymentReceived(hash, hash, amountMsat, emptyList())
+                PaymentEvent.Received(hash, hash, amountMsat)
             SparkPaymentType.SEND to PaymentStatus.COMPLETED ->
-                Event.PaymentSuccessful(
+                PaymentEvent.Successful(
                     hash,
                     hash,
                     lightning.htlcDetails.preimage,
                     fees.toLong().toULong() * MSATS_PER_SAT
                 )
             SparkPaymentType.SEND to PaymentStatus.FAILED ->
-                Event.PaymentFailed(hash, hash, PaymentFailureReason.UNEXPECTED_ERROR)
+                PaymentEvent.Failed(hash, hash, PaymentFailureReason.UNEXPECTED_ERROR)
             else -> null
         }
     }

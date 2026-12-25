@@ -4,7 +4,6 @@ package to.bitkit.models
 
 import com.synonym.bitkitcore.AccountType
 import com.synonym.bitkitcore.AddressType
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
 
 data class AddressTypeInfo(

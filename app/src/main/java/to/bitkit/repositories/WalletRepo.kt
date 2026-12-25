@@ -30,10 +30,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.WordCount
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -53,7 +51,11 @@ import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.AddressModel
 import to.bitkit.models.BalanceState
+import to.bitkit.models.Bolt11
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
+import to.bitkit.models.LdkNodeEvent
+import to.bitkit.models.NodeEvent
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
@@ -668,14 +670,15 @@ class WalletRepo @Inject constructor(
     }
 
     suspend fun refreshBip21ForEvent(
-        event: Event,
+        event: NodeEvent,
         settledReceiveInvoice: SettledReceiveInvoice? = null,
         settledReceiveAddress: SettledReceiveAddress? = null,
     ) {
         val trackPending = synchronized(receiveUpdateStatusLock) {
             val cacheLoadPending = pendingReceiveCacheLoads > 0
             if (!shouldHandleReceiveEvent(event, settledReceiveInvoice, settledReceiveAddress, cacheLoadPending)) return
-            val track = event !is Event.OnchainTransactionReceived || cacheLoadPending
+            val isOnchainReceive = (event as? LdkNodeEvent)?.event is Event.OnchainTransactionReceived
+            val track = !isOnchainReceive || cacheLoadPending
             if (track) changePendingReceiveUpdates(1)
             track
         }
@@ -689,21 +692,29 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun refreshBip21ForEventLocked(
-        event: Event,
+        event: NodeEvent,
         settledReceiveInvoice: SettledReceiveInvoice?,
         settledReceiveAddress: SettledReceiveAddress?,
     ) {
-        when (event) {
+        val ldkEvent = (event as? LdkNodeEvent)?.event
+        when (ldkEvent) {
             is Event.ChannelReady,
             is Event.ChannelClosed,
             -> lightningRepo.syncState()
             else -> Unit
         }
 
-        when (event) {
+        if (event is PaymentEvent.Received && settledReceiveInvoice != null) {
+            if (!invalidateSettledReceiveInvoice(settledReceiveInvoice.bolt11)) return
+            Logger.debug("Refreshing BIP21 for event '$event'", context = TAG)
+            updateBip21Url()
+            refreshAddressIfNeeded().getOrThrow()
+        }
+
+        when (ldkEvent) {
             is Event.ChannelReady -> {
                 // Only refresh bolt11 if we can now receive on lightning
-                Logger.debug("refreshBip21ForEvent: $event", context = TAG)
+                Logger.debug("refreshBip21ForEvent: $ldkEvent", context = TAG)
                 val state = _walletState.value
                 if (canCreateLightningInvoice(state.bip21AmountSats) && !canKeepShownSparkInvoice()) {
                     val bolt11 = lightningRepo.createInvoice(
@@ -716,26 +727,16 @@ class WalletRepo @Inject constructor(
 
             is Event.ChannelClosed -> {
                 // Clear bolt11 if we can no longer receive on lightning
-                Logger.debug("refreshBip21ForEvent: $event", context = TAG)
+                Logger.debug("refreshBip21ForEvent: $ldkEvent", context = TAG)
                 if (!canCreateLightningInvoice(_walletState.value.bip21AmountSats)) {
                     setBolt11Locked("")
                 }
             }
 
-            is Event.PaymentReceived if settledReceiveInvoice != null -> {
-                val settledBolt11 = settledReceiveInvoice.bolt11
-                if (!invalidateSettledReceiveInvoice(settledBolt11)) return
-                Logger.debug("Refreshing BIP21 for event '$event'", context = TAG)
-                updateBip21Url()
-                refreshAddressIfNeeded().getOrThrow()
-            }
-
-            is Event.PaymentReceived -> Unit
-
             is Event.OnchainTransactionReceived if settledReceiveAddress != null -> {
                 val settledAddress = settledReceiveAddress.address
                 if (!invalidateSettledReceiveAddress(settledAddress)) return
-                Logger.debug("Refreshing BIP21 for event '$event'", context = TAG)
+                Logger.debug("Refreshing BIP21 for event '$ldkEvent'", context = TAG)
                 refreshReusableReceiveAddressLocked()
             }
 
@@ -746,16 +747,18 @@ class WalletRepo @Inject constructor(
     }
 
     private fun shouldHandleReceiveEvent(
-        event: Event,
+        event: NodeEvent,
         settledReceiveInvoice: SettledReceiveInvoice?,
         settledReceiveAddress: SettledReceiveAddress?,
         cacheLoadPending: Boolean,
     ): Boolean {
-        return when (event) {
-            is Event.ChannelReady, is Event.ChannelClosed -> true
-            is Event.PaymentReceived -> settledReceiveInvoice?.bolt11?.let {
+        if (event is PaymentEvent.Received) {
+            return settledReceiveInvoice?.bolt11?.let {
                 it.isNotEmpty() && (cacheLoadPending || it == getBolt11())
             } == true
+        }
+        return when ((event as? LdkNodeEvent)?.event) {
+            is Event.ChannelReady, is Event.ChannelClosed -> true
             is Event.OnchainTransactionReceived -> settledReceiveAddress?.address?.let {
                 it.isNotEmpty() && (cacheLoadPending || it == getOnchainAddress())
             } == true
@@ -862,7 +865,7 @@ class WalletRepo @Inject constructor(
             }) {
                 profileRemovalStore.requireWalletAvailable()
                 lightningRepo.setRecoveryMode(enabled = false)
-                val mnemonic = generateEntropyMnemonic()
+                val mnemonic = coreService.onchain.generateMnemonic()
                 keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
                 if (bip39Passphrase != null) {
                     keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
@@ -1117,7 +1120,7 @@ class WalletRepo @Inject constructor(
         val paymentHash = if (bolt11.isEmpty()) {
             ""
         } else {
-            runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }
+            runCatching { Bolt11.parse(bolt11).paymentHash }
                 .onFailure { Logger.error("Failed to parse receive invoice", it, context = TAG) }
                 .getOrDefault("")
         }
@@ -1364,10 +1367,6 @@ class WalletRepo @Inject constructor(
             is Scanner.Lightning -> decoded.invoice.paymentHash.toHex()
             else -> null
         }
-    }
-
-    private fun generateEntropyMnemonic(): String {
-        return org.lightningdevkit.ldknode.generateEntropyMnemonic(wordCount = WordCount.WORDS12)
     }
 
     private companion object {

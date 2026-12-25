@@ -4,7 +4,7 @@ import com.synonym.bitkitcore.validateBitcoinAddress
 import to.bitkit.async.ServiceQueue
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.toLdkNetwork
+import to.bitkit.models.toNetwork
 import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.hasRequiredParam
 import to.bitkit.utils.NetworkValidationHelper
@@ -57,7 +57,7 @@ private fun hasPayableAddress(uri: String): Boolean {
     val lowercase = address.lowercase()
     val normalized = if (BECH32_ADDRESS_PREFIXES.any(lowercase::startsWith)) lowercase else address
     val network = runCatching { validateBitcoinAddress(normalized).network }.getOrNull() ?: return false
-    return !NetworkValidationHelper.isNetworkMismatch(network.toLdkNetwork(), Env.network)
+    return !NetworkValidationHelper.isNetworkMismatch(network.toNetwork(), Env.network)
 }
 
 /**

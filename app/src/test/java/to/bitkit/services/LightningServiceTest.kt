@@ -35,7 +35,6 @@ import org.lightningdevkit.ldknode.FeeRate
 import org.lightningdevkit.ldknode.KeychainKind
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.LogRecord
-import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NetworkGraph
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
@@ -114,6 +113,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 import com.synonym.bitkitcore.AddressType as BitkitAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
+import org.lightningdevkit.ldknode.Network as LdkNetwork
 import org.lightningdevkit.ldknode.PreparedOnchainSend as NativePreparedOnchainSend
 
 private const val VERIFY_TIMEOUT_MS = 2_000L
@@ -1081,7 +1081,7 @@ class LightningServiceTest : BaseUnitTest() {
             releaseEvent.await()
         }
         // The handler stops the node from inside the listener job; the loop then exits on the flag.
-        val handler: NodeEventHandler = { sut.stop() }
+        val handler: LdkEventHandler = { sut.stop() }
 
         sut.startEventListener(handler)
         releaseEvent.complete(event)
@@ -1111,7 +1111,7 @@ class LightningServiceTest : BaseUnitTest() {
             if (++polls == 1) firstEvent.await() else secondEvent.await()
         }
         var handlerCalls = 0
-        val handler: NodeEventHandler = {
+        val handler: LdkEventHandler = {
             when (++handlerCalls) {
                 1 -> sut.startEventListener { } // re-arm from inside the listener; must not kill it
                 2 -> sut.stop() // reached only if the listener survived; also terminates the loop
@@ -1142,7 +1142,7 @@ class LightningServiceTest : BaseUnitTest() {
             releaseEvent.await()
         }
         // Simulate a concurrent start(): swap in a new node with the listener flag still on.
-        val handler: NodeEventHandler = { sut.node = newNode }
+        val handler: LdkEventHandler = { sut.node = newNode }
 
         sut.startEventListener(handler)
         releaseEvent.complete(Event.PaymentSuccessful(null, "hash", null, null))
@@ -1409,7 +1409,7 @@ class LightningServiceTest : BaseUnitTest() {
         val lspNodeIds = listOf("lspNodeId")
         val base = Config(
             storageDirPath = "",
-            network = Network.REGTEST,
+            network = LdkNetwork.BITCOIN,
             listeningAddresses = null,
             announcementAddresses = null,
             nodeAlias = null,
@@ -1433,6 +1433,7 @@ class LightningServiceTest : BaseUnitTest() {
         assertTrue(config.trustedPeers0conf.isEmpty())
         assertEquals(emptyList(), config.anchorChannelsConfig?.trustedPeersNoReserve)
         assertEquals(1uL, config.anchorChannelsConfig?.perChannelReserveSats)
+        assertEquals(Env.network.name, config.network.name)
     }
 
     @Test
@@ -1722,7 +1723,7 @@ class LightningServiceTest : BaseUnitTest() {
 
     private fun buildConfig(accounts: List<OnchainWalletAccountConfig>) = Config(
         storageDirPath = "",
-        network = Network.REGTEST,
+        network = LdkNetwork.REGTEST,
         listeningAddresses = null,
         announcementAddresses = null,
         nodeAlias = null,

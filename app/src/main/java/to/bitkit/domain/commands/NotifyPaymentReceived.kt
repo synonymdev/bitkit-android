@@ -2,8 +2,11 @@ package to.bitkit.domain.commands
 
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.TransactionDetails
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NotificationDetails
+import to.bitkit.models.PaymentEvent
 
 sealed interface NotifyPaymentReceived {
 
@@ -11,7 +14,7 @@ sealed interface NotifyPaymentReceived {
         val includeNotification: Boolean
 
         data class Lightning(
-            val event: Event.PaymentReceived,
+            val event: PaymentEvent.Received,
             override val includeNotification: Boolean = false,
         ) : Command
 
@@ -31,13 +34,19 @@ sealed interface NotifyPaymentReceived {
         }
 
         companion object {
-            fun from(event: Event, includeNotification: Boolean = false): Command? =
+            fun from(event: NodeEvent, includeNotification: Boolean = false): Command? =
                 when (event) {
-                    is Event.PaymentReceived -> Lightning(
+                    is PaymentEvent.Received -> Lightning(
                         event = event,
                         includeNotification = includeNotification,
                     )
 
+                    is LdkNodeEvent -> from(event.event, includeNotification)
+                    is PaymentEvent.Successful, is PaymentEvent.Failed -> null
+                }
+
+            private fun from(event: Event, includeNotification: Boolean): Command? =
+                when (event) {
                     is Event.OnchainTransactionReceived -> Onchain(
                         txid = event.txid,
                         details = event.details,

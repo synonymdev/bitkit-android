@@ -6,10 +6,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import org.lightningdevkit.ldknode.LogLevel
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.BuildConfig
 import to.bitkit.BuildConfig.VERSION_NAME
 import to.bitkit.ext.ensureDir
+import to.bitkit.models.Network
 import to.bitkit.utils.Logger
 import java.io.File
 import kotlin.io.path.Path

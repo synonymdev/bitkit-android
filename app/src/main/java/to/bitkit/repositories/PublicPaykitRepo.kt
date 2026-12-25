@@ -14,18 +14,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.toCoreNetwork
-import to.bitkit.models.toLdkNetwork
+import to.bitkit.models.toNetwork
 import to.bitkit.nfc.isAddresslessRequest
 import to.bitkit.nfc.reachesLnurlFallback
 import to.bitkit.services.CoreService
@@ -219,7 +219,7 @@ class PublicPaykitRepo @Inject constructor(
         fun hasLightningRouteHints(bolt11: String): Boolean =
             lightningRouteHintsValidator?.invoke(bolt11)
                 ?: runCatching {
-                    Bolt11Invoice.fromStr(bolt11).routeHints().any { it.isNotEmpty() }
+                    Bolt11.parse(bolt11).routeHintChannelIds.isNotEmpty()
                 }.getOrDefault(false)
 
         fun paymentRequest(endpoints: List<Endpoint>): String {
@@ -769,7 +769,7 @@ class PublicPaykitRepo @Inject constructor(
                 val scan = coreService.decode(endpoint.paymentRequest) as? Scanner.Lightning
                     ?: return@runSuspendCatching false
                 !scan.invoice.isExpired &&
-                    !NetworkValidationHelper.isNetworkMismatch(scan.invoice.networkType.toLdkNetwork(), Env.network)
+                    !NetworkValidationHelper.isNetworkMismatch(scan.invoice.networkType.toNetwork(), Env.network)
             }
             MethodId.Lnurl -> coreService.decode(endpoint.paymentRequest) is Scanner.LnurlPay
             MethodId.P2tr,
@@ -780,7 +780,7 @@ class PublicPaykitRepo @Inject constructor(
                 val scan = coreService.decode(endpoint.paymentRequest) as? Scanner.OnChain
                     ?: return@runSuspendCatching false
                 val address = validateBitcoinAddress(scan.invoice.address)
-                !NetworkValidationHelper.isNetworkMismatch(address.network.toLdkNetwork(), Env.network)
+                !NetworkValidationHelper.isNetworkMismatch(address.network.toNetwork(), Env.network)
             }
         }
     }.getOrDefault(false)

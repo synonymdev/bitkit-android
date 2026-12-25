@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.Txid
 import to.bitkit.ext.BoostType
 import to.bitkit.ext.boostType
 import to.bitkit.ext.nowTimestamp
@@ -319,7 +318,7 @@ class BoostTransactionViewModel @Inject constructor(
         )
     }
 
-    private suspend fun handleCpfpSuccess(origin: Activity.Onchain, newTxId: Txid) {
+    private suspend fun handleCpfpSuccess(origin: Activity.Onchain, newTxId: String) {
         Logger.debug("Boost successful. newTxId: $newTxId", context = TAG)
         val result = handleCPFPUpdate(origin.v1, newTxId)
         result.onFailure { error ->
@@ -394,7 +393,7 @@ class BoostTransactionViewModel @Inject constructor(
      * Handles CPFP (Child Pays For Parent) update by updating the current activity
      * and appending the child transaction ID to the parent's boostTxIds.
      */
-    private suspend fun handleCPFPUpdate(currentActivity: OnchainActivity, childTxId: Txid): Result<Unit> {
+    private suspend fun handleCPFPUpdate(currentActivity: OnchainActivity, childTxId: String): Result<Unit> {
         val updatedBoostTxIds = currentActivity.boostTxIds + childTxId
         val updatedActivity = Activity.Onchain(
             v1 = currentActivity.copy(

@@ -1,7 +1,7 @@
 package to.bitkit.repositories
 
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.repositories.SparkExitRecord.Phase
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

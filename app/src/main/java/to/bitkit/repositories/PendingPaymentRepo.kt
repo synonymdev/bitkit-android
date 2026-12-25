@@ -6,9 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
 import to.bitkit.models.NotificationDetails
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.utils.AppError
 import javax.inject.Inject
 import javax.inject.Singleton

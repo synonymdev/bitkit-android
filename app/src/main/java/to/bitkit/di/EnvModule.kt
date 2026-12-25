@@ -6,8 +6,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
+import to.bitkit.models.Network
 import to.bitkit.utils.SubscriptionClockOffset
 import java.util.Locale
 import javax.inject.Qualifier

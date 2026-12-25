@@ -30,7 +30,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
@@ -47,6 +46,7 @@ import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwNearbyDevice
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
+import to.bitkit.models.Network
 import to.bitkit.models.TransportType
 import to.bitkit.models.conflictingJade
 import to.bitkit.models.findHardwareWalletId

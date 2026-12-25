@@ -11,9 +11,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import to.bitkit.models.Network
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Instant

@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.models.SparkExitEarlierAddressBackupV1
 import to.bitkit.models.safe
 import java.io.File

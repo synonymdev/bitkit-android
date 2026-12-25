@@ -3,7 +3,7 @@ package to.bitkit.ext
 import com.synonym.bitkitcore.PaykitAmount
 import com.synonym.bitkitcore.PaykitBalance
 import com.synonym.bitkitcore.ServiceRouteLeg
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 
 /** The asset segment of bitcoin Payment Endpoint Identifiers. */
 private const val BTC_ASSET = "btc"

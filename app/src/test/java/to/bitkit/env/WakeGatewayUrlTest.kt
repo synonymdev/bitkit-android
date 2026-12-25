@@ -1,7 +1,7 @@
 package to.bitkit.env
 
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 

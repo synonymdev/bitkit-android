@@ -1,9 +1,9 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.AccountType
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
+import to.bitkit.models.Network
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.utils.ServiceError
 import java.math.BigInteger

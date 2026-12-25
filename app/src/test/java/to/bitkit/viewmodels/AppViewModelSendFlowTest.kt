@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -91,7 +92,6 @@ import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
@@ -158,14 +158,18 @@ import to.bitkit.models.FxRate
 import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwWallet
 import to.bitkit.models.HwWalletReceivedTx
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPayment
 import to.bitkit.models.PaykitRequestPricing
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.SamRockPaymentMethod
@@ -982,7 +986,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.isSparkReady).thenReturn(isSparkReady)
         whenever(lightningRepo.sparkWithdrawalSettlements).thenReturn(sparkWithdrawalSettlements)
         whenever(lightningRepo.nodeEventUpdates).thenReturn(nodeEventUpdates)
-        whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
+        whenever(lightningRepo.paymentEvents).thenReturn(nodeEventUpdates.mapNotNull { it.event as? PaymentEvent })
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
@@ -1278,6 +1282,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private suspend fun emitNodeEvent(
         event: Event,
+        settledReceiveInvoice: SettledReceiveInvoice? = null,
+        settledReceiveAddress: SettledReceiveAddress? = null,
+    ) = emitNodeEvent(LdkNodeEvent(event), settledReceiveInvoice, settledReceiveAddress)
+
+    private suspend fun emitNodeEvent(
+        event: NodeEvent,
         settledReceiveInvoice: SettledReceiveInvoice? = null,
         settledReceiveAddress: SettledReceiveAddress? = null,
     ) {
@@ -9828,7 +9838,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         setPendingContactPaymentContext(paymentHash, contactKey)
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -9879,7 +9889,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // The payment that settles has no contact.
         setActiveContactPaymentContext(nextContactKey)
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -9902,7 +9912,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         setPendingContactPaymentContext(paymentHash, "pubkycontact")
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.RETRIES_EXHAUSTED,
@@ -9935,7 +9945,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = paymentHash,
                 paymentHash = null,
                 reason = PaymentFailureReason.RETRIES_EXHAUSTED,
@@ -9964,7 +9974,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(false)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.RETRIES_EXHAUSTED,
@@ -10005,7 +10015,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = "unrelated_hash",
                 paymentPreimage = "preimage",
@@ -10073,7 +10083,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(paykitAllowanceRepo)
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = "unrelated_hash",
                 paymentPreimage = "preimage",
@@ -10120,7 +10130,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(paykitAllowanceRepo.isAutomaticPayment(paymentHash)).thenReturn(true)
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10143,7 +10153,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(toastManager)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10163,7 +10173,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(paykitAllowanceRepo.isAutomaticPayment(paymentHash)).thenReturn(true)
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10278,7 +10288,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10307,7 +10317,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10330,7 +10340,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { activityRepo.handlePaymentEvent(paymentHash) }.thenThrow(RuntimeException("core"))
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10350,7 +10360,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { activityRepo.handlePaymentEvent(paymentHash) }.thenThrow(RuntimeException("core"))
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10377,7 +10387,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10413,7 +10423,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -10457,7 +10467,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.sendEffect.test {
             emitNodeEvent(
-                Event.PaymentFailed(
+                PaymentEvent.Failed(
                     paymentId = "payment_id",
                     paymentHash = paymentHash,
                     reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10499,7 +10509,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.sendEffect.test {
             emitNodeEvent(
-                Event.PaymentFailed(
+                PaymentEvent.Failed(
                     paymentId = "payment_id",
                     paymentHash = "010203",
                     reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10531,7 +10541,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.sendEffect.test {
             emitNodeEvent(
-                Event.PaymentFailed(
+                PaymentEvent.Failed(
                     paymentId = "payment_id",
                     paymentHash = paymentHash,
                     reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10578,7 +10588,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(toastManager)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "other_id",
                 paymentHash = "deadbeef",
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10606,7 +10616,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(toastManager)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = "010203",
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10634,7 +10644,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(toastManager)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10663,7 +10673,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         clearInvocations(toastManager)
 
         emitNodeEvent(
-            Event.PaymentFailed(
+            PaymentEvent.Failed(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10691,7 +10701,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.sendEffect.test {
             emitNodeEvent(
-                Event.PaymentFailed(
+                PaymentEvent.Failed(
                     paymentId = "payment_id",
                     paymentHash = "010203",
                     reason = PaymentFailureReason.ROUTE_NOT_FOUND,
@@ -10744,11 +10754,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice("settled-invoice"),
         )
@@ -10770,11 +10779,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "first-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -10795,11 +10803,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "edited-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -10822,11 +10829,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "replaced-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -10874,11 +10880,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "cached-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -10899,11 +10904,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "cached-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -10948,11 +10952,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(replacement, sut.currentSheet.value)
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "shown-hash",
                 amountMsat = 4_000_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -11028,11 +11031,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "unrelated-payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -11375,11 +11377,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice("settled-invoice"),
         )
@@ -11783,11 +11784,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -11821,7 +11821,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
         useRealReceiveHandler()
 
-        val event = Event.PaymentReceived(paymentId, paymentHash, 11_000uL, emptyList())
+        val event = PaymentEvent.Received(paymentId, paymentHash, 11_000uL)
         emitNodeEvent(event)
         advanceUntilIdle()
 
@@ -11864,7 +11864,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
         useRealReceiveHandler()
 
-        val event = Event.PaymentReceived(paymentId, "payment-hash", 1_000uL, emptyList())
+        val event = PaymentEvent.Received(paymentId, "payment-hash", 1_000uL)
         emitNodeEvent(event)
         runCurrent()
         verify(activityRepo).notifyPaymentActivityChanged()
@@ -11898,8 +11898,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
         useRealReceiveHandler()
 
-        val event = Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList())
-        val nextEvent = Event.PaymentReceived(nextPaymentId, nextPaymentHash, 2_000uL, emptyList())
+        val event = PaymentEvent.Received(paymentId, paymentHash, 1_000uL)
+        val nextEvent = PaymentEvent.Received(nextPaymentId, nextPaymentHash, 2_000uL)
         emitNodeEvent(event)
         runCurrent()
         sut.enabledTransactionSheet(false)
@@ -11913,7 +11913,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.enabledTransactionSheet(true)
         advanceUntilIdle()
-        emitNodeEvent(Event.PaymentReceived(laterPaymentId, laterPaymentHash, 3_000uL, emptyList()))
+        emitNodeEvent(PaymentEvent.Received(laterPaymentId, laterPaymentHash, 3_000uL))
         advanceUntilIdle()
 
         assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
@@ -11953,7 +11953,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         isRestoringPubkySession.value = true
         useRealReceiveHandler()
 
-        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        emitNodeEvent(PaymentEvent.Received(paymentId, paymentHash, 1_000uL))
         advanceUntilIdle()
         assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
         verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any(), any())
@@ -11986,7 +11986,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
         useRealReceiveHandler()
 
-        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        emitNodeEvent(PaymentEvent.Received(paymentId, paymentHash, 1_000uL))
         runCurrent()
         isStoredIdentityCurrent = false
         signIn = PubkySignIn(testPublicKey, 1L)
@@ -12013,7 +12013,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             Result.success(Unit)
         }
 
-        emitNodeEvent(Event.PaymentReceived("payment-id", paymentHash, 1_000uL, emptyList()))
+        emitNodeEvent(PaymentEvent.Received("payment-id", paymentHash, 1_000uL))
         val isStillCurrent = refreshAdmission.await()
         assertTrue(isStillCurrent())
 
@@ -12058,11 +12058,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -12085,11 +12084,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         App.currentActivity = CurrentActivity()
 
         emitNodeEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
         )
         advanceUntilIdle()
@@ -12112,11 +12110,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            event = Event.PaymentReceived(
+            event = PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice("settled-invoice"),
         )
@@ -12147,11 +12144,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         emitNodeEvent(
-            event = Event.PaymentReceived(
+            event = PaymentEvent.Received(
                 paymentId = "payment-id",
                 paymentHash = "payment-hash",
                 amountMsat = 1_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice("settled-invoice"),
         )
@@ -14489,7 +14485,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14526,7 +14522,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 1_000u)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14559,7 +14555,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getString(R.string.wallet__send_quickpay__already_paid)).thenReturn("Already paid")
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14596,7 +14592,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14624,7 +14620,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14650,7 +14646,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14697,7 +14693,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -14902,7 +14898,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             Result.success(paymentHash)
         }
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23193,7 +23189,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23212,7 +23208,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23244,7 +23240,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
         // Spark's success was handled after the send returned pending, before the send screen tracked it.
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23279,7 +23275,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // The send screen moved on to a payment to a contact before the pending send's success was read.
         whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenAnswer {
             setActiveContactPaymentContext(nextContactKey)
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23380,7 +23376,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23401,7 +23397,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -23445,7 +23441,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
         emitNodeEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
                 paymentPreimage = "preimage",
@@ -24486,11 +24482,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         clearInvocations(paykitPaymentRequestRepo, publicPaykitRepo, paykitPaymentProofRepo, activityRepo)
 
-        emitNodeEvent(Event.PaymentSuccessful("success-id", "success-hash", "preimage", 10uL))
+        emitNodeEvent(PaymentEvent.Successful("success-id", "success-hash", "preimage", 10uL))
         runCurrent()
-        emitNodeEvent(Event.PaymentFailed("failure-id", "failure-hash", PaymentFailureReason.RETRIES_EXHAUSTED))
+        emitNodeEvent(PaymentEvent.Failed("failure-id", "failure-hash", PaymentFailureReason.RETRIES_EXHAUSTED))
         runCurrent()
-        emitNodeEvent(Event.PaymentReceived("received-id", "received-hash", 1_000uL, emptyList()))
+        emitNodeEvent(PaymentEvent.Received("received-id", "received-hash", 1_000uL))
         runCurrent()
 
         verify(paykitPaymentProofRepo).completeLightningPayment("success-hash", "preimage")
@@ -25207,7 +25203,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(swapHoldPending(), awaitItem())
 
             emitNodeEvent(
-                Event.PaymentSuccessful(
+                PaymentEvent.Successful(
                     paymentId = SWAP_HOLD_HASH,
                     paymentHash = SWAP_HOLD_HASH,
                     paymentPreimage = "preimage",
@@ -26031,7 +26027,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     private suspend fun emitSwapHoldPaymentSuccessful() = emitNodeEvent(
-        Event.PaymentSuccessful(
+        PaymentEvent.Successful(
             paymentId = SWAP_HOLD_HASH,
             paymentHash = SWAP_HOLD_HASH,
             paymentPreimage = "preimage",
@@ -26040,7 +26036,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     private suspend fun emitSwapHoldPaymentFailed() = emitNodeEvent(
-        Event.PaymentFailed(
+        PaymentEvent.Failed(
             paymentId = SWAP_HOLD_HASH,
             paymentHash = SWAP_HOLD_HASH,
             reason = PaymentFailureReason.ROUTE_NOT_FOUND,

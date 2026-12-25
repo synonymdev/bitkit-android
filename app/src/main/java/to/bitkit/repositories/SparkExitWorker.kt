@@ -30,7 +30,6 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.async.appScope
@@ -43,6 +42,7 @@ import to.bitkit.ext.notificationManagerCompat
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BITCOIN_SYMBOL
+import to.bitkit.models.Network
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.ui.EXTRA_SPARK_EXIT
 import to.bitkit.ui.areNotificationsEnabled
