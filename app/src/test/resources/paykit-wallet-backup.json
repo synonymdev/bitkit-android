@@ -156,7 +156,9 @@
           "value": "12.34",
           "asset": "usd",
           "at": 1782133200000,
-          "kind": "paid"
+          "kind": "paid",
+          "note": "Coffee club",
+          "isAutoPaid": true
         },
         "ccccdddd-1111-4222-8333-000000000002": {
           "contact": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo",
@@ -177,7 +179,8 @@
           "value": "5",
           "asset": "usdt",
           "at": 1782324309000,
-          "kind": "received"
+          "kind": "received",
+          "note": "Concert tickets"
         }
       },
       "receipts": {

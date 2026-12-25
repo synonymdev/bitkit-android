@@ -4,6 +4,8 @@ import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
 import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
 import com.synonym.bitkitcore.LegacyPaykitReceipt
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -16,6 +18,7 @@ import java.time.OffsetDateTime
 import java.util.UUID
 
 /** A payment made or received with Paykit v0.1 on Bitkit 3.2, as the requests' history shows it. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class LegacyPaykitPayment(
     /** As `pubky` and z32. */
@@ -25,6 +28,12 @@ data class LegacyPaykitPayment(
     /** Unix milliseconds. */
     val at: Long,
     val kind: Kind,
+    /** What the payee wrote it is for, or the name of the subscription. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val note: String = "",
+    /** Whether an Allowance paid it without asking. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val isAutoPaid: Boolean = false,
 ) {
     @Serializable
     enum class Kind {
@@ -69,14 +78,16 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
             attempt.occasion() in confirmed -> LegacyPaykitPayment.Kind.PAID
             else -> LegacyPaykitPayment.Kind.PENDING
         }
-        payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind)?.let { attempt to it }
+        val isAutoPaid = attempt.isAutomatic && kind == LegacyPaykitPayment.Kind.PAID
+        payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind)
+            ?.let { attempt to it.copy(note = attempt.note.orEmpty(), isAutoPaid = isAutoPaid) }
     }
     val (failed, others) = attempts.partition { (_, payment) -> payment.kind == LegacyPaykitPayment.Kind.FAILED }
     val attempted = others.map { (attempt, _) -> attempt.occasion() }.toSet()
     val received = receipts.filter { it.preparedLocally || it.occasion() !in attempted }.mapNotNull { receipt ->
         val kind = if (receipt.preparedLocally) LegacyPaykitPayment.Kind.RECEIVED else LegacyPaykitPayment.Kind.PAID
         payment(receipt.counterparty, receipt.amount, receipt.asset, receipt.recordedAt, kind)
-            ?.let { receipt.receiptId to it }
+            ?.let { receipt.receiptId to it.copy(note = receipt.note.orEmpty()) }
     }
     fun List<Pair<LegacyPaykitPaymentAttempt, LegacyPaykitPayment>>.byId() =
         map { (attempt, payment) -> attempt.attemptId to payment }

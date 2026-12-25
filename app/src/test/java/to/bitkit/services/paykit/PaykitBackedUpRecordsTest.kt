@@ -814,13 +814,15 @@ class PaykitBackedUpRecordsTest {
             LegacyPaykitPayment(contact, value, asset, at, kind)
         val payments = mapOf(
             "ccccdddd-1111-4222-8333-000000000001" to
-                payment(alice, "12.34", "usd", 1_782_133_200_000, LegacyPaykitPayment.Kind.PAID),
+                payment(alice, "12.34", "usd", 1_782_133_200_000, LegacyPaykitPayment.Kind.PAID)
+                    .copy(note = "Coffee club", isAutoPaid = true),
             "ccccdddd-1111-4222-8333-000000000002" to
                 payment(nameless, "0.00015", "btc", 1_782_203_400_250, LegacyPaykitPayment.Kind.PENDING),
             "ccccdddd-1111-4222-8333-000000000004" to
                 payment(nameless, "0.0002", "btc", 1_782_203_300_000, LegacyPaykitPayment.Kind.FAILED),
             "ddddaabb-1111-4222-8333-000000000003" to
-                payment(alice, "5", "usdt", 1_782_324_309_000, LegacyPaykitPayment.Kind.RECEIVED),
+                payment(alice, "5", "usdt", 1_782_324_309_000, LegacyPaykitPayment.Kind.RECEIVED)
+                    .copy(note = "Concert tickets"),
         )
         val (receipt, period) = listOf("6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67", "ddddaabb-1111-4222-8333-000000000005")
         val receipts = listOf(

@@ -43,6 +43,32 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
+    fun `a payment keeps its note, and that an Allowance made it, however old it is`() {
+        val old = state(
+            listOf(
+                legacyAttempt("period", ALICE, "r", JUNE, isAutomatic = true, note = "Coffee club"),
+                legacyAttempt("by hand", ALICE, note = "Lunch"),
+                legacyAttempt("no message", ALICE),
+                legacyAttempt("open", ALICE, outcome = LegacyPaykitPaymentOutcome.UNRESOLVED, isAutomatic = true),
+            ),
+            legacyReceipt("received", BOB, preparedLocally = true, note = "Concert tickets"),
+        )
+
+        val shown = old.payments().mapValues { (_, payment) -> payment.note to payment.isAutoPaid }
+
+        assertEquals(
+            mapOf(
+                "period" to ("Coffee club" to true),
+                "by hand" to ("Lunch" to false),
+                "no message" to ("" to false),
+                "open" to ("" to false),
+                "received" to ("Concert tickets" to false),
+            ),
+            shown,
+        )
+    }
+
+    @Test
     fun `only an unresolved payment without the payee's receipt is pending`() {
         val old = state(
             listOf(
