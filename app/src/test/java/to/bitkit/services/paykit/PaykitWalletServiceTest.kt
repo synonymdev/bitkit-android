@@ -4903,6 +4903,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(service.isPaused.value)
         verifyBlocking(wallet, times(1)) { receive() }
         verify(contactLists).forgetAll()
+        // So a store that can't be read later is known to be the other phone's to go on with.
+        verify(storeBackups).forgetSent()
     }
 
     @Test

@@ -14,9 +14,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -28,9 +33,12 @@ import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitStoreBackupsTest : BaseUnitTest() {
@@ -40,8 +48,18 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         private val BYTES = byteArrayOf(3)
     }
 
-    private val remote = mock<PaykitStoreBackupStore>()
-    private val sut = PaykitStoreBackups(remote, testDispatcher)
+    private val remote = mock<PaykitStoreBackupStore> { onBlocking { save(any(), any()) } doReturn true }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val sut by lazy { createSut() }
+
+    private fun createSut() = PaykitStoreBackups(
+        remote,
+        PaykitJsonFile(File(folder.root, "backed-up.json"), ListSerializer(String.serializer())) { emptyList() },
+        testDispatcher,
+    )
 
     private suspend fun wallet(appId: ByteArray = APP_ID) = mock<NativeWallet>().also {
         whenever(it.appId()).thenReturn(appId)
@@ -157,7 +175,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val uploading = CompletableDeferred<Unit>()
         whenever { remote.save(any(), any()) }.doSuspendableAnswer {
             uploading.await()
-            order += "saved"
+            order.add("saved")
         }
         whenever { remote.remove(IDENTITY, APP_ID, 1uL, 4uL) }.doSuspendableAnswer { order += "removed" }
         sut.onRead(wallet(), report(4uL))
@@ -298,6 +316,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         whenever(remote.save(any(), any())).doSuspendableAnswer {
             underWay.await()
             ended += 1
+            true
         }
         val first = launch { sut.upload() }
         runCurrent()
@@ -311,6 +330,74 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         last.join()
         assertEquals(2, ended)
         verifyBlocking(wallet, times(2)) { backup() }
+    }
+
+    private fun copy(bytes: ByteArray) = PaykitStoreCopy(APP_ID, 1uL, 4uL, bytes)
+
+    /** Uploads [bytes] to a server that answers as [save] does. */
+    private suspend fun upload(bytes: ByteArray, save: () -> Boolean) {
+        val wallet = wallet()
+        whenever(wallet.backup()).thenReturn(bytes)
+        sut.onRead(wallet, report(4uL))
+        whenever(remote.save(any(), any())).doSuspendableAnswer { save() }
+        runCatching { sut.upload() }
+    }
+
+    @Test
+    fun `only the copy this phone stored last is its own, also after a restart`() = test {
+        assertFalse(sut.isOwn(copy(BYTES)))
+
+        upload(BYTES) { true }
+        assertTrue(sut.isOwn(copy(BYTES)))
+        assertTrue(createSut().isOwn(copy(BYTES)))
+        // Another phone that read nothing new since ends at the same place of the feed.
+        assertFalse(sut.isOwn(copy(byteArrayOf(4))))
+
+        upload(byteArrayOf(5)) { true }
+        assertTrue(sut.isOwn(copy(byteArrayOf(5))))
+        assertFalse(sut.isOwn(copy(BYTES)))
+    }
+
+    @Test
+    fun `a copy whose upload got no answer may be stored, so it is this phone's own as the one before is`() = test {
+        upload(BYTES) { true }
+
+        upload(byteArrayOf(5)) { throw AppError("offline") }
+
+        assertTrue(createSut().isOwn(copy(byteArrayOf(5))))
+        assertTrue(sut.isOwn(copy(BYTES)))
+
+        // However many get none.
+        repeat(60) { upload(byteArrayOf(6, it.toByte())) { throw AppError("offline") } }
+        assertTrue(sut.isOwn(copy(byteArrayOf(6, 59))) && sut.isOwn(copy(BYTES)))
+        assertFalse(sut.isOwn(copy(byteArrayOf(5))))
+    }
+
+    @Test
+    fun `a copy is noted before it is sent, and not kept when it gave way to another phone's`() = test {
+        var wasOwn = false
+
+        upload(BYTES) {
+            wasOwn = createSut().isOwn(copy(BYTES))
+            false
+        }
+
+        assertTrue(wasOwn)
+        assertFalse(sut.isOwn(copy(BYTES)))
+    }
+
+    @Test
+    fun `no stored copy is this phone's own once another phone goes on, or when its note can't be read`() = test {
+        upload(BYTES) { true }
+        sut.forgetSent()
+        assertFalse(createSut().isOwn(copy(BYTES)))
+
+        upload(BYTES) { true }
+        File(folder.root, "backed-up.json").writeText("not a note")
+        assertFalse(sut.isOwn(copy(BYTES)))
+        var isSent = false
+        upload(byteArrayOf(5)) { true.also { isSent = true } }
+        assertTrue(isSent, "A backup never waits for its note")
     }
 
     @Test

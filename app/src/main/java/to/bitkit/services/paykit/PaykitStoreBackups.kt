@@ -16,8 +16,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitStoreBackupStore
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -25,18 +28,39 @@ import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Has the store of the open Paykit wallet backed up when it changed. The backup repo uploads it. */
 @Singleton
-class PaykitStoreBackups @Inject constructor(
+class PaykitStoreBackups internal constructor(
     private val remote: PaykitStoreBackupStore,
-    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    /**
+     * The hash of the copy this phone stored last, and after it those of the uploads since that got no answer, as any
+     * of them may be stored. Empty once another phone goes on with the wallet.
+     */
+    private val sent: PaykitJsonFile<List<String>>,
+    ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "PaykitStoreBackups"
+        private const val SENT_FILE = "backed-up.json"
+
+        /** How many copies are noted while no upload gets an answer, as without a connection. */
+        private const val MAX_SENT = 50
     }
+
+    @Inject
+    constructor(
+        remote: PaykitStoreBackupStore,
+        store: PaykitWalletStore,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        remote,
+        PaykitJsonFile(store.file(SENT_FILE), ListSerializer(String.serializer()), store = store) { emptyList() },
+        ioDispatcher,
+    )
 
     /** Where a read of an app's feed ended. */
     private data class Cursor(val appId: String, val generation: ULong, val sequence: ULong)
@@ -92,6 +116,26 @@ class PaykitStoreBackups @Inject constructor(
         if (isDue) onChanged()
     }
 
+    /** Whether this phone stored [copy], and none was stored over it since. */
+    fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { hash(copy) in sent.load() }
+        .onFailure { Logger.warn("Failed to read which Paykit backup is this phone's", it, context = TAG) }
+        .getOrDefault(false)
+
+    /** Another phone goes on with the wallet, so no stored backup is this phone's any more. */
+    fun forgetSent() = synchronized(readLock) { changeSent { emptyList() } }
+
+    private fun hash(copy: PaykitStoreCopy): String =
+        MessageDigest.getInstance("SHA-256").digest(copy.data).toHex()
+
+    // A backup matters more than its note: without one, the user is asked before the phone goes on from it.
+    private fun changeSent(change: (List<String>) -> List<String>) {
+        val hashes = runCatching { sent.load() }.getOrDefault(emptyList())
+        val changed = change(hashes)
+        if (changed == hashes) return
+        runCatching { sent.save(changed) }
+            .onFailure { Logger.warn("Failed to note a Paykit backup as this phone's", it, context = TAG) }
+    }
+
     /** The store is gone or another phone goes on with it, so nothing read of it counts any more. */
     fun forgetReads() = synchronized(readLock) {
         lastRead = null
@@ -139,10 +183,21 @@ class PaykitStoreBackups @Inject constructor(
             }
             return
         }
-        // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
-        if (lastRead == null) return
         val (bytes, identity) = data
-        remote.save(identity, PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes))
+        val copy = PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes)
+        val hash = hash(copy)
+        synchronized(readLock) {
+            // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
+            if (lastRead == null) return
+            changeSent { hashes ->
+                val noted = hashes - hash + hash
+                if (noted.size > MAX_SENT) noted.take(1) + noted.takeLast(MAX_SENT - 1) else noted
+            }
+        }
+        val isStored = remote.save(identity, copy)
+        synchronized(readLock) {
+            changeSent { hashes -> if (isStored) hashes.filter { it == hash } else hashes - hash }
+        }
     }
 }
 

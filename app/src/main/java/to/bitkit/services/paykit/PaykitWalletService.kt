@@ -1097,6 +1097,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun standStill(wallet: NativeWallet) {
         Logger.info("Paused the Paykit wallet, as another phone goes on with it", context = TAG)
         storeBackups.forgetReads()
+        storeBackups.forgetSent()
         reminders.get().removeAll()
         // They lead to this phone, and the other one gives each contact its own.
         contactLists.get().forgetAll()
