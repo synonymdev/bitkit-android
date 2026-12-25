@@ -347,9 +347,9 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             enabledAtMs = flowOf(0L),
             isReconciled = { true },
             isAppOnScreen = isAppOnScreen,
-        )
             deletedContacts = { emptySet() },
             contacts = { emptyList() },
+        )
 
     private fun allowances() = PaykitWalletAllowances(
         wallet = { wallet },
