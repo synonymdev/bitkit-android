@@ -6231,41 +6231,87 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `with paykit switched off a pause keeps no profile deletion back`() = feedTest {
+    fun `with paykit switched off a pause stops the withdrawal of a profile deletion as well`() = feedTest {
         isPaykitSwitchOn.value = false
         val refused = refusal("paused")
-        // The store knows of it already, or only the withdrawal finds it.
-        for (pause in listOf(WalletPause(1uL, 2uL), null)) {
-            val service = createSut(testDispatcher)
-            val wallet = installedWallet(service)
-            whenever(wallet.paused()).thenReturn(pause)
-            whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { throw refused }
 
-            service.withdrawPublicEndpoints()
+        val told = createSut(testDispatcher)
+        val pausedWallet = installedWallet(told)
+        whenever(pausedWallet.paused()).thenReturn(WalletPause(1uL, 2uL))
+        told.withdrawPublicEndpoints()
+        assertTrue(told.isPaused.value, "The store knows of it already")
+        verifyBlocking(publicEndpoints, never()) { withdraw(any()) }
 
-            assertFalse(service.isPaused.value, "$pause")
-            verify(wallet).shutdown()
-        }
+        val finding = createSut(testDispatcher)
+        val wallet = installedWallet(finding)
+        whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { throw refused }
+        assertFailsWith<WalletException.Recovery> { finding.withdrawPublicEndpoints() }
+        assertTrue(finding.isPaused.value, "Only the withdrawal finds it")
     }
 
     @Test
-    fun `the pause stays while the wallet is closed and ends with the sign-in or paykit's switch`() = feedTest {
+    fun `the pause stays while the wallet is closed and ends with the sign-in`() = feedTest {
+        val signIn = PubkySignIn(ALICE, 1)
+        var current: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        // As when Pubky Ring removed Bitkit, or the user leaves.
         val ends = listOf<suspend (PaykitWalletService) -> Unit>(
-            { it.close() },
+            {
+                current = null
+                it.close()
+            },
             { it.signOut() },
             { it.wipe() },
             { it.leave(ALICE) },
         )
-        for (end in ends) {
+        for ((index, end) in ends.withIndex()) {
+            current = signIn
             val service = createSut(StandardTestDispatcher(testScheduler))
             service.runIfCurrent(pausedWallet(), isCurrent = true)
 
             service.shutdown()
-            assertTrue(service.isPaused.value)
+            assertTrue(service.isPaused.value, "$index")
 
             end(service)
-            assertFalse(service.isPaused.value)
+            assertFalse(service.isPaused.value, "$index")
         }
+    }
+
+    @Test
+    fun `switching paykit off keeps a known pause, also while the session is awaited`() = feedTest {
+        val signIns = listOf(PubkySignIn(ALICE, 1), null)
+        for (signIn in signIns) {
+            whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
+            awaitsSession.value = signIn == null
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runIfCurrent(pausedWallet(), isCurrent = true)
+            isPaykitSwitchOn.value = false
+
+            service.close()
+
+            assertNull(service.nativeWallet)
+            assertTrue(service.isPaused.value, "$signIn")
+            isPaykitSwitchOn.value = true
+        }
+    }
+
+    @Test
+    fun `an identity that signs in while the wallet of the one before still closes isn't paused`() = feedTest {
+        var current: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = pausedWallet()
+        service.runIfCurrent(wallet, isCurrent = true)
+        val closed = CompletableDeferred<Unit>()
+        whenever(wallet.shutdown()).doSuspendableAnswer { closed.await() }
+
+        val close = launch { service.close() }
+        runCurrent()
+        current = PubkySignIn(BOB, 2)
+        closed.complete(Unit)
+        close.join()
+
+        assertFalse(service.isPaused.value)
     }
 
     @Test

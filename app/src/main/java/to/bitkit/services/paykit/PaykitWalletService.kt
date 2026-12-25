@@ -555,8 +555,8 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether the wallet was restored on another phone, which goes on with it. This one then pays, sends, backs up and
-     * withdraws nothing until the user goes on here with [useThisPhone]. It stays so while the wallet is closed, until
-     * the sign-in ends or Paykit is switched off.
+     * withdraws nothing until the user goes on here with [useThisPhone]. It stays so while the wallet is closed, also
+     * with Paykit switched off, until the sign-in ends.
      */
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
 
@@ -1467,18 +1467,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Withdraws the public endpoints before a profile deletion, with a wallet open or not, as in 3.2.0. That another
-     * phone goes on with the wallet, which this can be what finds, shows in [isPaused] afterwards. With Paykit switched
-     * off it counts for nothing, as the user can't go on with the wallet here then.
+     * phone goes on with the wallet, which this can be what finds, shows in [isPaused] afterwards.
      */
     suspend fun withdrawPublicEndpoints() {
-        val withdrawal = runSuspendCatching {
-            withTimeoutOrNull(WITHDRAW_TIMEOUT) {
-                mutex.withLock { withdrawLocked(withdraw = ::takeDownEndpoints) }
-            } ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
-        }
-        val isSwitchOn = settingsStore.isPaykitSwitchOn.first()
-        if (!isSwitchOn) _isPaused.update { false }
-        withdrawal.onFailure { if (isSwitchOn || !isPaused(it)) throw it }
+        withTimeoutOrNull(WITHDRAW_TIMEOUT) {
+            mutex.withLock { withdrawLocked(withdraw = ::takeDownEndpoints) }
+        } ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
     }
 
     /** A profile deletion that failed after withdrawing leaves the profile in place: its endpoints publish again. */
@@ -1517,14 +1511,17 @@ class PaykitWalletService @Inject constructor(
     /**
      * The identity's sign-in ended, also as Pubky Ring removed Bitkit, or the user turned Paykit off: the contacts'
      * payment lists and the public endpoints are withdrawn, then the wallet shuts down. Where the server lost the
-     * account or another phone goes on with the wallet, the next open finds that again.
+     * account, the next open finds that again. That another phone goes on with the wallet stays known until the sign-in
+     * ends, so the next identity never counts as paused.
      */
     suspend fun close() {
         identityEnds.incrementAndGet()
+        // As this begins: the next identity can sign in before the wallet is closed.
+        val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
         stop {
             closeLocked()
             accountLoss.reset()
-            _isPaused.update { false }
+            if (hasSignInEnded) _isPaused.update { false }
         }
     }
 
