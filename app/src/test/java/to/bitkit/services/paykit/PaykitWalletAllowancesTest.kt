@@ -229,19 +229,20 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a proposal Paykit may have kept before its wallet closed or the call failed isn't sent again`() = runTest {
+    fun `a proposal Paykit may have kept before the call failed isn't sent again`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList())
         val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
         val storeFailed = WalletException.Storage(StorageException.Full())
-        for (error in listOf(WalletException.Closed(), WalletException.Recovery(keptBatch), storeFailed)) {
+        for (error in listOf(WalletException.Recovery(keptBatch), storeFailed)) {
             whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
 
             assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes: $error")
         }
 
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenAnswer { throw WalletException.Recovery(mock()) }
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing of it is kept")
+        for (error in listOf(WalletException.Recovery(mock()), WalletException.Closed())) {
+            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing of it is kept: $error")
+        }
         openWallet = null
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing was sent without a wallet")
     }

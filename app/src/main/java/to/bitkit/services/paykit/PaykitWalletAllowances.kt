@@ -412,11 +412,10 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * Whether a proposal that failed can go out all the same, also one whose wallet closed before it could say. Paykit
-     * can't tell of a store that failed whether it kept the proposal there.
+     * Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept
+     * the proposal there. A closed wallet never began the call: it finishes the one under way before it closes.
      */
-    private fun mayGoOut(error: Throwable): Boolean =
-        error.leavesMessage() || error is WalletException.Closed || error is WalletException.Storage
+    private fun mayGoOut(error: Throwable): Boolean = error.leavesMessage() || error is WalletException.Storage
 
     private suspend fun <T> proposing(propose: suspend () -> T): T {
         synchronized(lock) {
