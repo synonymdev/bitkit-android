@@ -50,6 +50,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val FAILED = "failed"
         private const val NOTICE = "notice"
         private const val DONE = "done"
+        private const val SINCE = "since"
+        private const val OCCASIONS = "occasions"
         private const val LOCKS_READERS = "locksReaders"
         private val MERGED_BY_ENTRY = setOf(USDT_CONTACTS, SENT_REQUESTS, LOCKS_READERS, ALLOWANCES, SUBSCRIPTIONS)
 
@@ -207,6 +209,29 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     /** Keeps [state] as one string, so adding another phone's backup never mixes two states. */
     fun withLegacyState(identity: ByteArray, state: String) =
         withLegacyImport(identity) { it + (STATE to JsonPrimitive(state)) }
+
+    /** The receipts [identity] sent on Bitkit 3.2 whose payment wasn't found yet, each `occasionKey` by its ID. */
+    fun legacyReceipts(identity: ByteArray): Map<String, String> =
+        (legacyImportReceipts(identity)?.get(OCCASIONS) as? JsonObject).orEmpty()
+            .mapNotNull { (id, occasion) -> occasion.text?.let { id to it } }.toMap()
+
+    /** When the first of the [legacyReceipts] was looked for, in Unix milliseconds. Null when none is left. */
+    fun legacyReceiptsSince(identity: ByteArray): Long? =
+        (legacyImportReceipts(identity)?.get(SINCE) as? JsonPrimitive)?.longOrNull
+
+    /** Leaves [receipts] to be looked for. The first look for any of them is what counts. */
+    fun withLegacyReceipts(identity: ByteArray, receipts: Map<String, String>, nowMs: Long) =
+        withLegacyImport(identity) { saved ->
+            val since = JsonPrimitive(legacyReceiptsSince(identity) ?: nowMs)
+            val occasions = JsonObject(receipts.mapValues { JsonPrimitive(it.value) })
+            if (receipts.isEmpty()) {
+                saved - RECEIPTS
+            } else {
+                saved + (RECEIPTS to JsonObject(mapOf(SINCE to since, OCCASIONS to occasions)))
+            }
+        }
+
+    private fun legacyImportReceipts(identity: ByteArray) = legacyImport(identity)[RECEIPTS] as? JsonObject
 
     /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
     fun legacyRows(identity: ByteArray): Map<String, JsonElement> =

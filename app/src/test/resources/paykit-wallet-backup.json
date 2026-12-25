@@ -180,6 +180,13 @@
           "kind": "received"
         }
       },
+      "receipts": {
+        "since": 1782324309000,
+        "occasions": {
+          "6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady|4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c|",
+          "ddddaabb-1111-4222-8333-000000000005": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo|aaaabbbb-1111-4222-8333-000000000005|2026-06-22T12:00:00Z"
+        }
+      },
       "notice": true,
       "done": true
     },

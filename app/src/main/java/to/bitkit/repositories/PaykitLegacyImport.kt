@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.services.paykit.hadSubscription
+import to.bitkit.services.paykit.occasionKey
 import to.bitkit.services.paykit.payments
 import to.bitkit.services.paykit.paymentsIn
 import to.bitkit.utils.Logger
@@ -252,27 +253,26 @@ class PaykitLegacyImport @Inject constructor(
                 whileOpen(open) { walletBackup.update { it.withLegacyImportWaiting(identity, clock.nowMs()) } }
             }
             val source = old.getOrThrow()
+            val receipts = sentReceipts(source, kept.getOrNull(), contacts.publicKey)
             if (source.isNew && saved != null) {
                 val state = json.encodeToString(source.state)
-                whileOpen(open) { walletBackup.update { it.withLegacyState(identity, state) } }
+                whileOpen(open) {
+                    walletBackup.update {
+                        val read = it.withLegacyState(identity, state)
+                        if (receipts.isEmpty()) read else read.withLegacyReceipts(identity, receipts, clock.nowMs())
+                    }
+                }
             }
             val isTakenOver =
                 source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
+            val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
             val hadPlans = source.hadSubscription ||
                 hasAcceptedSubscription(kept.getOrNull(), contacts.publicKey) ||
                 hadAllowance(kept.getOrNull(), contacts.publicKey)
             val transfers = usdtPayments(kept.getOrNull(), contacts.publicKey)
-            val receipts = sentReceipts(source, kept.getOrNull(), contacts.publicKey)
-            val receipted = receiptedPayments(receipts, transfers.keys)
-            // After a restore the activity can still be empty, so the next start looks for the rest.
-            val isPaymentMissing = !isOver && receipts.any { it.receiptId !in receipted }
-            val isAllIn = isTakenOver && source.isComplete && kept.isSuccess && !isPaymentMissing
+            findReceiptedPayments(identity, open, receipts, transfers.keys)
             whileOpen(open) {
                 if (transfers.isNotEmpty()) usdtContacts.restore(mapOf(identity.toHex() to transfers))
-                if (receipted.isNotEmpty()) sentReceipts.restore(receipted.values.toList())
-                if (isPaymentMissing && saved != null) {
-                    walletBackup.update { it.withLegacyImportWaiting(identity, clock.nowMs()) }
-                }
                 // Read anew: the user can have closed the notice meanwhile.
                 if (hadPlans && savedParts()?.isLegacyNoticeShown(identity) == false) {
                     _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
@@ -282,6 +282,9 @@ class PaykitLegacyImport @Inject constructor(
             }
             if (!source.isOutdated) blockedOpen = open
             if (!isTakenOver || isMissing && !isOver) return@withLock false
+        } else {
+            blockedOpen = open
+            findReceiptedPayments(identity, open)
         }
         blockedOpen = open
         finishedOpen = open
@@ -399,32 +402,43 @@ class PaykitLegacyImport @Inject constructor(
             (after.contacts + after.blocked).containsAll(wanted.keys)
     }
 
-    /** The receipts that [publicKey] sent on 3.2. */
-    private fun sentReceipts(
-        source: Source,
-        kept: PaykitLegacyBackup?,
-        publicKey: String,
-    ): List<LegacyPaykitReceipt> {
+    /** The receipts [publicKey] sent on 3.2, each one's [occasionKey] by its ID. */
+    private fun sentReceipts(source: Source, kept: PaykitLegacyBackup?, publicKey: String): Map<String, String> {
         val sent = sentReceiptIds(kept, publicKey)
         return source.receipts.filter { it.preparedLocally && it.receiptId in sent }
+            .associate { it.receiptId to it.occasionKey }
     }
 
     /**
-     * The payments received for [receipts], by the receipt's ID: each a payment hash, transaction ID or one of the
-     * [transfers]. An error when the payments can't be read, so the import is tried again.
+     * Shows that a receipt was sent at the payments [identity] sent one for on 3.2: those in the activity and the USDT
+     * [transfers]. After a restore the activity can still be empty, so each start looks for the rest, [sent] and those
+     * left, until [WAIT_LIMIT] after the first look. This needs nothing else of 3.2, and no import waits for it.
      */
-    private suspend fun receiptedPayments(
-        receipts: List<LegacyPaykitReceipt>,
-        transfers: Set<String>,
-    ): Map<String, String> {
-        if (receipts.isEmpty()) return emptyMap()
-        val received = activityRepo.get().getActivities(txType = PaymentType.RECEIVED).getOrThrow().map {
+    private suspend fun findReceiptedPayments(
+        identity: ByteArray,
+        open: Long,
+        sent: Map<String, String> = emptyMap(),
+        transfers: Set<String> = emptySet(),
+    ) {
+        val saved = savedParts()
+        val receipts = sent + saved?.legacyReceipts(identity).orEmpty()
+        if (receipts.isEmpty()) return
+        val received = activityRepo.get().getActivities(txType = PaymentType.RECEIVED).onFailure {
+            Logger.warn("Failed to read the payments receipts were sent for on 3.2: '${describe(it)}'", context = TAG)
+        }.getOrDefault(emptyList()).map {
             when (it) {
                 is Activity.Lightning -> it.v1.id
                 is Activity.Onchain -> it.v1.txId
             }
         }
-        return receipts.paymentsIn(transfers + received)
+        val payments = receipts.paymentsIn(transfers + received)
+        val now = clock.nowMs()
+        val since = saved?.legacyReceiptsSince(identity) ?: now
+        val left = if (now - since >= WAIT_LIMIT.inWholeMilliseconds) emptyMap() else receipts - payments.keys
+        whileOpen(open) {
+            if (payments.isNotEmpty()) sentReceipts.restore(payments.values.toList())
+            if (saved != null) walletBackup.update { it.withLegacyReceipts(identity, left, now) }
+        }
     }
 
     private fun sentReceiptIds(kept: PaykitLegacyBackup?, publicKey: String): Set<String> {

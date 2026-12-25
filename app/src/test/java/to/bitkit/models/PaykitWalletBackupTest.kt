@@ -219,6 +219,19 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `the first look for the receipts of 3_2 is what counts until none is left`() {
+        val both = PaykitWalletBackup().withLegacyReceipts(identity, mapOf("a" to "payer|r1|", "b" to "payer|r2|"), 5)
+        val one = both.withLegacyReceipts(identity, mapOf("b" to "payer|r2|"), 7)
+
+        assertEquals(mapOf("b" to "payer|r2|"), one.legacyReceipts(identity))
+        assertEquals(5, one.legacyReceiptsSince(identity))
+        assertEquals(emptyMap(), one.legacyReceipts(other))
+        assertNull(one.legacyReceiptsSince(other))
+        assertEquals(one.legacyReceipts(identity), one.withLegacyImportDone(identity).legacyReceipts(identity))
+        assertTrue(one.withLegacyReceipts(identity, emptyMap(), 9).isEmpty)
+    }
+
+    @Test
     fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
         fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
         val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))

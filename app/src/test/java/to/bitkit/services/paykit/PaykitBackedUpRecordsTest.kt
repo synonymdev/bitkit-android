@@ -640,10 +640,16 @@ class PaykitBackedUpRecordsTest {
             "ddddaabb-1111-4222-8333-000000000003" to
                 payment(alice, "5", "usdt", 1_782_324_309_000, LegacyPaykitPayment.Kind.RECEIVED),
         )
+        val (receipt, period) = listOf("6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67", "ddddaabb-1111-4222-8333-000000000005")
+        val receipts = listOf(
+            legacyReceipt(receipt, alice, "4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"),
+            legacyReceipt(period, nameless, "aaaabbbb-1111-4222-8333-000000000005", "2026-06-22T12:00:00Z" to ""),
+        ).associate { it.receiptId to it.occasionKey }
 
         val written = PaykitWalletBackup()
             .withLegacyNames(IDENTITY, mapOf(alice to "Alice", nameless to ""), blocked = emptySet())
             .withLegacyRows(IDENTITY, payments.mapValues { Json.encodeToJsonElement(it.value) })
+            .withLegacyReceipts(IDENTITY, receipts, nowMs = 1_782_324_309_000)
             .withLegacyNoticeShown(IDENTITY)
             .withLegacyImportDone(IDENTITY)
 
@@ -652,6 +658,8 @@ class PaykitBackedUpRecordsTest {
         val read = PaykitWalletBackup(sample)
         val rows = read.legacyRows(IDENTITY).mapValues { Json.decodeFromJsonElement<LegacyPaykitPayment>(it.value) }
         assertEquals(payments, rows)
+        assertEquals(receipts, read.legacyReceipts(IDENTITY))
+        assertEquals(1_782_324_309_000, read.legacyReceiptsSince(IDENTITY))
         assertTrue(read.isLegacyNoticeShown(IDENTITY))
         assertTrue(read.legacyRows(OTHER_IDENTITY).isEmpty())
         assertFalse(read.isLegacyNoticeShown(OTHER_IDENTITY))

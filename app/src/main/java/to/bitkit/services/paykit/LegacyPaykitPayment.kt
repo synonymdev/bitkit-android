@@ -99,23 +99,26 @@ internal fun LegacyPaykitBackup.hadSubscription(now: Instant): Boolean {
 }
 
 /**
- * Those of [received], each a payment hash, transaction ID or USDT transfer ID, that one of these receipts is for, by
- * the receipt's ID. 3.2 didn't keep the payment with a receipt it made, but made the receipt's ID from it.
+ * What 3.2 made the ID of a receipt it sent from, but for the payment, which it kept nowhere: the payer, the request
+ * and the start of the subscription's period.
  */
-internal fun List<LegacyPaykitReceipt>.paymentsIn(received: Set<String>): Map<String, String> =
-    received.mapNotNull { payment ->
-        firstOrNull { it.receiptId == it.idFor(payment) }?.let { it.receiptId to payment }
-    }.toMap()
-
-private fun LegacyPaykitReceipt.idFor(payment: String): String {
-    val seed = listOf(
-        "bitkit-receipt",
+internal val LegacyPaykitReceipt.occasionKey: String
+    get() = listOf(
         PubkyPublicKeyFormat.normalized(counterparty).orEmpty(),
         paymentRequestId.orEmpty(),
         periodStartsAt.orEmpty(),
-        payment.lowercase(),
-    )
-    val hash = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(seed.joinToString("|").toByteArray()))
+    ).joinToString("|")
+
+/**
+ * Those of [received], each a payment hash, transaction ID or USDT transfer ID, that these receipts are for, by the
+ * receipt's ID. This map has each one's [occasionKey] by its ID.
+ */
+internal fun Map<String, String>.paymentsIn(received: Set<String>): Map<String, String> =
+    mapNotNull { (id, occasion) -> received.firstOrNull { receiptId(occasion, it) == id }?.let { id to it } }.toMap()
+
+private fun receiptId(occasionKey: String, payment: String): String {
+    val seed = "bitkit-receipt|$occasionKey|${payment.lowercase()}"
+    val hash = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(seed.toByteArray()))
     // The version and variant bits of a random UUID.
     val high = hash.long and 0xF000L.inv() or 0x4000L
     val low = hash.long and (1L shl 62).inv() or Long.MIN_VALUE
