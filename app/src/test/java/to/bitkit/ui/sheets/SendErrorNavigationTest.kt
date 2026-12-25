@@ -343,6 +343,56 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `back from a review over a USDT payment under way leads to that payment`() {
+        setContent(SendRoute.Recipient)
+        val stacks = listOf(
+            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.UsdtReview),
+            listOf(SendRoute.UsdtReview),
+        )
+        for (screens in stacks) {
+            show(screens)
+            val review = navController.currentBackStackEntry?.id
+            composeRule.runOnUiThread { navController.navigateToSendConfirm(isUsdtBusy = true) }
+            composeRule.waitForIdle()
+
+            // The amount below is another send's, so tapping the amount leads nowhere.
+            composeRule.runOnUiThread { assertFalse(navController.popToSendAmount(), "$screens") }
+            composeRule.waitForIdle()
+            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true, "$screens")
+
+            composeRule.runOnUiThread { assertTrue(navController.leaveSendConfirm(), "$screens") }
+            composeRule.waitForIdle()
+            assertEquals(review, navController.currentBackStackEntry?.id, "$screens")
+        }
+    }
+
+    @Test
+    fun `back from a review leads to its own amount`() {
+        setContent(SendRoute.Recipient)
+        val stacks = listOf(
+            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.Confirm),
+            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.CoinSelection, SendRoute.Confirm),
+            // The review of a USDT payment under way is below the amount.
+            listOf(SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
+            listOf(SendRoute.Amount, SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
+        )
+        val ways = listOf<NavHostController.() -> Boolean>({ popToSendAmount() }, { leaveSendConfirm() })
+        for (screens in stacks) {
+            for (goBack in ways) {
+                show(screens)
+
+                composeRule.runOnUiThread { assertTrue(navController.goBack(), "$screens") }
+                composeRule.waitForIdle()
+
+                assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true, "$screens")
+                val below = screens[screens.indexOfLast { it == SendRoute.Amount } - 1]
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(lower?.hasRoute(below::class) == true, "$screens")
+            }
+        }
+    }
+
+    @Test
     fun `the USDT review of another payment is a new one`() {
         setContent()
         show(listOf(SendRoute.UsdtReview))

@@ -309,6 +309,15 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
+/** Goes back to the amount of the send under review, if it has one. One below a running USDT payment isn't its own. */
+internal fun NavController.popToSendAmount(): Boolean {
+    if (isUsdtPaymentOpen() && previousBackStackEntry?.destination?.hasRoute<SendRoute.Amount>() != true) return false
+    return popBackStack(SendRoute.Amount, inclusive = false)
+}
+
+/** Goes back from the review to its amount or, without one, to the screen below. */
+internal fun NavController.leaveSendConfirm(): Boolean = popToSendAmount() || popBackStack()
+
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 private fun NavController.replaceSendConfirmation(route: SendRoute) {
     // A Confirm that isn't shown can be below the review of a USDT payment, which stays.
@@ -645,7 +654,10 @@ fun SendSheet(
                             appViewModel.consumeRetainedSendConsent()
                             navController.navigateTo(SendRoute.HardwareSign(it.session))
                         }
-                        is SendEffect.PopBack -> navController.popBackStack(it.route, inclusive = false)
+                        is SendEffect.PopBack -> when (it.route) {
+                            SendRoute.Amount -> navController.popToSendAmount()
+                            else -> navController.popBackStack(it.route, inclusive = false)
+                        }
                         is SendEffect.PaymentSuccess -> {
                             val details = appViewModel.successSendUiState.value
                             hwSendViewModel.completeReconciledBroadcast(
@@ -911,10 +923,7 @@ fun SendSheet(
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {
-                            val didPop = !uiState.isPreparedFeeReview && (
-                                navController.popBackStack(SendRoute.Amount, inclusive = false) ||
-                                    navController.popBackStack()
-                                )
+                            val didPop = !uiState.isPreparedFeeReview && navController.leaveSendConfirm()
                             if (!didPop) appViewModel.hideSheet()
                         },
                         onEvent = { e -> appViewModel.setSendEvent(e) },
