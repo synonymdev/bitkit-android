@@ -18578,6 +18578,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.sendEffect.test {
             enterContactAmount(5_000u)
             assertAnotherAmountIsQuotedAlone(quote)
+            expectNoEvents()
 
             sut.setSendEvent(SendEvent.AmountContinue)
             advanceUntilIdle()
@@ -18599,6 +18600,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
             advanceUntilIdle()
             assertAnotherAmountIsQuotedAlone(quote)
+            expectNoEvents()
             assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
 
             sut.setSendEvent(SendEvent.AmountContinue)
@@ -18671,6 +18673,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `a picked balance left before its quote begins asks for none`() = test {
+        val restore = CompletableDeferred<Boolean>()
+        holdSpendingQuote(savings = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+        clearInvocations(paykitRails)
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer { restore.await() }
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+
+        sut.setSendEvent(SendEvent.AmountChange(7_000u))
+        restore.complete(false)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRails, never()) { spendingOnchainQuote(any(), any(), any(), any()) }
+        assertEquals(7_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        assertFalse(sut.sendUiState.value.isLoading)
     }
 
     @Test
