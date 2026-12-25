@@ -249,8 +249,8 @@ class PaykitContactLists internal constructor(
     fun onReading(): Long = keptRemovals.get()
 
     /**
-     * That read returned. Once one [hasSentAll] that Paykit kept, a copy of the allow list serves for a while again, but
-     * none from before that read: it can still have a contact whose removal only arrived with it.
+     * That read returned. Once one [hasSentAll] that Paykit kept, a copy of the allow list serves for a while again,
+     * but none from before that read: it can still have a contact whose removal only arrived with it.
      */
     fun onRead(removals: Long, hasSentAll: Boolean) {
         if (hasKeptRemoval()) contactsVersion.incrementAndGet()
