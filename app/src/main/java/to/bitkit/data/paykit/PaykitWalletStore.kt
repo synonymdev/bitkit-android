@@ -1,6 +1,7 @@
 package to.bitkit.data.paykit
 
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
@@ -134,7 +135,7 @@ class PaykitWalletStore internal constructor(
         database().rawQuery(
             "SELECT value FROM $ENTRIES WHERE namespace = ? AND key = ${key.toBlobLiteral()}",
             arrayOf(namespace),
-        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getBlob(0)) else null }
+        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getSealed(0)) else null }
     }
 
     @Synchronized
@@ -147,7 +148,7 @@ class PaykitWalletStore internal constructor(
                 buildList {
                     while (cursor.moveToNext()) {
                         val key = cursor.getBlob(0)
-                        add(StoreEntry(key, unseal(namespace, key, cursor.getBlob(1))))
+                        add(StoreEntry(key, unseal(namespace, key, cursor.getSealed(1))))
                     }
                 }
             }
@@ -278,7 +279,7 @@ class PaykitWalletStore internal constructor(
     }
 
     private fun savedCipher(db: SQLiteDatabase): PaykitDataCipher? =
-        db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getBlob(0) else null }
+        db.rawQuery("SELECT sealed FROM $DATA_KEY", null).use { if (it.moveToFirst()) it.getSealed(0) else null }
             ?.let {
                 val key = opened { cipher.open(it) }
                 if (key.size != PaykitDataCipher.KEY_LENGTH) throw StorageException.Corrupt()
@@ -309,7 +310,8 @@ class PaykitWalletStore internal constructor(
     private fun sealAgain(db: SQLiteDatabase, new: PaykitDataCipher) =
         db.rawQuery("SELECT rowid, value FROM $ENTRIES ORDER BY rowid", null).use {
             while (it.moveToNext()) {
-                val value = opened { cipher.open(it.getBlob(1)) }
+                val sealed = it.getSealed(1)
+                val value = opened { cipher.open(sealed) }
                 db.execSQL("UPDATE $ENTRIES SET value = ? WHERE rowid = ?", arrayOf(new.seal(value), it.getLong(0)))
             }
         }
@@ -344,6 +346,10 @@ class PaykitWalletStore internal constructor(
         }
         return opened.copyOfRange(header.size, opened.size)
     }
+
+    // None is ever written empty: SQLite hands one out when it lacks the memory for it.
+    private fun Cursor.getSealed(column: Int): ByteArray =
+        getBlob(column)?.takeIf { it.isNotEmpty() } ?: throw StorageException.Unavailable()
 
     private inline fun opened(open: () -> ByteArray): ByteArray = runCatching(open).getOrElse {
         // Only what fails authentication, or is too short to hold one, is corrupt; a Keystore that fails now may work

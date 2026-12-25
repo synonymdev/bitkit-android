@@ -340,7 +340,6 @@ class PaykitWalletStoreTest {
     @Test
     fun `a damaged key of the store reads as corrupt and stays`() {
         val damages = mapOf<String, (ByteArray) -> ByteArray>(
-            "empty" to { ByteArray(0) },
             "changed" to { sealed -> sealed.copyOf().also { it[0] = (it[0] + 1).toByte() } },
             "of no bytes" to { FakeCipher().seal(ByteArray(0)) },
             "of 16 bytes" to { FakeCipher().seal(ByteArray(16)) },
@@ -474,6 +473,22 @@ class PaykitWalletStoreTest {
         assertFalse(aside.exists())
         assertFalse(directory.exists())
         assertTrue(cipher.forgotten)
+    }
+
+    @Test
+    fun `a value that comes out empty reads as unavailable, not corrupt`() {
+        for (table in listOf("entries SET value", "data_key SET sealed")) {
+            val directory = tempFolder.newFolder()
+            newStore(directory).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+            }
+            database(directory).use { it.execSQL("UPDATE $table = X''") }
+            val sut = newStore(directory)
+
+            assertFailsWith<StorageException.Unavailable>(table) { sut.get(NAMESPACE, key("a")) }
+            assertFailsWith<StorageException.Unavailable>(table) { sut.scan(NAMESPACE, ByteArray(0), null, 1u) }
+        }
     }
 
     @Test
