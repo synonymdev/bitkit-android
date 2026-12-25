@@ -452,14 +452,17 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     fun `a slow check of a removed contact doesn't undo the check of it saved again`() = test {
         save(BEN)
         val answer = CompletableDeferred<ByteArray>()
-        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+        var isSlow = true
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer {
+            if (isSlow) answer.await() else CONNECTED.encodeToByteArray()
+        }
         val sut = createSut()
         val check = async { sut.canRequest("pubky$BEN") }
         runCurrent()
         save()
         contactSave++
         save(BEN)
-        apps(BEN, CONNECTED)
+        isSlow = false
         assertTrue(sut.canRequest("pubky$BEN"))
 
         answer.complete(CONNECTED.encodeToByteArray())
