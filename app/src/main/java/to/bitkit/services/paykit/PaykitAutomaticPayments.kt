@@ -172,7 +172,7 @@ class PaykitAutomaticPayments internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
-        hasUnjudgedMessage = { _, _ -> false },
+        hasUnjudgedMessage = { wallet, counterparty -> wallet.hasUnjudgedMessageFrom(counterparty) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
         deletedContacts = { wallet ->
             pubkyStore.data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()

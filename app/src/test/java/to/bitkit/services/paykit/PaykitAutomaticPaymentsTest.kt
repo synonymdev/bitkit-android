@@ -2227,6 +2227,37 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `paykit is asked whether a message of a new allowance's contact waits`() = runTest {
+        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+        whenever(nativeWallet.hasUnjudgedMessageFrom(PAYEE_BYTES)).thenReturn(true)
+        val walletService = mock<PaykitWalletService> {
+            on { payingWallet } doReturn nativeWallet
+            on { isReconciled(any()) } doReturn true
+        }
+        val sut = PaykitAutomaticPayments(
+            walletService = Lazy { walletService },
+            requests = Lazy { requests },
+            allowances = allowances,
+            journal = journal,
+            lightningRepo = Lazy { mock() },
+            settingsStore = mock {
+                on { areAllowancesEnabled } doReturn isEnabled
+                on { allowancesEnabledAtMs } doReturn enabledAtMs
+            },
+            pubkyStore = mock { on { data } doReturn flowOf(PubkyStoreData()) },
+            contactLists = Lazy { mock() },
+            ioDispatcher = ioDispatcher,
+        )
+        requests.onSynced()
+        val request = receive(1)
+
+        val covered = sut.covered(requests.receivedRequests(), tried = emptySet())
+
+        assertEquals(PaykitCoveredRequests(waiting = setOf(request)), covered)
+        verify(nativeWallet).hasUnjudgedMessageFrom(PAYEE_BYTES)
+    }
+
+    @Test
     fun `an allowance waits for no other contact's message, and one that pays for none`() = runTest {
         unjudged += OTHER_PAYEE
         startPaying()
