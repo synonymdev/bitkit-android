@@ -3104,13 +3104,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubRingIdentity()
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         keepEnrollment(ringEnrollment())
-        stubRingSignIn(sessionSecret = "new_session", appId = "0102")
         val (answered, deleted) = List(2) { CompletableDeferred<Unit>() }
+        stubRingSignIn(sessionSecret = "new_session", appId = "0102") { deleted.await() }
         whenever(pubkyService.isAppGrantStanding("new_session", "0102")).doSuspendableAnswer {
             answered.await()
             false
         }
-        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).doSuspendableAnswer { deleted.await() }
         val service = createSut(StandardTestDispatcher(testScheduler))
         val check = async { service.checkApproval(RING_PUBKY) }
         runCurrent()
@@ -4172,7 +4171,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             .thenReturn(state?.let { Json.encodeToString(it) })
     }
 
-    private suspend fun stubRingSignIn(sessionSecret: String?, appId: String = "0304") {
+    private suspend fun stubRingSignIn(
+        sessionSecret: String?,
+        appId: String = "0304",
+        onDelete: suspend () -> Unit = {},
+    ) {
         val state = PaykitRingSignInState(
             identity = ALICE,
             enrollment = PaykitEnrollmentState("01", "01", "01", null, PaykitEnrollmentState.SCOPES, ALICE),
@@ -4186,7 +4189,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         var saved: String? = Json.encodeToString(state)
         whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved }
-        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved = null }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).doSuspendableAnswer {
+            onDelete()
+            saved = null
+        }
     }
 
     private suspend fun stubRingIdentity() {
