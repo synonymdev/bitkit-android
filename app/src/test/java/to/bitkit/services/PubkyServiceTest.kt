@@ -56,6 +56,8 @@ class PubkyServiceTest : BaseUnitTest() {
         private const val OTHER_KEY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
         private const val DISPATCH_CAPABILITIES =
             "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
+        private const val WALLET_CAPABILITIES = "$DISPATCH_CAPABILITIES,/priv/paykit/v1/payer/:rw," +
+            "/priv/paykit/v1/payee/:rw,/priv/paykit/v1/settlements/:rw"
     }
 
     private val keychain = mock<Keychain>()
@@ -280,7 +282,7 @@ class PubkyServiceTest : BaseUnitTest() {
     @Test
     fun `ensureDispatchSession revokes the session it replaces`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw")
-        val extended = grantSession(secret = "extended-secret", capabilities = DISPATCH_CAPABILITIES)
+        val extended = grantSession(secret = "extended-secret", capabilities = WALLET_CAPABILITIES)
         val revoked = mutableListOf<Any?>()
 
         ServiceQueue.PUBKY.background {
@@ -300,8 +302,8 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `ensureDispatchSession keeps a session that already has the dispatch paths`() = test {
-        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
+    fun `ensureDispatchSession keeps a session that already has the paths of the wallet`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,$WALLET_CAPABILITIES")
 
         val replaced = onPubkyQueue { sut.ensureDispatchSession("secret") }
 
@@ -310,27 +312,31 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `ensureDispatchSession replaces a session without the dispatch paths by one sign-in`() = test {
-        signInWith(capabilities = "/pub/pubky.app/:rw")
-        val extended = grantSession(secret = "extended-secret", capabilities = DISPATCH_CAPABILITIES)
+    fun `ensureDispatchSession replaces a session without the paths of the wallet by one sign-in`() = test {
+        // The second is from before Paykit had folders of its own.
+        for (held in listOf("/pub/pubky.app/:rw", "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")) {
+            coreCalls.clear()
+            signInWith(capabilities = held)
+            val extended = grantSession(secret = "extended-secret", capabilities = WALLET_CAPABILITIES)
 
-        val replaced = onPubkyQueue(signIn = extended) { sut.ensureDispatchSession("secret") }
+            val replaced = onPubkyQueue(signIn = extended) { sut.ensureDispatchSession("secret") }
 
-        assertTrue(replaced)
-        assertEquals(1, coreCalls.count { it == "pubkyGrantSignIn" })
-        assertEquals("extended-secret", sut.sessionSecret(PUBLIC_KEY))
-        assertTrue(signInCapabilities.split(',').containsAll(DISPATCH_CAPABILITIES.split(',')))
-        assertTrue("/pub/paykit/:rw" in signInCapabilities.split(','))
+            assertTrue(replaced, held)
+            assertEquals(1, coreCalls.count { it == "pubkyGrantSignIn" }, held)
+            assertEquals("extended-secret", sut.sessionSecret(PUBLIC_KEY), held)
+            assertTrue(signInCapabilities.split(',').containsAll(WALLET_CAPABILITIES.split(',')), held)
+            assertTrue("/pub/paykit/:rw" in signInCapabilities.split(','), held)
+        }
     }
 
     @Test
     fun `a session refresh keeps the dispatch paths the session already holds`() = test {
-        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
-        val refreshed = grantSession(secret = "refreshed-secret", capabilities = DISPATCH_CAPABILITIES)
+        signInWith(capabilities = "/pub/pubky.app/:rw,$WALLET_CAPABILITIES")
+        val refreshed = grantSession(secret = "refreshed-secret", capabilities = WALLET_CAPABILITIES)
 
         onPubkyQueue(signIn = refreshed) { sut.signIn("secret") }
 
-        assertTrue(signInCapabilities.split(',').containsAll(DISPATCH_CAPABILITIES.split(',')))
+        assertTrue(signInCapabilities.split(',').containsAll(WALLET_CAPABILITIES.split(',')))
         assertEquals("refreshed-secret", sut.sessionSecret(PUBLIC_KEY))
     }
 
@@ -341,17 +347,17 @@ class PubkyServiceTest : BaseUnitTest() {
 
         onPubkyQueue(signIn = refreshed) { sut.signIn("secret") }
 
-        assertFalse(signInCapabilities.split(',').any { it in DISPATCH_CAPABILITIES.split(',') })
+        assertFalse(signInCapabilities.split(',').any { it in WALLET_CAPABILITIES.split(',') })
     }
 
     @Test
     fun `a sign-in of another identity carries no dispatch paths over`() = test {
-        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
+        signInWith(capabilities = "/pub/pubky.app/:rw,$WALLET_CAPABILITIES")
         val other = grantSession(secret = "other-secret", capabilities = "/pub/pubky.app/:rw")
 
         onPubkyQueue(keyOwner = OTHER_KEY, signIn = other) { sut.signIn("other") }
 
-        assertFalse(signInCapabilities.split(',').any { it in DISPATCH_CAPABILITIES.split(',') })
+        assertFalse(signInCapabilities.split(',').any { it in WALLET_CAPABILITIES.split(',') })
     }
 
     @Test

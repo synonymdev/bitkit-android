@@ -113,10 +113,16 @@ class PubkyService @Inject constructor(
 
         fun deriveSecretKey(mnemonic: String): String = pubkySecretKeyFromMnemonic(mnemonicPhrase = mnemonic)
 
-        /** Paths Paykit self-enrollment writes through the identity's own session (Paykit FFI README). */
+        /**
+         * What the Paykit wallet needs of the identity's own session: the Dispatch paths (Dispatch spec 3.4), and the
+         * folders of Bitkit's roles in Paykit (Paykit spec 3.4), which Pubky Ring grants with the app.
+         */
         private val DISPATCH_CAPABILITIES = listOf(
             "/pub/pubky-dispatch/v1/:rw",
             "/priv/pubky-dispatch/v1/signer-backup.json:rw",
+            "/priv/paykit/v1/payer/:rw",
+            "/priv/paykit/v1/payee/:rw",
+            "/priv/paykit/v1/settlements/:rw",
         )
     }
 
@@ -134,8 +140,8 @@ class PubkyService @Inject constructor(
     fun sessionSecret(publicKey: String): String? = ownSessionSecret(publicKey)
 
     /**
-     * Paykit self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the
-     * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
+     * The Paykit wallet writes its paths through the identity's own session. A session restored with an older scope
+     * lacks some of them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
      * identity's session is extended. Returns whether it was replaced.
      */
     suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = pubkyCall {
