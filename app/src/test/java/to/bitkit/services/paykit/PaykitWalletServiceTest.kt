@@ -5619,11 +5619,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val (service, _) = losingWallet(host) { report(stopped = true) }
         runCurrent()
         val result = CompletableDeferred<Result<Boolean>>()
+        // After an earlier start the test's own dispatcher begins a launch only once the test waits.
+        val dispatcher = StandardTestDispatcher(testScheduler)
         enrolling {
-            launch { result.complete(runCatching { service.startAccountAgain() }) }
+            launch(dispatcher) { result.complete(runCatching { service.startAccountAgain() }) }
             runCurrent()
             assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
-            val ending = launch { end(service) }
+            val ending = launch(dispatcher) { end(service) }
             runCurrent()
             answer.completeExceptionally(WalletException.Closed())
             ending.join()
