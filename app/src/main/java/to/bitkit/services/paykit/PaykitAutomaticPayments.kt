@@ -588,15 +588,19 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private fun settle(request: PaykitIncomingRequest) {
-        leaveToUser(request.key)
+        // The pass that settles it ends before the next wallet opens.
+        leaveToUser(request.key, journal.canWrite)
         requests().notifyChanged()
     }
 
-    /** Never tries the request with the key [key] again, also after a restart. */
-    fun leaveToUser(key: String) {
+    /**
+     * Never tries the request with the key [key] again, also after a restart unless [canWrite] says no, as after its
+     * wallet closed: the file can be the next identity's by then.
+     */
+    fun leaveToUser(key: String, canWrite: () -> Boolean) {
         settled += key
         waitingSince -= key
-        runCatching { journal.update { it.copy(manualRequests = it.manualRequests + key) } }
+        runCatching { journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) } }
             .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
     }
 

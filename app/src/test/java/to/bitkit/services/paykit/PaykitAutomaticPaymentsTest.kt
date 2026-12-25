@@ -90,6 +90,9 @@ class PaykitAutomaticPaymentsTest {
     private val received = mutableListOf<OneTimeRequest>()
     private var leftOut = 0uL
     private var openWallet: () -> NativeWallet? = { nativeWallet }
+
+    /** Whether the wallet of the next identity is the open one. */
+    private var isNextOpen = false
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
@@ -1375,6 +1378,18 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a decline Paykit kept isn't noted once its wallet closed, as the file is the next identity's`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        receive(1)
+        val kept = journal.read()
+
+        declineKept { isNextOpen = true }
+
+        assertEquals(kept, journal.read())
+    }
+
+    @Test
     fun `a request over the monthly limit stays the user's though Paykit kept its decline`() = runTest {
         startPaying()
         pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
@@ -2340,10 +2355,11 @@ class PaykitAutomaticPaymentsTest {
     }
 
     /** The user declines the request that came last, which Paykit keeps to send it later. */
-    private suspend fun declineKept() {
+    private suspend fun declineKept(whileSending: () -> Unit = {}) {
         val failure = failure("transport_no_answer")
         whenever(failure.keptBatch()).thenReturn(ByteArray(1))
         whenever(nativeWallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer {
+            whileSending()
             throw WalletException.OutcomeUnknown(failure)
         }
         requests.decline(received.last().id)
@@ -2582,7 +2598,7 @@ class PaykitAutomaticPaymentsTest {
     )
 
     private fun createRequests(): PaykitWalletRequests = PaykitWalletRequests(
-        wallet = { nativeWallet },
+        wallet = { nativeWallet.takeUnless { isNextOpen } },
         orders = PaykitJsonFile(file("orders"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() },
         journal = PaykitMethodJournal(
             PaykitJsonFile(file("journal"), ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
@@ -2601,7 +2617,7 @@ class PaykitAutomaticPaymentsTest {
         ioDispatcher = Dispatchers.Unconfined,
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
-        leaveToUser = { sut.leaveToUser(it) },
+        leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

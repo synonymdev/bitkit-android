@@ -236,6 +236,9 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
 
     private val lock = Any()
 
+    /** Whether any wallet is open, which is enough for what ends with its wallet. */
+    val canWrite: () -> Boolean = file.canWrite
+
     /** What is kept, or nothing when the file can't be read: for what is shown, never for what is paid. */
     fun load(): PaykitAllowanceState = runCatching { read() }.getOrElse {
         Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
@@ -247,7 +250,7 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
 
     /** Writes only a change, and only while [canWrite] says so. Returns what is kept after it. */
     fun update(
-        canWrite: () -> Boolean = file.canWrite,
+        canWrite: () -> Boolean = this.canWrite,
         change: (PaykitAllowanceState) -> PaykitAllowanceState,
     ): PaykitAllowanceState = synchronized(lock) { file.update(canWrite, change) }
 }
