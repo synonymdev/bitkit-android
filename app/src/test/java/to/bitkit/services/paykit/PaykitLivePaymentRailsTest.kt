@@ -2042,7 +2042,14 @@ class PaykitLivePaymentRailsTest {
             whenever(spark.isWithdrawalSettling(any(), anyOrNull())).thenReturn(false)
             whenever(
                 spark.withdraw(
-                    eq(ADDRESS), eq(1_000uL), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(),
+                    eq(ADDRESS),
+                    eq(1_000uL),
+                    anyOrNull(),
+                    anyOrNull(),
+                    any(),
+                    anyOrNull(),
+                    any(),
+                    any(),
                 ),
             ).doSuspendableAnswer {
                 handOver(TXID) {
