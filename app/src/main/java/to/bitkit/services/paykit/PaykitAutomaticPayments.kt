@@ -242,17 +242,20 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
-     * Allowance that has to wait counts as stopped, see [startable]. So does one the user accepted before [wallet]
-     * opened, as a push wake can have read the feed since, and this phone's clock made that acceptance. One the contact
-     * accepted keeps it: their requests have the time of the same clock, and can have come while the app was closed.
-     * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
+     * Allowance that has to wait counts as stopped, see [startable]. So does one the user accepted before the first
+     * look at [wallet], as a push wake can have read the feed since, and this phone's clock made that acceptance. One
+     * the contact accepted keeps it: their requests have the time of the same clock, and can have come while the app
+     * was closed. A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about
+     * new ones.
      */
     suspend fun onReading(wallet: NativeWallet) = withContext(ioDispatcher) {
         if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext
+        val isFirst = seenWallet !== wallet
+        // A look that fails leaves the next one as the first.
+        seenWallet = null
         logged("Failed to note which allowances have to wait") {
-            val isFirst = seenWallet !== wallet
             val kept = journal.read()
-            val new = allowances.current().filter { it.wasAccepted && kept.isNew(it) }
+            val new = allowances.listed(wallet).filter { it.wasAccepted && kept.isNew(it) }
             startAnew(new.filter { isFirst && !it.isProposedByMe || it.awaitsMessage(wallet) })
             seenWallet = wallet
         }

@@ -88,6 +88,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
@@ -4283,6 +4284,28 @@ class PaykitWalletRequestsTest {
                 "The app left: $endsSent",
             )
         }
+    }
+
+    @Test
+    fun `what never went out also ends right after its app's store made way, before the next one is there`() = runTest {
+        val store = PaykitWalletStore(folder.newFolder(), mock())
+        store.file("paykit.sqlite").writeText("damaged")
+        orders = PaykitJsonFile(
+            store.file(PaykitWalletRequests.SENT_REQUESTS_FILE),
+            ListSerializer(PaykitSentRequest.serializer()),
+            store = store,
+        ) { emptyList() }
+        val sending = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        orders.save(listOf(sending))
+        store.replace("0102-1")
+        assertFalse(store.exists)
+        sut = createSut(openWallet = { null })
+
+        sut.onAppRemoved("0102", wallet = null, endsSent = false)
+
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        assertEquals(PaykitBackedUpRequest.Status.CANCELLED, sut.backup().getValue("id").status)
     }
 
     // As when the open that restored its store finds it removed.

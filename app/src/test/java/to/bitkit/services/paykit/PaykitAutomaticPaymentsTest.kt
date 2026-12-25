@@ -108,9 +108,14 @@ class PaykitAutomaticPaymentsTest {
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
     private var allowances = mock<PaykitWalletAllowances> {
         onBlocking { current() } doAnswer { entries.value.orEmpty() }
+        onBlocking { listed(any()) } doAnswer {
+            onListed()
+            entries.value.orEmpty()
+        }
         on { changes } doReturn MutableSharedFlow()
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
+    private var onListed: () -> Unit = {}
     private val payingWallet = FakePayingWallet()
     private val isEnabled = MutableStateFlow(true)
     private val enabledAtMs = MutableStateFlow(0L)
@@ -2266,14 +2271,20 @@ class PaykitAutomaticPaymentsTest {
             assertLeftToUser(earlier)
         }
 
+    // The last read brought the allowance and left the message waiting, and nothing followed it yet.
     @Test
     fun `a new allowance had to wait also when the next read judges its contact's message before anything looked`() =
         runTest {
+            whenever(nativeWallet.allowances()).thenReturn(allowanceList())
+            allowances = createAllowances { nativeWallet }
+            allowances.refresh()
             requests.onSynced()
+            whenever(nativeWallet.allowances()).thenReturn(allowanceList(view()))
             unjudged += PAYEE
             onReceive = { report().also { unjudged.clear() } }
             requests.receive(nativeWallet)
             val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            allowances.refresh()
             sut.afterReceive()
             assertEquals(emptyList(), paid)
             assertLeftToUser(earlier)
@@ -2316,22 +2327,31 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `an allowance the user accepted in the open wallet pays what came since`() = runTest {
-        requests.onSynced()
-        entries.value = emptyList()
-        requests.receive(nativeWallet)
-        nowMs = 60 * MINUTE
-        entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(isProposedByMe = false))
-        nowMs += MINUTE
-        val request = receive(1)
-        requests.receive(nativeWallet)
-        sut.afterReceive()
+    fun `an allowance the user accepts in the open wallet pays what came since, unless a look failed meanwhile`() =
+        runTest {
+            for (hasFailed in listOf(false, true)) {
+                paid.clear()
+                received.clear()
+                entries.value = emptyList()
+                restart()
+                requests.receive(nativeWallet)
+                nowMs += 60 * MINUTE
+                val id = if (hasFailed) "05" else "04"
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = id, isProposedByMe = false))
+                if (hasFailed) onListed = { throw WalletException.Storage(StorageException.Unavailable()) }
+                requests.receive(nativeWallet)
+                onListed = {}
+                nowMs += MINUTE
+                val request = receive(if (hasFailed) 2 else 1)
+                requests.receive(nativeWallet)
+                sut.afterReceive()
 
-        assertEquals(listOf(request), paid.map { it.first })
-    }
+                assertEquals(listOf(request).filterNot { hasFailed }, paid.map { it.first }, "failed: $hasFailed")
+            }
+        }
 
     @Test
-    fun `a read of the feed, which a payment by hand waits for, waits for no look at the requests`() = runTest {
+    fun `a read of the feed, which a payment by hand can wait for, waits for no look at the requests`() = runTest {
         requests.onSynced()
         val answer = CompletableDeferred<Unit>()
         whenever(nativeWallet.requests()).doSuspendableAnswer {
