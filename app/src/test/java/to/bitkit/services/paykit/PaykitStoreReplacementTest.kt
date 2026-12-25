@@ -140,6 +140,7 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         )
         for ((case, stub) in cases) {
             names.clear()
+            steps.hasReplaced = false
             steps.backup = OWN
             steps.restoreError = null
             stateStore.state = INSTALLED
@@ -210,7 +211,7 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a store that took another's place isn't replaced before it opened once`() = test {
+    fun `a start of the app replaces a store once, however often it breaks, and the next one tries again`() = test {
         steps.loadErrors += listOf(unreadable, unreadable)
         assertEquals("restored", start())
 
@@ -223,12 +224,16 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         assertEquals(1, names.size)
 
         calls.clear()
+        steps.hasReplaced = false
+        steps.loadErrors += listOf(unreadable, unreadable)
+        assertEquals("restored", start())
+        assertEquals(REPLACED, calls)
+        assertEquals(true, stateStore.state?.isReplacement)
+
+        calls.clear()
         assertEquals("loaded", start())
         assertEquals(listOf("load", "keep"), calls)
         assertEquals(false, stateStore.state?.isReplacement)
-
-        steps.loadErrors += listOf(unreadable, unreadable)
-        assertEquals("restored", start())
         assertEquals(listOf("${APP_ID.toHex()}-1", "${APP_ID.toHex()}-2"), names)
     }
 
@@ -314,6 +319,9 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         val restored = mutableListOf<PaykitStoreCopy>()
         val closed = mutableListOf<String>()
 
+        /** What a start of the app forgets. */
+        var hasReplaced = false
+
         override suspend fun load(appId: ByteArray): String {
             calls += "load"
             assertEquals(APP_ID.toHex(), appId.toHex())
@@ -324,6 +332,8 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         override fun closeDatabase() {
             calls += "close"
         }
+
+        override fun mayReplace() = !hasReplaced.also { hasReplaced = true }
 
         override fun asideName(appId: String) = "$appId-${names.toSet().size + 1}"
 

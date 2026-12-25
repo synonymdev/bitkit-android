@@ -2836,6 +2836,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replaced store that broke before it opened once makes way at the next start of the app, once a start`() =
+        feedTest {
+            // As the start before left it.
+            installUnreadable(
+                PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).replaced(),
+            )
+            whenever(storeBackupStore.loadOrRequireUpdate(any())).thenReturn(OWN_COPY)
+            whenever(storeBackups.isOwn(OWN_COPY)).thenReturn(true)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val restored = openWallet()
+
+            withHost(onLoad = { throw unreadable() }, onRestore = { restored }) { host, enrollment ->
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+                assertSame(restored, service.nativeWallet)
+
+                service.shutdown()
+                whenever(store.exists).thenReturn(true)
+                repeat(2) { service.tryStart(DISPATCH_ORIGIN) }
+
+                assertNull(service.nativeWallet)
+                assertFalse(service.isPaused.value)
+                verifyBlocking(host, times(6)) { load(any()) }
+                verifyBlocking(host, times(1)) { restore(any(), any()) }
+                verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+            }
+            verify(store, times(1)).replace(any())
+            verify(store, never()).delete()
+        }
+
+    @Test
     fun `whatever else keeps the wallet closed leaves its store and its enrollment as they are`() = feedTest {
         val temporary = listOf(
             WalletException.Storage(StorageException.Full()),

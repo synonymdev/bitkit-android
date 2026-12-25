@@ -448,6 +448,9 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
+    /** Whether a store Paykit couldn't open made way since the app started. */
+    private val hasReplacedStore = AtomicBoolean(false)
+
     /**
      * An open wallet, and the generation of its account in which it accounted for the payments from before. For
      * [isSinceLoss] see [isReconciledSinceLoss].
@@ -2066,6 +2069,8 @@ class PaykitWalletService @Inject constructor(
         override suspend fun load(appId: ByteArray) = host.load(appId)
 
         override fun closeDatabase() = store.closeDatabase()
+
+        override fun mayReplace() = hasReplacedStore.compareAndSet(false, true)
 
         override fun asideName(appId: String) = store.asideName(appId)
 

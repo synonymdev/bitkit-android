@@ -20,6 +20,9 @@ interface PaykitStoreReplacementSteps<W> {
     /** Has the next [load] open the store's file anew. */
     fun closeDatabase()
 
+    /** True once in each start of the app, so a store that breaks every time can't have one replaced after another. */
+    fun mayReplace(): Boolean
+
     /** A name no store went aside under yet. */
     fun asideName(appId: String): String
 
@@ -57,7 +60,8 @@ class PaykitStoreReplacement<W>(
      * Opens the app of [state] from its store. Once Paykit found that unreadable twice in a row, the app goes on from
      * its backup: the one [back] that the user asked for, else the one this phone stored last. Null when it has none
      * Paykit can use, so the identity needs a new app. Throws [PaykitOnOtherPhone] when another phone goes on with the
-     * app, and whatever kept the store closed or its backup out of reach, which changes nothing.
+     * app, and whatever kept the store closed or its backup out of reach, which changes nothing. A store that breaks
+     * again in the same start of the app stays closed until the next.
      */
     suspend fun open(state: PaykitEnrollmentState, back: PaykitTakenBack? = null): W? {
         val appId = state.appId ?: return null
@@ -77,7 +81,7 @@ class PaykitStoreReplacement<W>(
             // Only what was read of the file may be damaged, not the file.
             steps.closeDatabase()
             runSuspendCatching { steps.load(appId) }.getOrElse {
-                if (state.isReplacement || !isUnreadable(it)) throw it
+                if (!isUnreadable(it) || !steps.mayReplace()) throw it
                 Logger.error("Replacing the Paykit store, which can't be read: '${describe(it)}'", context = TAG)
                 return null
             }

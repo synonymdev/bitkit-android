@@ -60,7 +60,7 @@ class PaykitEnrollmentState(
     val isRingApproved: Boolean = ringSession != null,
     /** The name the app's store goes aside under, as Paykit can't open it, until another one takes its place. */
     val refusedStore: String? = null,
-    /** The store took the place of one Paykit couldn't open. Until it opened again itself, none takes its place. */
+    /** The store took the place of one Paykit couldn't open, and hasn't opened again itself since. */
     val isReplacement: Boolean = false,
 ) {
     companion object {
