@@ -319,8 +319,15 @@ internal fun NavController.replaceSendConfirmation(route: SendRoute) {
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
-internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
+/** Goes back to Amount of the same send, as the user left it, or opens it when the send began at its review. */
+internal fun NavController.returnToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
+    navigateToSendAmount(startDestination)
+}
+
+/** Opens Amount of a new send in place of the one before it, whose amount it never shows. */
+internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
     leaveSendApproval()
     if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
         // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
@@ -348,8 +355,17 @@ private fun NavController.leavePayableScreens() {
 }
 
 private fun NavController.leaveSendApproval() {
-    val approval = currentDestination?.takeIf { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } ?: return
-    if (approval.hasRoute<SendRoute.RecoveryPinCheck>()) cancelRecoveryPinCheck() else popBackStack()
+    val shown = currentDestination ?: return
+    when {
+        // Every other Savings payment waits for as long as a pending one asks for an approval.
+        shown.hasRoute<SendRoute.Pending>() ->
+            currentBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+
+        shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
+        shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+        shown.hasRoute<SendRoute.FeeRate>() || shown.hasRoute<SendRoute.FeeCustom>() ||
+            shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
+    }
 }
 
 /** Leaves the PIN of a pending payment, whose retry waits for an answer and ends with this one. */
@@ -560,6 +576,7 @@ fun SendSheet(
                 appViewModel.sendEffect.collect {
                     when (it) {
                         is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(startDestination)
+                        is SendEffect.ReturnToAmount -> navController.returnToSendAmount(startDestination)
                         is SendEffect.NavigateToAddress -> navController.navigateTo(SendRoute.Address)
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
