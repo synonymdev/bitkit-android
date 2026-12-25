@@ -197,9 +197,10 @@ internal class PaykitPaymentRefusedError(@StringRes val description: Int) : AppE
 
 /**
  * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, or as its request is
- * over or may be paid already. Send shows which.
+ * over or may be paid already. Send shows which, and [leavesReview] unless the review shows where the payment goes now.
  */
-internal class PaykitPaymentChangedError : AppError("Paykit payment changed since its review")
+internal class PaykitPaymentChangedError(val leavesReview: Boolean) :
+    AppError("Paykit payment changed since its review")
 
 /** What a payment Paykit refused means for the user. */
 internal enum class PaykitRefusal(

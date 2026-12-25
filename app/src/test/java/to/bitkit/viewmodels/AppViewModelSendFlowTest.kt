@@ -16991,9 +16991,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
 
         sut.sendEffect.test {
-            assertFailsWith<PaykitPaymentChangedError> {
+            val left = assertFailsWith<PaykitPaymentChangedError> {
                 sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
             }
+            assertTrue(left.leavesReview)
             advanceUntilIdle()
             assertEquals(
                 SendEffect.NavigateToPending("", amount = 0L, observeResolution = false, isOnchain = false),
@@ -18019,10 +18020,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { payReviewedContact() }
             .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
 
-        assertFailsWith<PaykitPaymentChangedError> {
+        val changedError = assertFailsWith<PaykitPaymentChangedError> {
             sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
         }
 
+        assertFalse(changedError.leavesReview)
         assertEquals(OTHER_USDT_ADDRESS, sut.sendUiState.value.usdtRecipient)
         assertEquals("5", sut.sendUiState.value.paykitAmount)
         verifyBlocking(paykitRequests) { payReviewedContact() }

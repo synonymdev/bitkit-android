@@ -3934,7 +3934,7 @@ class AppViewModel @Inject constructor(
                     // USDT has no amount in bitcoin.
                     val state = _sendUiState.value.copy(amount = 0uL)
                     showContactPayment(PaykitPayment(result, attempt = null), payment, state, session)
-                    throw PaykitPaymentChangedError()
+                    throw PaykitPaymentChangedError(leavesReview = refusal != PaykitRefusal.CHANGED)
                 }
 
                 else -> {
