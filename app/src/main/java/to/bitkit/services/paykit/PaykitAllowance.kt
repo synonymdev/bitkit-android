@@ -183,16 +183,25 @@ data class PaykitAllowanceState(
     val startedAtMs: Map<String, Long?> = emptyMap(),
     /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
     val manualRequests: Set<String> = emptySet(),
+    /**
+     * When a contact was last known to be deleted or blocked, by public key: each Allowance with them that began by
+     * then starts anew, also one Paykit can't read until later.
+     */
+    val goneAtMs: Map<String, Long> = emptyMap(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts again only now. A new one starts with its
      * acceptance: what its contact asked for after it can come in the same read.
      */
-    fun startOf(allowance: PaykitAllowance): Long? =
-        if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+    fun startOf(allowance: PaykitAllowance): Long? {
+        val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+        val goneAt = goneAtMs[allowance.counterparty] ?: return start
+        return start?.takeIf { it > goneAt }
+    }
 
     /** Whether [allowance] started and goes on, see [startOf]. */
-    fun isPaying(allowance: PaykitAllowance): Boolean = startedAtMs[allowance.id] != null
+    fun isPaying(allowance: PaykitAllowance): Boolean =
+        startedAtMs[allowance.id] != null && startOf(allowance) != null
 
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })

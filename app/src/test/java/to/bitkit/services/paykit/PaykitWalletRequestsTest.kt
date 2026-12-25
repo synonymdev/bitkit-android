@@ -1467,6 +1467,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a refusal Paykit throws means what it means as an answer`() {
+        fun failed(reason: PaymentRefusal) = mock<PaymentRefusal> {
+            on { kind() } doReturn RefusalKind.AttemptFailed
+            on { attemptedFailure() } doReturn reason
+        }
+        val doubt = refusal(RefusalKind.MayBePaid(mock<PriorPaymentDoubt>()))
+        val changed = refusal(RefusalKind.Destination)
+        val expected = listOf(
+            WalletException.NeedsUser(failure("may_be_paid", doubt)) to PaykitPayResult.MayBePaid,
+            WalletException.NeedsUser(failure("attempt_failed", failed(doubt))) to PaykitPayResult.MayBePaid,
+            WalletException.NotSent(failure("attempt_failed", failed(changed))) to
+                PaykitPayResult.Refused("destination_changed"),
+            WalletException.Permanent(failure("cancelled")) to PaykitPayResult.Refused("cancelled"),
+            IllegalStateException("offline") to null,
+        )
+        for ((error, result) in expected) assertEquals(result, sut.refusal(error))
+    }
+
+    @Test
     fun `details replaced at the last check are reviewed again and any other failed attempt is not`() = runTest {
         for ((kind, code) in listOf(
             RefusalKind.Destination to "destination_changed",

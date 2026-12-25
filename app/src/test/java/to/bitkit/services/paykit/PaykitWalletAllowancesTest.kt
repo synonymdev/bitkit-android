@@ -777,6 +777,20 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a contact who was gone is forgotten once no allowance with them is left`() = runTest {
+        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 2 }))
+        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L)) }
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
+        sut.refresh()
+        assertEquals(setOf(CONTACT, other), journal.load().goneAtMs.keys)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        sut.refresh()
+        assertEquals(setOf(CONTACT), journal.load().goneAtMs.keys)
+    }
+
+    @Test
     fun `automatic payments stay paused while the paused allowance can't be opened`() = runTest {
         val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
         whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))

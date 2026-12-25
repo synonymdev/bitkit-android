@@ -263,6 +263,7 @@ class PaykitWalletAllowances internal constructor(
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
+        if (list.leftOut == 0uL) forgetGone(except = list.entries)
         // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
         val ids = list.entries.map { it.record.toHex() }.toSet()
         val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
@@ -280,6 +281,14 @@ class PaykitWalletAllowances internal constructor(
         // The user resumes all of them at once, so one that can be resumed decides what shows.
         _automaticPaymentPause.update { this.paused.minOfOrNull(::reason) }
         allowances
+    }
+
+    /** Without an Allowance, nothing starts anew once a contact who was gone is back. */
+    private fun forgetGone(except: List<AllowanceView>) {
+        val contacts = except.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.counterparty) }.toSet()
+        runCatching { journal.update { it.copy(goneAtMs = it.goneAtMs.filterKeys(contacts::contains)) } }.onFailure {
+            Logger.warn("Failed to forget contacts who were gone", it, context = TAG)
+        }
     }
 
     /** Whether this wallet pays under [view] only once the user says so again. */
