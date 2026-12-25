@@ -737,21 +737,22 @@ class PaykitWalletService @Inject constructor(
     /**
      * Whether the approval of [pubky] that is kept can be used, or null when none is. It can have waited while Ring was
      * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
-     * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it.
+     * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it. Null also
+     * when it ended while a newer one took its place, which is left alone.
      */
     suspend fun checkApproval(pubky: String): RingApproval? = checkApproval(pubky) { appId ->
         // In this service's own scope, so a caller that is cancelled while it waits for the lock leaves it to finish.
         scope.async { mutex.withLock { endApproval(pubky, appId) } }.await()
     }
 
-    private suspend fun checkApproval(pubky: String, end: suspend (appId: String) -> Unit): RingApproval? {
+    private suspend fun checkApproval(pubky: String, end: suspend (appId: String) -> Boolean): RingApproval? {
         val grant = ringSignIn.grant(pubky) ?: return null
         val isStanding = pubkyService.isAppGrantStanding(grant.sessionSecret, grant.appId)
         // Bitkit revokes the session itself when the approval is cancelled.
         if (ringSignIn.grant(pubky)?.appId != grant.appId) return null
         return when (isStanding) {
             true -> RingApproval.STANDING
-            false -> RingApproval.ENDED.also { end(grant.appId) }
+            false -> RingApproval.ENDED.takeIf { end(grant.appId) }
             null -> RingApproval.UNKNOWN
         }
     }
@@ -759,12 +760,13 @@ class PaykitWalletService @Inject constructor(
     // The approval goes after the marker is saved: without one of the end, the next start would sign in with the key
     // Ring shares. It goes before the identity is disconnected, which with an approval counts as approved again.
     // Under the lock: a start that opens with it brings the identity's records back, and has its own marker saved.
-    private suspend fun endApproval(pubky: String, appId: String) = withContext(NonCancellable) {
+    // False when nothing was ended.
+    private suspend fun endApproval(pubky: String, appId: String): Boolean = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val saved = stateStore.load()
         val own = saved?.takeIf { it.isFor(pubky) }
         // The wallet can have opened with a newer approval until this had the lock.
-        if (own?.appId != appId && ringSignIn.grant(pubky)?.appId != appId) return@withContext
+        if (own?.appId != appId && ringSignIn.grant(pubky)?.appId != appId) return@withContext false
         if (own?.isRemoved == false) {
             endRingSignIn(pubky, approvedAppId = appId)
         } else if (PubkyPublicKeyFormat.matches(ringPubky(), pubky)) {
@@ -781,6 +783,7 @@ class PaykitWalletService @Inject constructor(
             ringSignIn.cancelApp(appId)
         }
         Logger.warn("Ended an approval of Pubky Ring's that was taken back before its use", context = TAG)
+        true
     }
 
     // Asked right before, also when the sign-in just did: the wallet can open long after that.

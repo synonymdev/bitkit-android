@@ -3025,9 +3025,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubRingSignIn(sessionSecret = "new_session")
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
         val service = createSut(StandardTestDispatcher(testScheduler))
+        var approval: RingApproval? = RingApproval.UNKNOWN
 
         whileClosing(service) {
-            launch { service.checkApproval(RING_PUBKY) }
+            launch { approval = service.checkApproval(RING_PUBKY) }
             runCurrent()
             stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
             keepEnrollment(
@@ -3035,6 +3036,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
 
+        assertNull(approval, "The caller goes on with the newer one")
         assertEquals("newer_session", savedEnrollment()?.ringSession)
         assertFalse(service.isRemovedByRing(RING_PUBKY))
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
