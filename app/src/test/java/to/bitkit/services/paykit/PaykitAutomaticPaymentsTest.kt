@@ -16,6 +16,7 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
@@ -106,6 +107,10 @@ class PaykitAutomaticPaymentsTest {
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
     private var isAdmitted = true
+
+    /** The contacts of whom a message waits to be judged. */
+    private val unjudged = mutableSetOf<String?>()
+    private var onUnjudgedAsked: () -> Unit = {}
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
@@ -1601,6 +1606,93 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(later), paid.map { it.first })
     }
 
+    // Its date alone doesn't tell: the contact's clock can be ahead.
+    @Test
+    fun `an allowance goes on after a pause only once no message of its contact waits to be judged`() = runTest {
+        startPaying()
+        entries.value = listOf(allowance(isPaused = true))
+        sut.afterReceive()
+        entries.value = listOf(allowance())
+        unjudged += PAYEE
+        repeat(2) { sut.afterReceive() }
+        val shown = receive(1)
+        sut.afterReceive()
+        assertLeftToUser(shown)
+
+        restart()
+        sut.afterReceive()
+        assertFalse(journal.load().isPaying(allowance()), "Also after a restart")
+
+        unjudged.clear()
+        val paused = receive(2, createdAtMs = nowMs + MINUTE)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        listOf(shown, paused).forEach { assertLeftToUser(it) }
+
+        val later = receive(3)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a new allowance pays once no message of its contact waits to be judged, and shows the requests till then`() =
+        runTest {
+            unjudged += PAYEE
+            startPaying()
+            val request = receive(1)
+            sut.afterReceive()
+
+            assertEquals(emptyList(), paid)
+            assertAwaited(request)
+
+            unjudged.clear()
+            sut.afterReceive()
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
+    fun `an allowance waits for no other contact's message, and one that pays for none`() = runTest {
+        unjudged += OTHER_PAYEE
+        startPaying()
+        assertTrue(journal.load().isPaying(allowance()))
+        val request = receive(1)
+        unjudged += PAYEE
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+        assertTrue(journal.load().isPaying(allowance()), "Paykit itself pays nothing by itself while one waits")
+    }
+
+    @Test
+    fun `an allowance that waits for a contact's message has the feed read no more often`() = runTest {
+        startPaying()
+        entries.value = listOf(allowance(), allowance().copy(id = "04", counterparty = OTHER_PAYEE))
+        unjudged += OTHER_PAYEE
+        var reads = 0
+        onReceive = { report().also { reads++ } }
+
+        repeat(3) { sut.pay() }
+        assertEquals(0, reads)
+
+        unjudged.clear()
+        sut.pay()
+        assertEquals(1, reads)
+        assertTrue(journal.load().isPaying(allowance().copy(id = "04")))
+    }
+
+    @Test
+    fun `an allowance doesn't start while it can't be told whether a message waits, and others pay on`() = runTest {
+        startPaying()
+        entries.value = listOf(allowance(), allowance().copy(id = "04", counterparty = OTHER_PAYEE))
+        onUnjudgedAsked = { throw WalletException.Storage(StorageException.Unavailable()) }
+        val request = receive(1)
+        val other = receive(2, payee = OTHER_PAYEE_BYTES)
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+        assertAwaited(other)
+    }
+
     @Test
     fun `a request made before the allowance that arrives after it stays the user's, also after a restart`() =
         runTest {
@@ -2258,6 +2350,10 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
         enabledAtMs = enabledAtMs,
         isReconciled = { isReconciled },
+        hasUnjudgedMessage = { _, payee ->
+            onUnjudgedAsked()
+            PubkyPublicKeyFormat.fromBytes(payee) in unjudged
+        },
         isAppOnScreen = isAppOnScreen,
         clock = clock,
     )

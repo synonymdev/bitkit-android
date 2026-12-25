@@ -346,6 +346,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             isEnabled = flowOf(true),
             enabledAtMs = flowOf(0L),
             isReconciled = { true },
+            hasUnjudgedMessage = { _, _ -> false },
             isAppOnScreen = isAppOnScreen,
         )
 
