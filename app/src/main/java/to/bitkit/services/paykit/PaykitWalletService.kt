@@ -409,6 +409,9 @@ class PaykitWalletService @Inject constructor(
     /** An open wallet whose session is still to be checked, and the key of the identity it opened for. */
     private class UncheckedOpen(val wallet: NativeWallet, val secretKeyHex: String)
 
+    /** What a start found: that Ring manages the identity it started for. */
+    private class RingManagedAnswer(val ringPubky: String?)
+
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
 
@@ -726,9 +729,13 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // How many starts found that Ring manages the identity. A start that waited for one takes its answer, as when a new
-    // sign-in opens the wallet while the screen asks who manages it.
-    private val ringManagedAnswers = AtomicLong(0L)
+    // The last start that found that Ring manages its identity. One that waited for it takes the answer for the same
+    // identity, as when a new sign-in opens the wallet while the screen asks who manages it.
+    @Volatile
+    private var ringManagedAnswer: RingManagedAnswer? = null
+
+    private fun isRingManagedSince(earlier: RingManagedAnswer?, key: IdentityKey): Boolean =
+        ringManagedAnswer?.takeIf { it !== earlier }?.let { it.ringPubky == key.ringPubky } == true
 
     // [firstStartedAt] is the generation the first run began with, when this is the second. [onEnd] hears of a failure,
     // and that a start was overtaken also when it didn't fail.
@@ -737,7 +744,7 @@ class PaykitWalletService @Inject constructor(
         firstStartedAt: Long? = null,
         onEnd: (failure: Throwable?, isCurrent: Boolean) -> Unit,
     ): OtherSigner? {
-        val answered = ringManagedAnswers.get()
+        val earlierAnswer = ringManagedAnswer
         closeOfAnotherKey()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = firstStartedAt ?: generation.get()
@@ -761,7 +768,7 @@ class PaykitWalletService @Inject constructor(
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onEnd(it, isCurrent() && (nativeWallet == null || awaitsSessionCheck))
+                onEnd(it, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
                 return null
             }
         }
@@ -777,17 +784,18 @@ class PaykitWalletService @Inject constructor(
                 onEnd(null, false)
                 return@withLock null
             }
-            if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
+            if (isRingManagedSince(earlierAnswer, key)) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                onEnd(it, isCurrent())
+                val tells = !isReplaced(key) && isCurrent()
+                onEnd(it, tells)
                 val signer = when {
                     it is WalletException.UpdateRequired -> OtherSigner.NEWER
                     !isManagedElsewhere(it) -> null
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
                 }
-                if (signer == OtherSigner.RING && isCurrent()) ringManagedAnswers.incrementAndGet()
+                if (signer == OtherSigner.RING && tells) ringManagedAnswer = RingManagedAnswer(key.ringPubky)
                 return@withLock signer
             }
             isAppDropped = wallet == null
@@ -800,6 +808,11 @@ class PaykitWalletService @Inject constructor(
         // run began still wins.
         return startLocked(dispatchOrigin, startedAt, onEnd)
     }
+
+    // Whether another key came since [key] was read: the start for that one tells what it found. One that can't be read
+    // now is no other key.
+    private suspend fun isReplaced(key: IdentityKey): Boolean =
+        identityKey()?.let { it.secretKeyHex != key.secretKeyHex } == true
 
     // At launch the wallet this device enrolled doesn't wait for the identity's session, which takes the homeserver a
     // while and never comes without a connection. Its store is all it opens with, and only the identity's own files
@@ -1129,8 +1142,10 @@ class PaykitWalletService @Inject constructor(
                 val isElsewhere = isManagedElsewhere(it)
                 accountLoss.ended(begun, if (isElsewhere) State.InRing(begun.loss) else State.Lost(begun.loss))
             }
-            // What ends the identity's use of Paykit forgets the loss only once the wallet is closed.
-            val isCutShort = identityEnds.get() != endsBefore || accountLoss.state.value == State.None
+            // A read can find the loss again until the wallet that is being closed is. One that another phone goes on
+            // with forgets it only once it stands still.
+            val isCutShort = identityEnds.get() != endsBefore || isPaused.value ||
+                accountLoss.state.value == State.None
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)
             if (start.isFailure && isCutShort) return@async false
@@ -1464,15 +1479,16 @@ class PaykitWalletService @Inject constructor(
         requireStillOpen(wallet)
         val blocked = list.deny.map { it.toList() }.toSet()
         val kept = list.peers.filter { it.kept }.map { it.pubky.toList() }.toSet() - blocked
-        automaticPayments.get()
-            .noteGone(peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
+        val returning = peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes)
+        automaticPayments.get().noteGone(returning) { nativeWallet === wallet }
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
     // Once the wallet closed, the notes are the next identity's.
     private fun noteRemoved(wallet: NativeWallet, peer: ByteArray) {
         if (nativeWallet !== wallet) return
-        runCatching { automaticPayments.get().noteGone(listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))) }
+        val removed = listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+        runCatching { automaticPayments.get().noteGone(removed) { nativeWallet === wallet } }
             .onFailure { Logger.warn("Failed to note a removed contact", it, context = TAG) }
     }
 
@@ -1533,7 +1549,7 @@ class PaykitWalletService @Inject constructor(
      * ends, so the next identity never counts as paused.
      */
     suspend fun close() {
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         // As this begins: the next identity can sign in before the wallet is closed.
         val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
         stop {
@@ -1797,7 +1813,7 @@ class PaykitWalletService @Inject constructor(
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
     suspend fun <T> tearingDown(block: suspend () -> T): T {
         isTearingDown = true
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
@@ -1808,9 +1824,15 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // Forgets a lost account at once, so none is started again while its wallet is being closed.
+    private fun beginIdentityEnd() {
+        identityEnds.incrementAndGet()
+        accountLoss.reset()
+    }
+
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.

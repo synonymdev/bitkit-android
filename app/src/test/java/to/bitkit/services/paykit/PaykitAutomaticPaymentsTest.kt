@@ -63,6 +63,7 @@ import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -111,6 +112,7 @@ class PaykitAutomaticPaymentsTest {
     private var isAdmitted = true
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
+    private var isRemovalKept = false
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
@@ -409,7 +411,7 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
 
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -490,6 +492,76 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a deleted contact isn't paid while Paykit still keeps a removal, and only they wait for it`() = runTest {
+        val events = events()
+        startPaying()
+        isRemovalKept = true
+        val first = receive(1)
+        sut.afterReceive()
+        assertEquals(listOf(first), paid.map { it.first })
+
+        // The wallet has them until the removal arrives.
+        deleted = setOf(PAYEE)
+        val second = receive(2)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(listOf(first), paid.map { it.first })
+        assertPaidByAllowance(second)
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertAwaited(second)
+
+        // They had been saved again, so the wallet still has them once all that was kept went out.
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(listOf(first, second), paid.map { it.first })
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a request over the limit isn't decided while its contact is deleted and Paykit keeps a removal`() = runTest {
+        val events = events()
+        startPaying()
+        deleted = setOf(PAYEE)
+        isRemovalKept = true
+        receive(1, sats = PER_PAYMENT + 1uL)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.load().manualRequests)
+
+        // They had been saved again.
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+    }
+
+    @Test
+    fun `a payment doesn't go out when its contact is deleted meanwhile and Paykit keeps the removal`() = runTest {
+        startPaying()
+        val request = receive(1)
+        onRequests = {
+            if (plans.current != null) {
+                deleted = setOf(PAYEE)
+                isRemovalKept = true
+            }
+        }
+        sut.afterReceive()
+        assertTrue(isRemovalKept)
+        assertEquals(emptyList(), paid)
+
+        onRequests = {}
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        // The removal arrives.
+        readContacts = { listOf(OTHER_PAYEE) }
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+        assertNoneOfTheirRequestsIsPaid()
+    }
+
+    @Test
     fun `a deleted contact saved again is paid only what they ask for after that`() = runTest {
         val events = events()
         startPaying()
@@ -505,7 +577,7 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         // As a save does: they are noted as gone, the wallet keeps them, and they are off the list of the deleted.
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         readContacts = { listOf(PAYEE) }
         sut.afterReceive()
@@ -611,7 +683,7 @@ class PaykitAutomaticPaymentsTest {
             if (!isListed) throw WalletException.RetryLater(failure("records_not_listed"))
             entries.value.orEmpty()
         }
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -627,13 +699,23 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact isn't noted as gone once their wallet closed, as the file is the next identity's`() = runTest {
+        startPaying()
+        val kept = journal.read()
+
+        assertFailsWith<PaykitWalletClosedError> { sut.noteGone(listOf(PAYEE)) { false } }
+
+        assertEquals(kept, journal.read())
+    }
+
+    @Test
     fun `an allowance the list lacks until the feed is read starts over after its contact was gone`() = runTest {
         whenever(nativeWallet.allowances()).thenReturn(allowanceList())
         allowances = createAllowances { nativeWallet }
         startPaying()
         nowMs += MINUTE
         val request = receive(1)
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
 
         // The screens read the list, and so does what follows a read that isn't at the end yet.
         allowances.refresh()
@@ -652,7 +734,7 @@ class PaykitAutomaticPaymentsTest {
     fun `an allowance accepted after its contact was saved pays from its acceptance`() = runTest {
         entries.value = emptyList()
         startPaying()
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         nowMs += 6 * MINUTE
         entries.value = listOf(allowance(acceptedAtMs = nowMs))
         nowMs += MINUTE
@@ -667,7 +749,7 @@ class PaykitAutomaticPaymentsTest {
     fun `an acceptance the contact's clock can have put after their removal starts over`() = runTest {
         entries.value = emptyList()
         startPaying()
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
         entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
         val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
 
@@ -679,7 +761,7 @@ class PaykitAutomaticPaymentsTest {
         entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
         startPaying()
         val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
-        sut.noteGone(listOf(PAYEE))
+        sut.noteGone(listOf(PAYEE)) { true }
 
         assertStartsOver(request)
     }
@@ -2448,6 +2530,7 @@ class PaykitAutomaticPaymentsTest {
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
         contacts = { readContacts() },
+        hasKeptRemoval = { isRemovalKept },
         clock = clock,
     )
 

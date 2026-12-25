@@ -24,6 +24,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.highestIndexes
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.comparableAddress
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.BackupCategory
@@ -65,7 +66,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PrivatePaykitAddressReservationRepo"
-        private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1")
         private val SAVINGS_IMPORT_WAIT = 2.seconds
         private val SAVINGS_ADDRESS_WAIT = 3.seconds
     }
@@ -490,17 +490,13 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     /** Every contact who got one of these addresses. Two phones on one wallet can each give one to a contact. */
     suspend fun contacts(forAddresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
         fillInAddresses()
-        val paid = forAddresses.mapTo(mutableSetOf()) { comparable(it) }
+        val paid = forAddresses.mapTo(mutableSetOf()) { it.comparableAddress() }
         val history = locked { it.contactAssignmentHistory }
         val paidKeys = history.values.flatten()
-            .filter { given -> given.address?.let { comparable(it) } in paid }
+            .filter { given -> given.address?.comparableAddress() in paid }
             .mapTo(mutableSetOf()) { it.assignmentKey() }
         history.filterValues { given -> given.any { it.assignmentKey() in paidKeys } }.keys
     }
-
-    // The case counts in an address, except in a SegWit or Taproot one.
-    private fun comparable(address: String): String =
-        address.lowercase().takeIf { lower -> BECH32_PREFIXES.any { lower.startsWith(it) } } ?: address
 
     private suspend fun fillInAddresses() {
         val (missing, wipesBefore) = locked { current ->

@@ -100,7 +100,7 @@ class PaykitJsonFile<T>(
     /** The store the file sits next to: a write takes its lock and lands only while it is there. */
     private val store: PaykitWalletStore? = null,
     /** Whether a write may land, as while the wallet that started it is still the open one. */
-    private val canWrite: () -> Boolean = { true },
+    val canWrite: () -> Boolean = { true },
     private val empty: () -> T,
 ) {
     fun load(): T = if (file.exists()) json.decodeFromString(serializer, file.readText()) else empty()
