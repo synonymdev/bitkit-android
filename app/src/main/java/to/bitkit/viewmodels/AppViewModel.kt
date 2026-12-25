@@ -639,6 +639,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isContactPaymentUnderWay = false
 
+    // The key of the request whose review last said that it expired.
+    private var keyToldExpired: String? = null
+
     // Sheets still sliding out after they closed, timed by the coroutine clock: no payment request opens into one.
     private val sheetsSlidingOut = AtomicInteger(0)
     private var isUsdtIntroPresented = false
@@ -2768,7 +2771,10 @@ class AppViewModel @Inject constructor(
             pubkyRepo.signIn.collect { signIn ->
                 // A sign-out, or a sign-in with none between, as a switch or a same-key adoption, leaves nothing of
                 // the last. The session restored at launch, or a sign-in after a sign-out, follows no shown request.
-                if (!isFirst && (signIn == null || last != null)) paymentRequestPresenter.reset()
+                if (!isFirst && (signIn == null || last != null)) {
+                    keyToldExpired = null
+                    paymentRequestPresenter.reset()
+                }
                 isFirst = false
                 last = signIn
             }
@@ -2788,7 +2794,8 @@ class AppViewModel @Inject constructor(
     private fun toastExpiredPaymentRequests(expired: List<PaykitIncomingRequest>) {
         // The opened request gives its own feedback.
         val opened = (currentSheet.value as? Sheet.Send)?.request?.key
-        if (expired.all { it.key == opened }) return
+        // Its review may have closed and said so before this.
+        if (expired.all { it.key == opened || it.key == keyToldExpired }) return
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__payment_request),
@@ -3012,8 +3019,27 @@ class AppViewModel @Inject constructor(
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
-        val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
-        toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
+        toastRequestRefusal(endOf(request, current), request)
+    }
+
+    /** Says why a payment's review ends, and notes a request's expiry, so that it isn't told again. */
+    private fun toastRequestRefusal(refusal: PaykitRefusal, request: PaykitIncomingRequest?) {
+        if (refusal == PaykitRefusal.EXPIRED) keyToldExpired = request?.key
+        toastPaykitRefusal(refusal, isRequest = request != null)
+    }
+
+    /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
+    private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
+        val expiresAtMs = (current ?: request).expiresAtMs
+        val isPastExpiry = expiresAtMs != null && expiresAtMs <= nowMillis()
+        return when (current?.status) {
+            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE -> PaykitRefusal.UNDER_WAY
+            PaykitIncomingRequest.Status.EXPIRED -> PaykitRefusal.EXPIRED
+            // A Billing Period past its deadline is no longer listed as due.
+            PaykitIncomingRequest.Status.UNAVAILABLE, null ->
+                if (isPastExpiry) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
+            else -> PaykitRefusal.UNAVAILABLE
+        }
     }
 
     private fun reviewedRequest(): PaykitIncomingRequest? =
@@ -3038,7 +3064,7 @@ class AppViewModel @Inject constructor(
                     hideSheet()
                     if (!toastPaidRequest(current)) {
                         // It is still open, and its details may come later.
-                        toastPaykitRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal)
+                        toastRequestRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal, request)
                     }
                 }
                 // The lists may still show it as one to pay.
@@ -3894,7 +3920,7 @@ class AppViewModel @Inject constructor(
             prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment() }
             return
         }
-        toastPaykitRefusal(refusal, isRequest = payment.request != null)
+        toastRequestRefusal(refusal, payment.request)
         if (refusal == PaykitRefusal.WAITING || refusal == PaykitRefusal.CONTACT_UNCHECKED) return offerReviewAgain()
         hideSheet()
     }
@@ -3916,7 +3942,7 @@ class AppViewModel @Inject constructor(
                 Logger.warn("Failed to read where a payment request is paid now", it, context = TAG)
                 if (session == sendSession) {
                     hideSheet()
-                    toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)))
+                    toastRequestRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)), request)
                 }
                 return false
             }
@@ -6433,8 +6459,17 @@ class AppViewModel @Inject constructor(
                 description = it,
             )
         }
+        // "Subscribed" is shown only for the first payment itself, not for another one that blocked it.
+        val requestKey = activeContactPayment?.request?.key
+        val paysRequest = previous != null && requestKey != null && paykitSavingsRetry.paysFor(previous) == requestKey
         if (previous != null && session == sendSession) {
-            _sendUiState.update { it.copy(address = previous.address, amount = previous.amountSats) }
+            _sendUiState.update {
+                it.copy(
+                    address = previous.address,
+                    amount = previous.amountSats,
+                    isInitialSubscriptionPayment = it.isInitialSubscriptionPayment && paysRequest,
+                )
+            }
         }
         showUnresolvedOnchainSend(
             session = session,

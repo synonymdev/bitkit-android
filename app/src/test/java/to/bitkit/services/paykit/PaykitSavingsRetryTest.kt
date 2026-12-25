@@ -24,6 +24,7 @@ import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -94,6 +95,15 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenReturn(true)
         journal.begin(payment(paysFor = request().key))
         sut = PaykitSavingsRetry(requests, rails, lightningRepo, clock)
+    }
+
+    @Test
+    fun `only a payment that names a request says which one it pays`() = test {
+        val refused = send(OnchainSendEvidence.Rejected)
+
+        assertEquals(request().key, sut.paysFor(refused))
+        assertNull(sut.paysFor(refused.copy(paykitAttemptId = null)))
+        assertNull(sut.paysFor(refused.copy(paykitAttemptId = "unknown")))
     }
 
     @Test
