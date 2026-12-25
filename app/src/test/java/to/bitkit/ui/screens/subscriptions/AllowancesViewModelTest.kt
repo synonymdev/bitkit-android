@@ -40,6 +40,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
@@ -295,7 +296,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
         verify(walletAllowances).propose(LEO_KEY, terms, limits)
-        assertEquals(setOf<Subject>(Subject.Contact(LEO_KEY)), wentThrough)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
     }
 
     @Test
@@ -429,7 +430,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.onAuthorized()
 
         verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
-        assertEquals(setOf<Subject>(Subject.Contact(LEO_KEY)), wentThrough)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
         assertNull(loadedState().authorization)
     }
 
@@ -522,8 +523,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
         assertNull(loadedState().authorization)
     }
 
-    private fun TestScope.wentThrough() = mutableSetOf<Subject>().also { subjects ->
-        backgroundScope.launch { sut.wentThrough.collect { subjects += it } }
+    private fun TestScope.wentThrough() = mutableSetOf<Done>().also { done ->
+        backgroundScope.launch { sut.wentThrough.collect { done += it } }
         runCurrent()
     }
 

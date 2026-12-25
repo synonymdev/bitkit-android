@@ -93,8 +93,14 @@ fun AllowanceSheet(
         is AllowanceRoute.Details -> Subject.Allowance(route.entryId)
     }
     var isLeaving by remember(route) { mutableStateOf(false) }
-    LaunchedEffect(viewModel, subject) {
-        viewModel.wentThrough.first { it == subject }
+    LaunchedEffect(viewModel, route, subject) {
+        // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
+        val actions = when (route) {
+            AllowanceRoute.Set -> setOf(Action.PROPOSE)
+            is AllowanceRoute.Review -> setOf(Action.ACCEPT, Action.DECLINE)
+            is AllowanceRoute.Details -> setOf(Action.END)
+        }
+        viewModel.wentThrough.first { it.subject == subject && it.action in actions }
         isLeaving = true
         onClose()
     }

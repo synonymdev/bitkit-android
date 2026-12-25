@@ -155,6 +155,18 @@ class AllowanceSheetTest {
     }
 
     @Test
+    fun `an answer that ends late leaves the sheet of the allowance as it is now open`() {
+        entries.value = listOf(offer.copy(lifecycle = AllowanceStatus.ACCEPTED))
+        show(AllowanceRoute.Details(offer.id))
+
+        for ((action, expected) in listOf(Action.ACCEPT to 0, Action.DECLINE to 0, Action.END to 1)) {
+            runBlocking { actions.run(action, Subject.Allowance(offer.id)) {} }
+            composeRule.waitForIdle()
+            assertEquals(expected, closed, "$action")
+        }
+    }
+
+    @Test
     fun `a new allowance can be left while it is saved, and isn't saved a second time for the same contact`() {
         val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))

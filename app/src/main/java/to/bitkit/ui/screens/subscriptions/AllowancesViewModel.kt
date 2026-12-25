@@ -45,6 +45,7 @@ import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
@@ -93,8 +94,8 @@ class AllowancesViewModel @Inject constructor(
     private val authorization = MutableStateFlow<AllowanceAuthorization?>(null)
     private var authorizedAction: (() -> Unit)? = null
 
-    /** What an action that went through was about: the sheet about the same closes then. */
-    val wentThrough: SharedFlow<Subject> = actions.wentThrough
+    /** Tells of an action that went through: the sheet for the same closes then. */
+    val wentThrough: SharedFlow<Done> = actions.wentThrough
 
     private val now: Flow<Instant> = flow {
         while (true) {

@@ -42,6 +42,9 @@ class PaykitActionsUnderWay @Inject constructor() {
         data class Contact(val publicKey: String) : Subject
     }
 
+    /** An [action] that went through, and what it was about. */
+    data class Done(val action: Action, val subject: Subject)
+
     private class Entry(val action: Action) {
         /** Its place in [order] once its call went through. */
         var endedAt: Long? = null
@@ -60,16 +63,16 @@ class PaykitActionsUnderWay @Inject constructor() {
     /** What is under way now, by what it is about. */
     val actions: StateFlow<ImmutableMap<Subject, Action>> = _actions.asStateFlow()
 
-    private val _wentThrough = MutableSharedFlow<Subject>(
+    private val _wentThrough = MutableSharedFlow<Done>(
         extraBufferCapacity = MAX_UNHEARD,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
     /**
-     * Tells what an action that went through was about, so that a sheet about the same closes: as its call did, and as
-     * it is over, for a sheet opened in between.
+     * Tells of an action that went through, so that a sheet for the same closes: as its call did, and as it is over,
+     * for a sheet opened in between.
      */
-    val wentThrough: SharedFlow<Subject> = _wentThrough.asSharedFlow()
+    val wentThrough: SharedFlow<Done> = _wentThrough.asSharedFlow()
 
     /**
      * Makes the [call] of [action], to its end also when the caller is gone. While another action on the same is under
@@ -128,7 +131,7 @@ class PaykitActionsUnderWay @Inject constructor() {
             if (entries[subject] !== entry) return
             entry.endedAt = ++order
         }
-        _wentThrough.tryEmit(subject)
+        _wentThrough.tryEmit(Done(entry.action, subject))
     }
 
     private fun leave(subject: Subject, entry: Entry) {
@@ -139,7 +142,7 @@ class PaykitActionsUnderWay @Inject constructor() {
             entry.endedAt != null
         }
         // A sheet opened again since then closes too.
-        if (hasGoneThrough) _wentThrough.tryEmit(subject)
+        if (hasGoneThrough) _wentThrough.tryEmit(Done(entry.action, subject))
     }
 
     private fun publish() = _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }

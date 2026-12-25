@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -32,7 +33,7 @@ class PaykitActionsUnderWayTest {
         isListed: Boolean = true,
     ) = async(start = CoroutineStart.UNDISPATCHED) { sut.run(action, on, { isListed }) { answer.await() } }
 
-    private fun TestScope.told() = mutableListOf<Subject>().also { told ->
+    private fun TestScope.told() = mutableListOf<Done>().also { told ->
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.wentThrough.collect { told += it } }
     }
 
@@ -86,7 +87,7 @@ class PaykitActionsUnderWayTest {
             val meanwhile = sut.feedReadBegins()
             answer.complete(Unit)
             assertTrue(proposal.await()?.isSuccess == true)
-            assertEquals(listOf(subject), told, "Its sheet closes at once")
+            assertEquals(listOf(Done(Action.PROPOSE, subject)), told, "Its sheet closes at once")
 
             sut.feedWasRead(before)
             sut.feedWasRead(meanwhile)
@@ -94,7 +95,7 @@ class PaykitActionsUnderWayTest {
 
             sut.feedWasRead(sut.feedReadBegins())
             assertTrue(sut.actions.value.isEmpty())
-            assertEquals(listOf(subject, subject), told, "A sheet opened again meanwhile closes too")
+            assertEquals(List(2) { Done(Action.PROPOSE, subject) }, told, "A sheet opened again meanwhile closes too")
         }
     }
 

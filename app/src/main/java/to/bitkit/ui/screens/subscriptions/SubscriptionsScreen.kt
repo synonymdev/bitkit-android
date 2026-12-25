@@ -81,6 +81,8 @@ import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -826,12 +828,18 @@ fun SubscriptionSheet(
             subscription?.isProposalVisible(now) != true
         if (uiState.hasLoaded && !isAnswering && proposalIsUnavailable) leave()
     }
-    if (initialRoute !is SubscriptionRoute.Details) {
+    // What the sheet was opened for. Another action on the same subscription can still end late, and leaves it open.
+    val action = when (initialRoute) {
+        is SubscriptionRoute.Review -> Action.ACCEPT
+        is SubscriptionRoute.Cancel -> Action.END
+        else -> null
+    }
+    if (action != null) {
         LaunchedEffect(viewModel, initialRoute) {
             // An acceptance made in this sheet says itself what comes next.
             viewModel.wentThrough.first {
                 val isAnswered = !isAnswering && route !is SubscriptionRoute.Success
-                it == subject && (isAnswered || route is SubscriptionRoute.Cancel)
+                it == Done(action, subject) && (isAnswered || route is SubscriptionRoute.Cancel)
             }
             leave()
         }

@@ -228,6 +228,18 @@ class SubscriptionSheetTest {
         }
     }
 
+    @Test
+    fun `an acceptance that ends late leaves the sheet to cancel the subscription open`() {
+        received = running
+        show(SubscriptionRoute.Cancel(running.key))
+
+        for ((action, expected) in listOf(Action.ACCEPT to 0, Action.END to 1)) {
+            runBlocking { actions.run(action, Subject.Subscription(running.key)) {} }
+            composeRule.waitForIdle()
+            assertEquals(expected, closed, "$action")
+        }
+    }
+
     /** Paykit answers that the proposal has ended, and [reload] sets what the lists give then. */
     private fun endProposal(
         error: PaykitRequestsError = PaykitRequestsError.Unavailable(),

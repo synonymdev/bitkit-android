@@ -25,6 +25,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -61,8 +62,8 @@ class SubscriptionsViewModel @Inject constructor(
     /** What is under way now, also what a sheet closed since began. */
     val underWay: StateFlow<ImmutableMap<Subject, Action>> = actions.actions
 
-    /** What an action that went through was about. */
-    val wentThrough: SharedFlow<Subject> = actions.wentThrough
+    /** Tells of an action that went through. */
+    val wentThrough: SharedFlow<Done> = actions.wentThrough
 
     /** Each load's number: a load that finishes after a later one began is dropped, so older lists never win. */
     private val generation = AtomicLong()
