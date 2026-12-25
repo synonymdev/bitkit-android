@@ -18691,6 +18691,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact's payment still opening is dropped once its identity is gone`() = test {
+        val details = CompletableDeferred<List<PaykitDestination>>()
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { details.await() }
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        adoptedSourceLost.value = true
+        advanceUntilIdle()
+        details.complete(listOf(onchainDestination(1u)))
+        advanceUntilIdle()
+
+        assertNull(sut.openingContact.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `an app locked while a contact's payment opens shows neither the payment nor why it can't open`() = test {
         for (opened in listOf(Result.success(listOf(onchainDestination(1u))), Result.failure(Exception("refused")))) {
             val details = CompletableDeferred<List<PaykitDestination>>()
