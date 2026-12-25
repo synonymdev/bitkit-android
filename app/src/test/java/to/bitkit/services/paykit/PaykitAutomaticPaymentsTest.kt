@@ -2212,19 +2212,58 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a new allowance pays once no message of its contact waits to be judged, and shows the requests till then`() =
+    fun `a new allowance starts once no message of its contact waits to be judged, and pays only what comes after`() =
         runTest {
             unjudged += PAYEE
             startPaying()
             val request = receive(1)
             sut.afterReceive()
-
             assertEquals(emptyList(), paid)
-            assertAwaited(request)
+            assertLeftToUser(request)
 
             unjudged.clear()
             sut.afterReceive()
-            assertEquals(listOf(request), paid.map { it.first })
+            assertEquals(emptyList(), paid)
+            assertLeftToUser(request)
+
+            val later = receive(2)
+            sut.afterReceive()
+            assertEquals(listOf(later), paid.map { it.first })
+        }
+
+    @Test
+    fun `a request from before a new allowance that had to wait stays the user's, also with a clock ahead`() = runTest {
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        unjudged += PAYEE
+        startPaying()
+        restart()
+
+        unjudged.clear()
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(earlier)
+
+        nowMs += MINUTE
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a new allowance had to wait also when no payment pass looked at it before its contact's message was judged`() =
+        runTest {
+            requests.onSynced()
+            unjudged += PAYEE
+            sut.onReceived(isAtEnd = false, hasBegunSince = true)
+
+            unjudged.clear()
+            val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            sut.afterReceive()
+
+            assertEquals(emptyList(), paid)
+            assertLeftToUser(earlier)
         }
 
     @Test
@@ -2272,8 +2311,10 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `an allowance that waits for a contact's message has the feed read no more often`() = runTest {
+    fun `an allowance that waits for a contact's message has the feed read no more often, nor the lists`() = runTest {
         startPaying()
+        var changes = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { changes++ } }
         entries.value = listOf(allowance(), allowance().copy(id = "04", counterparty = OTHER_PAYEE))
         unjudged += OTHER_PAYEE
         var reads = 0
@@ -2281,6 +2322,7 @@ class PaykitAutomaticPaymentsTest {
 
         repeat(3) { sut.pay() }
         assertEquals(0, reads)
+        assertEquals(1, changes, "Its requests are the user's until it starts")
 
         unjudged.clear()
         sut.pay()
@@ -2298,7 +2340,14 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
-        assertAwaited(other)
+        assertLeftToUser(other)
+
+        onUnjudgedAsked = {}
+        sut.afterReceive()
+        assertLeftToUser(other)
+        val later = receive(3, payee = OTHER_PAYEE_BYTES)
+        sut.afterReceive()
+        assertEquals(listOf(request, later), paid.map { it.first })
     }
 
     @Test

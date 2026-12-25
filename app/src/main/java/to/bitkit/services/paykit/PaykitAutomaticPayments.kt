@@ -249,7 +249,10 @@ class PaykitAutomaticPayments internal constructor(
             logged {
                 reviewMutex.withLock {
                     review(if (isAtEnd && hasBegunSince) unstarted else emptySet())
-                    unstarted = findUnstarted().ids
+                    val found = findUnstarted()
+                    unstarted = found.ids
+                    // The next read can judge what waits now, before a pass gets to look.
+                    wallet()?.let { found.startable(it) }
                     if (!isAtEnd) awaitEnd(coveringAllowances())
                 }
             }
@@ -276,9 +279,7 @@ class PaykitAutomaticPayments internal constructor(
     // One that became active between two reads needs a read of its own to start, or its first request would come with
     // the next one and be the user's.
     private suspend fun startNew(wallet: NativeWallet): List<PaykitAllowance> {
-        val (paying, new) = reviewMutex.withLock {
-            review() to findUnstarted().filterNot { it.awaitsMessage(wallet) }.ids
-        }
+        val (paying, new) = reviewMutex.withLock { review() to findUnstarted().startable(wallet).ids }
         if (new.isEmpty() || !requests().isSynced) return paying
         if (!requests().readToEnd(wallet)) return paying.also { awaitEnd(coveringAllowances()) }
         return reviewMutex.withLock { review(starting = new) }
@@ -294,12 +295,11 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * The Allowances this wallet pays under now. Each pays what its contact asks for after its acceptance or, where it
      * had stopped, after it goes on. What is already there then may have been shown for a decision, so it stays the
-     * user's. Only the ones in [starting] start, which a read to the end of the feed began after, and only once no
-     * message of their contact waits: a request from before could still turn up otherwise. A request the user began to
-     * pay stays theirs as well, also after a restart. While the Allowances can't be read nothing is noted, or the ones
-     * that paid before would count as stopped. For the same reason one that is missing hasn't stopped, and a missing
-     * request is still whose it was: Paykit may only be unable to open its record right now. One stops while its
-     * contact is gone, see [mayPay].
+     * user's. Only the ones in [starting] start, which a read to the end of the feed began after, and only the
+     * [startable] ones. A request the user began to pay stays theirs as well, also after a restart. While the
+     * Allowances can't be read nothing is noted, or the ones that paid before would count as stopped. For the same
+     * reason one that is missing hasn't stopped, and a missing request is still whose it was: Paykit may only be unable
+     * to open its record right now. One stops while its contact is gone, see [mayPay].
      */
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
         // One that closed meanwhile stopped nothing.
@@ -312,7 +312,7 @@ class PaykitAutomaticPayments internal constructor(
         }
         if (active == null || !requests().isSynced) return emptyList()
         // Asked before the requests are read: they then hold what was judged until now.
-        val ready = active.filter { it.id in starting && !it.awaitsMessage(wallet) }
+        val ready = active.filter { it.id in starting }.startable(wallet)
         // What is there as one starts stays the user's, also what a feed read still under way has brought.
         val received = requests().receivedRequests(isShared = starting.isEmpty())
         // One whose end Paykit only kept can be open again, also after a restart.
@@ -335,6 +335,23 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun findUnstarted(): List<PaykitAllowance> {
         val kept = journal.read()
         return activeAllowances().filter { !kept.isPaying(it) }
+    }
+
+    /**
+     * The ones no message of their contact waits for: a request from before could still turn up otherwise. A new one
+     * that has to wait counts as stopped until it starts, as its acceptance doesn't tell what came before: the
+     * contact's clock can be ahead.
+     */
+    private suspend fun List<PaykitAllowance>.startable(wallet: NativeWallet): List<PaykitAllowance> {
+        val (waiting, ready) = partition { it.awaitsMessage(wallet) }
+        val kept = journal.read()
+        val stopped = waiting.filter { !kept.isPaying(it) && kept.startOf(it) != null }.ids
+        if (stopped.isNotEmpty()) {
+            journal.update { it.withStopped(stopped) }
+            // What their contact asked for so far is the user's now.
+            requests().notifyChanged()
+        }
+        return ready
     }
 
     /**
