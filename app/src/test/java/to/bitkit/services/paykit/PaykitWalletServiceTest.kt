@@ -6197,8 +6197,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the pause stays while the wallet is closed and ends with the sign-in`() = feedTest {
-        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.wipe() }, { it.leave(ALICE) })
+    fun `with paykit switched off a pause keeps no profile deletion back`() = feedTest {
+        isPaykitSwitchOn.value = false
+        val refused = refusal("paused")
+        // The store knows of it already, or only the withdrawal finds it.
+        for (pause in listOf(WalletPause(1uL, 2uL), null)) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+            whenever(wallet.paused()).thenReturn(pause)
+            whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { throw refused }
+
+            service.withdrawPublicEndpoints()
+
+            assertFalse(service.isPaused.value, "$pause")
+            verify(wallet).shutdown()
+        }
+    }
+
+    @Test
+    fun `the pause stays while the wallet is closed and ends with the sign-in or paykit's switch`() = feedTest {
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.close() },
+            { it.signOut() },
+            { it.wipe() },
+            { it.leave(ALICE) },
+        )
         for (end in ends) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             service.runIfCurrent(pausedWallet(), isCurrent = true)
