@@ -1713,19 +1713,7 @@ class PaykitLivePaymentRailsTest {
             Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID)),
         )) {
             val repo = mock<LightningRepo>()
-            whenever(
-                repo.sendOnChain(
-                    any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
-                    any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-                    paymentDeadlineAt = anyOrNull(),
-                    contactPublicKey = anyOrNull(),
-                    approvedMiningFeeSats = anyOrNull(),
-                    reviewHigherFee = anyOrNull(),
-                    recheckBeforeSubmission = any(),
-                    onPrepared = any(),
-                    paykitAttemptId = anyOrNull(),
-                ),
-            ).doSuspendableAnswer {
+            stubPreparedSend(repo) {
                 it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
                 assertTrue(TXID in sends.readText())
                 sends.writeText("{}")
