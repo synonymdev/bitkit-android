@@ -2988,6 +2988,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the payments that may have gone out are read for the identity of the open wallet`() = feedTest {
+        val identity = ByteArray(32) { 7 }
+        val check = PaykitPaymentCheck(attemptId = "a")
+        whenever(leftRecords.paymentChecks(identity)).thenReturn(listOf(check))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        runningWallet(service) { whenever(it.identity()).thenReturn(identity) }
+
+        assertEquals(listOf(check), service.warnedPayments())
+    }
+
+    @Test
     fun `an approval found ended leaves alone the app of a newer one, installed before that got the lock`() = feedTest {
         stubRingIdentity()
         keepEnrollment(ringEnrollment())

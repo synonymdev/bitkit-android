@@ -15,7 +15,6 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,9 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import to.bitkit.R
-import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
@@ -41,11 +38,11 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
-import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
@@ -59,10 +56,9 @@ import kotlin.time.Clock
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
     private val allowances: PaykitWalletAllowances,
-    private val checks: PaykitPaymentChecks,
+    private val walletService: PaykitWalletService,
     private val pubkyRepo: PubkyRepo,
     private val clock: Clock,
 ) : ViewModel() {
@@ -177,7 +173,7 @@ class PaymentRequestsViewModel @Inject constructor(
     }
 
     // The warnings that hold a request back, so they come with the requests.
-    private suspend fun openChecks() = withContext(bgDispatcher) { checks.all() }.toImmutableList()
+    private suspend fun openChecks() = walletService.warnedPayments().toImmutableList()
 
     private fun hasLists(store: Long) = parts.all { it.isFrom(store) }
 
