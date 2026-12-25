@@ -1076,12 +1076,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Reads the feed of [wallet] anew, for as long as a payment the user waits for does, and answers where that ended.
-     * [activeSubscriptions] is up to date only after [PaykitFeedReadEnd.COMPLETE]: the sent requests followed their
-     * records then too, which a read alone leaves to the next pass.
+     * [activeSubscriptions] is up to date only after [PaykitFeedReadEnd.COMPLETE]: the sent requests, also one whose
+     * send ended unclear, followed their records then too, which a read alone leaves to the next pass.
      */
     suspend fun bringUpToDate(wallet: NativeWallet): PaykitFeedReadEnd = withContext(ioDispatcher) {
         val end = catchUp(wallet)
         if (end == PaykitFeedReadEnd.COMPLETE) {
+            decideUnclearSends(wallet)
             // Before the records, so those are at least as new.
             val decided = decidedCancels(wallet)
             if (follow(ownActivity(wallet), wallet, decided)) notifyChanged()
