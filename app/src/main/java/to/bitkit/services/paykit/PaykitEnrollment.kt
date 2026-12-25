@@ -12,6 +12,8 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletScopes
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -66,6 +68,8 @@ class PaykitEnrollmentState(
     val isSignedElsewhere: Boolean = false,
     /** Pubky Ring ended Bitkit's sign-in while no app was installed. It counts as a removal until Ring approves one. */
     val isSignInRevoked: Boolean = false,
+    /** Pubky Ring ended the sign-in of [removedAppId], which the identity may still list: what it sent can be paid. */
+    val isRemovalUnconfirmed: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -102,13 +106,16 @@ class PaykitEnrollmentState(
 
     fun withoutRingSession() = changed(ringSession = null)
 
-    fun removed() = changed(removedAppId = appId, isReplacement = false)
+    fun removed() = changed(removedAppId = appId, isReplacement = false, isRemovalUnconfirmed = false)
 
     /**
      * Ring ended every sign-in of Bitkit, so the app is over with them, if there is one. A store of it that still goes
      * aside does so before the next app is enrolled.
      */
-    fun revoked() = (if (appId == null) changed(isSignInRevoked = true) else removed()).withoutRingSession()
+    fun revoked() = when (appId) {
+        null -> changed(isSignInRevoked = true)
+        else -> removed().changed(isRemovalUnconfirmed = true)
+    }.withoutRingSession()
 
     fun signedElsewhere() = changed(isSignedElsewhere = true)
 
@@ -129,6 +136,7 @@ class PaykitEnrollmentState(
         isReplacement = earlier?.isReplacement == true,
         isSignedElsewhere = earlier != null &&
             (earlier.isRingApproved || earlier.isSignedElsewhere || earlier.isSignInRevoked),
+        isRemovalUnconfirmed = earlier?.isRemovalUnconfirmed == true,
     )
 
     private fun changed(
@@ -144,6 +152,7 @@ class PaykitEnrollmentState(
         isReplacement: Boolean = this.isReplacement,
         isSignedElsewhere: Boolean = this.isSignedElsewhere,
         isSignInRevoked: Boolean = this.isSignInRevoked,
+        isRemovalUnconfirmed: Boolean = this.isRemovalUnconfirmed,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -162,6 +171,7 @@ class PaykitEnrollmentState(
         isReplacement,
         isSignedElsewhere,
         isSignInRevoked,
+        isRemovalUnconfirmed,
     )
 
     val isRemoved: Boolean get() = isSignInRevoked || appId != null && removedAppId == appId
@@ -196,11 +206,23 @@ class KeychainPaykitEnrollmentStateStore(
     private val keychain: Keychain,
     private val json: Json,
 ) : PaykitEnrollmentStateStore {
+    companion object {
+        // One for all, as every caller makes its own store.
+        private val saving = Mutex()
+    }
+
     override fun load(): PaykitEnrollmentState? = keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         ?.let { json.decodeFromString<PaykitEnrollmentState>(it) }
 
-    override suspend fun save(state: PaykitEnrollmentState) =
+    /**
+     * Fails for a [state] read before its app was removed, or before Ring ended its sign-in, which can come while the
+     * caller waits for something: saved, it would bring that app back. The next app has an enrollment of its own.
+     */
+    override suspend fun save(state: PaykitEnrollmentState) = saving.withLock {
+        val removed = load()?.takeIf { it.isRemoved && it.reference == state.reference }
+        check(removed == null || state.isRemoved) { "The Paykit app was removed meanwhile" }
         keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))
+    }
 
     override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
 }

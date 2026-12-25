@@ -464,7 +464,11 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.sentRequests()).thenReturn(emptyList())
         val declined = OTHER.copy(status = PaykitIncomingRequest.Status.DECLINED)
         whenever(requests.incomingRequests()).thenReturn(listOf(OPEN, declined))
-        whenever(walletService.warnedPayments()).thenAnswer { throw AppError("not all back") }
+        var isAllBack = false
+        whenever(walletService.warnedPayments()).thenAnswer {
+            if (!isAllBack) throw AppError("not all back")
+            emptyList<PaykitPaymentCheck>()
+        }
         val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
         advanceUntilIdle()
 
@@ -472,11 +476,37 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(open.needsCheck && open.payable == null && !open.isActive)
         assertFalse(ended.needsCheck)
 
-        whenever(walletService.warnedPayments()).thenAnswer { emptyList<PaykitPaymentCheck>() }
+        isAllBack = true
         changes.emit(Unit)
         advanceUntilIdle()
 
         assertEquals(OPEN, sut.uiState.value.items.first().payable)
+    }
+
+    @Test
+    fun `a wallet that closes before the warnings are read leaves the list as it was`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        var isClosed = false
+        whenever(walletService.warnedPayments()).thenAnswer {
+            if (isClosed) throw PaykitWalletClosedError()
+            emptyList<PaykitPaymentCheck>()
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(OPEN, sut.uiState.value.items.single().payable)
+
+        isClosed = true
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        val item = sut.uiState.value.items.single()
+        assertEquals(OPEN, item.payable)
+        assertFalse(item.needsCheck)
     }
 
     @Test

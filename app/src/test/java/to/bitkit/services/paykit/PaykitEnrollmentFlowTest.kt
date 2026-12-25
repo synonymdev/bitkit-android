@@ -95,6 +95,28 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app that was removed never comes back by what was read of it before, and the next one is saved`() = test {
+        val saved = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY)
+        for (ended in listOf(saved.removed(), saved.revoked(), saved.removed().replaced())) {
+            val keychain = memoryKeychain()
+            val store = KeychainPaykitEnrollmentStateStore(keychain, json)
+            store.save(saved)
+            // Another caller's.
+            KeychainPaykitEnrollmentStateStore(keychain, json).save(ended)
+
+            for (old in listOf(saved, saved.read(), saved.reconciled(), saved.replaced())) {
+                assertFailsWith<IllegalStateException> { store.save(old) }
+            }
+            assertEquals(true, store.load()?.isRemoved)
+
+            store.save(ended.withoutRingSession())
+            val next = PaykitEnrollmentState.fresh(IDENTITY).after(ended).installed(APP_ID)
+            store.save(next)
+            assertEquals(next.reference to false, store.load()?.let { it.reference to it.isRemoved })
+        }
+    }
+
+    @Test
     fun `that ring manages an identity stays known with the next enrollment, until bitkit signs for it`() = test {
         val given = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY)
         val next = PaykitEnrollmentState.fresh(IDENTITY)

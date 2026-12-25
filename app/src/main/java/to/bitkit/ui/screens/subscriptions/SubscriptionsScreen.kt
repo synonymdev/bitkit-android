@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -807,10 +806,9 @@ fun SubscriptionSheet(
     initialRoute: SubscriptionRoute,
     onClose: () -> Unit,
     onPay: (PaykitFirstPayment) -> Unit,
-    isClosing: Boolean = false,
+    isClosing: () -> Boolean = { false },
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
-    val currentIsClosing by rememberUpdatedState(isClosing)
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     // The answer given in this sheet, which can be closed meanwhile: it then goes on without it.
@@ -892,7 +890,8 @@ fun SubscriptionSheet(
                                     PaykitSubscriptionAcceptance.Kept -> leave()
 
                                     // The payment of a sheet the user closes already opens later, to be reviewed.
-                                    is PaykitSubscriptionAcceptance.Sent -> if (currentIsClosing) {
+                                    // Asked right now, as the sheet can close before this is drawn again.
+                                    is PaykitSubscriptionAcceptance.Sent -> if (isClosing()) {
                                         leave()
                                     } else if (acceptance.due != null) {
                                         isLeaving = true

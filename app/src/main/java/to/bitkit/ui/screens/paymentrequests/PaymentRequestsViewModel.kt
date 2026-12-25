@@ -172,9 +172,13 @@ class PaymentRequestsViewModel @Inject constructor(
         }
     }
 
-    // The warnings that hold a request back, so they come with the requests. Null while one can be missing.
+    // The warnings that hold a request back, so they come with the requests. Null while one can be missing. A wallet
+    // that closed meanwhile ends the load as it does for the requests.
     private suspend fun openChecks() = runSuspendCatching { walletService.warnedPayments().toImmutableList() }
-        .onFailure { Logger.warn("Failed to read which payments may have gone out", it, context = TAG) }
+        .onFailure {
+            if (it is PaykitWalletClosedError) throw it
+            Logger.warn("Failed to read which payments may have gone out", it, context = TAG)
+        }
         .getOrNull()
 
     private fun hasLists(store: Long) = parts.all { it.isFrom(store) }

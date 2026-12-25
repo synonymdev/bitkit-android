@@ -3011,6 +3011,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val check = PaykitPaymentCheck(attemptId = "a")
         whenever(leftRecords.paymentChecks(identity)).thenReturn(listOf(check))
         val service = createSut(StandardTestDispatcher(testScheduler))
+        assertFailsWith<PaykitWalletClosedError>("Nothing says whose they are") { service.warnedPayments() }
 
         runningWallet(service) { whenever(it.identity()).thenReturn(identity) }
 
@@ -3534,21 +3535,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `the requests of a removed app end again when the next app opens, as saving that may have failed`() = feedTest {
-        for (removedAppId in listOf("0102", null)) {
+        for (earlier in listOf(ringEnrollment().removed(), ringEnrollment().revoked(), null)) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             clearInvocations(requests)
             stubEnrollment(
-                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE)
-                    .after(ringEnrollment().takeIf { removedAppId != null }?.removed()),
+                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE).after(earlier),
             )
 
             val wallet = runningWallet(service)
             runCurrent()
 
-            if (removedAppId == null) {
+            if (earlier == null) {
                 verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
             } else {
-                verify(requests).onAppRemoved(removedAppId, wallet)
+                // The identity may still list one whose sign-in Ring ended, so what that one sent can be paid.
+                val isGone = !earlier.isRemovalUnconfirmed
+                verify(requests).onAppRemoved("0102", wallet, endsSent = isGone, endsUnknown = false)
             }
         }
     }
@@ -5500,6 +5502,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(Json.decodeFromString<PaykitEnrollmentState>(saved).isEnrolledUnread)
             verifyBlocking(wallet, never()) { allowList() }
         }
+
+    @Test
+    fun `an app whose sign-in ring ends while its first whole read is saved stays out`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).withRingSession("ring_session").installed(byteArrayOf(1, 2)))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isRead = false
+        stubReads(wallet) { report().also { isRead = true } }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        // What the save asks between reading the marker and writing it.
+        whenever(wallet.appId()).doSuspendableAnswer {
+            if (isRead && savedEnrollment()?.isRemoved == false) service.onSignInRevoked(RING_PUBKY)
+            byteArrayOf(1, 2)
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved)
+        assertNull(state.ringSession)
+        assertTrue(service.isRemovedByRing())
+        assertNull(service.nativeWallet)
+    }
 
     @Test
     fun `a new enrollment reconciles once, beside the feed and only after its first whole read`() = feedTest {

@@ -589,10 +589,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * The payments the user is told may have gone out, for the open wallet. Throws while warnings can be missing, see
-     * [PaykitLeftRecords.paymentChecks].
+     * [PaykitLeftRecords.paymentChecks], and while no wallet is open, as nothing says then whose they are.
      */
-    suspend fun warnedPayments(): List<PaykitPaymentCheck> =
-        withContext(ioDispatcher) { leftRecords.get().paymentChecks(nativeWallet?.identity()) }
+    suspend fun warnedPayments(): List<PaykitPaymentCheck> = withContext(ioDispatcher) {
+        val wallet = nativeWallet ?: throw PaykitWalletClosedError()
+        leftRecords.get().paymentChecks(wallet.identity())
+    }
 
     /** The open wallet while it may pay. */
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
@@ -2620,14 +2622,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
-    // This one can be found removed just as it opens, and what it sent may still be paid then.
+    // This one can be found removed just as it opens, and what it sent may still be paid then. So may what an app sent
+    // whose sign-in Ring ended, and what names no app can be this one's by now.
     private fun endRequestsOfRemovedApp(wallet: NativeWallet) {
-        runCatching {
-            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeUnless { it.isRemoved }?.removedAppId
+        val state = runCatching {
+            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeUnless { it.isRemoved }
         }
             .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
             .getOrNull()
-            ?.let { requests.get().onAppRemoved(it, wallet) }
+        state?.removedAppId?.let {
+            requests.get().onAppRemoved(it, wallet, endsSent = !state.isRemovalUnconfirmed, endsUnknown = false)
+        }
     }
 
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
