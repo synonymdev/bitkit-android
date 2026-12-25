@@ -40,6 +40,7 @@ import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import java.text.DecimalFormatSymbols
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -64,7 +65,13 @@ class UsdtRepo @Inject constructor(
         .digest("${Env.network}:${Env.usdtRpcUrl}:${Env.usdtBundlerUrl}".encodeToByteArray()).contentToString()
     private val mutex = Mutex()
 
-    @Volatile var isSendPresented = false
+    /** The USDT sends on screen, two while one takes the other's place. */
+    private val sendPresenters = ConcurrentHashMap.newKeySet<Any>()
+    val isSendPresented get() = sendPresenters.isNotEmpty()
+
+    fun setSendPresented(presenter: Any, isPresented: Boolean) {
+        if (isPresented) sendPresenters.add(presenter) else sendPresenters.remove(presenter)
+    }
 
     private var nextRefresh = 0L
     private var rateLimitedUntil = 0L

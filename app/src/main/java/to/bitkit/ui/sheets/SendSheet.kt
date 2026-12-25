@@ -270,6 +270,22 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+private fun NavDestination.isOtherReview(): Boolean =
+    hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>() || hasRoute<SendRoute.WithdrawError>()
+
+/** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
+internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
+    send.hardwareWalletId.takeIf { send.session == session }
+
+/** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
+internal fun NavController.navigateToSendConfirm(isUsdtBusy: Boolean = false) {
+    leaveSendApproval(isUsdtBusy)
+    // QuickPay and a withdrawal have their own screen, whose place this one takes.
+    if (currentDestination?.isOtherReview() == true) return replaceSendConfirmation(SendRoute.Confirm)
+    returnToSendConfirm()
+    navigateTo(SendRoute.Confirm)
+}
+
 internal fun NavController.navigateToCoinSelection() {
     currentBackStackEntry?.savedStateHandle?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
     navigateTo(SendRoute.CoinSelection)
@@ -283,14 +299,108 @@ internal fun NavController.navigateToSendError(route: SendRoute.Error) {
     navigateTo(route)
 }
 
-internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
-    if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    navigateTo(SendRoute.Amount) {
-        if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
-            // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
-            popUpTo(graph.id)
-        }
+/** Goes back to the review from the screens a swipe opened, if one is shown, and resets it for another swipe. */
+internal fun NavController.returnToSendConfirm() {
+    if (currentBackStackEntry?.destination?.isPaymentReview() == true) {
+        popBackStack(SendRoute.Confirm, inclusive = false)
     }
+    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
+        ?.savedStateHandle
+        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+}
+
+/** Goes back to the amount of the send under review, if it has one. One below a running USDT payment isn't its own. */
+@Suppress("RestrictedApi")
+internal fun NavController.popToSendAmount(): Boolean {
+    val screens = currentBackStack.value.map { it.destination }
+    val isOwn = screens.indexOfLast { it.hasRoute<SendRoute.Amount>() } >
+        screens.indexOfLast { it.hasRoute<SendRoute.UsdtReview>() }
+    return isOwn && popBackStack(SendRoute.Amount, inclusive = false)
+}
+
+/** Goes back from the review to its amount or, without one, to the screen below. */
+internal fun NavController.leaveSendConfirm(): Boolean = popToSendAmount() || popBackStack()
+
+/** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
+private fun NavController.replaceSendConfirmation(route: SendRoute) {
+    // Everything over the review of a USDT payment goes. Another USDT payment gets its own review, so not navigateTo.
+    if (isUsdtPaymentOpen()) return navigate(route) { popUpTo(SendRoute.UsdtReview) }
+    val replaced = listOf(SendRoute.Confirm, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
+}
+
+/** Shows [route] in place of the other asset's confirmation, so Back never returns to its stale terms. */
+internal fun NavController.switchSendConfirmation(route: SendRoute, isUsdtBusy: Boolean = false) {
+    // Back has left the switched payment already. The one under way that is shown again stays as it is.
+    if (isUsdtBusy && currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return
+    val replaced = if (route == SendRoute.Confirm) SendRoute.UsdtReview else SendRoute.Confirm
+    // The review of a USDT payment under way may be below. It stays, and another one is its own, so not navigateTo.
+    val isReplaced = currentDestination?.hasRoute(replaced::class) == true
+    navigate(route) { if (isReplaced) popUpTo(replaced) { inclusive = true } }
+}
+
+internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
+    leaveSendApproval(isUsdtBusy)
+    if (isUsdtPaymentOpen()) return replaceSendConfirmation(SendRoute.Amount)
+    if (popBackStack(SendRoute.Amount, inclusive = false)) return
+    if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
+        // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
+        navigateTo(SendRoute.Amount) { popUpTo(graph.id) }
+    } else {
+        replaceSendConfirmation(SendRoute.Amount)
+    }
+}
+
+/** Shows [route] in place of the review, PIN or signing of the send before it. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
+    val shown = currentBackStackEntry
+    leaveSendApproval(isUsdtBusy)
+    // QuickPay that is shown takes the next payment itself. One that only comes back to light doesn't.
+    val isReused = route == SendRoute.QuickPay && currentBackStackEntry?.id == shown?.id
+    if (isReused && currentDestination?.hasRoute<SendRoute.QuickPay>() == true) return navigateTo(route)
+    if (route == SendRoute.QuickPay && !isUsdtPaymentOpen()) leavePayableScreens()
+    replaceSendConfirmation(route)
+}
+
+/**
+ * Whether a USDT payment is under way, also below other screens: [leaveSendApproval] keeps no other USDT review. The
+ * payment ends with its review, so nothing may close that.
+ */
+private fun NavController.isUsdtPaymentOpen(): Boolean =
+    runCatching { getBackStackEntry(SendRoute.UsdtReview) }.isSuccess
+
+/** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
+private fun NavController.leavePayableScreens() {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
+    while (popBackStack(SendRoute.Confirm, inclusive = true)) Unit
+    while (popBackStack<SendRoute.Error>(inclusive = true)) Unit
+}
+
+private fun NavController.leaveSendApproval(isUsdtBusy: Boolean) {
+    // An error goes with its send. The USDT review it covered can't tell whether its payment is under way, so it stays.
+    val hadError = currentDestination?.hasRoute<SendRoute.Error>() == true
+    if (hadError) popBackStack()
+    val shown = currentDestination ?: return
+    when {
+        // Every other Savings payment waits for as long as a pending one asks for an approval.
+        shown.hasRoute<SendRoute.Pending>() ->
+            currentBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+
+        shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
+        shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+        shown.hasRoute<SendRoute.FeeRate>() || shown.hasRoute<SendRoute.FeeCustom>() ||
+            shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
+
+        // A payment under way ends with its review, which then stays to show the result.
+        shown.hasRoute<SendRoute.UsdtReview>() && !isUsdtBusy && !hadError -> popBackStack()
+    }
+}
+
+/** Leaves the PIN of a pending payment, whose retry waits for an answer and ends with this one. */
+private fun NavController.cancelRecoveryPinCheck() {
+    previousBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+    popBackStack()
 }
 
 internal fun NavController.navigateToSendPending(route: SendRoute.Pending) {
@@ -525,31 +635,39 @@ fun SendSheet(
             }
             LaunchedEffect(appViewModel, navController) {
                 appViewModel.sendEffect.collect {
+                    val isUsdtBusy = appViewModel.isPaykitUsdtUnderWay
                     when (it) {
-                        is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(startDestination)
+                        is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(
+                            startDestination,
+                            isUsdtBusy,
+                        )
                         is SendEffect.NavigateToAddress -> navController.navigateTo(SendRoute.Address)
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
-                        is SendEffect.NavigateToConfirm -> navController.navigateTo(SendRoute.Confirm)
-                        is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
-                        is SendEffect.ShowPaykitConfirmation -> {
-                            // Replace the other asset's confirmation, so Back never returns to its stale terms.
-                            val replaced = when (it.route) {
-                                SendRoute.Confirm -> SendRoute.UsdtReview
-                                else -> SendRoute.Confirm
-                            }
-                            navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
-                        }
+                        is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm(isUsdtBusy)
+                        is SendEffect.NavigateToUsdtReview -> navController.navigateOverSendApproval(
+                            SendRoute.UsdtReview,
+                            isUsdtBusy,
+                        )
+                        is SendEffect.ShowPaykitConfirmation -> navController.switchSendConfirmation(
+                            it.route,
+                            isUsdtBusy,
+                        )
+                        is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
                             val state = appViewModel.sendUiState.value
+                            if (state.session != it.session) return@collect
                             state.retainedSendToReplace?.let { walletId ->
                                 hwSendViewModel.consentToNewSignature(walletId, state.address, state.amount)
                             }
                             appViewModel.consumeRetainedSendConsent()
-                            navController.navigateTo(SendRoute.HardwareSign)
+                            navController.navigateTo(SendRoute.HardwareSign(it.session))
                         }
-                        is SendEffect.PopBack -> navController.popBackStack(it.route, inclusive = false)
+                        is SendEffect.PopBack -> when (it.route) {
+                            SendRoute.Amount -> navController.popToSendAmount()
+                            else -> navController.popBackStack(it.route, inclusive = false)
+                        }
                         is SendEffect.PaymentSuccess -> {
                             val details = appViewModel.successSendUiState.value
                             hwSendViewModel.completeReconciledBroadcast(
@@ -562,9 +680,13 @@ fun SendSheet(
                             }
                         }
 
-                        is SendEffect.NavigateToQuickPay -> navController.navigateTo(SendRoute.QuickPay)
-                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateTo(
-                            SendRoute.WithdrawConfirm
+                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(
+                            SendRoute.QuickPay,
+                            isUsdtBusy,
+                        )
+                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
+                            SendRoute.WithdrawConfirm,
+                            isUsdtBusy,
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
@@ -811,10 +933,7 @@ fun SendSheet(
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {
-                            val didPop = !uiState.isPreparedFeeReview && (
-                                navController.popBackStack(SendRoute.Amount, inclusive = false) ||
-                                    navController.popBackStack()
-                                )
+                            val didPop = !uiState.isPreparedFeeReview && navController.leaveSendConfirm()
                             if (!didPop) appViewModel.hideSheet()
                         },
                         onEvent = { e -> appViewModel.setSendEvent(e) },
@@ -838,10 +957,10 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.HardwareSign> {
+                composableWithDefaultTransitions<SendRoute.HardwareSign> { entry ->
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
-                    val walletId = uiState.hardwareWalletId ?: run {
-                        navController.popBackStack()
+                    val walletId = entry.toRoute<SendRoute.HardwareSign>().walletId(uiState) ?: run {
+                        LaunchedEffect(Unit) { navController.returnToSendConfirm() }
                         return@composableWithDefaultTransitions
                     }
                     val satsPerVByte = uiState.feeRates
@@ -920,7 +1039,7 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     WithdrawConfirmScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { if (!navController.popBackStack()) appViewModel.hideSheet() },
                         onConfirm = { appViewModel.onConfirmWithdraw() },
                     )
                 }
@@ -949,14 +1068,9 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.RecoveryPinCheck> {
-                    val cancel = {
-                        navController.previousBackStackEntry?.savedStateHandle
-                            ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
-                        navController.popBackStack()
-                    }
-                    BackHandler(onBack = { cancel() })
+                    BackHandler { navController.cancelRecoveryPinCheck() }
                     SendPinCheckScreen(
-                        onBack = { cancel() },
+                        onBack = { navController.cancelRecoveryPinCheck() },
                         onSuccess = {
                             navController.previousBackStackEntry?.savedStateHandle
                                 ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, true)
@@ -970,6 +1084,7 @@ fun SendSheet(
                             ?.savedStateHandle
                             ?.set(PIN_CHECK_RESULT_KEY, false)
                         navController.popBackStack()
+                        appViewModel.setSendEvent(SendEvent.CancelPayConfirmation)
                     }
                     BackHandler(onBack = { cancel() })
                     SendPinCheckScreen(
@@ -1268,7 +1383,7 @@ sealed interface SendRoute {
     data object Confirm : InternalOnly
 
     @Serializable
-    data object HardwareSign : InternalOnly
+    data class HardwareSign(val session: Long) : InternalOnly
 
     @Serializable
     data object Success : InternalOnly

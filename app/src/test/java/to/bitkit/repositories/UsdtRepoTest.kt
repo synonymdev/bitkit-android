@@ -344,7 +344,7 @@ class UsdtRepoTest : BaseUnitTest() {
         val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
         val refresh = launch { repo.refresh(true, force = true).getOrThrow() }
         runCurrent()
-        repo.isSendPresented = true
+        repo.setSendPresented("send", true)
         balance.complete(1_000_000uL)
         refresh.join()
         assertEquals(1_000_000uL, repo.state.value.balance)
@@ -352,10 +352,24 @@ class UsdtRepoTest : BaseUnitTest() {
         verify(wallet, never()).syncHistory()
         assertEquals(false, repo.state.value.historyComplete)
 
-        repo.isSendPresented = false
+        repo.setSendPresented("send", false)
         repo.refresh(true, force = true).getOrThrow()
         verify(wallet).syncHistory()
         assertTrue(repo.state.value.historyComplete)
+    }
+
+    @Test
+    fun `a send that leaves the screen takes back only its own presentation`() = test {
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+
+        // Both are on screen while one takes the other's place.
+        repo.setSendPresented("earlier", true)
+        repo.setSendPresented("later", true)
+        repo.setSendPresented("earlier", false)
+        assertTrue(repo.isSendPresented)
+
+        repo.setSendPresented("later", false)
+        assertFalse(repo.isSendPresented)
     }
 
     @Test

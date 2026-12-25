@@ -58,6 +58,7 @@ import to.bitkit.repositories.satsToUsdt
 import to.bitkit.repositories.usdtToSats
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.SanityWarning
+import to.bitkit.viewmodels.SendUiState
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -121,6 +122,9 @@ class UsdtViewModel @Inject constructor(
             field = value
         }
     private var requiresPaymentContext = false
+
+    /** The contact's payment under review, kept while another screen covers the review. */
+    var reviewedSend: SendUiState? = null
     private val _state = MutableStateFlow(UsdtSendState())
     private var maximumQuote: UsdtQuote? = null
     private var preparedQuote: PreparedQuote? = null
@@ -140,7 +144,7 @@ class UsdtViewModel @Inject constructor(
     var isSendPresented: Boolean
         get() = repo.isSendPresented
         set(value) {
-            repo.isSendPresented = value
+            repo.setSendPresented(this, value)
             if (!value) {
                 // A new payment flow quotes afresh, from either source.
                 preparedQuote = null

@@ -26,6 +26,7 @@ import com.synonym.bitkitcore.UsdtTransferStatus
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import to.bitkit.R
+import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.ui.components.PaymentAuthentication
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.screens.subscriptions.SubscriptionSuccess
@@ -51,7 +52,11 @@ fun PaykitUsdtReview(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val send = viewModel.ownSend(uiState)
+    // Nothing is quoted or paid any more once another send was opened, whose data the app has by then.
+    val isCurrent = send.session == uiState.session
     val paymentActive = state.busy || state.authenticationRequired
+    val isUnderWay = state.busy && state.quote != null
     val reviewing = state.quote != null && !state.submitted
     LaunchedEffect(reviewing, lifecycle, app) {
         if (!reviewing) return@LaunchedEffect
@@ -64,9 +69,9 @@ fun PaykitUsdtReview(
             }
         }
     }
-    DisposableEffect(paymentActive) {
-        app.updatePaykitUsdtBusy(paymentActive)
-        onDispose { app.updatePaykitUsdtBusy(false) }
+    DisposableEffect(viewModel, paymentActive, isUnderWay) {
+        app.updatePaykitUsdtBusy(viewModel, paymentActive, isUnderWay)
+        onDispose { app.updatePaykitUsdtBusy(viewModel, false) }
     }
     var details by remember { mutableStateOf(false) }
     var automaticPayment by remember { mutableStateOf(false) }
@@ -76,7 +81,12 @@ fun PaykitUsdtReview(
         }
     }
     DisposableEffect(viewModel) {
-        viewModel.sendPayment = app::sendPaykitUsdt
+        viewModel.sendPayment = { quote ->
+            if (viewModel.reviewedSend?.session != app.sendUiState.value.session) {
+                throw PaykitPaymentRequestError.RequestUnavailable
+            }
+            app.sendPaykitUsdt(quote)
+        }
         viewModel.isSendPresented = true
         onDispose {
             viewModel.sendPayment = null
@@ -84,11 +94,12 @@ fun PaykitUsdtReview(
         }
     }
     LaunchedEffect(Unit) {
-        preparePayment(viewModel, app, uiState) { automaticPayment = it }
+        if (isCurrent) preparePayment(viewModel, app, send) { automaticPayment = it }
     }
     LaunchedEffect(state.quote, state.error) {
-        if (state.quote == null && state.error == R.string.usdt__error_expired && uiState.isPaymentRequest) {
-            viewModel.requote(requireNotNull(uiState.usdtRecipient), uiState.paykitAmount, UsdtDestination.ARBITRUM)
+        val isExpired = state.quote == null && state.error == R.string.usdt__error_expired
+        if (isCurrent && isExpired && send.isPaymentRequest) {
+            viewModel.requote(requireNotNull(send.usdtRecipient), send.paykitAmount, UsdtDestination.ARBITRUM)
         }
     }
     LaunchedEffect(state.submitted, lifecycle) {
@@ -108,7 +119,7 @@ fun PaykitUsdtReview(
         )
     }
     val transfer = wallet.transfers.firstOrNull { it.id == state.quote?.id }
-    val initialPaymentConfirmed = uiState.isInitialSubscriptionPayment &&
+    val initialPaymentConfirmed = send.isInitialSubscriptionPayment &&
         transfer?.status == UsdtTransferStatus.CONFIRMED
     if (initialPaymentConfirmed && state.submitted && !state.busy) {
         SubscriptionSuccess(onClose = onDone, paymentType = null, usdtAmount = transfer.amount)
@@ -131,19 +142,23 @@ fun PaykitUsdtReview(
                 } else {
                     UsdtPaymentContent(
                         wallet, state, UsdtPage.AMOUNT,
-                        uiState.usdtRecipient.orEmpty(), uiState.paykitAmount, UsdtDestination.ARBITRUM,
+                        send.usdtRecipient.orEmpty(), send.paykitAmount, UsdtDestination.ARBITRUM,
                         onRecipientChange = {},
                         onAmountChange = {},
                         onRecipientContinue = {},
                         onPageChange = { back() },
                         onBack = back,
-                        onReview = {
-                            automaticPayment = false
-                            viewModel.quote(
-                                requireNotNull(uiState.usdtRecipient),
-                                uiState.paykitAmount,
-                                UsdtDestination.ARBITRUM
-                            )
+                        onReview = if (isCurrent) {
+                            {
+                                automaticPayment = false
+                                viewModel.quote(
+                                    requireNotNull(send.usdtRecipient),
+                                    send.paykitAmount,
+                                    UsdtDestination.ARBITRUM
+                                )
+                            }
+                        } else {
+                            null
                         },
                         onConfirm = {
                             automaticPayment = false
@@ -154,14 +169,14 @@ fun PaykitUsdtReview(
                         onRetryRecovery = { viewModel.retryRecovery() },
                         hideBalance = settings.hideBalance,
                         amountEditable = false,
-                        isPaymentRequest = uiState.isPaymentRequest,
-                        paymentRequestNote = uiState.paymentRequestNote,
-                        isMerchantRequest = uiState.isMerchantPaymentRequest,
-                        contact = uiState.contactPaymentProfile,
-                        fundingSource = if (uiState.canSwitchConfirmFundingSource) {
+                        isPaymentRequest = send.isPaymentRequest,
+                        paymentRequestNote = send.paymentRequestNote,
+                        isMerchantRequest = send.isMerchantPaymentRequest,
+                        contact = send.contactPaymentProfile,
+                        fundingSource = if (isCurrent && send.canSwitchConfirmFundingSource) {
                             {
                                 SendFundingSourceButton(
-                                    uiState = uiState,
+                                    uiState = send,
                                     onClick = { app.setSendEvent(SendEvent.PaymentMethodSelect(it)) },
                                     interactionsEnabled = !paymentActive && !state.submitted,
                                     confirmation = true,
@@ -176,6 +191,12 @@ fun PaykitUsdtReview(
             AutoPayOverlay(isVisible = automaticPayment && state.busy, content = autoPayContent)
         }
     }
+}
+
+/** The send this review was opened for, as it was last. One opened later, also over the review, leaves that alone. */
+private fun UsdtViewModel.ownSend(shown: SendUiState): SendUiState {
+    if (reviewedSend.let { it == null || it.session == shown.session }) reviewedSend = shown
+    return reviewedSend ?: shown
 }
 
 internal suspend fun preparePayment(

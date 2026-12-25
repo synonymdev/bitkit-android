@@ -40,7 +40,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.filterNotNull
 import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
 import to.bitkit.models.Toast
@@ -268,13 +267,7 @@ private fun RecoveryAuthorization(
         if (!reviewing) return@LaunchedEffect
         lifecycle.withPaymentReview(beginPaymentReview)
     }
-    LaunchedEffect(savedStateHandle) {
-        savedStateHandle.getStateFlow<Boolean?>(RECOVERY_PIN_CHECK_RESULT_KEY, null)
-            .filterNotNull().collect { successful ->
-                savedStateHandle.remove<Boolean>(RECOVERY_PIN_CHECK_RESULT_KEY)
-                viewModel.answerRecoveryPin(successful)
-            }
-    }
+    LaunchedEffect(savedStateHandle) { viewModel.followRecoveryPin(savedStateHandle) }
     LaunchedEffect(uiState.recoveryApproval) {
         if (viewModel.openRecoveryPin()) onNavigateToPin()
     }
