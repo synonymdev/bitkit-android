@@ -417,6 +417,10 @@ class PaykitWalletService @Inject constructor(
     // generation it stays while a reset fails before it closed the wallet, which then goes on paying.
     private val closes = AtomicLong(0L)
 
+    // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
+    // profile, and the user who turns Paykit off. A shutdown keeps it.
+    private val identityEnds = AtomicLong(0L)
+
     private val _signInId = MutableStateFlow(0L)
 
     /**
@@ -1055,12 +1059,14 @@ class PaykitWalletService @Inject constructor(
     /**
      * Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start
      * that had begun when it is asked for the same loss again, so one that failed is made again as it was. It runs to
-     * its end without its caller too. False without one to begin, as while another one runs.
+     * its end without its caller too. False without one to begin, as while another one runs, and for one that failed as
+     * the user signed out, wiped the wallet or turned Paykit off, or as another phone went on with the wallet.
      */
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
-        scope.async {
-            runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
+        val endsBefore = identityEnds.get()
+        return scope.async {
+            val start = runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
                 // Nothing is paid by itself before a read of the account that started accounted for what was paid.
                 reconciled = null
@@ -1069,12 +1075,15 @@ class PaykitWalletService @Inject constructor(
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
                 val isElsewhere = isManagedElsewhere(it)
                 accountLoss.ended(begun, if (isElsewhere) State.InRing(begun.loss) else State.Lost(begun.loss))
-            }.also {
-                // It tells how the account stands, also after a start whose answer was lost.
-                feedReads.trySend(Unit)
-            }.getOrThrow()
+            }
+            // What ends the identity's use of Paykit forgets the loss only once the wallet is closed.
+            val isCutShort = identityEnds.get() != endsBefore || accountLoss.state.value == State.None
+            // It tells how the account stands, also after a start whose answer was lost.
+            feedReads.trySend(Unit)
+            if (start.isFailure && isCutShort) return@async false
+            start.getOrThrow()
+            true
         }.await()
-        return true
     }
 
     private suspend fun startAccountAgain(loss: AccountLoss?) {
@@ -1424,6 +1433,7 @@ class PaykitWalletService @Inject constructor(
      * account, the next open finds that again.
      */
     suspend fun close() {
+        identityEnds.incrementAndGet()
         stop {
             closeLocked()
             accountLoss.reset()
@@ -1680,6 +1690,7 @@ class PaykitWalletService @Inject constructor(
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
     suspend fun <T> tearingDown(block: suspend () -> T): T {
         isTearingDown = true
+        identityEnds.incrementAndGet()
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
@@ -1692,6 +1703,7 @@ class PaykitWalletService @Inject constructor(
 
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
+        identityEnds.incrementAndGet()
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.

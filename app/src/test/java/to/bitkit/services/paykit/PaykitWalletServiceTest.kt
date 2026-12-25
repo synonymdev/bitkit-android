@@ -5557,6 +5557,46 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start tells of no failure once the sign-in ended or another phone went on, but does after a shutdown`() =
+        feedTest {
+            val ends = listOf<suspend (PaykitWalletService) -> Unit>(
+                { it.signOut() },
+                { it.tearingDown { it.wipe() } },
+                { it.close() },
+                // As the wallet stands still for the other phone.
+                { accountLoss.reset() },
+            )
+            for ((index, end) in ends.withIndex()) {
+                assertEquals(false, startCutShortBy(end).getOrThrow(), "$index")
+            }
+
+            assertIs<WalletException.Closed>(startCutShortBy { it.shutdown() }.exceptionOrNull())
+        }
+
+    /** What a start that fails after [end] began answers. */
+    private suspend fun TestScope.startCutShortBy(end: suspend (PaykitWalletService) -> Unit): Result<Boolean> {
+        accountLoss.reset()
+        val host = mock<WalletHost>()
+        val answer = CompletableDeferred<LocalSigner>()
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer { answer.await() }
+        val (service, _) = losingWallet(host) { report(stopped = true) }
+        runCurrent()
+        val result = CompletableDeferred<Result<Boolean>>()
+        enrolling {
+            launch { result.complete(runCatching { service.startAccountAgain() }) }
+            runCurrent()
+            assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
+            val ending = launch { end(service) }
+            runCurrent()
+            answer.completeExceptionally(WalletException.Closed())
+            ending.join()
+            result.join()
+        }
+        service.shutdown()
+        return result.await()
+    }
+
+    @Test
     fun `an account that another installation signs for, or whose signer id is gone, isn't started here`() = feedTest {
         val host = mock<WalletHost>()
         whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
