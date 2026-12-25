@@ -39,7 +39,7 @@ data class PaykitMethodAttempt(
     val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
     val txid: String? = null,
-    /** The rail wasn't asked to send this on-chain payment yet. One saved by an older version doesn't say so. */
+    /** Nothing of this on-chain payment was handed over yet. One saved by an older version doesn't say so. */
     val isUnsent: Boolean = false,
     val paidAtMs: Long? = null,
     /** The fee rate the user chose for an on-chain payment. */
@@ -165,8 +165,8 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
 
     private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
 
-    private fun save(attempts: List<PaykitMethodAttempt>) {
-        file.save(attempts)
+    private fun save(attempts: List<PaykitMethodAttempt>, canWrite: () -> Boolean = file.canWrite) {
+        file.save(attempts, canWrite)
         follow(attempts)
     }
 
@@ -174,11 +174,18 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING }.map { it.attemptId }.toSet()
     }
 
-    /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
-    fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = writing {
+    /**
+     * Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. Throws once
+     * its wallet isn't open any more, as [isWalletOpen] says: a payment can outlast its wallet, and the journal be the
+     * next one's by then.
+     */
+    fun begin(
+        attempt: PaykitMethodAttempt,
+        isWalletOpen: () -> Boolean = { true },
+    ): Pair<PaykitMethodAttempt, Boolean> = writing {
         val attempts = load()
         attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return@writing it to false }
-        save(attempts + attempt)
+        save(attempts + attempt) { isWalletOpen() && file.canWrite() }
         attempt to true
     }
 

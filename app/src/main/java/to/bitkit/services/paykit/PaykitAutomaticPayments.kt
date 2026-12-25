@@ -171,9 +171,7 @@ class PaykitAutomaticPayments internal constructor(
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
-        deletedContacts = { wallet ->
-            pubkyStore.data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()
-        },
+        deletedContacts = { pubkyStore.deletedContacts(it) },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
         contactsNow = { contactLists.get().allowList(it).contacts() },

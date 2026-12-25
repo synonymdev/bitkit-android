@@ -108,6 +108,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val sent = mutableListOf<Pair<String, List<PrivateListEndpoint>>>()
     private val peers = mutableListOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
     private val denied = mutableListOf<ByteArray>()
+    private val deleted = mutableSetOf<String>()
     private val waiting = mutableMapOf<String, ListWaitReason>()
     private val usedAddresses = mutableSetOf<String>()
 
@@ -237,6 +238,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         parseInvoice = ::invoice,
         isOpen = { openWallet == null || it === openWallet },
         enrolledAppId = { enrolledAppId() },
+        deletedContacts = { deleted },
         onQueued = { queued++ },
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
@@ -314,9 +316,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         return backgroundScope.launch { lists.follow(native) }.also { read(lists) }
     }
 
-    /** The feed of the open wallet is read whole, which sends all that Paykit kept. */
-    private fun TestScope.read(lists: PaykitContactLists = sut) {
-        lists.onRead(lists.onReading(), hasSentAll = true)
+    /** The feed of the open wallet is read whole, which sends all that Paykit kept, unless [hasSentAll] is false. */
+    private fun TestScope.read(lists: PaykitContactLists = sut, hasSentAll: Boolean = true) {
+        lists.onRead(lists.onReading(), hasSentAll)
         lists.afterReceive()
         runCurrent()
     }
@@ -1695,6 +1697,35 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(BOB), sut.contacts(wallet))
         assertEquals(emptyList(), sut.allowList(wallet).contacts())
         assertEquals(emptyList(), sut.contacts(wallet))
+    }
+
+    @Test
+    fun `a deleted contact gets no list while their removal can still arrive, nor once it did`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        deleted += ALICE
+        assertFailsWith<WalletException.OutcomeUnknown> {
+            sut.removing<Unit>(wallet, ALICE) {
+                throw WalletException.OutcomeUnknown(mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) })
+            }
+        }
+
+        // The server has them until it arrives, which any call can bring about, and the list read before even longer.
+        read(hasSentAll = false)
+        assertEquals(emptyList(), seen())
+        peers.clear()
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(emptyList(), seen())
+        read()
+        assertEquals(emptyList(), seen())
+
+        // Saved again on another phone, of which nothing tells here.
+        peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        now += 15.minutes
+        read()
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test

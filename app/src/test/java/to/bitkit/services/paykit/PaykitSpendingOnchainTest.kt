@@ -27,6 +27,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PaykitSwapHold
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.paykitSats
 import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -34,9 +35,11 @@ import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.SparkWithdrawalOutcome
 import to.bitkit.services.SparkError
+import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -97,28 +100,53 @@ class PaykitSpendingOnchainTest {
 
     private fun spending() = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends())
 
-    private fun sends() = PaykitRailOnchainSends(
-        PaykitJsonFile(file, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() },
-    )
+    private fun sends(store: PaykitWalletStore? = null): PaykitRailOnchainSends {
+        val records = MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())
+        return PaykitRailOnchainSends(PaykitJsonFile(file, records, store = store) { emptyMap() })
+    }
 
     private suspend fun send(
         maxFeeSats: ULong? = null,
         tags: List<String> = emptyList(),
         contact: String? = null,
         swapProvider: String? = null,
+        isWalletOpen: () -> Boolean = { true },
+        onBegun: () -> Unit = {},
         beforeSubmit: () -> Unit = {},
-    ) = sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE, tags, contact, swapProvider, beforeSubmit) { onTxid += it }
+    ) = sut.send(
+        address = ADDRESS,
+        sats = SATS,
+        maxFeeSats = maxFeeSats,
+        attemptId = ATTEMPT,
+        note = NOTE,
+        tags = tags,
+        contact = contact,
+        swapProvider = swapProvider,
+        isWalletOpen = isWalletOpen,
+        onBegun = onBegun,
+        beforeSubmit = beforeSubmit,
+        onTxid = { onTxid += it },
+    )
 
     private suspend fun sendSwap(
         maxFeeSats: ULong? = null,
         tags: List<String> = emptyList(),
         contact: String? = null,
         beforeSubmit: () -> Unit = {},
-    ) = send(maxFeeSats, tags, contact, PROVIDER, beforeSubmit)
+    ) = send(maxFeeSats, tags, contact, PROVIDER, beforeSubmit = beforeSubmit)
+
+    private fun beginSavings(isWalletOpen: () -> Boolean = { true }, onBegun: () -> Unit = {}) =
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS, isWalletOpen, onBegun)
+
+    private fun beginSigned(
+        txid: String = TXID,
+        isWalletOpen: () -> Boolean = { true },
+        onBegun: () -> Unit = {},
+    ) = sut.beginSignedSend(ATTEMPT, ADDRESS, SATS, txid, isWalletOpen, onBegun)
 
     @Test
     fun `a savings send is saved before it goes out and keeps the txid it broadcast`() = runTest {
-        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        beginSavings()
         assertEquals(PaykitRailOnchainSend.Route.SAVINGS, sends().send(ATTEMPT)?.route)
         assertNull(sends().send(ATTEMPT)?.candidateTxid)
 
@@ -142,7 +170,7 @@ class PaykitSpendingOnchainTest {
 
     @Test
     fun `a savings send the rail refused before it went out is never sent`() = runTest {
-        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        beginSavings()
 
         sut.noteNotSent(ATTEMPT)
 
@@ -151,7 +179,7 @@ class PaykitSpendingOnchainTest {
 
     @Test
     fun `a savings send keeps the prepared transaction's txid from before it goes out`() = runTest {
-        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        beginSavings()
 
         sut.notePrepared(ATTEMPT, TXID)
 
@@ -161,7 +189,7 @@ class PaykitSpendingOnchainTest {
 
     @Test
     fun `a savings send in doubt keeps every transaction it was sent again with`() = runTest {
-        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        beginSavings()
         sut.noteRetried(ATTEMPT, listOf(TXID, CLAIM_TXID))
 
         sut.noteSavingsInDoubt(ATTEMPT, TXID)
@@ -172,7 +200,7 @@ class PaykitSpendingOnchainTest {
 
     @Test
     fun `a send whose record went with its wallet stops, and leaves nothing in the next one's file`() = runTest {
-        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        beginSavings()
         file.writeText("{}")
 
         assertFailsWith<PaykitRailNotSent> { sut.notePrepared(ATTEMPT, TXID) }
@@ -181,6 +209,85 @@ class PaykitSpendingOnchainTest {
         sut.noteReleased(ATTEMPT, releaseTxid = TXID, inputs = emptyList())
 
         assertEquals("{}", file.readText())
+    }
+
+    @Test
+    fun `a send that starts once its wallet closed writes nothing into the next one's file`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubSwap()
+        val store = PaykitWalletStore(folder.newFolder(), mock())
+        // The next wallet's store is there already, so the file can be written.
+        store.file("paykit.sqlite").writeText("")
+        assertTrue(store.exists)
+        file = store.file("onchain-sends.json")
+        sut = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends(store))
+        val starts = listOf<suspend (isWalletOpen: () -> Boolean) -> Unit>(
+            { send(isWalletOpen = it) },
+            { send(swapProvider = PROVIDER, isWalletOpen = it) },
+            { beginSavings(isWalletOpen = it) },
+            { beginSigned(isWalletOpen = it) },
+        )
+
+        for ((index, start) in starts.withIndex()) {
+            assertFailsWith<PaykitRailNotSent>("$index") { start { false } }
+            assertFalse(file.exists(), "$index")
+        }
+
+        verify(sparkRepo, never())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+        verify(swaps, never()).commit(any())
+        beginSavings()
+        assertEquals(PaykitRailOnchainSend.Route.SAVINGS, sends(store).send(ATTEMPT)?.route)
+    }
+
+    @Test
+    fun `a send counts as sent once it is on record, and hands nothing over when that can't be saved`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubSwap()
+        val failure = AppError("disk full")
+        val starts = listOf<suspend (onBegun: () -> Unit) -> Unit>(
+            { send(onBegun = it) },
+            { send(swapProvider = PROVIDER, onBegun = it) },
+            { beginSavings(onBegun = it) },
+            { beginSigned(onBegun = it) },
+        )
+
+        for ((index, start) in starts.withIndex()) {
+            file.delete()
+            var saved: PaykitRailOnchainSend? = null
+            val error = assertFails("$index") {
+                start {
+                    saved = sends().send(ATTEMPT)
+                    throw failure
+                }
+            }
+
+            assertSame(failure, error, "$index")
+            assertEquals(false, saved?.notSent, "$index")
+            assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT), "$index")
+        }
+        verify(sparkRepo, never())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+        verify(swaps, never()).route(any(), any(), any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a signed send that may be out already counts as sent first, and else keeps its record`() = runTest {
+        beginSigned()
+        sut.notePrepared(ATTEMPT, TXID)
+        val record = sends().send(ATTEMPT)
+
+        assertFails { beginSigned(onBegun = { throw AppError("disk full") }) }
+        assertEquals(record, sends().send(ATTEMPT))
+
+        var begun = 0
+        assertTrue(beginSigned(onBegun = { begun++ }))
+        assertFailsWith<PaykitRailInDoubt> { beginSigned(txid = CLAIM_TXID, onBegun = { begun++ }) }
+        file.writeText("not json")
+        assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { begun++ }) }
+        assertEquals(3, begun)
     }
 
     @Test
@@ -322,6 +429,23 @@ class PaykitSpendingOnchainTest {
             assertSame(refusal, error)
         }
 
+        verify(swaps, never()).commit(any())
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a payment that ends while its swap is quoted commits none`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        var hasEnded = false
+        stubSwap()
+        whenever(swaps.route(eq(SATS), any(), any(), eq(0uL), anyOrNull())).doSuspendableAnswer {
+            hasEnded = true
+            Result.success(swapRoute(SATS))
+        }
+
+        val error = assertFailsWith<PaykitRailNotSent> { sendSwap { if (hasEnded) throw refusal } }
+
+        assertSame(refusal, error)
         verify(swaps, never()).commit(any())
         assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
     }
