@@ -177,13 +177,13 @@ class SubscriptionSheetTest {
 
         swipe()
         swipe(moves = 3, step = 0.1f)
-        verifyBlocking(requests, times(1)) { subscribe(any()) }
+        verifyBlocking(requests) { subscribe(any()) }
 
         shown = SubscriptionRoute.Cancel(proposal.key)
         composeRule.waitForIdle()
         swipe()
         swipe(moves = 3, step = 0.1f)
-        verifyBlocking(requests, times(1)) { endSubscription(any()) }
+        verifyBlocking(requests) { endSubscription(any()) }
         assertEquals(0, closed)
     }
 
