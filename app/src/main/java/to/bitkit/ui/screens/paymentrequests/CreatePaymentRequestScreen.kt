@@ -2,6 +2,7 @@
 
 package to.bitkit.ui.screens.paymentrequests
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -410,6 +411,8 @@ fun PaymentRequestDetailsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    // The system's Back leaves a request being sent just as the button does.
+    BackHandler(enabled = uiState.isSending, onBack = onBack)
     PaymentRequestDetailsContent(
         uiState = uiState,
         contact = contacts.contactFor(uiState.payer.orEmpty()),
@@ -445,7 +448,7 @@ internal fun PaymentRequestDetailsContent(
     ) {
         SheetTopBar(
             titleText = stringResource(R.string.wallet__payment_request),
-            onBack = onBack.takeUnless { uiState.isSending },
+            onBack = onBack,
         )
         Column(
             modifier = Modifier

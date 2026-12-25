@@ -92,6 +92,30 @@ class CreatePaymentRequestScreenTest {
     }
 
     @Test
+    fun detailsCanBeLeftWhileTheRequestIsSent() {
+        var backs = 0
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestDetailsContent(
+                    uiState = state.copy(isSending = true),
+                    contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                    onBack = { backs++ },
+                    onEditAmount = {},
+                    onNoteChange = {},
+                    onExpirationChange = {},
+                    onToggleMethod = {},
+                    onSend = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("NavigationBack").performClick()
+
+        assertEquals(1, backs)
+    }
+
+    @Test
     fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
         val savings = MethodId.P2wpkh.rawValue
         val spending = MethodId.Bolt11.rawValue

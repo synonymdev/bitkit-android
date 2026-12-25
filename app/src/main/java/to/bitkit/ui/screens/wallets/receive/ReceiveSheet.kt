@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.wallets.receive
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +58,6 @@ fun ReceiveSheet(
     startRoute: ReceiveRoute = ReceiveRoute.QR,
     initialTab: ReceiveTab? = null,
     onBlockingChange: (Boolean) -> Unit = {},
-    onLockChange: (Boolean) -> Unit = {},
     onUsdtSelected: (Boolean) -> Unit = {},
     hardwareWalletId: String? = null,
     editInvoiceAmountViewModel: AmountInputViewModel = hiltViewModel(),
@@ -83,8 +81,6 @@ fun ReceiveSheet(
     }
     val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
     val requestTargets by createRequestViewModel.targets.collectAsStateWithLifecycle()
-    // A request being sent holds the sheet open: no dismiss, and Back leaves no screen of it.
-    LaunchedEffect(createRequestState.isSending) { onLockChange(createRequestState.isSending) }
     LaunchedEffect(createRequestState.sent?.id) {
         if (createRequestState.sent == null) return@LaunchedEffect
         navController.navigateTo(ReceiveRoute.PaymentRequestSent) {
@@ -218,7 +214,10 @@ fun ReceiveSheet(
                 composableWithDefaultTransitions<ReceiveRoute.PaymentRequestDetails> {
                     PaymentRequestDetailsScreen(
                         viewModel = createRequestViewModel,
-                        onBack = { navController.popBackStack() },
+                        onBack = {
+                            createRequestViewModel.leaveSend()
+                            if (!navController.popBackStack()) appViewModel.hideSheet()
+                        },
                         onEditAmount = navController::editPaymentRequestAmount,
                     )
                 }
@@ -258,8 +257,6 @@ fun ReceiveSheet(
             ConnectionIssuesView(titleText = stringResource(R.string.wallet__receive_bitcoin))
         }
     }
-    // After the NavHost, so it also wins over Back within the sheet.
-    BackHandler(enabled = createRequestState.isSending) {}
 }
 
 @Stable

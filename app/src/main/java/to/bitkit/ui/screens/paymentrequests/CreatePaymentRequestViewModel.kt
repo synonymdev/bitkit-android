@@ -14,7 +14,8 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +28,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.env.Defaults
 import to.bitkit.ext.runSuspendCatching
@@ -51,7 +51,10 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitRequestSend
+import to.bitkit.services.paykit.PaykitRequestSender
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSendWatch
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.components.PaykitPaymentOption
@@ -70,6 +73,7 @@ import kotlin.time.Duration.Companion.seconds
 class CreatePaymentRequestViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val requests: PaykitWalletRequests,
+    private val sender: PaykitRequestSender,
     private val lightningRepo: LightningRepo,
     private val walletRepo: WalletRepo,
     private val currencyRepo: CurrencyRepo,
@@ -84,9 +88,6 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
         /** How long the check of who can be asked stays subscribed after the screen stops listening. */
         private const val SUBSCRIPTION_TIMEOUT_MS = 5_000L
-
-        /** How long each invoice or address of a request may take to be made. */
-        private val ENDPOINT_TIMEOUT = 10.seconds
     }
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
@@ -100,6 +101,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(CreatePaymentRequestUiState())
     val uiState: StateFlow<CreatePaymentRequestUiState> = _uiState.asStateFlow()
+
+    private var sending: PaykitRequestSend? = null
 
     init {
         viewModelScope.launch {
@@ -140,9 +143,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     /**
      * Starts a request from the invoice being edited: its amount and note, so only the recipient is left to pick, with
-     * nothing kept from a request started before.
+     * nothing kept from a request started before. One still being sent keeps its details, as for any other change.
      */
-    fun prefill(sats: ULong, note: String) = _uiState.update {
+    fun prefill(sats: ULong, note: String) = change {
         CreatePaymentRequestUiState(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
             note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
@@ -154,7 +157,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     }
 
     /** Starts a request from Receive's contacts, with nothing kept from an invoice edited before. */
-    fun startFromContacts() = _uiState.update {
+    fun startFromContacts() = change {
         CreatePaymentRequestUiState(
             receivingMethods = it.receivingMethods,
             lightningInboundSats = it.lightningInboundSats,
@@ -167,25 +170,24 @@ class CreatePaymentRequestViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    fun selectRecipient(publicKey: String) = _uiState.update { it.copy(payer = publicKey) }
+    fun selectRecipient(publicKey: String) = change { it.copy(payer = publicKey) }
 
-    // A request being sent keeps the details it is sent with.
-    fun setAmount(amount: PaykitAmount) = _uiState.update {
-        if (it.isSending) it else it.copy(amount = amount)
+    fun setAmount(amount: PaykitAmount) = change { it.copy(amount = amount) }
+
+    fun setNote(note: String) = change {
+        it.copy(note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH))
     }
 
-    fun setNote(note: String) = _uiState.update {
-        if (it.isSending) it else it.copy(note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH))
-    }
+    fun setExpiration(expiration: PaymentRequestExpiration) = change { it.copy(expiration = expiration) }
 
-    fun setExpiration(expiration: PaymentRequestExpiration) = _uiState.update {
-        if (it.isSending) it else it.copy(expiration = expiration)
-    }
-
-    fun toggleMethod(option: PaykitPaymentOption) = _uiState.update {
-        if (it.isSending) return@update it
+    fun toggleMethod(option: PaykitPaymentOption) = change {
         val excluded = if (option in it.excludedMethods) it.excludedMethods - option else it.excludedMethods + option
         it.copy(excludedMethods = excluded.toImmutableSet())
+    }
+
+    // A request being sent keeps the details it is sent with, also while the user is back at an earlier step.
+    private fun change(update: (CreatePaymentRequestUiState) -> CreatePaymentRequestUiState) = _uiState.update {
+        if (it.isSending) it else update(it)
     }
 
     fun send() {
@@ -195,31 +197,54 @@ class CreatePaymentRequestViewModel @Inject constructor(
         val state = _uiState.value
         val payer = state.payer ?: return
         if (!state.canSend) return
-        _uiState.update { it.copy(isSending = true) }
-        viewModelScope.launch {
-            val note = state.note.trim()
-            runSuspendCatching {
-                val now = clock.now()
-                val expiresAt = now + state.expiration.duration
-                val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, now)
-                requests.sendRequest(
-                    payer = payer,
-                    price = price,
-                    note = note,
-                    expiresAtMs = expiresAt.toEpochMilliseconds(),
-                    endpoints = runSuspendCatching {
-                        endpoints(payer, price, note, state.expiration.duration, state.selectedMethods)
-                    }.getOrElse { throw EndpointUnavailableError(it) },
-                )
-            }.onSuccess { sent ->
-                _uiState.update { it.copy(isSending = false, sent = sent) }
-            }.onFailure {
-                Logger.error("Failed to send payment request", it, context = TAG)
-                // A wallet that closed during the send may have sent it, and its order stays listed.
-                if (it !is WalletException.Closed) showSendError(it)
-                _uiState.update { it.copy(isSending = false) }
-            }
+        if (sender.isOffline) {
+            viewModelScope.launch { showSendError(PaykitRequestsError.Offline()) }
+            return
         }
+        _uiState.update { it.copy(isSending = true) }
+        sending = sender.start(
+            send = { watch -> sendRequest(state, payer, watch) },
+            onQueued = ::show,
+            onEnd = { result ->
+                result.onSuccess { show(it) }.onFailure {
+                    Logger.error("Failed to send payment request", it, context = TAG)
+                    // A wallet that closed during the send may have sent it, and its order stays listed.
+                    if (it !is WalletException.Closed) showSendError(it)
+                    _uiState.update { state -> state.copy(isSending = false) }
+                }
+            },
+        )
+    }
+
+    private fun show(sent: PaykitSentRequest) = _uiState.update { it.copy(isSending = false, sent = sent) }
+
+    private suspend fun sendRequest(
+        state: CreatePaymentRequestUiState,
+        payer: String,
+        watch: PaykitSendWatch,
+    ): PaykitSentRequest {
+        val note = state.note.trim()
+        val now = clock.now()
+        val lifetime = state.expiration.duration
+        val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, now)
+        return requests.sendRequest(
+            payer = payer,
+            price = price,
+            note = note,
+            expiresAtMs = (now + lifetime).toEpochMilliseconds(),
+            endpoints = runSuspendCatching { endpoints(payer, price, note, lifetime, state.selectedMethods) }
+                .getOrElse { throw EndpointUnavailableError(it) },
+            watch = watch,
+        )
+    }
+
+    /** The user goes back from a request being sent: it isn't sent, unless its order is kept already. */
+    fun leaveSend() {
+        if (sending?.leave() == true) _uiState.update { it.copy(isSending = false) }
+    }
+
+    override fun onCleared() {
+        sending?.leave()
     }
 
     private suspend fun endpoints(
@@ -234,24 +259,16 @@ class CreatePaymentRequestViewModel @Inject constructor(
         lifetime = lifetime,
         methods = methods,
         invoice = { amount, description, expiry ->
-            made { lightningRepo.createInvoice(amount, description, expiry).getOrThrow() }.also {
+            lightningRepo.createInvoice(amount, description, expiry).getOrThrow().also {
+                // One made after the send ended is never used.
+                currentCoroutineContext().ensureActive()
                 // A note too long for the description is kept for the payment, so its activity shows it.
                 if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
             }
         },
-        address = { made { walletRepo.newRequestAddress(payer).getOrThrow() } },
-        usdt = { made { requests.usdtEndpoint() } },
+        address = { walletRepo.newRequestAddress(payer).getOrThrow() },
+        usdt = { requests.usdtEndpoint() },
     )
-
-    // Without a network the node waits for its remote store, and the user can't leave the screen while it sends. That
-    // wait can't be canceled, so the call runs on its own, and what it makes after the limit isn't used.
-    private suspend fun <T : Any> made(make: suspend () -> T): T {
-        val making = viewModelScope.async { make() }
-        return withTimeoutOrNull(ENDPOINT_TIMEOUT) { making.await() } ?: run {
-            making.cancel()
-            throw AppError("Gave up after '$ENDPOINT_TIMEOUT'")
-        }
-    }
 
     private suspend fun showSendError(error: Throwable) {
         if (ToastEventBus.sendPaused(error, context)) return

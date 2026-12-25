@@ -615,8 +615,7 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A receive sheet that checks the user or sends a request, and a subscription or Allowance change under way,
-        // locks its sheet, as Send does.
+        // A subscription or Allowance change under way locks its sheet, as Send does.
         var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
@@ -707,7 +706,6 @@ fun ContentView(
                                     walletState = walletState,
                                     isOffline = connectivityState != ConnectivityState.CONNECTED,
                                     presentationId = receiveSheetPresentationKey(sheet),
-                                    onLockChange = { isPaymentSheetLocked = it },
                                     requestViewModelStoreOwner = rememberViewModelStoreOwner(receiveStoreKey(sheet)),
                                 )
                             }
