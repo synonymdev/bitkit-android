@@ -3518,10 +3518,14 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
         verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
 
+        // The user ends that one, too, still in the same run.
         whenever(pubkyService.isAppGrantStanding("app_session")).thenReturn(false)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
         restoreRingIdentity(unauthorized())
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+        verifyBlocking(paykitWalletService, times(2)) { onSignInRevoked(ringPubky) }
         verifyBlocking(pubkyService, times(1)) { signIn(any()) }
     }
 

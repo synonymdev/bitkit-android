@@ -1044,7 +1044,11 @@ class PubkyRepo @Inject constructor(
         // one Ring granted with the installed app, so that one decides.
         paykitWalletService.ringSession(pubky)?.let {
             val isStanding = pubkyService.isAppGrantStanding(it) ?: return RefusedSignIn.Unknown
-            if (isStanding) return RefusedSignIn.ApprovedSince
+            if (isStanding) {
+                // Answered: the sign-in that follows can end as this one did.
+                askAgainForRevocation()
+                return RefusedSignIn.ApprovedSince
+            }
         }
         paykitWalletService.onSignInRevoked(pubky)
         return RefusedSignIn.Ended
