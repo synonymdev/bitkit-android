@@ -3006,8 +3006,21 @@ class AppViewModel @Inject constructor(
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
-        val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
-        toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
+        toastPaykitRefusal(endOf(request, current))
+    }
+
+    /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
+    private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
+        val expiresAtMs = (current ?: request).expiresAtMs
+        val isPastExpiry = expiresAtMs != null && expiresAtMs <= nowMillis()
+        return when (current?.status) {
+            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE -> PaykitRefusal.UNDER_WAY
+            PaykitIncomingRequest.Status.EXPIRED -> PaykitRefusal.EXPIRED
+            // A Billing Period past its deadline is no longer listed as due.
+            PaykitIncomingRequest.Status.UNAVAILABLE, null ->
+                if (isPastExpiry) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
+            else -> PaykitRefusal.UNAVAILABLE
+        }
     }
 
     private fun reviewedRequest(): PaykitIncomingRequest? =

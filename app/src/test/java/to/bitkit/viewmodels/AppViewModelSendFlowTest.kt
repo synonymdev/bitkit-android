@@ -15562,7 +15562,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val ends = listOf(
             PaykitIncomingRequest.Status.EXPIRED to "PaymentRequestExpiredToast",
             PaykitIncomingRequest.Status.CANCELLED to "PaymentRequestUnavailableToast",
-            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestUnavailableToast",
+            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestPendingToast",
             // As by another phone or app of the user.
             PaykitIncomingRequest.Status.PAID to "AllowanceRequestPaidToast",
             // No longer listed at all.
@@ -15599,6 +15599,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.currentSheet.value, "$status")
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
         }
+    }
+
+    @Test
+    fun `a billing period past its deadline closes its review as expired`() = test {
+        val bolt11 = "lnbcrt1pastdeadline"
+        val request = incomingRequest()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(request, lightningDestination(bolt11))
+        // As a period that isn't listed as due any more, after its deadline.
+        val ended = request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE, expiresAtMs = 1)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(ended))
+        clearInvocations(toastManager)
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    @Test
+    fun `a review whose payment is being sent stays open past the request's expiry`() = test {
+        val bolt11 = "lnbcrt1sending"
+        val request = incomingRequest()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        openRequest(request, lightningDestination(bolt11))
+        val answer = CompletableDeferred<PaykitPayment>()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payRequest(any(), any(), any(), any()) }
+        val expired = request.copy(status = PaykitIncomingRequest.Status.EXPIRED, expiresAtMs = 1)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(expired))
+        clearInvocations(toastManager)
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
