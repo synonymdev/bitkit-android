@@ -127,7 +127,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
             assertFalse(send.leave(), "$error")
             advanceUntilIdle()
 
-            assertEquals(error.javaClass, ends.single().exceptionOrNull()?.javaClass)
+            assertEquals<Class<*>?>(error.javaClass, ends.single().exceptionOrNull()?.javaClass)
         }
         assertTrue(mayKeep.isEmpty())
     }
@@ -291,7 +291,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
             write.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals(error?.javaClass, ends.single().exceptionOrNull()?.javaClass)
+            assertEquals<Class<*>?>(error?.javaClass, ends.single().exceptionOrNull()?.javaClass)
         }
     }
 
