@@ -13,6 +13,7 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -348,6 +349,20 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
                 expectNoEvents()
             }
         }
+    }
+
+    @Test
+    fun `a proposal being sent keeps the icon it is sent with`() = test {
+        whenever(context.contentResolver).thenReturn(mock())
+        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        sut.create(draft, PAYER)
+
+        withIcon { sut.loadIcon(mock()) }
+
+        assertNull(sut.uiState.value.iconUri)
+        assertFalse(sut.uiState.value.isLoadingIcon)
+        sut.leaveProposal()
     }
 
     @Test

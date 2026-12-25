@@ -98,6 +98,7 @@ class CreateSubscriptionViewModel @Inject constructor(
     }
 
     fun loadIcon(uri: Uri) {
+        if (_uiState.value.isCreating) return
         _uiState.update { it.copy(isLoadingIcon = true) }
         viewModelScope.launch {
             withContext(ioDispatcher) { runSuspendCatching { SubscriptionIcon.load(context.contentResolver, uri) } }

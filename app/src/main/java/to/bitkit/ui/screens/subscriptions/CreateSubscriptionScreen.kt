@@ -114,10 +114,10 @@ fun CreateSubscriptionSheet(
     onClose: () -> Unit,
     viewModel: CreateSubscriptionViewModel = hiltViewModel(),
     amountInputViewModel: AmountInputViewModel = hiltViewModel(key = "SubscriptionAmount"),
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     val context = LocalContext.current
     val currencies = LocalCurrencies.current
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val targets by viewModel.targets.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -132,6 +132,9 @@ fun CreateSubscriptionSheet(
     var frequency by remember { mutableStateOf(SubscriptionFrequency.MONTHLY) }
     var expiration by remember { mutableStateOf(PaymentRequestExpiration.Week) }
     var selectedTarget by remember { mutableStateOf<PaykitPaymentRequestTarget?>(null) }
+
+    // A proposal being sent keeps the details it is sent with, also while the user is back at an earlier step.
+    val change = { update: () -> Unit -> if (!uiState.isCreating) update() }
 
     LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
     LaunchedEffect(uiState.created?.id) {
@@ -148,32 +151,35 @@ fun CreateSubscriptionSheet(
             frequency = frequency,
             selectedIconUri = uiState.iconUri,
             isLoadingIcon = uiState.isLoadingIcon,
-            onAmountClick = { step = SubscriptionCreationStep.Amount },
+            isCreating = uiState.isCreating,
+            onAmountClick = { change { step = SubscriptionCreationStep.Amount } },
             onClickMethod = { option ->
-                val endpoints = option.endpoints(receivingMethods)
-                if (option.asset != amount.asset) {
-                    runCatching {
-                        amountConversion.convert(
-                            amount,
-                            option.asset,
-                            currencies.paykitRate,
-                            Clock.System.now().toEpochMilliseconds()
-                        )
-                    }.onSuccess {
-                        amount = it
-                        restrictedMethods = endpoints
-                    }.onFailure { viewModel.onRateUnavailable() }
-                } else {
-                    restrictedMethods = if (endpoints.any { it in acceptedMethods }) {
-                        acceptedMethods - endpoints.toSet()
+                change {
+                    val endpoints = option.endpoints(receivingMethods)
+                    if (option.asset != amount.asset) {
+                        runCatching {
+                            amountConversion.convert(
+                                amount,
+                                option.asset,
+                                currencies.paykitRate,
+                                Clock.System.now().toEpochMilliseconds()
+                            )
+                        }.onSuccess {
+                            amount = it
+                            restrictedMethods = endpoints
+                        }.onFailure { viewModel.onRateUnavailable() }
                     } else {
-                        acceptedMethods + endpoints.filter { it !in acceptedMethods }
+                        restrictedMethods = if (endpoints.any { it in acceptedMethods }) {
+                            acceptedMethods - endpoints.toSet()
+                        } else {
+                            acceptedMethods + endpoints.filter { it !in acceptedMethods }
+                        }
                     }
                 }
             },
             onNameChange = { name = it.sanitizeNote(PaykitSubscriptionMetadata.MAX_NAME_LENGTH) },
             onDescriptionChange = { description = it.take(PaykitSubscriptionMetadata.MAX_DESCRIPTION_LENGTH) },
-            onFrequencyChange = { frequency = it },
+            onFrequencyChange = { change { frequency = it } },
             onIconSelected = viewModel::loadIcon,
             onChooseRecipient = { step = SubscriptionCreationStep.Recipient },
             modifier = Modifier.sheetHeight()
@@ -212,8 +218,8 @@ fun CreateSubscriptionSheet(
                 step = SubscriptionCreationStep.Details
             },
             onPaste = { context.getClipboardText()?.trim().orEmpty() },
-            onSelected = { selectedTarget = it },
-            onExpirationChange = { expiration = it },
+            onSelected = { change { selectedTarget = it } },
+            onExpirationChange = { change { expiration = it } },
             onPropose = {
                 requestNotifications()
                 selectedTarget?.let { target ->
@@ -254,6 +260,7 @@ internal fun CreateSubscriptionDetails(
     frequency: SubscriptionFrequency,
     selectedIconUri: Uri?,
     isLoadingIcon: Boolean,
+    isCreating: Boolean,
     onAmountClick: () -> Unit,
     onClickMethod: (PaykitPaymentOption) -> Unit,
     onNameChange: (String) -> Unit,
@@ -342,6 +349,7 @@ internal fun CreateSubscriptionDetails(
                         onValueChange = onNameChange,
                         placeholder = stringResource(R.string.subscriptions__name_placeholder),
                         singleLine = true,
+                        enabled = !isCreating,
                         modifier = Modifier.fillMaxWidth().testTag("SubscriptionName")
                     )
                     VerticalSpacer(24.dp)
@@ -359,6 +367,7 @@ internal fun CreateSubscriptionDetails(
                                 placeholder = stringResource(R.string.subscriptions__description_placeholder),
                                 minLines = 4,
                                 maxLines = 4,
+                                enabled = !isCreating,
                                 modifier = Modifier.fillMaxWidth().testTag("SubscriptionDescription")
                             )
                         }
@@ -376,7 +385,7 @@ internal fun CreateSubscriptionDetails(
                                     .size(72.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Colors.White10)
-                                    .clickable(enabled = !isLoadingIcon, onClick = launchPhotoPicker)
+                                    .clickable(enabled = !isLoadingIcon && !isCreating, onClick = launchPhotoPicker)
                                     .semantics { contentDescription = iconDescription }
                                     .testTag("SubscriptionIconPicker")
                             ) {
@@ -661,6 +670,7 @@ private fun CreateSubscriptionDetailsPreview() {
                 frequency = SubscriptionFrequency.MONTHLY,
                 selectedIconUri = null,
                 isLoadingIcon = false,
+                isCreating = false,
                 onAmountClick = {},
                 onClickMethod = {},
                 onNameChange = {},
