@@ -2659,10 +2659,14 @@ class PaykitWalletRequests internal constructor(
         val hasChanged = runSuspendCatching {
             val ended = deliveriesUnderWay(wallet).mapValues { status(it.value) }
                 .filterValues { it != PaykitSentRequest.Status.SENDING }
-            mutateOrders(wallet) { orders ->
-                orders.map { order ->
-                    val status = ended[order.msgId]?.takeIf { order.status == PaykitSentRequest.Status.SENDING }
-                    if (status == null) order else order.copy(status = status)
+            if (ended.isEmpty()) {
+                false
+            } else {
+                mutateOrders(wallet) { orders ->
+                    orders.map { order ->
+                        val status = ended[order.msgId]?.takeIf { order.status == PaykitSentRequest.Status.SENDING }
+                        if (status == null) order else order.copy(status = status)
+                    }
                 }
             }
         }.onFailure {
