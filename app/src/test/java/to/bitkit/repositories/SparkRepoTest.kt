@@ -2426,6 +2426,30 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal is found whichever way its address is written`() = test {
+        val sut = journaledSpark()
+        val address = "BCRT1QCONTACT"
+        val prepared = sparkService.prepareSend("bcrt1qcontact", 20_000uL)
+        whenever { sparkService.prepareSend(eq(address), eq(20_000uL), anyOrNull()) }.thenReturn(prepared)
+        val pending = contactWithdrawal().copy(status = PaymentStatus.PENDING)
+        whenever(sparkService.send(any(), anyOrNull())).thenReturn(pending)
+        whenever(sparkService.listPayments()).thenReturn(emptyList(), listOf(pending))
+        sut.withdraw(address, 20_000uL, "pubkycontact")
+        assertTrue(sut.isWithdrawalSettling("bcrt1qcontact", contact = null))
+
+        whenever(sparkService.listPayments()).thenReturn(listOf(contactWithdrawal()))
+        // The second read keeps what Spark lists instead of what the attempt recorded.
+        repeat(2) { sut.start(0).getOrThrow() }
+
+        assertNull(cacheData.value.pendingSparkWithdrawal)
+        assertEquals(
+            SparkWithdrawalOutcome.Sent("withdrawal"),
+            sut.withdrawalOutcome(address, 20_000uL, emptySet()),
+        )
+        assertEquals(setOf("withdrawal"), sut.withdrawalTxidsTo(address))
+    }
+
+    @Test
     fun `a pending withdrawal spark later fails closes as unsent`() = test {
         val sut = journaledSpark()
         val pending = contactWithdrawal().copy(status = PaymentStatus.PENDING)
@@ -4072,6 +4096,7 @@ class SparkRepoTest : BaseUnitTest() {
             .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL))
         sut.estimateWithdrawAllFeeSats(ADDRESS).getOrThrow()
         sut.estimateWithdrawAllFeeSats("bcrt1qother").getOrThrow()
+        sut.estimateWithdrawAllFeeSats("BCRT1QOTHER").getOrThrow()
         verify(sparkService, times(4)).prepareSend(any(), anyOrNull(), anyOrNull())
     }
 

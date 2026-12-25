@@ -365,6 +365,19 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
+    fun `a swap goes out whichever way its address is written`() = runTest {
+        stubSwap()
+        val address = ADDRESS.uppercase()
+        whenever(swaps.route(eq(SATS), any(), any(), eq(0uL), anyOrNull()))
+            .thenReturn(Result.success(swapRoute(SATS, address)))
+        whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment(address = address)))
+
+        assertFailsWith<PaykitRailInDoubt> { sendSwap() }
+
+        verify(holds).payHold(eq(HOLD), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `a swap or hold invoice debiting more than quoted is dropped and pays nothing`() = runTest {
         stubSwap()
         whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment(debitSat = SATS + 101uL)))
@@ -687,11 +700,11 @@ class PaykitSpendingOnchainTest {
         whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment()))
     }
 
-    private fun swapRoute(deliveredSat: ULong) = PaykitRoute.Swap(
+    private fun swapRoute(deliveredSat: ULong, address: String = ADDRESS) = PaykitRoute.Swap(
         PubkySwapRouteQuote(
             providerPubky = PROVIDER,
             quoteId = "quote",
-            endpoint = PaykitEndpoint(requireNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)), ADDRESS),
+            endpoint = PaykitEndpoint(requireNotNull(PaykitBitcoin.onchainIdentifier(address)), address),
             deliveredSat = deliveredSat,
             lockSat = deliveredSat,
             debitSat = deliveredSat + 100uL,
@@ -705,12 +718,12 @@ class PaykitSpendingOnchainTest {
         ),
     )
 
-    private fun swapPayment(debitSat: ULong = SATS + 100uL) = PubkySwapRoutePayment(
+    private fun swapPayment(debitSat: ULong = SATS + 100uL, address: String = ADDRESS) = PubkySwapRoutePayment(
         swapId = SWAP_ID,
         invoice = HOLD,
         debitSat = debitSat,
         deliveredSat = SATS,
-        destinationAddress = ADDRESS,
+        destinationAddress = address,
         htlcAddress = "htlc",
         timeoutBlockHeight = 0u,
         providerTakesWake = false,

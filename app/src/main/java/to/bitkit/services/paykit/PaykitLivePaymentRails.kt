@@ -48,6 +48,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.isProvenHardwareRefusal
+import to.bitkit.ext.isSameAddress
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.TransactionSpeed
@@ -750,7 +751,7 @@ class PaykitLivePaymentRails @Inject constructor(
         val held = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
             return PaykitRailOnchainStatus.Pending
         }
-        val mayBeThisOne = held?.blocksNextSend == true && held.address.equals(send.address, ignoreCase = true)
+        val mayBeThisOne = held?.blocksNextSend == true && held.address.isSameAddress(send.address)
         return if (mayBeThisOne) PaykitRailOnchainStatus.Pending else PaykitRailOnchainStatus.NeverSent
     }
 

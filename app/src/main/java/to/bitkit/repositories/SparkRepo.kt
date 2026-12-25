@@ -67,6 +67,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.create
+import to.bitkit.ext.isSameAddress
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
@@ -1393,7 +1394,7 @@ class SparkRepo @Inject constructor(
         val balanceSats = sparkService.getInfo().balanceSats
         val nowSecs = clock.now().epochSeconds.toULong()
         preparedWithdrawal
-            ?.takeIf { it.address == address && it.balanceSats == balanceSats }
+            ?.takeIf { it.address.isSameAddress(address) && it.balanceSats == balanceSats }
             ?.takeIf { it.response.withdrawalQuote().expiresAt > nowSecs.safe() + QUOTE_EXPIRY_MARGIN_SECS.safe() }
             ?.let { return it }
         val response = try {
@@ -1450,7 +1451,7 @@ class SparkRepo @Inject constructor(
     suspend fun isWithdrawalSettling(address: String, contact: String?): Boolean = withContext(bgDispatcher) {
         val pending = cacheStore.data.first().pendingSparkWithdrawal
             ?: return@withContext isClaimingWithdrawal.get()
-        pending.address == address || contact != null && pending.contact == contact
+        pending.address.isSameAddress(address) || contact != null && pending.contact == contact
     }
 
     /**
@@ -1459,9 +1460,11 @@ class SparkRepo @Inject constructor(
      */
     suspend fun withdrawalTxidsTo(address: String): Set<String> = withContext(bgDispatcher) {
         val listed = listPayments().mapNotNull { payment ->
-            (payment.details as? PaymentDetails.Withdraw)?.takeIf { it.destinationAddress == address }?.txId
+            (payment.details as? PaymentDetails.Withdraw)?.takeIf { it.destinationAddress.isSameAddress(address) }?.txId
         }
-        val recorded = cacheStore.data.first().sentSparkWithdrawals.filter { it.address == address }.map { it.txid }
+        val recorded = cacheStore.data.first().sentSparkWithdrawals
+            .filter { it.address.isSameAddress(address) }
+            .map { it.txid }
         (listed + recorded).toSet()
     }
 
@@ -1472,7 +1475,7 @@ class SparkRepo @Inject constructor(
     suspend fun hasWithdrawnTo(address: String): Boolean? = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext false
         val cache = cacheStore.data.first()
-        if (cache.pendingSparkWithdrawal?.address.equals(address, ignoreCase = true)) return@withContext true
+        if (cache.pendingSparkWithdrawal?.address.isSameAddress(address)) return@withContext true
         val payments = if (canListPayments()) {
             runSuspendCatching { listPayments() }
                 .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
@@ -1482,11 +1485,11 @@ class SparkRepo @Inject constructor(
         }
         if (payments == null && cache.sparkHistoryUnseededSince != null) return@withContext null
         val (failed, sent) = payments.orEmpty()
-            .filter { (it.details as? PaymentDetails.Withdraw)?.destinationAddress.equals(address, ignoreCase = true) }
+            .filter { (it.details as? PaymentDetails.Withdraw)?.destinationAddress.isSameAddress(address) }
             .partition { it.status == PaymentStatus.FAILED }
         val failedTxids = failed.map { (it.details as? PaymentDetails.Withdraw)?.txId }
         sent.isNotEmpty() || cache.sentSparkWithdrawals.any {
-            it.address.equals(address, ignoreCase = true) && it.txid !in failedTxids
+            it.address.isSameAddress(address) && it.txid !in failedTxids
         }
     }
 
@@ -1516,12 +1519,13 @@ class SparkRepo @Inject constructor(
     ): SparkWithdrawalOutcome = withContext(bgDispatcher) {
         // A withdrawal recorded as sent stays sent, also once Spark's list lacks it after a restart.
         cacheStore.data.first().sentSparkWithdrawals.firstOrNull {
-            !it.isPending && it.address == address && it.amountSats == amountSats && it.txid !in earlierTxids
+            !it.isPending && it.address.isSameAddress(address) && it.amountSats == amountSats &&
+                it.txid !in earlierTxids
         }?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
         if (!_state.value.hasSynced || isWithdrawing) return@withContext SparkWithdrawalOutcome.Unknown
         val attempts = listPayments().filter { payment ->
             val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
-            withdraw.destinationAddress == address && payment.amount.toLong().toULong() == amountSats &&
+            withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
                 withdraw.txId !in earlierTxids
         }
         // Spark keeps a withdrawal pending until its provider accepts the payout, which can still fail it.
@@ -1530,7 +1534,9 @@ class SparkRepo @Inject constructor(
         when {
             txid != null -> SparkWithdrawalOutcome.Sent(txid)
             attempts.any { it.status == PaymentStatus.PENDING } -> SparkWithdrawalOutcome.Unknown
-            cacheStore.data.first().pendingSparkWithdrawal?.address == address -> SparkWithdrawalOutcome.Unknown
+            cacheStore.data.first().pendingSparkWithdrawal?.address.isSameAddress(address) ->
+                SparkWithdrawalOutcome.Unknown
+
             else -> SparkWithdrawalOutcome.Unsent
         }
     }
@@ -3245,7 +3251,7 @@ data class PendingSparkWithdrawal(
     fun matches(payment: Payment): Boolean {
         if (paymentId != null && payment.id == paymentId) return true
         val withdraw = payment.details as? PaymentDetails.Withdraw ?: return false
-        return address == withdraw.destinationAddress && amountSats == payment.amount.toLong().toULong() &&
+        return address.isSameAddress(withdraw.destinationAddress) && amountSats == payment.amount.toLong().toULong() &&
             withdraw.txId !in earlierTxids
     }
 }

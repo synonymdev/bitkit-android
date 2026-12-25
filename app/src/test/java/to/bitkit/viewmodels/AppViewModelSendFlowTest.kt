@@ -374,6 +374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val adoptedSourceLost = MutableStateFlow(false)
     private val contactImportFailure = MutableStateFlow<Throwable?>(null)
     private val requestChanges = MutableSharedFlow<Unit>()
     private val expiredRequests = MutableSharedFlow<List<PaykitIncomingRequest>>()
@@ -802,7 +803,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.adoptedSourceLost).thenReturn(adoptedSourceLost)
         whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
@@ -9479,6 +9480,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment on review closes once its wallet is wiped or its identity is gone`() = test {
+        val endings = listOf<() -> Unit>({ adoptedSourceLost.value = true }, { wipeState.value = WipeState.Running })
+        for (end in endings) {
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+
+            end()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+        }
+    }
+
+    @Test
     fun `backgrounding a blocked app does not reread an unavailable keychain`() = test {
         settingsData.value = SettingsData(isPinEnabled = true)
         advanceUntilIdle()
@@ -17712,6 +17728,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request whose fee rose with other coins is reviewed at theirs unless the user picked the old ones`() = test {
+        val coin = SpendableUtxo(OutPoint("aa".repeat(32), 1u), 50_000u)
+        val other = SpendableUtxo(OutPoint("cc".repeat(32), 0u), 60_000u)
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN).copy(failure = PaykitPaymentFailure.FEE_CHANGED)
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(coin, other)))
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+            .doSuspendableAnswer {
+                val coins = it.getArgument<List<SpendableUtxo>?>(3)
+                Result.success(if (coins == listOf(other)) 300uL else 100uL)
+            }
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((isAuto, reviewed, feeSats) in listOf(Triple(true, other, 300L), Triple(false, coin, 100L))) {
+            settingsData.value = settingsData.value.copy(coinSelectAuto = isAuto)
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(coin))
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            setSendState(sut.sendUiState.value.copy(selectedUtxos = persistentListOf(coin)))
+            // Another phone spent the coin before the swipe.
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(other))
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+
+            confirmCurrentPayment()
+
+            verifyBlocking(paykitRequests) { payReviewedRequest() }
+            assertEquals<List<SpendableUtxo>?>(listOf(reviewed), sut.sendUiState.value.selectedUtxos)
+            assertEquals(feeSats, sut.sendUiState.value.onchainFeeUi.sats)
+            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            sut.hideSheet()
+            clearInvocations(paykitRequests)
+        }
+    }
+
+    @Test
     fun `a request gets every payment warning of an ordinary send`() = test {
         settingsData.value = settingsData.value.copy(enableSendAmountWarning = true)
         balanceState.value = BalanceState(maxSendOnchainSats = 3_000u)
@@ -18634,6 +18683,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(testPublicKey, sut.openingContact.value)
 
         sut.cancelContactPaymentOpening()
+        details.complete(listOf(onchainDestination(1u)))
+        advanceUntilIdle()
+
+        assertNull(sut.openingContact.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact's payment still opening is dropped once its identity is gone`() = test {
+        val details = CompletableDeferred<List<PaykitDestination>>()
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { details.await() }
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        adoptedSourceLost.value = true
+        advanceUntilIdle()
         details.complete(listOf(onchainDestination(1u)))
         advanceUntilIdle()
 

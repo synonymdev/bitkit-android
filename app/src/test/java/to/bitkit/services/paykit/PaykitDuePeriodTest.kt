@@ -319,6 +319,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         publicEndpoints = Lazy { mock() },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
+        requestPresenter = Lazy { mock() },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
         locksReaders = Lazy { mock() },
@@ -347,6 +348,9 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             enabledAtMs = flowOf(0L),
             isReconciled = { true },
             isAppOnScreen = isAppOnScreen,
+            deletedContacts = { emptySet() },
+            contacts = { emptyList() },
+            hasKeptRemoval = { false },
         )
 
     private fun allowances() = PaykitWalletAllowances(

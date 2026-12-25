@@ -74,8 +74,9 @@ data class PubkyStoreData(
      */
     val ringContacts: Map<String, List<RingContact>> = emptyMap(),
     /**
-     * Contacts the user deleted on this device, keyed by the identity's canonical pubky. The Shop import skips them
-     * until the user adds them again.
+     * Contacts the user deleted, keyed by the identity's canonical pubky, until they add them again. The Shop import
+     * skips them, and no Allowance pays them. Those of the backup and of other devices are added, so one the wallet
+     * keeps as a contact was added again since.
      */
     val deletedContacts: Map<String, Set<String>> = emptyMap(),
     /**
