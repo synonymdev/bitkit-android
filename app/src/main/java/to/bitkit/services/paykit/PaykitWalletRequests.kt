@@ -2322,10 +2322,11 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * After a flush: a request or receipt it delivered no longer shows as being sent. The feed says nothing of a
-     * delivery, so its next read can be long after. The caller tells the lists of the requests.
+     * delivery, so its next read can be long after. The caller tells the lists of the requests when this says that one
+     * of them changed.
      */
-    suspend fun followDeliveries(wallet: NativeWallet) {
-        runSuspendCatching {
+    suspend fun followDeliveries(wallet: NativeWallet): Boolean {
+        val hasChanged = runSuspendCatching {
             val ended = deliveriesUnderWay(wallet).mapValues { status(it.value) }
                 .filterValues { it != PaykitSentRequest.Status.SENDING }
             mutateOrders(wallet) { orders ->
@@ -2339,8 +2340,9 @@ class PaykitWalletRequests internal constructor(
                 "Failed to refresh Paykit requests just sent: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-        }
+        }.getOrDefault(false)
         refreshReceipts(wallet)
+        return hasChanged
     }
 
     private suspend fun refreshReceipts(wallet: NativeWallet) {

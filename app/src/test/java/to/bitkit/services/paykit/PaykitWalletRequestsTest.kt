@@ -3176,7 +3176,7 @@ class PaykitWalletRequestsTest {
                 reset(wallet)
                 whenever(wallet.messageDelivery("msg")).thenReturn(delivery)
 
-                sut.followDeliveries(wallet)
+                assertEquals(status != PaykitSentRequest.Status.SENDING, sut.followDeliveries(wallet), "$delivery")
 
                 assertEquals(listOf(status, answered.status), orders.load().map { it.status }, "$delivery")
                 verify(wallet, never()).receive()

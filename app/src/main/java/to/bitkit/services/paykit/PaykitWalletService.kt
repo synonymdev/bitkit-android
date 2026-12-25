@@ -146,6 +146,9 @@ class PaykitWalletService @Inject constructor(
         private val LISTS_FIRST = 2.seconds
         private val FIRST_READ_PAUSE = 1.seconds
 
+        /** How often what was delivered is looked up while there is more to send. */
+        private val SENT_PAUSE = 1.seconds
+
         /** How long a profile deletion waits for the homeserver to take the public endpoints down. */
         private val WITHDRAW_TIMEOUT = 15.seconds
 
@@ -2024,15 +2027,27 @@ class PaykitWalletService @Inject constructor(
     }
 
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
-    // next read of the feed tells only of some of that. What it delivered is looked up before the lists are told, once.
+    // next read of the feed tells only of some of that. What it delivered is looked up before the lists are told, and
+    // also while it goes on, as it ends with the last message, which can be for a contact who can't be reached.
     private suspend fun flush(wallet: NativeWallet) = try {
         try {
-            wallet.flush()
+            coroutineScope {
+                val following = launch { followSent(wallet) }
+                wallet.flush()
+                following.cancel()
+            }
         } finally {
             requests.get().followDeliveries(wallet)
         }
     } finally {
         requests.get().notifyChanged()
+    }
+
+    private suspend fun followSent(wallet: NativeWallet) {
+        while (true) {
+            delay(SENT_PAUSE)
+            if (requests.get().followDeliveries(wallet)) requests.get().notifyChanged()
+        }
     }
 
     // Neither what a read brought nor the next read waits for this. One that fails follows the next read or pass.

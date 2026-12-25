@@ -63,6 +63,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -202,6 +203,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { journal } doReturn methodJournal
         on { paymentNews } doReturn paymentNews
         onBlocking { receive(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).receive() }
+        onBlocking { followDeliveries(any()) } doReturn false
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
         onBlocking { activeSubscriptions() } doReturn emptySet()
@@ -1285,6 +1287,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(contactLists).withdrawAll(wallet)
         order.verify(wallet, times(1)).flush()
         order.verify(wallet).shutdown()
+    }
+
+    @Test
+    fun `a sign-out keeps what it sent when it gives up on a contact who can't be reached`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runWallet(wallet)
+        runCurrent()
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        var follows = 0
+        whenever(requests.followDeliveries(wallet)).doSuspendableAnswer {
+            // As a call of the wallet, which a cancelled caller can't make.
+            currentCoroutineContext().ensureActive()
+            follows++
+            false
+        }
+
+        service.signOut()
+
+        assertTrue(follows > 0)
+        verifyBlocking(wallet) { shutdown() }
     }
 
     @Test
@@ -3103,6 +3127,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             verify(requests, description("$failure")).notifyChanged()
         }
+    }
+
+    @Test
+    fun `what a sending pass delivered shows while it still waits for a contact who can't be reached`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        var isDelivered = false
+        whenever(requests.followDeliveries(wallet)).thenAnswer { isDelivered.also { isDelivered = false } }
+        clearInvocations(wallet, requests)
+
+        service.sendQueued()
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        verifyBlocking(wallet, times(1)) { flush() }
+        verify(requests, never()).notifyChanged()
+
+        isDelivered = true
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        verify(requests, times(1)).notifyChanged()
+        verifyBlocking(wallet, times(1)) { flush() }
     }
 
     @Test
