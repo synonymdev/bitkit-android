@@ -2496,8 +2496,9 @@ class PaykitWalletService @Inject constructor(
         requests.get().handleOutcomes(report.resolved, wallet)
         // The account can have started again meanwhile, which takes another one.
         if (reconciled !== current) return
-        accountLoss.onReconciled(read.generation)
+        // At once, as it can also start again while that is kept, for the generation it names alone.
         reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
+        accountLoss.onReconciled(read.generation)
         requests.get().notifyChanged()
     }
 

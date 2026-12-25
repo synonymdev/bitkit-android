@@ -5834,6 +5834,43 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `an account that starts again while its reconciliation is kept isn't reconciled by that one`() = feedTest {
+        stubStoreFiles()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val isReading = CompletableDeferred<Unit>()
+        val isKeeping = CompletableDeferred<Unit>()
+        val reads = ArrayDeque<suspend () -> WalletReceiveReport>(
+            listOf(
+                { report(generation = 2uL) },
+                {
+                    isReading.complete(Unit)
+                    isKeeping.await()
+                    report(generation = 3uL)
+                },
+            ),
+        )
+        stubReads(wallet) { reads.removeFirstOrNull()?.invoke() ?: awaitCancellation() }
+        val finishes = ArrayDeque(listOf(ReconciliationFinish.Done(null), ReconciliationFinish.Later))
+        whenever(wallet.finishReconciliation()).thenAnswer { finishes.removeFirst() }
+        whenever(wallet.reconcile()).doSuspendableAnswer {
+            isReading.await()
+            reconciliation()
+        }
+        whenever(store.writeFile(any())).thenAnswer {
+            it.getArgument<() -> Unit>(0)()
+            isKeeping.complete(Unit)
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(finishes.isEmpty())
+        verifyBlocking(wallet) { reconcile() }
+        assertFalse(service.isReconciled(wallet))
+    }
+
+    @Test
     fun `a reconciliation since the loss that failed is made again after the next read`() = feedTest {
         stubStoreFiles()
         val service = createSut(StandardTestDispatcher(testScheduler))
