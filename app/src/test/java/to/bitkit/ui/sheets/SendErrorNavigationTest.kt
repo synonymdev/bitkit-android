@@ -378,6 +378,7 @@ class SendErrorNavigationTest {
             // The review of a USDT payment under way is below the amount.
             listOf(SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
             listOf(SendRoute.Amount, SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
+            listOf(SendRoute.UsdtReview, SendRoute.Amount, SendRoute.CoinSelection, SendRoute.Confirm),
         )
         val ways = listOf<NavHostController.() -> Boolean>({ popToSendAmount() }, { leaveSendConfirm() })
         for (screens in stacks) {

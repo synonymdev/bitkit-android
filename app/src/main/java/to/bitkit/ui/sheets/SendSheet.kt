@@ -310,9 +310,12 @@ internal fun NavController.returnToSendConfirm() {
 }
 
 /** Goes back to the amount of the send under review, if it has one. One below a running USDT payment isn't its own. */
+@Suppress("RestrictedApi")
 internal fun NavController.popToSendAmount(): Boolean {
-    if (isUsdtPaymentOpen() && previousBackStackEntry?.destination?.hasRoute<SendRoute.Amount>() != true) return false
-    return popBackStack(SendRoute.Amount, inclusive = false)
+    val screens = currentBackStack.value.map { it.destination }
+    val isOwn = screens.indexOfLast { it.hasRoute<SendRoute.Amount>() } >
+        screens.indexOfLast { it.hasRoute<SendRoute.UsdtReview>() }
+    return isOwn && popBackStack(SendRoute.Amount, inclusive = false)
 }
 
 /** Goes back from the review to its amount or, without one, to the screen below. */
