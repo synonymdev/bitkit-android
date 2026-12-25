@@ -249,7 +249,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
             assertEquals(sent.toSubscription(), sut.uiState.value.created)
             expectNoEvents()
 
-            changes.emit(Unit)
+            // The wallet told of the refused order before the screen had one to look for.
             gate.complete(Unit)
             advanceUntilIdle()
 

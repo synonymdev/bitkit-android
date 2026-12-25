@@ -540,7 +540,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertEquals(kept, sut.uiState.value.sent)
                 expectNoEvents()
 
-                changes.emit(Unit)
+                // The wallet told of the refused order before the screen had one to look for.
                 paykit.completeExceptionally(WalletException.NotJoined())
                 advanceUntilIdle()
 

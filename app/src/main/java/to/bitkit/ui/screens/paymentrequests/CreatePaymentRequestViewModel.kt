@@ -210,6 +210,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
                     showSendError(it)
                     _uiState.update { state -> state.copy(isSending = false) }
                 }
+                // Paykit can refuse it just before it is shown as queued.
+                refreshSent()
             },
         )
     }

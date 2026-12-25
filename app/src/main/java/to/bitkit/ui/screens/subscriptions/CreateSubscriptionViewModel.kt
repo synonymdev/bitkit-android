@@ -138,6 +138,8 @@ class CreateSubscriptionViewModel @Inject constructor(
                     showError(it)
                     _uiState.update { state -> state.copy(isCreating = false) }
                 }
+                // Paykit can refuse it just before it is shown as queued.
+                refreshCreated()
             },
         )
     }
