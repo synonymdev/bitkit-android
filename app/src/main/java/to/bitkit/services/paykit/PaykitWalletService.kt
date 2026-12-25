@@ -89,6 +89,7 @@ import to.bitkit.repositories.isTemporaryBackupFailure
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitAccountLoss.Companion.FIRST_GENERATION
 import to.bitkit.services.paykit.PaykitAccountLoss.State
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -124,6 +125,7 @@ class PaykitWalletService @Inject constructor(
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
     private val allowances: Lazy<PaykitWalletAllowances>,
     private val automaticPayments: Lazy<PaykitAutomaticPayments>,
+    private val requestPresenter: Lazy<PaymentRequestPresenter>,
     private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
@@ -1393,7 +1395,7 @@ class PaykitWalletService @Inject constructor(
         whileOpen {
             val wallet = openWallet()
             requireNoActiveSubscription(publicKey)
-            removePeer(wallet, peer(publicKey))
+            removePeers(wallet, listOf(peer(publicKey)))
         }
     }
 
@@ -1401,7 +1403,17 @@ class PaykitWalletService @Inject constructor(
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            allowList(wallet).peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+            removePeers(wallet, allowList(wallet).peers.filter { it.kept }.map { it.pubky })
+        }
+    }
+
+    // What an Allowance would have paid is the user's from here on: it stays in the list, and doesn't ask by itself.
+    private suspend fun removePeers(wallet: NativeWallet, peers: List<ByteArray>) {
+        requestPresenter.get().markRequestsShown(peers.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet())
+        try {
+            peers.forEach { removePeer(wallet, it) }
+        } finally {
+            requests.get().notifyChanged()
         }
     }
 

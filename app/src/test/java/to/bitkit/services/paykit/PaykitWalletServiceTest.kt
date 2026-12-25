@@ -141,6 +141,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.PubkySessionIdentityError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
@@ -217,6 +218,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
     private val automaticPayments = mock<PaykitAutomaticPayments>()
+    private val requestPresenter = mock<PaymentRequestPresenter>()
     private val reminders = mock<PaykitSubscriptionReminders>()
     private val receipts = mock<PaykitReceipts>()
     private val locksReaders = mock<PaykitLocksReaders>()
@@ -4279,6 +4281,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the open requests of deleted contacts count as shown before the wallet removes any of them`() = test {
+        val peers = listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) }
+        val list = allowList(peers + AllowedPeer(CAROL_BYTES, kept = false, reply = mock<ReplyGrant>()))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteContact(ALICE)
+        sut.deleteAllContacts()
+
+        val order = inOrder(requestPresenter, wallet, requests)
+        order.verify(requestPresenter).markRequestsShown(setOf(ALICE))
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        // The lists then show what an allowance would have paid as the user's to pay.
+        order.verify(requests).notifyChanged()
+        order.verify(requestPresenter).markRequestsShown(setOf(ALICE, BOB))
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        order.verify(wallet).removeKeptPeer(BOB_BYTES)
+        order.verify(requests).notifyChanged()
+    }
+
+    @Test
     fun `a contact saved again while their removal runs stays`() = feedTest {
         var peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -6687,6 +6709,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         publicEndpoints = Lazy { publicEndpoints },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
+        requestPresenter = Lazy { requestPresenter },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { keepContactPaymentsOn },
         sharedPubkyClient = sharedPubkyClient,

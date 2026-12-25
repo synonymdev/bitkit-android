@@ -288,6 +288,20 @@ class PaymentRequestPresenter internal constructor(
         if (request.key !in shownBefore) saveShown(identity, started, shownBefore + request.key)
     }
 
+    /** Marks the open requests of [payees] shown, whom the user deletes: they stay in the list, and none opens. */
+    suspend fun markRequestsShown(payees: Set<String>) = checkMutex.withLock {
+        val started = synchronized(lock) { generation }
+        val identity = identity() ?: return@withLock
+        // Nothing depends on it, so it never keeps a contact from being deleted.
+        val open = runSuspendCatching { requests.receivedRequests() }.getOrElse {
+            Logger.warn("Failed to read the requests of deleted contacts", it, context = TAG)
+            return@withLock
+        }.filter { !it.isOver && it.payee in payees }.map { it.key }
+        if (open.isEmpty()) return@withLock
+        val shownBefore = loadShown(identity, started) ?: return@withLock
+        if (!shownBefore.containsAll(open)) saveShown(identity, started, shownBefore + open)
+    }
+
     /** Marks the Allowance [id] names shown once its sheet is visible. */
     suspend fun markAllowanceShown(id: String) = markProposalShown { withAllowancePresented(it, id) }
 

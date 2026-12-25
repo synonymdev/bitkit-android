@@ -319,6 +319,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         publicEndpoints = Lazy { mock() },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
+        requestPresenter = Lazy { mock() },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
         locksReaders = Lazy { mock() },

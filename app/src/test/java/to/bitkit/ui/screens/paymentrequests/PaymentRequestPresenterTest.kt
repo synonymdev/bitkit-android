@@ -138,6 +138,43 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
 
     @Test
+    fun `no open request of a deleted contact opens by itself, also after a relaunch, and all stay in the list`() =
+        test {
+            whenever(requests.isSynced).thenReturn(true)
+            val before = payable().copy(payee = ALICE)
+            val covered = payable(2).copy(payee = BOB, awaitsAutomaticPayment = true)
+            val beingPaid = payable(3, PaykitIncomingRequest.Status.BEING_PAID).copy(payee = BOB)
+            val over = payable(4, PaykitIncomingRequest.Status.PAID).copy(payee = BOB)
+            var incoming = listOf(covered, beingPaid, over, before)
+            whenever(requests.incomingRequests()).thenAnswer { incoming }
+            whenever(requests.receivedRequests(any())).thenAnswer { incoming }
+            val shown = mutableListOf<String>()
+            val sut = presenter()
+
+            sut.markRequestsShown(setOf(BOB))
+            assertEquals(setOf(covered.key, beingPaid.key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
+
+            // Once they are gone no allowance pays the first two any more.
+            incoming = listOf(covered.copy(awaitsAutomaticPayment = false), payable(3).copy(payee = BOB), over, before)
+            listOf(sut, presenter()).forEach { it.presentNext({ true }) { request, _ -> shown += request.key } }
+            assertEquals(listOf(before.key, before.key), shown)
+            assertEquals(3, sut.payableCount.first())
+        }
+
+    @Test
+    fun `a deletion goes on when the requests or the shown ones can't be read`() = test {
+        val sut = presenter()
+        whenever(requests.receivedRequests(any())).thenAnswer { throw PaykitWalletClosedError() }
+        sut.markRequestsShown(setOf(BOB))
+        assertNull(stored)
+
+        whenever(requests.receivedRequests(any())).thenReturn(listOf(payable().copy(payee = BOB)))
+        stored = "unreadable"
+        sut.markRequestsShown(setOf(BOB))
+        assertEquals("unreadable", stored)
+    }
+
+    @Test
     fun `a shown request of a payee blocked for a while doesn't open again once they are unblocked`() = test {
         whenever(requests.isSynced).thenReturn(true)
         var incoming = listOf(payable())
