@@ -2062,8 +2062,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             answer = { throw error }
             service.start(DISPATCH_ORIGIN)
             assertEquals(mayOpenAgain, service.mayOpenAgain(ALICE), "$error")
-            val holdsWallet = service.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
-            assertTrue(holdsWallet, "$error")
+            val mayHold = service.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+            assertTrue(mayHold, "$error")
         }
 
         answer = { awaitCancellation() }
@@ -2075,37 +2075,90 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `this phone has a wallet once its app was installed, until ring removes that or payments are off`() = test {
-        suspend fun holdsWallet() = sut.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
-        val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
-        val installed = asked.installed(byteArrayOf(1, 2))
-        val next = asked.after(installed.removed())
+    fun `a wallet set up here may be held until ring removes its app or payments are off, though nothing opens it`() =
+        test {
+            suspend fun mayHold() = sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+            val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+            val installed = asked.installed(byteArrayOf(1, 2))
+            val next = asked.after(installed.removed())
 
-        for (ringPubky in listOf(null, "to.pubky.ring:$RING_PUBKY")) {
-            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(ringPubky)
-            for (state in listOf(null, asked, ringEnrollment(identity = BOB))) {
-                stubEnrollment(state)
-                assertFalse(holdsWallet(), "Never set up here: $ringPubky")
+            for (ringPubky in listOf(null, "to.pubky.ring:$RING_PUBKY")) {
+                whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(ringPubky)
+                for (state in listOf(null, asked, ringEnrollment(identity = BOB))) {
+                    stubEnrollment(state)
+                    assertFalse(mayHold(), "Never set up here, and no key signs: $ringPubky")
+                }
+                for (state in listOf(installed, next.installed(byteArrayOf(3, 4)))) {
+                    stubEnrollment(state)
+                    assertTrue(mayHold(), "Set up here, though no key signs: $ringPubky")
+                }
+                for (state in listOf(installed.removed(), next)) {
+                    stubEnrollment(state)
+                    assertEquals(ringPubky == null, mayHold(), "Bitkit enrolls a new app by itself: $ringPubky")
+                }
             }
-            for (state in listOf(installed, next.installed(byteArrayOf(3, 4)))) {
-                stubEnrollment(state)
-                assertTrue(holdsWallet(), "Set up here, though no key that signs is: $ringPubky")
-            }
-            for (state in listOf(installed.removed(), next)) {
-                stubEnrollment(state)
-                assertEquals(ringPubky == null, holdsWallet(), "Bitkit enrolls a new app by itself: $ringPubky")
-            }
+            stubRingSignIn(sessionSecret = null)
+            assertFalse(mayHold(), "Pubky Ring hasn't answered")
+            stubRingSignIn(sessionSecret = "session")
+            assertTrue(mayHold(), "Pubky Ring approved an app still to be installed")
+
+            stubEnrollment(installed)
+            assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+            assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = null))
+            isPaykitSwitchOn.value = false
+            assertFalse(mayHold())
+            isPaykitSwitchOn.value = true
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+                .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+            assertFailsWith<KeychainError> { mayHold() }
         }
 
-        stubEnrollment(installed)
-        assertFalse(sut.holdsWallet(ALICE, paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
-        assertFalse(sut.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = null))
-        isPaykitSwitchOn.value = false
-        assertFalse(holdsWallet())
-        isPaykitSwitchOn.value = true
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
-            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name) }
-        assertFailsWith<KeychainError> { holdsWallet() }
+    @Test
+    fun `a phone that never opened its wallet may get one until another one signs and no backup is left`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        suspend fun mayHold() = service.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var answer: suspend () -> String = { throw WalletException.NotSigner() }
+        whenever(pubkyService.publicKeyFromSecret(any())).doSuspendableAnswer { answer() }
+        var backup: () -> PaykitStoreCopy? = { null }
+        whenever(storeBackupStore.load(any())).thenAnswer { backup() }
+        assertTrue(mayHold(), "Not started yet")
+
+        service.start(DISPATCH_ORIGIN)
+        assertFalse(mayHold(), "Another one signs")
+        backup = { PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)) }
+        assertTrue(mayHold(), "Another phone with this wallet has an app")
+        backup = { throw AppError("offline") }
+        assertFailsWith<AppError> { mayHold() }
+
+        backup = { null }
+        val passing = listOf(
+            WalletException.RetryLater(failure("transport")),
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
+            VssException.ConnectionException("offline"),
+            AppError("The backup can't be read"),
+            WalletException.UpdateRequired(),
+            // The signer's ID can still come with the wallet backup, and the next launch may restore it again.
+            WalletException.SignerRestoreRequired(),
+            PaykitSignerRestoreUsed(),
+            WalletException.Recovery(failure("stopped")),
+            WalletException.Storage(StorageException.Corrupt()),
+        )
+        for (error in passing) {
+            answer = { throw error }
+            service.start(DISPATCH_ORIGIN)
+            assertTrue(mayHold(), "$error")
+        }
+
+        answer = { throw WalletException.NotSigner() }
+        service.start(DISPATCH_ORIGIN)
+        assertFalse(mayHold())
+        answer = { awaitCancellation() }
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertTrue(mayHold(), "Another start is under way")
+        start.cancelAndJoin()
     }
 
     @Test

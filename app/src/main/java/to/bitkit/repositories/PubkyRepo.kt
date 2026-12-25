@@ -1953,13 +1953,14 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Only the open wallet tells whether another phone goes on with it and which subscriptions still run. So one this
-     * phone has must open, whatever keeps it closed: another signer can be the phone that uses the profile.
+     * Only the open wallet tells whether another phone goes on with it and which subscriptions still run. So the
+     * profile goes without one only where this phone can't have any: another phone can be using it, also while this one
+     * never opened its wallet.
      */
     private suspend fun requireDeletableWallet(signIn: PubkySignIn) {
         if (awaitWallet(signIn)) {
             paykitWalletService.requireDeletableProfile()
-        } else if (paykitWalletService.holdsWallet(signIn.publicKey)) {
+        } else if (paykitWalletService.mayHoldWallet(signIn.publicKey)) {
             throw PaykitWalletClosedError()
         }
     }

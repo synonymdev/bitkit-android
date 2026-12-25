@@ -503,6 +503,11 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var isOpenRefused = false
 
+    // Whether it found that another app or device signs for the identity, which lasts. That the signer has to be
+    // restored first doesn't say so: its ID can still come with the wallet backup.
+    @Volatile
+    private var isSignedElsewhere = false
+
     /**
      * Whether the closed wallet of [publicKey] was set up here and may open again, so nobody knows now what it holds. A
      * key store that can't be read fails the caller.
@@ -512,24 +517,36 @@ class PaykitWalletService @Inject constructor(
             ?.takeIf { it.isFor(publicKey) && !it.isRemoved }?.appId != null
 
     /**
-     * Whether this phone has a wallet of [publicKey], also one that can't open: payments are on, a Dispatch is set and
-     * an app was installed. One Pubky Ring removed doesn't count. For an identity made in Bitkit it does, as the next
-     * open enrolls a new one. A key store that can't be read fails the caller.
+     * Whether this phone, whose wallet of [publicKey] is closed, has one or may still get one, so nobody knows what it
+     * holds. One that was set up here counts whatever keeps it closed. Where none was, as on a phone just restored,
+     * none can come with payments off, without a Dispatch or a key that signs, before Pubky Ring approved the app of
+     * its identity, or once another app signs. A key store or backup that can't be read fails the caller.
      */
-    suspend fun holdsWallet(publicKey: String): Boolean =
-        holdsWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+    suspend fun mayHoldWallet(publicKey: String): Boolean =
+        mayHoldWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
 
     @VisibleForTesting
-    internal suspend fun holdsWallet(publicKey: String, paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
-        withContext(ioDispatcher) {
-            if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
-                return@withContext false
-            }
-            val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(publicKey) }
-            // Also while the next app isn't installed yet, whose marker still names the removed one.
-            if (ringPubky() == null && state?.removedAppId != null) return@withContext true
-            state?.appId != null && !state.isRemoved
+    internal suspend fun mayHoldWallet(
+        publicKey: String,
+        paymentsAvailable: Boolean,
+        dispatchOrigin: String?,
+    ): Boolean = withContext(ioDispatcher) {
+        if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
+            return@withContext false
         }
+        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(publicKey) }
+        if (ringPubky() != null) {
+            return@withContext state?.appId != null && !state.isRemoved || ringSignIn.isApprovedFor(publicKey)
+        }
+        when {
+            // Bitkit enrolls the app after a removed one by itself. Until it is installed, the marker names that one.
+            state?.appId != null || state?.removedAppId != null -> true
+            keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
+            !isSignedElsewhere -> true
+            // An app this wallet had before, here or on another phone, goes on while another one signs.
+            else -> loadStoreBackup(peer(publicKey)) != null
+        }
+    }
 
     private val _isPaused = MutableStateFlow(false)
 
@@ -676,6 +693,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
         isOpenRefused = false
+        isSignedElsewhere = false
         var failure: Throwable? = null
         var isOvertaken = false
         try {
@@ -689,6 +707,7 @@ class PaykitWalletService @Inject constructor(
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
+                isSignedElsewhere = failure is WalletException.NotSigner
                 // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
                 _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
             }

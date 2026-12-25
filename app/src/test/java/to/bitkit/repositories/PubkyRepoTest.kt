@@ -199,7 +199,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
         whenever(paykitWalletService.canOpen()).thenReturn(false)
-        whenever(paykitWalletService.holdsWallet(any())).thenReturn(false)
+        whenever(paykitWalletService.mayHoldWallet(any())).thenReturn(false)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
@@ -5943,7 +5943,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion goes on where no wallet was ever set up`() = test {
+    fun `a profile deletion goes on where this phone can't have a wallet`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
         whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
@@ -5957,13 +5957,13 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion changes nothing while the wallet of this phone can't open, whatever the reason`() = test {
+    fun `a profile deletion changes nothing while this phone has or may get a wallet that isn't open`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
-        whenever(paykitWalletService.holdsWallet(VALID_SELF_KEY)).thenReturn(true)
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(true)
         walletStart = { Job().apply { complete() } }
 
-        // Refused for good, as while another phone signs, or without the key that opens it.
+        // Refused for good, never set up here since a restore, or without the key that opens it.
         for (canOpen in listOf(true, false)) {
             whenever(paykitWalletService.canOpen()).thenReturn(canOpen)
 
@@ -5975,9 +5975,9 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion changes nothing while nobody can tell whether this phone has a wallet`() = test {
+    fun `a profile deletion changes nothing while nobody can tell whether this phone may have a wallet`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(paykitWalletService.holdsWallet(VALID_SELF_KEY)).thenAnswer { throw TestAppError("key store") }
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenAnswer { throw TestAppError("key store") }
 
         assertIs<TestAppError>(sut.deleteProfile().exceptionOrNull())
 
