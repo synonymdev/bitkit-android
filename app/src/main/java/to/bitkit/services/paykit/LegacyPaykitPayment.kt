@@ -99,11 +99,13 @@ internal fun LegacyPaykitBackup.hadSubscription(now: Instant): Boolean {
 }
 
 /**
- * Those of [received], each a payment hash, transaction ID or USDT transfer ID, that one of these receipts is for. 3.2
- * didn't keep the payment with a receipt it made, but made the receipt's ID from it.
+ * Those of [received], each a payment hash, transaction ID or USDT transfer ID, that one of these receipts is for, by
+ * the receipt's ID. 3.2 didn't keep the payment with a receipt it made, but made the receipt's ID from it.
  */
-internal fun List<LegacyPaykitReceipt>.paymentsIn(received: Set<String>): List<String> =
-    received.filter { payment -> any { it.receiptId == it.idFor(payment) } }
+internal fun List<LegacyPaykitReceipt>.paymentsIn(received: Set<String>): Map<String, String> =
+    received.mapNotNull { payment ->
+        firstOrNull { it.receiptId == it.idFor(payment) }?.let { it.receiptId to payment }
+    }.toMap()
 
 private fun LegacyPaykitReceipt.idFor(payment: String): String {
     val seed = listOf(

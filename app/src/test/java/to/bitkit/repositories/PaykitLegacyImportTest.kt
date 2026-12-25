@@ -1341,6 +1341,58 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a receipt sent on 3_2 is looked for again at the next start while its payment is missing`() = test {
+        keepReceipts()
+        reader.server = { state(emptyList(), receipts = RECEIPTS) }
+        fun received(vararg activities: Activity) = whenever {
+            activityRepo.getActivities(txType = PaymentType.RECEIVED)
+        }.thenReturn(Result.success(activities.toList()))
+        suspend fun restart() {
+            openToken.value += 1
+            sut = createSut()
+            assertTrue(sut.run(list))
+        }
+        val sent = PaykitReceiptStatus.SENT
+
+        // Right after a restore the activity list can still be empty, or hold a part.
+        received()
+        assertTrue(sut.run(list))
+        assertTrue(sut.run(list), "Only another start looks again")
+        assertEquals(1, reader.fetches.size)
+        assertEquals(mapOf("0xreceived:1" to sent), sentReceipts.statuses.first())
+        sut.tellEndedPlans(sut.endedPlans.value!!) {}
+        assertFalse(isDone())
+
+        received(lightning(LIGHTNING))
+        restart()
+        assertEquals(mapOf("0xreceived:1" to sent, LIGHTNING to sent), sentReceipts.statuses.first())
+        assertFalse(isDone())
+
+        received(lightning(LIGHTNING), onchain(ONCHAIN))
+        restart()
+        val all = listOf("0xreceived:1", LIGHTNING, ONCHAIN).associateWith { sent }
+        assertEquals(all, sentReceipts.statuses.first())
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a receipt sent on 3_2 whose payment stays missing for a day holds the import up no longer`() = test {
+        keepReceipts()
+        reader.server = { state(emptyList(), receipts = RECEIPTS) }
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.thenReturn(Result.success(emptyList()))
+        listOf(0.hours, 23.hours, 1.hours).forEach { passed ->
+            assertFalse(isDone())
+            now += passed
+            openToken.value += 1
+            sut = createSut()
+            assertTrue(sut.run(list))
+            sut.endedPlans.value?.let { sut.tellEndedPlans(it) {} }
+        }
+
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `a receipt sent on 3_2 comes from the backup's copy without the homeserver`() = test {
         keepReceipts()
         reader.export = { state(emptyList(), receipts = RECEIPTS) }
