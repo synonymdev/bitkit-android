@@ -3381,6 +3381,7 @@ class PubkyRepoTest : BaseUnitTest() {
         restoreRingIdentity()
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         clearInvocations(pubkyStore, keychain)
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
 
         assertTrue(sut.disconnectRemovedIdentity("another").isSuccess)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
@@ -3397,6 +3398,19 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { clearSessionAccess() }
         verify(pubkyStore, never()).reset()
         verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    // Closing the wallet can take so long that the user went back to Ring meanwhile.
+    @Test
+    fun `an identity ring approved again before it was disconnected stays signed in`() = test {
+        restoreRingIdentity()
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)
+
+        assertTrue(sut.disconnectRemovedIdentity(VALID_SELF_KEY.removePrefix("pubky")).isSuccess)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(sut.sessionRestorationFailed.value)
+        verifyBlocking(pubkyService, never()) { revokeSession() }
     }
 
     @Test

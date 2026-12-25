@@ -742,13 +742,14 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // The approval goes last: without a marker of the end, the next start would sign in with the key Ring shares.
+    // The approval goes after the marker is saved: without one of the end, the next start would sign in with the key
+    // Ring shares. It goes before the identity is disconnected, which with an approval counts as approved again.
     private suspend fun endApproval(pubky: String, appId: String) = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val saved = stateStore.load()
         val own = saved?.takeIf { it.isFor(pubky) }
         if (own?.isRemoved == false) {
-            onSignInRevoked(pubky)
+            endRingSignIn(pubky, approvedAppId = appId)
         } else if (PubkyPublicKeyFormat.matches(ringPubky(), pubky)) {
             // A store that stays still holds what the app removed before left.
             val ended = own ?: PaykitEnrollmentState.fresh(pubky).after(saved).revoked()
@@ -756,10 +757,12 @@ class PaykitWalletService @Inject constructor(
                 keepRecordsUnlessResumable(saved, pubky)
                 stateStore.save(ended)
             }
+            ringSignIn.cancelApp(appId)
             // The approval can have signed the identity in before.
             scope.launch { disconnectRemoved(ended, pubky) }
+        } else {
+            ringSignIn.cancelApp(appId)
         }
-        ringSignIn.cancelApp(appId)
         Logger.warn("Ended an approval of Pubky Ring's that was taken back before its use", context = TAG)
     }
 
@@ -777,15 +780,19 @@ class PaykitWalletService @Inject constructor(
      * Bitkit stays out as after a removal, until Ring approves it again. What follows isn't awaited, as the caller can
      * hold the identity's lock.
      */
-    suspend fun onSignInRevoked(pubky: String): Unit = withContext(NonCancellable) {
+    suspend fun onSignInRevoked(pubky: String) = endRingSignIn(pubky, approvedAppId = null)
+
+    // With the approval of [approvedAppId], when one waits that ended too.
+    private suspend fun endRingSignIn(pubky: String, approvedAppId: String?): Unit = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved } ?: return@withContext
         // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
         state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.revoked())
+        approvedAppId?.let { ringSignIn.cancelApp(it) }
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
-            shutdown()
+            shutdownRemoved(state)
             // The identity may still list the app, so what it sent can be paid.
             state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
             disconnectRemoved(state, pubky)
@@ -2746,13 +2753,24 @@ class PaykitWalletService @Inject constructor(
         stateStore.save(state.removed().withoutRingSession())
         Logger.warn("Closed the Paykit wallet, as Pubky Ring removed Bitkit", context = TAG)
         scope.launch {
-            shutdown()
+            shutdownRemoved(state)
             disconnectRemoved(state, pubky)
         }
         true
     }.onFailure {
         Logger.warn("Failed to keep that Bitkit was removed: '${describe(it)}'", context = TAG)
     }.getOrDefault(false)
+
+    // Nobody waits for this, so Ring can have approved Bitkit again before it gets the lock. The wallet of the next app
+    // stays open, and a start of it under way goes on.
+    private suspend fun shutdownRemoved(removed: PaykitEnrollmentState) {
+        if (isStillRemoved(removed)) stop { if (isStillRemoved(removed)) shutdownLocked(opensAgain = true) }
+    }
+
+    // An app Ring approved since has its own marker once it is installed.
+    private fun isStillRemoved(state: PaykitEnrollmentState): Boolean =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.let { it.isRemoved && it.reference == state.reference } == true
 
     private suspend fun disconnectRemoved(state: PaykitEnrollmentState, pubky: String) {
         state.ringSession?.let { ringSignIn.revoke(it) }

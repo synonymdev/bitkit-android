@@ -2790,6 +2790,63 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).setAside(any())
     }
 
+    // The wallet can wait long for a server that doesn't answer, and the user go back to Ring meanwhile.
+    @Test
+    fun `an app ring approves while the wallet of the one before closes opens, and its identity stays`() = feedTest {
+        stubRingIdentity()
+        whenever(store.exists).thenReturn(true)
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(ringEnrollment())
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // What [PubkyRepo] asks before it disconnects the identity.
+        val isRemoved = mutableListOf<Boolean>()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).doSuspendableAnswer {
+            isRemoved += service.isRemovedByRing(RING_PUBKY)
+            Result.success(Unit)
+        }
+        val answer = CompletableDeferred<Unit>()
+        runningWallet(service) { whenever(it.shutdown()).doSuspendableAnswer { answer.await() } }
+        service.onSignInRevoked(RING_PUBKY)
+        runCurrent()
+        assertTrue(service.isRemovedByRing())
+
+        stubRingSignIn(sessionSecret = "new_session")
+        val enrolled = openWallet()
+        withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, _ ->
+            val start = launch { service.tryStart(DISPATCH_ORIGIN) }
+            runCurrent()
+            assertNull(service.nativeWallet)
+            answer.complete(Unit)
+            start.join()
+        }
+        runCurrent()
+
+        assertSame(enrolled, service.nativeWallet)
+        assertEquals("0304", savedEnrollment()?.appId)
+        assertEquals(listOf(false), isRemoved)
+    }
+
+    @Test
+    fun `what follows the end of an app leaves the wallet of the next one open`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment())
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.onSignInRevoked(RING_PUBKY)
+
+        // Ring approved Bitkit again before the rest began.
+        val next = PaykitEnrollmentState.fresh(ALICE).withRingSession("new_session")
+            .after(checkNotNull(savedEnrollment())).installed(byteArrayOf(3, 4))
+        keepEnrollment(next)
+        val wallet = runningWallet(service)
+        runCurrent()
+
+        assertSame(wallet, service.nativeWallet)
+        verifyBlocking(wallet, never()) { shutdown() }
+    }
+
     // Bitkit keeps the approval of the app it installed until the relay deleted its copy.
     @Test
     fun `a sign-in the user ended in ring is out with the approval of its app still kept, not with a later one`() =
@@ -2847,6 +2904,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(restarted.ringSignIn.isOpenFor(RING_PUBKY))
         }
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+    }
+
+    // With an approval the identity counts as approved again, and would stay signed in.
+    @Test
+    fun `an approval taken back is gone before the identity is disconnected`() = test {
+        stubRingIdentity()
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        val service = createSut(testDispatcher)
+        val isRemoved = mutableListOf<Boolean>()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).doSuspendableAnswer {
+            isRemoved += service.isRemovedByRing(RING_PUBKY)
+            Result.success(Unit)
+        }
+        for (state in listOf(null, ringEnrollment(), ringEnrollment().removed())) {
+            isRemoved.clear()
+            keepEnrollment(state)
+            stubRingSignIn(sessionSecret = "new_session")
+
+            assertEquals(RingApproval.ENDED, service.checkApproval(RING_PUBKY))
+
+            assertEquals(listOf(true), isRemoved, "${state?.appId}")
+        }
     }
 
     @Test
@@ -3133,7 +3212,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a removal is kept, ends its requests and session, closes the wallet and disconnects once`() = test {
         stubRingIdentity()
-        stubEnrollment(ringEnrollment())
+        keepEnrollment(ringEnrollment())
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         val (service, wallet) = refusingWallet(removal())
 
@@ -3164,7 +3243,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `an approval still saved for the app ring removed doesn't open it again`() = test {
         stubRingIdentity()
-        stubEnrollment(ringEnrollment())
+        keepEnrollment(ringEnrollment())
         stubRingSignIn(sessionSecret = "ring_session")
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         refusingWallet(removal())
