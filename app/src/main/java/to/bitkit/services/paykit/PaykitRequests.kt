@@ -503,8 +503,11 @@ sealed interface PaykitPayResult {
     /** The payment may have gone out and its outcome is not known yet: it shows as pending, never as not sent. */
     data object Pending : PaykitPayResult
 
-    /** Paykit refused: nothing was paid. */
-    data class Refused(val code: String) : PaykitPayResult
+    /**
+     * Paykit refused: nothing was paid. [isPassing] where the [code] only names a failed attempt, and what it failed
+     * for passes by itself.
+     */
+    data class Refused(val code: String, val isPassing: Boolean = false) : PaykitPayResult
 }
 
 /** What paying a request under an Allowance came to. */

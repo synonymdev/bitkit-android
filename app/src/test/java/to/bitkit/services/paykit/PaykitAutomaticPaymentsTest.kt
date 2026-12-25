@@ -8,6 +8,7 @@ import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PaymentDecision
@@ -133,8 +134,6 @@ class PaykitAutomaticPaymentsTest {
             WalletException.NotSent(failure("no_destination")),
             WalletException.NotSent(failure("unsupported_endpoint")),
             WalletException.RetryLater(failure("being_handled_by_other_wallet")),
-            WalletException.RetryLater(failure("transport")),
-            WalletException.OutcomeUnknown(failure("transport_no_answer")),
         )
     }
     private val journal by lazy {
@@ -1644,6 +1643,8 @@ class PaykitAutomaticPaymentsTest {
             "floor_unreadable",
             "identity_unavailable",
             "dispatch_unavailable",
+            "homeserver",
+            "transport",
         ).associateWith { WalletException.RetryLater(failure(it)) }
         val losses = listOf(
             "stopped",
@@ -1657,6 +1658,7 @@ class PaykitAutomaticPaymentsTest {
         ).associateWith { WalletException.Recovery(failure(it)) }
         val answers = mapOf(
             "dispatch_not_found" to WalletException.Permanent(failure("dispatch_not_found")),
+            "transport_no_answer" to WalletException.OutcomeUnknown(failure("transport_no_answer")),
             "dispatch_stale_generation" to WalletException.NotSent(failure("dispatch_stale_generation")),
         )
 
@@ -1742,6 +1744,33 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
+        runTest {
+            startPaying()
+            val causes = listOf(
+                RefusalKind.DispatchUnavailable to true,
+                RefusalKind.IdentityUnavailable to true,
+                RefusalKind.WaitingForList(deviceClockBehind = false) to true,
+                RefusalKind.NotNow(NotNowKind.RecordReadOwed) to true,
+                RefusalKind.WaitingForList(deviceClockBehind = true) to false,
+                RefusalKind.NotNow(NotNowKind.EarlierWriteUnresolved) to false,
+                RefusalKind.IdentityUnconfirmed to false,
+            )
+
+            causes.forEachIndexed { index, (cause, isPassing) ->
+                val failed = refusal(RefusalKind.AttemptFailed, attempted = refusal(cause))
+                pay = { refused(WalletException.RetryLater(failure("attempt_failed", failed))) }
+                val request = receive(index + 1)
+                sut.afterReceive()
+                pay = { paidResult(it) }
+                repeat(2) { sut.afterReceive() }
+
+                assertEquals(if (isPassing) 2 else 1, paid.count { it.first == request }, "$cause")
+                if (!isPassing) assertLeftToUser(request)
+            }
+        }
+
+    @Test
     fun `a request the user pays while it waits for a server isn't paid again`() = runTest {
         startPaying()
         whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer { paidResult(it.getArgument(0)) }
@@ -1813,7 +1842,7 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
             paid += Triple(PaykitIncomingRequest.key(id), it.getArgument(2), plans.current)
-            if (PaykitIncomingRequest.key(id) == first) throw WalletException.RetryLater(failure("transport"))
+            if (PaykitIncomingRequest.key(id) == first) throw WalletException.NotSent(failure("no_destination"))
             paidResult(id)
         }
 

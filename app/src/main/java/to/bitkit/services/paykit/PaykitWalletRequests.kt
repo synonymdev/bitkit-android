@@ -8,6 +8,7 @@ import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeActivityList
@@ -169,10 +170,11 @@ class PaykitWalletRequests internal constructor(
 
         /**
          * Refusals that say nothing of the request. A later read can lift most: the payee's payment details, or a
-         * record, haven't arrived yet, or a server didn't answer. Also while the server lost the account, which it can
-         * tell as an app that isn't current, or contradicts what it showed before, and until all records are listed
-         * after it started again. What was asked for before the loss Paykit never pays by itself then. A pause ends
-         * when the user goes on with the wallet here.
+         * record, haven't arrived yet, or a server wasn't reached or gave no answer. A payment that may have gone out
+         * is no refusal. Also while the server lost the account, which it can tell as an app that isn't current, or
+         * contradicts what it showed before, and until all records are listed after it started again. What was asked
+         * for before the loss Paykit never pays by itself then. A pause ends when the user goes on with the wallet
+         * here.
          */
         private val WAITING = setOf(
             "waiting_for_list",
@@ -185,6 +187,9 @@ class PaykitWalletRequests internal constructor(
             "floor_unreadable",
             "identity_unavailable",
             "dispatch_unavailable",
+            "homeserver",
+            "transport",
+            "transport_no_answer",
             "stopped",
             "alarm",
             "chain",
@@ -949,8 +954,23 @@ class PaykitWalletRequests internal constructor(
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
         // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
         if (attempted?.kind() is RefusalKind.Destination) return PaykitPayResult.Refused(DESTINATION_CHANGED)
-        return refusalCode(error)?.let { PaykitPayResult.Refused(it) }
+        return refusalCode(error)?.let { PaykitPayResult.Refused(it, isPassing = attempted?.kind()?.isPassing == true) }
     }
+
+    // As the codes in [WAITING]: what an attempt failed for comes without its own.
+    private val RefusalKind.isPassing: Boolean
+        get() = when (this) {
+            is RefusalKind.DispatchUnavailable, is RefusalKind.IdentityUnavailable -> true
+            is RefusalKind.WaitingForList -> !deviceClockBehind
+            is RefusalKind.NotNow -> when (reason) {
+                is NotNowKind.RecordReadOwed, is NotNowKind.ReadAgain, is NotNowKind.ValueAwaitsKey,
+                is NotNowKind.RecordsUnlisted, is NotNowKind.RecordsNotListed, is NotNowKind.FloorUnreadable -> true
+
+                else -> false
+            }
+
+            else -> false
+        }
 
     /**
      * Pays the request to exactly the reviewed [destination], staging [plan] for the method. [isShown] says whether the
@@ -1060,10 +1080,10 @@ class PaykitWalletRequests internal constructor(
 
         is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> PaykitAutomaticPayResult.STARTED
         is PaykitPayResult.MayBePaid -> PaykitAutomaticPayResult.LEFT_TO_USER
-        is PaykitPayResult.Refused -> when (result.code) {
-            LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
-            in WAITING -> PaykitAutomaticPayResult.WAITING
-            in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
+        is PaykitPayResult.Refused -> when {
+            result.code == LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
+            result.isPassing || result.code in WAITING -> PaykitAutomaticPayResult.WAITING
+            result.code in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
             else -> PaykitAutomaticPayResult.REFUSED
         }
     }
