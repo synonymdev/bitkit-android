@@ -93,7 +93,7 @@ class PaykitHomeserver(
             val secret = (if (isPublic(path)) sessionSecret(publicKey) else restoredSessionSecret(publicKey))
                 ?: return@runSuspendCatching getPublic(publicKey, path)
             runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES, timeoutMs = null) }
-                .getOrElse { if (isRefusedSession(it)) getPublic(publicKey, path) else throw it }
+                .getOrElse { if (isPublic(path) && isRefusedSession(it)) getPublic(publicKey, path) else throw it }
         }.getOrElse { throw readError(it) }
     }
 
@@ -108,6 +108,14 @@ class PaykitHomeserver(
             if (!isMissingFile(it)) throw writeError(it)
         }
     }
+
+    // Answered only once bitkit-core can list every page of a folder: a shorter list, or an empty one, would say that
+    // no payment was ever moved there.
+    override suspend fun list(identity: ByteArray, folder: String): List<String> =
+        throw HomeserverException.Unavailable()
+
+    // Answered only once bitkit-core can look the homeserver up past its cache. Paykit wants no guess.
+    override suspend fun sessionIsCurrent(identity: ByteArray): Boolean = throw HomeserverException.Unavailable()
 
     private suspend fun getPublic(publicKey: String, path: String): ByteArray? {
         if (!isPublic(path)) throw HomeserverException.Unavailable()

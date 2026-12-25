@@ -192,6 +192,14 @@ class PaykitHomeserverTest {
     }
 
     @Test
+    fun `what can't be told yet is asked for later, never guessed`() = runTest {
+        val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
+
+        assertFailsWith<HomeserverException.Unavailable> { sut.list(OWN, "/pub/paykit/") }
+        assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OWN) }
+    }
+
+    @Test
     fun `a call Paykit gives up is cancelled by the app, never on Paykit's thread`() = runBlocking {
         val started = Channel<Unit>(Channel.UNLIMITED)
         val cancelledOn = Channel<Thread>(Channel.UNLIMITED)
