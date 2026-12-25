@@ -2838,7 +2838,8 @@ class AppViewModel @Inject constructor(
     /**
      * Pays what a subscription accepted in the sheet [from] starts with, in that sheet's place. The swipe there
      * approved it too, so it goes out by itself at the price the subscription said. Anything else is reviewed first,
-     * and so is one that failed. Once that sheet closed, or another took its place, the payment waits in the list.
+     * and so is one that failed. Once that sheet closed, or another took its place, the payment opens for review like
+     * every other due one, when no sheet is open.
      */
     fun openFirstPayment(payment: PaykitFirstPayment, from: Sheet.Subscription) {
         if (currentSheet.value !== from) return
