@@ -203,6 +203,48 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `a payment the app knows as paid is checked without a warning until paykit has it as paid`() = runTest {
+        val sent = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+        )
+        val warned = listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK)
+        val cases = listOf(
+            Triple(PaykitMethodAttempt.State.PAID, false, emptyList()),
+            Triple(PaykitMethodAttempt.State.SUBMITTING, true, emptyList()),
+            Triple(PaykitMethodAttempt.State.SUBMITTING, false, warned),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (state, isTold, warnings) = case
+            val checks = PaykitPaymentChecks(
+                PaykitJsonFile(File(folder.root, "$index.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                    emptyList()
+                },
+            )
+            val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+            val effects = PaykitAppOutcomeEffects(
+                checks,
+                linkContact = { _, _ -> },
+                notify = { notice, _ -> notices += notice },
+                isToldPaid = { isTold && it == "a1" },
+            )
+            val attempt = sent.copy(state = state)
+
+            effects.apply(PaymentOutcome.PaidOutcomeUnwritten("a1"), payment = null, attempt = attempt)
+            assertEquals(warnings, notices, "$state, told $isTold")
+            assertEquals(listOf("a1"), checks.all().map { it.attemptId }, "$state, told $isTold")
+
+            effects.apply(PaymentOutcome.Paid("a1", "message"), payment = null, attempt = attempt)
+            assertEquals(warnings + PaykitAppOutcomeEffects.Notice.PAID, notices, "$state, told $isTold")
+            assertTrue(checks.all().isEmpty(), "$state, told $isTold")
+        }
+    }
+
+    @Test
     fun `a payment a restore brought back is left to its request to tell`() = runTest {
         val hash = ByteArray(32) { 1 }
         val needsCheck = listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK)
