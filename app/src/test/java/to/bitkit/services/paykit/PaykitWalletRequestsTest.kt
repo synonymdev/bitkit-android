@@ -1880,8 +1880,13 @@ class PaykitWalletRequestsTest {
         )
         val failed = PaykitMethodAttempt.State.FAILED
         sut.journal.begin(lightningAttempt().copy(attemptId = "failed", paymentHash = "0123", state = failed))
+        // One and a half sats.
+        sut.journal.begin(
+            lightningAttempt().copy(attemptId = "msats", paymentHash = "4567", amountValue = "0.000000015")
+        )
 
         assertEquals(1_000uL, sut.lightningAmountSats("abcd"))
+        assertEquals(2uL, sut.lightningAmountSats("4567"))
         listOf("cdef", "0123", "unknown").forEach { assertNull(sut.lightningAmountSats(it), it) }
     }
 
