@@ -2783,6 +2783,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).setAside(any())
     }
 
+    // Bitkit keeps the approval of the app it installed until the relay deleted its copy.
+    @Test
+    fun `a sign-in the user ended in ring is out with the approval of its app still kept, not with a later one`() =
+        feedTest {
+            stubRingIdentity()
+            whenever(store.exists).thenReturn(true)
+            whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+            for ((approvedAppId, isOut) in listOf("0102" to true, "0304" to false)) {
+                keepEnrollment(ringEnrollment())
+                stubRingSignIn(sessionSecret = "ring_session", appId = approvedAppId)
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                assertEquals(isOut, service.isManagedByRing(), approvedAppId)
+
+                service.onSignInRevoked(RING_PUBKY)
+                runCurrent()
+
+                val restarted = createSut(StandardTestDispatcher(testScheduler))
+                assertEquals(isOut, restarted.isRemovedByRing(), approvedAppId)
+                assertEquals(isOut, restarted.needsApproval(RING_PUBKY), approvedAppId)
+                // The user's next try goes on with an approval that is still kept, without asking Ring.
+                assertEquals(!isOut, restarted.ringSignIn.isOpenFor(RING_PUBKY), approvedAppId)
+                assertEquals("0102", savedEnrollment()?.removedAppId)
+            }
+        }
+
     @Test
     fun `only the identity whose sign-in ended is out`() = test {
         stubRingIdentity()
@@ -3339,11 +3364,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             .thenReturn(state?.let { Json.encodeToString(it) })
     }
 
-    private fun stubRingSignIn(sessionSecret: String?) {
+    private suspend fun stubRingSignIn(sessionSecret: String?, appId: String = "0304") {
         val state = PaykitRingSignInState(
             identity = ALICE,
             enrollment = PaykitEnrollmentState("01", "01", "01", null, PaykitEnrollmentState.SCOPES, ALICE),
-            appId = "0304",
+            appId = appId,
             clientSecretKey = "client",
             capabilities = "capabilities",
             approvalLink = "link",
@@ -3351,7 +3376,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             expiresAtMs = Long.MAX_VALUE,
             sessionSecret = sessionSecret,
         )
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenReturn(Json.encodeToString(state))
+        var saved: String? = Json.encodeToString(state)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved = null }
     }
 
     private suspend fun stubRingIdentity() {

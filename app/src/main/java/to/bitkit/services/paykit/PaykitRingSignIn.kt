@@ -240,6 +240,14 @@ class PaykitRingSignIn<W>(
         endSaved()
     }
 
+    /** Ends the approval of the installed app [appId], if [finish] hasn't yet. A sign-in for a later app goes on. */
+    suspend fun cancelInstalled(appId: String) {
+        val ended = mutex.withLock {
+            signInStore.load()?.takeIf { it.appId == appId }?.let { forget(it, PaykitRingSignInResult.Cancelled) }
+        }
+        ended?.let { release(it) }
+    }
+
     // The new count of [cancels] and the end are one step, so nothing is saved between them.
     private suspend fun endSaved(): Int {
         val (cancelled, ended) = mutex.withLock {
@@ -258,9 +266,9 @@ class PaykitRingSignIn<W>(
     /** The link of the sign-in of [identity] that still waits for Ring, to open it with again. */
     fun openLink(identity: String): String? = signInStore.load()?.takeIf { it.isOpenFor(identity) }?.ringLink()
 
-    /** Whether Ring has approved [identity], so its app can be installed. */
-    fun isApprovedFor(identity: String): Boolean =
-        signInStore.load()?.let { it.isFor(identity) && it.sessionSecret != null } == true
+    /** Whether Ring has approved [identity], so its app can be installed, unless that is [installedAppId] already. */
+    fun isApprovedFor(identity: String, installedAppId: String? = null): Boolean = signInStore.load()
+        ?.let { it.isFor(identity) && it.sessionSecret != null && it.appId != installedAppId } == true
 
     /**
      * Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. When

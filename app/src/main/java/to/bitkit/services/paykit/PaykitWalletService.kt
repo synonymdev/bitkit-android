@@ -709,10 +709,12 @@ class PaykitWalletService @Inject constructor(
     fun needsApproval(pubky: String): Boolean =
         unapproved(pubky)?.let { it.isRemoved || it.isManagedByRing && it.appId == null } == true
 
-    // The marker of [pubky], unless an approval of Ring's still waits to be used.
+    // The marker of [pubky], unless an approval of Ring's still waits to be used. The one of the app the marker names
+    // was used, though it is kept until the relay deleted its copy.
     private fun unapproved(pubky: String?): PaykitEnrollmentState? {
-        if (pubky == null || ringSignIn.isApprovedFor(pubky)) return null
-        return KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(pubky) }
+        if (pubky == null) return null
+        return KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.isFor(pubky) && !ringSignIn.isApprovedFor(pubky, installedAppId = it.appId) }
     }
 
     /**
@@ -723,6 +725,8 @@ class PaykitWalletService @Inject constructor(
     suspend fun onSignInRevoked(pubky: String): Unit = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved } ?: return@withContext
+        // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
+        state.appId?.let { ringSignIn.cancelInstalled(it) }
         stateStore.save(state.revoked())
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
