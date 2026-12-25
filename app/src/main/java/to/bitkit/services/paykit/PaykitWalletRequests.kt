@@ -394,8 +394,9 @@ class PaykitWalletRequests internal constructor(
     private val listedRequests = PaykitLastListed<OneTimeRequest> { PaykitIncomingRequest.key(it.id) }
     private val listedRecurring = PaykitLastListed<RecurringRequest> { PaykitIncomingRequest.key(it.id) }
 
-    // The requests and periods that a wallet said are in doubt only since the server lost the account.
-    private val beforeLoss = AtomicReference<BeforeLoss?>()
+    // The requests and periods that a wallet said are in doubt only since the server lost the account. Each read of the
+    // feed begins it anew.
+    private val beforeLoss = AtomicReference(BeforeLoss(wallet = null))
 
     private val _storeVersion = MutableStateFlow(0L)
 
@@ -586,12 +587,11 @@ class PaykitWalletRequests internal constructor(
         val unclear = requests.filter { it.status == PaykitIncomingRequest.Status.MAY_BE_PAID && !it.isUnread }
         if (unclear.isEmpty() || !isReconciledSinceLoss(wallet)) return emptySet()
         val paidFor = paidFromHere() ?: return emptySet()
-        val known = beforeLoss.get()?.takeIf { it.wallet === wallet }?.keys.orEmpty()
+        // A read that comes meanwhile replaces the set, so what was asked before it isn't kept.
+        val known = beforeLoss.updateAndGet { if (it.wallet === wallet) it else BeforeLoss(wallet) }.keys
         val inDoubt = unclear.filter { it.key !in paidFor && (it.key in known || isOnlyBeforeLoss(it, wallet)) }
             .mapTo(mutableSetOf()) { it.key }
-        beforeLoss.updateAndGet { kept ->
-            BeforeLoss(wallet, kept?.takeIf { it.wallet === wallet }?.keys.orEmpty() + inDoubt)
-        }
+        known += inDoubt
         return inDoubt
     }
 
@@ -681,7 +681,9 @@ class PaykitWalletRequests internal constructor(
             emptyMap()
         }
 
-    private class BeforeLoss(val wallet: NativeWallet, val keys: Set<String>)
+    private class BeforeLoss(val wallet: NativeWallet?) {
+        val keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    }
 
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
 
@@ -2007,8 +2009,9 @@ class PaykitWalletRequests internal constructor(
      */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
-            // Also one without events can change what is listed.
+            // Also one without events can change what is listed, and bring a record that puts a request in more doubt.
             expireReads()
+            beforeLoss.set(BeforeLoss(wallet))
             noteReceivedLists(wallet, report)
             lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
         }

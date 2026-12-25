@@ -1323,6 +1323,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request from before the loss can't be paid once a read of the feed brought another doubt`() = runTest {
+        var doubt = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        stubDoubt { doubt }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        assertTrue(sut.incomingRequests().single().isPayable)
+
+        // Another app of the user tried to pay it.
+        doubt = refusal(RefusalKind.MayBePaid(doubtSinceLoss.copy(otherAppFailed = listOf("a"))))
+        sut.onRead(wallet, receiveReport())
+        val listed = sut.incomingRequests().single()
+
+        assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, listed.status)
+        assertFalse(listed.isPayable)
+    }
+
+    @Test
     fun `a request from before the loss is nobody's to pay until all records are here and reconciled`() = runTest {
         val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
         val asked = stubDoubt { since }
