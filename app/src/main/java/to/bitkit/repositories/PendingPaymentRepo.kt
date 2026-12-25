@@ -114,6 +114,9 @@ class PendingPaymentRepo @Inject constructor() {
     private fun resolution(paymentHash: String, isPaid: Boolean) =
         if (isPaid) PendingPaymentResolution.Success(paymentHash) else PendingPaymentResolution.Failure(paymentHash)
 
+    /** Whether the user was told that the Paykit attempt [attemptId] was paid. Changes nothing, unlike [tellsEnd]. */
+    fun isToldPaid(attemptId: String): Boolean = attempts.value[attemptId]?.isPaid == true
+
     /** Whether the user was told that a followed Paykit payment ended as [isPaid] says. */
     fun isEndTold(paymentHash: String, isPaid: Boolean): Boolean =
         attempts.value.values.any { it.paymentHash == paymentHash && it.isPaid == isPaid }

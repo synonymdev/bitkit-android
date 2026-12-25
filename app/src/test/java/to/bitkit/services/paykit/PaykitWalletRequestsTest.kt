@@ -176,12 +176,14 @@ class PaykitWalletRequestsTest {
         more: Boolean = false,
         certificateRefused: PaymentRefusal? = null,
         recordsUnlisted: String? = null,
+        scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.toList()
         on { this.stopped } doReturn stopped
         on { this.more } doReturn more
         on { this.certificateRefused } doReturn certificateRefused
         on { this.recordsUnlisted } doReturn recordsUnlisted
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
     }
 
     private fun keptBatches() =
@@ -502,6 +504,29 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
     }
+
+    @Test
+    fun `the feed is read to its end only once nothing waits any more, also no record this wallet has to write`() =
+        runTest {
+            val refusal = mock<PaymentRefusal>()
+            val reads = listOf(
+                receiveReport() to true,
+                receiveReport(keptBatches()) to false,
+                receiveReport(deferred()) to false,
+                receiveReport(deferred(), keptBatches()) to false,
+                receiveReport(scopeKeysAwaited = true) to false,
+                receiveReport(keptBatches(), scopeKeysAwaited = true) to false,
+                receiveReport(certificateRefused = refusal) to false,
+                receiveReport(recordsUnlisted = "listing") to false,
+                receiveReport(stopped = true) to false,
+                receiveReport(more = true) to false,
+            )
+
+            reads.forEachIndexed { index, (report, isAtEnd) ->
+                whenever(wallet.receive()).thenReturn(report)
+                assertEquals(isAtEnd, sut.readToEnd(wallet), "$index")
+            }
+        }
 
     @Test
     fun `a payment call tells that it runs, and whether Paykit knows how it ended`() = runTest {
@@ -4689,6 +4714,7 @@ class PaykitWalletRequestsTest {
             receiveReport(more = true),
             receiveReport(certificateRefused = refusal),
             receiveReport(recordsUnlisted = "quota"),
+            receiveReport(scopeKeysAwaited = true),
             receiveReport(keptBatches()),
             receiveReport(deferred()),
         )

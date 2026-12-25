@@ -279,7 +279,7 @@ class PaykitRingSignIn<W>(
 
     /**
      * Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. When
-     * Paykit's store no longer has that app, the sign-in ends, so the next one asks Ring anew.
+     * Paykit's store no longer has that app, or is found unreadable, the sign-in ends, so the next one asks Ring anew.
      */
     suspend fun install(identity: String): W? {
         val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
@@ -288,11 +288,16 @@ class PaykitRingSignIn<W>(
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
         return try {
             steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
-        } catch (error: WalletException.EnrollmentUnavailable) {
-            end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
+        } catch (error: WalletException) {
+            if (error.endsApproval()) {
+                end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
+            }
             throw error
         }
     }
+
+    private fun WalletException.endsApproval() =
+        this is WalletException.EnrollmentUnavailable || PaykitStoreReplacement.isUnreadable(this)
 
     // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.
     private fun installing(nonce: String) = object : PaykitEnrollmentStateStore by enrollmentStore {
@@ -351,6 +356,8 @@ class PaykitRingSignIn<W>(
                 is WalletException.EnrollmentUnavailable, is WalletException.InvalidInput,
                 -> PaykitRingSignInResult.Refused
 
+                // As in [install]: the next sign-in gets the app another store.
+                is WalletException.Storage if PaykitStoreReplacement.isUnreadable(it) -> PaykitRingSignInResult.Refused
                 else -> throw it
             }
         }

@@ -45,6 +45,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
     private val isToldByApp: suspend (attemptId: String, isPaid: Boolean, isShown: Boolean) -> Boolean =
         { _, _, isShown -> isShown },
+    private val isToldPaid: (attemptId: String) -> Boolean = { false },
     private val follow: (attemptId: String, isShown: () -> Boolean) -> Unit = { _, _ -> },
     private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
 ) : PaykitOutcomeEffects {
@@ -116,6 +117,7 @@ class PaykitAppOutcomeEffects internal constructor(
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
         isToldByApp = pendingPaymentRepo::tellsEnd,
+        isToldPaid = pendingPaymentRepo::isToldPaid,
         follow = pendingPaymentRepo::follow,
         onPaidAutomatically = { publicKey, sats -> automaticPayments.get().onPaid(publicKey, sats) },
     )
@@ -158,7 +160,9 @@ class PaykitAppOutcomeEffects internal constructor(
                 )
                 // The request of one a restore brought back says that it may be paid, and nothing happened to it here.
                 val isLeftToRequest = payment?.restored == true && payment.requestHash != null
-                if (!isShown && !isLeftToRequest) notify(Notice.NEEDS_CHECK, null)
+                // Nor is there a doubt to tell when only Paykit couldn't record yet that it was paid.
+                val isKnownPaid = attempt?.state == PaykitMethodAttempt.State.PAID || isToldPaid(attemptId)
+                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit

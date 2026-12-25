@@ -1958,7 +1958,7 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `a request and a billing period are never paid to a public endpoint`() {
+    fun `a request and a billing period are paid to a public endpoint only in USDT, which names its payer`() {
         val sut = method(FakeUsdt(spendable = 1_000_000uL))
         val identifiers = listOf(PaykitBitcoin.LIGHTNING_BOLT11, PaykitBitcoin.LIGHTNING_LNURL, onchain)
         rails.preview = PaykitPreview()
@@ -1967,11 +1967,12 @@ class PaykitWalletPaymentMethodTest {
                 val candidates = identifiers.mapIndexed { index, identifier -> candidate(index.toUInt(), identifier) }
                     .plus(endpoint(3u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS))
                     .map { it.copy(source = source, paidFor = paidFor) }
-                val isPaid = source != EndpointSource.PUBLIC || paidFor == PaidFor.UNREQUESTED
+                val isUsdtOnly = source == EndpointSource.PUBLIC && paidFor != PaidFor.UNREQUESTED
+                val payable = if (isUsdtOnly) listOf(3u) else listOf(0u, 1u, 2u, 3u)
 
                 val selected = sut.selectEndpoints(candidates, Amount("usd", "0.01"))
 
-                assertEquals(if (isPaid) 4 else 0, selected.payable.size, "$paidFor to $source")
+                assertEquals(payable, selected.payable.sorted(), "$paidFor to $source")
                 assertTrue(selected.undecided.isEmpty(), "$paidFor to $source")
             }
         }

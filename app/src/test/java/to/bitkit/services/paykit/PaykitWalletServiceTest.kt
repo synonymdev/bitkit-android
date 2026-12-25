@@ -10,6 +10,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
 import com.synonym.paykit.EndpointSource
@@ -32,6 +33,7 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
@@ -104,6 +106,7 @@ import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.description
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -3380,11 +3383,224 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(service.isRemovedByRing())
         verify(requests, times(1)).onAppRemoved("0102", wallet = null, endsSent = false)
-        // The next app warns of the payments only that store knew, and what this one sent stays open.
+        beginNextWithRing(service)
+        assertNextWarns()
+    }
+
+    // The files with the payments still open are beside the store that moved, until the next one has them.
+    @Test
+    fun `an app that ended as its store went aside, and whose access ring took back, leaves its open payments`() =
+        feedTest {
+            stubRingIdentity()
+            whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+            whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+            leaveHalfwayAside(ringEnrollment()) { it.tryStart(DISPATCH_ORIGIN) }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                service.onSignInRevoked(RING_PUBKY)
+                Result.failure(AppError("refused"))
+            }
+
+            assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+            runCurrent()
+
+            assertTrue(service.isRemovedByRing())
+            verify(store, never()).replace(any())
+            beginNextWithRing(service)
+            verify(store).replace("0102-1")
+            assertNextWarns()
+        }
+
+    // It warns of the payments only the store that went knew, and what the app before it sent stays open.
+    private fun assertNextWarns() {
         val next = PaykitEnrollmentState.fresh(ALICE).after(savedEnrollment())
         assertTrue(next.isReplacement)
         assertNull(next.removedAppId)
         assertNull(next.refusedStore)
+    }
+
+    /** Begins a sign-in through Ring up to where Bitkit Core asks the relay, once no store goes aside any more. */
+    private suspend fun beginNextWithRing(service: PaykitWalletService) {
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            stubEnrolling(enrollment) { assertNull(savedEnrollment()?.refusedStore) }
+
+            val failure = assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            assertEquals("stops here", failure.message)
+            verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+        }
+    }
+
+    // Paykit enrolls the next app in the store the removed one left.
+    @Test
+    fun `an unreadable store that only a removed app left goes aside, and the next app gets another`() = feedTest {
+        val removed = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed()
+        // A start that ended before the next app joined.
+        val begun = PaykitEnrollmentState.fresh(ALICE).after(removed)
+        for (state in listOf(removed, begun)) {
+            clearInvocations(store, requests)
+            installUnreadable(state)
+            var isAside = false
+            whenever(store.replace("0102-1")).thenAnswer { isAside = true }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val enrolled = openWallet()
+
+            withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, enrollment ->
+                stubEnrolling(enrollment) { if (!isAside) throw unreadable() }
+                service.tryStart(DISPATCH_ORIGIN)
+                runCurrent()
+            }
+
+            assertSame(enrolled, service.nativeWallet)
+            val next = assertNotNull(savedEnrollment())
+            assertEquals("0304" to null, next.appId to next.removedAppId)
+            assertTrue(next.isReplacement)
+            inOrder(store, requests) {
+                verify(store).closeDatabase()
+                verify(store).replace("0102-1")
+                verifyBlocking(requests) { keepUnfinished() }
+            }
+            verify(store, never()).delete()
+        }
+    }
+
+    @Test
+    fun `ring is asked for the next app also when the store the removed one left can't be read`() = feedTest {
+        stubRingIdentity()
+        installUnreadable(ringEnrollment().removed())
+        var isAside = false
+        whenever(store.replace("0102-1")).thenAnswer { isAside = true }
+        // Bitkit's part is done by then: Bitkit Core asks the relay next.
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            stubEnrolling(enrollment) { if (!isAside) throw unreadable() }
+
+            val failure = assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            assertEquals("stops here", failure.message)
+        }
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved && state.isRingApproved && state.isReplacement)
+        verify(store, times(1)).replace(any())
+        verify(store, never()).delete()
+    }
+
+    // Bitkit's own files, with the payments still open, follow the store only after it moved.
+    @Test
+    fun `a removed app's store that a start left halfway aside is finished before the next app is enrolled`() =
+        feedTest {
+            val removed = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed()
+            for (state in listOf(removed, PaykitEnrollmentState.fresh(ALICE).after(removed))) {
+                clearInvocations(store, requests)
+                leaveHalfwayAside(state) { it.tryStart(DISPATCH_ORIGIN) }
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                val enrolled = openWallet()
+
+                withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, enrollment ->
+                    service.tryStart(DISPATCH_ORIGIN)
+                    runCurrent()
+
+                    inOrder(store, enrollment, requests) {
+                        verify(store).replace("0102-1")
+                        verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+                        verifyBlocking(requests) { keepUnfinished() }
+                    }
+                }
+
+                assertSame(enrolled, service.nativeWallet)
+                val next = assertNotNull(savedEnrollment())
+                assertEquals("0304" to null, next.appId to next.refusedStore)
+                verify(store, never()).delete()
+            }
+        }
+
+    @Test
+    fun `ring is asked for the next app only once the store left halfway aside is finished`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        leaveHalfwayAside(ringEnrollment().removed()) { service ->
+            assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // Until then nothing opens the removed app either.
+        assertTrue(service.isRemovedByRing())
+        assertFalse(service.mayOpenAgain(ALICE))
+
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            inOrder(store, enrollment) {
+                verify(store).replace("0102-1")
+                verifyBlocking(enrollment) { beginEnrollment(any(), any()) }
+            }
+        }
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved && state.isReplacement)
+        assertNull(state.refusedStore)
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `a sign-in with another pubky finishes the store left halfway aside too`() = feedTest {
+        stubRingIdentity()
+        keepEnrollment(ringEnrollment(BOB).removed().refused("0102-1"))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+
+        beginNextWithRing(createSut(StandardTestDispatcher(testScheduler)))
+
+        verify(store).replace("0102-1")
+        val left = assertNotNull(savedEnrollment())
+        assertTrue(left.isFor(BOB) && left.isRemoved && left.isReplacement)
+    }
+
+    // The app ends once the store has moved, so another name would be free now.
+    private suspend fun TestScope.leaveHalfwayAside(
+        state: PaykitEnrollmentState,
+        start: suspend (PaykitWalletService) -> Unit,
+    ) {
+        installUnreadable(state)
+        whenever(store.replace(any())).thenAnswer { throw AppError("ended") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        withHost(onLoad = { throw unreadable() }) { _, enrollment ->
+            stubEnrolling(enrollment) { throw unreadable() }
+            start(service)
+        }
+        verify(store).replace("0102-1")
+        clearInvocations(store)
+        whenever(store.exists).thenReturn(false)
+        whenever(store.asideName("0102")).thenReturn("0102-2")
+        doNothing().whenever(store).replace(any())
+    }
+
+    @Test
+    fun `the store a removed app left stays while its trouble can pass, and goes aside once a start`() = feedTest {
+        val busy = WalletException.Storage(StorageException.Unavailable())
+        for ((error, replaced) in listOf(busy to 0, AppError("offline") to 0, unreadable() to 1)) {
+            clearInvocations(store)
+            installUnreadable(
+                PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed(),
+            )
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+                stubEnrolling(enrollment) { throw error }
+                repeat(2) { service.tryStart(DISPATCH_ORIGIN) }
+            }
+
+            assertNull(service.nativeWallet, "$error")
+            verify(store, times(replaced).description("$error")).replace(any())
+            verify(store, never()).delete()
+        }
+    }
+
+    private suspend fun stubEnrolling(enrollment: WalletEnrollment, onBegin: () -> Unit) {
+        whenever(enrollment.beginEnrollment(any(), any())).doSuspendableAnswer {
+            onBegin()
+            NEW_APP
+        }
     }
 
     @Test
@@ -4276,9 +4492,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         readOnce(wallet)
 
         inOrder(automaticPayments) {
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = true) }
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = false) }
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = true) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = false) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+        }
+    }
+
+    @Test
+    fun `an allowance may start only after a read that left nothing waiting`() = test {
+        val wallet = mock<NativeWallet>()
+        val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
+        val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
+        fun brought(vararg events: WalletEventData) =
+            report(events = events.map { WalletEvent(byteArrayOf(1), emptyList(), it) })
+        val reads = listOf(
+            brought() to true,
+            brought(kept) to false,
+            brought(deferred) to false,
+            brought(deferred, kept) to false,
+            report(scopeKeysAwaited = true) to false,
+            report(certificateRefused = mock()) to false,
+        )
+        stubReads(wallet, ArrayDeque(reads.map { it.first }))
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+
+        for ((_, mayStart) in reads) {
+            clearInvocations(automaticPayments)
+            readOnce(wallet)
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = mayStart) }
         }
     }
 
@@ -4365,6 +4606,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
     }
+
+    @Test
+    fun `contacts that couldn't be read as the wallet opened are asked for after each whole read of the feed`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            service.runIfCurrent(wallet, isCurrent = true)
+
+            reports.send(report(more = true))
+            runCurrent()
+            verifyBlocking(pubkyRepo, never()) { loadContactsIfUnread() }
+
+            for (count in 1..2) {
+                reports.send(report())
+                runCurrent()
+                verifyBlocking(pubkyRepo, times(count)) { loadContactsIfUnread() }
+            }
+        }
 
     @Test
     fun `the public endpoints go out again once the node runs and once it can receive`() = feedTest {
@@ -6965,7 +7226,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = before) }
-        verifyBlocking(allowances, times(3)) {
+        verifyBlocking(allowances, times(PaykitFeedReadEnd.entries.size - 1)) {
             afterReceive(wallet, null, isAtEnd = true, gone = PaykitGoneContacts())
         }
     }
@@ -7872,12 +8133,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sequence: ULong = 0uL,
         generation: ULong = 1uL,
         stopped: Boolean = false,
+        certificateRefused: PaymentRefusal? = null,
+        scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.generation } doReturn generation
         on { this.stopped } doReturn stopped
         on { this.sequence } doReturn sequence
         on { this.more } doReturn more
         on { this.recordsUnlisted } doReturn recordsUnlisted
+        on { this.certificateRefused } doReturn certificateRefused
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
         on { this.events } doReturn events
     }
 

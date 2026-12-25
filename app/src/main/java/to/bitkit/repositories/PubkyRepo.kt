@@ -1189,7 +1189,7 @@ class PubkyRepo @Inject constructor(
     suspend fun ringSignInLink(pubky: String): Result<String?> = identityChange {
         withContext(ioDispatcher) {
             val dispatchOrigin = checkNotNull(Env.paykitDispatchOrigin) { "No Paykit Dispatch" }
-            paykitWalletService.ringSignIn.begin(pubky, dispatchOrigin)
+            paykitWalletService.beginRingSignIn(pubky, dispatchOrigin)
         }
     }
 
@@ -2873,6 +2873,14 @@ class PubkyRepo @Inject constructor(
     suspend fun loadContacts() {
         awaitContactsRead()
         loadContactRecords()
+    }
+
+    /** Loads the contacts as [loadContacts] does, unless they were loaded already. */
+    suspend fun loadContactsIfUnread() {
+        if (_contactsLoadVersion.value != 0L) return
+        awaitContactsRead()
+        // The load as the wallet opened may have got them meanwhile.
+        if (_contactsLoadVersion.value == 0L) loadContactRecords()
     }
 
     /**

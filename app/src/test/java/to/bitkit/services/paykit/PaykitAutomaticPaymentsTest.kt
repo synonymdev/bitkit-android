@@ -7,6 +7,8 @@ import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
+import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
@@ -20,6 +22,8 @@ import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletEvent
+import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
@@ -1032,7 +1036,7 @@ class PaykitAutomaticPaymentsTest {
         }
 
         assertTrue(allowances.accept(ALLOWANCE).isSuccess)
-        sut.onReceived(isAtEnd = true, hasBegunSince = true)
+        sut.onReceived(isAtEnd = true, mayStart = true)
         val earlier = receive(1, createdAtMs = 0L)
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -1043,15 +1047,71 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(later), paid.map { it.first })
     }
 
+    // What the contact asked for before can come with a later read otherwise, also when only its record isn't written.
+    @Test
+    fun `an allowance the user accepted starts only after a read that left nothing waiting`() = runTest {
+        val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
+        val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
+        val reads = listOf(
+            report(certificateRefused = mock()),
+            report(scopeKeysAwaited = true),
+            report(deferred),
+            report(deferred, kept),
+            report(kept),
+        )
+        reads.forEachIndexed { index, read ->
+            paid.clear()
+            received.clear()
+            restart()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index", isProposedByMe = false))
+            var feedReads = 0
+            onReceive = { read.also { feedReads++ } }
+            repeat(2) { sut.pay() }
+            assertEquals(1, feedReads, "$index")
+
+            // As far ahead as a clock may be.
+            val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            onReceive = { report() }
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
+        }
+    }
+
+    // The Dispatch can refuse a record for good, as over a quota, and Paykit writes it once there is room.
+    @Test
+    fun `a request whose record is still owed as an allowance starts stays the user's`() = runTest {
+        startPaying()
+        val accepted = allowance(acceptedAtMs = 60 * MINUTE).copy(id = "04", isProposedByMe = false)
+        for ((index, before) in listOf(emptyList(), listOf(allowance(isPaused = true))).withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = before
+            sut.afterReceive()
+            // As far ahead as a clock may be.
+            val owed = receive(
+                seed = 2 * index + 1,
+                status = OneTimeRequestStatus.UNRECORDED,
+                createdAtMs = nowMs + 5 * MINUTE,
+            )
+            entries.value = listOf(if (before.isEmpty()) accepted else allowance())
+            sut.afterReceive()
+
+            received[0] = received.single().copy(status = OneTimeRequestStatus.OPEN)
+            requests.notifyChanged()
+            assertPaysOnlyLater(owed, later = 2 * index + 2)
+        }
+    }
+
     @Test
     fun `a read that began before the last look at the allowances starts none seen then`() = runTest {
         requests.onSynced()
-        sut.onReceived(isAtEnd = true, hasBegunSince = true)
+        sut.onReceived(isAtEnd = true, mayStart = true)
 
-        sut.onReceived(isAtEnd = true, hasBegunSince = false)
+        sut.onReceived(isAtEnd = true, mayStart = false)
         assertFalse(journal.load().isPaying(allowance()))
 
-        sut.onReceived(isAtEnd = true, hasBegunSince = true)
+        sut.onReceived(isAtEnd = true, mayStart = true)
         assertTrue(journal.load().isPaying(allowance()))
     }
 
@@ -1671,7 +1731,7 @@ class PaykitAutomaticPaymentsTest {
         isFailing = false
         advanceTimeBy(1.minutes)
 
-        following.onReceived(isAtEnd = true, hasBegunSince = true)
+        following.onReceived(isAtEnd = true, mayStart = true)
 
         assertEquals(listOf(request), paid.map { it.first })
     }
@@ -2267,7 +2327,7 @@ class PaykitAutomaticPaymentsTest {
         runTest {
             requests.onSynced()
             unjudged += PAYEE
-            sut.onReceived(isAtEnd = false, hasBegunSince = true)
+            sut.onReceived(isAtEnd = false, mayStart = false)
 
             unjudged.clear()
             val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
@@ -2481,7 +2541,7 @@ class PaykitAutomaticPaymentsTest {
             requestList()
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            sut.onReceived(isAtEnd = true, hasBegunSince = true)
+            sut.onReceived(isAtEnd = true, mayStart = true)
         }
 
         val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.receive(nativeWallet) }
@@ -2979,15 +3039,22 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(emptyList(), paid)
     }
 
-    private fun report(stopped: Boolean = false) = mock<WalletReceiveReport> {
-        on { events } doReturn emptyList()
+    private fun report(
+        vararg events: WalletEventData,
+        stopped: Boolean = false,
+        certificateRefused: PaymentRefusal? = null,
+        scopeKeysAwaited: Boolean = false,
+    ) = mock<WalletReceiveReport> {
+        on { this.events } doReturn events.map { WalletEvent(ByteArray(1), emptyList(), it) }
         on { this.stopped } doReturn stopped
+        on { this.certificateRefused } doReturn certificateRefused
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
     }
 
     private suspend fun read(stopped: Boolean = false) {
-        onReceive = { report(stopped) }
+        onReceive = { report(stopped = stopped) }
         requests.onRead(nativeWallet, requests.receive(nativeWallet))
-        sut.onReceived(isAtEnd = !stopped, hasBegunSince = true)
+        sut.onReceived(isAtEnd = !stopped, mayStart = !stopped)
     }
 
     /** The user pays the request that came last. */
@@ -3000,7 +3067,7 @@ class PaykitAutomaticPaymentsTest {
     private fun TestScope.readOn() {
         val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             requests.showRead(nativeWallet, hasEvents = false)
-            sut.onReceived(isAtEnd = true, hasBegunSince = true)
+            sut.onReceived(isAtEnd = true, mayStart = true)
         }
         assertTrue(reading.isCompleted, "The feed waits")
     }
@@ -3008,7 +3075,7 @@ class PaykitAutomaticPaymentsTest {
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
         requests.showRead(nativeWallet, hasEvents = false)
-        onReceived(isAtEnd = true, hasBegunSince = true)
+        onReceived(isAtEnd = true, mayStart = true)
         pay()
     }
 

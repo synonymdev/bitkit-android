@@ -2223,7 +2223,7 @@ class PaykitWalletRequests internal constructor(
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
-    /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record listed. */
+    /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record there. */
     suspend fun readToEnd(wallet: NativeWallet): Boolean = withContext(ioDispatcher) {
         runSuspendCatching { isReadToEnd(wallet) }.getOrElse {
             Logger.warn("Failed to read Paykit to its end: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -2233,7 +2233,8 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun isReadToEnd(wallet: NativeWallet): Boolean {
         repeat(MAX_FEED_READS) {
-            if (readFeed(wallet) != PaykitFeedReadEnd.MORE) return behind !== wallet
+            val end = readFeed(wallet)
+            if (end != PaykitFeedReadEnd.MORE) return end == PaykitFeedReadEnd.COMPLETE && behind !== wallet
         }
         return false
     }
