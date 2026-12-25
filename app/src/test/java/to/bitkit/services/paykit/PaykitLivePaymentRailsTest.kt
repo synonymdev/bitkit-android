@@ -1790,6 +1790,7 @@ class PaykitLivePaymentRailsTest {
         return mock {
             on { file(any()) } doReturn sendsFile
             on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
         }
     }
 

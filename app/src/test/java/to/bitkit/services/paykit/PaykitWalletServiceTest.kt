@@ -187,7 +187,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private val store = mock<PaykitWalletStore>()
+    private val store = mock<PaykitWalletStore> {
+        on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+    }
     private val keychain = mock<Keychain>()
     private val publicKey = MutableStateFlow<String?>(ALICE)
     private val awaitsSession = MutableStateFlow(false)
