@@ -6221,15 +6221,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             runCurrent()
             assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
-            service.onReturn()
-            runCurrent()
-            assertEquals(2, reads, "$index")
+            val ending = try {
+                service.onReturn()
+                runCurrent()
+                assertEquals(2, reads, "$index")
 
-            val ending = launch(StandardTestDispatcher(testScheduler)) { end(service) }
-            runCurrent()
-            assertFalse(service.startAccountAgain(), "$index")
-
-            reading.complete(Unit)
+                launch(StandardTestDispatcher(testScheduler)) { end(service) }.also {
+                    runCurrent()
+                    assertFalse(service.startAccountAgain(), "$index")
+                }
+            } finally {
+                // A read that never ends would keep the test from ending too.
+                reading.complete(Unit)
+            }
             ending.join()
             service.shutdown()
         }
