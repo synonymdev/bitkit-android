@@ -728,6 +728,29 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    // The payee's cancellation can wait to be judged until the payment asks for it.
+    @Test
+    fun `a subscription canceled before its first payment is refused it and isn't active any more`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
+            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+            assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
+            val canceled = subscription(acceptedAtMs = nowMs).copy(status = RecurringRequestStatus.CANCELLED)
+            whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+                doReturn(recurringRequestList(canceled)).whenever(wallet).recurringRequests()
+                PaymentResult(PaymentDecision.Error(WalletException.Permanent(failure("cancelled"))), emptyList())
+            }
+
+            val payment = sut.payPeriod(first.request, plan, reviewed) { true }
+
+            assertEquals(PaykitPayment(PaykitPayResult.Refused("cancelled"), attempt = null), payment)
+            assertEquals(PaykitSubscription.State.CANCELED, sut.recurringRequests().single().toSubscription()?.state)
+            assertTrue(sut.duePayments().none { it.isPayable })
+        }
+    }
+
     @Test
     fun `a subscription that tells only once accepted where it is paid is accepted all the same`() = runTest {
         withDays {

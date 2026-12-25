@@ -16956,6 +16956,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    // Paykit takes the payee's waiting messages in only as the payment begins.
+    @Test
+    fun `a request its payee canceled ends as gone however it is paid`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val canceled = PaykitPayResult.Refused("cancelled")
+        for (way in PendingWay.entries) {
+            clearInvocations(toastManager)
+
+            openPending(way, canceled)
+
+            verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag, "$way") })
+            assertNull(sut.currentSheet.value, "$way")
+        }
+    }
+
+    @Test
+    fun `a subscription canceled before its first payment goes out ends as gone`() = test {
+        openFirstPayment(firstPeriod(), lightningDestination("lnbcrt1firstcanceled"))
+        whenever { paykitRequests.payPeriod(any(), any(), any(), any()) }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("cancelled"), null))
+
+        startFirstPayment()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRequests, times(1)) { payPeriod(any(), any(), any(), any()) }
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+        assertNull(sut.currentSheet.value)
+    }
+
     @Test
     fun `a request whose payment failed opens the error with a retry`() = test {
         val bolt11 = "lnbcrt1failedrequest"
