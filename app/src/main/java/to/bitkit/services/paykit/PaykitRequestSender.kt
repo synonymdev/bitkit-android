@@ -63,14 +63,7 @@ class PaykitRequestSender @Inject constructor(
         val started = PaykitRequestSend()
         // On its own, as a call to the node can't be canceled: without a network it waits for its remote store.
         val sending = scope.async { send(started).also { started.onKept(it) } }
-        sending.invokeOnCompletion {
-            when (it) {
-                null -> Unit
-                // Nothing canceled it from here, so a time limit of one of its own calls did.
-                is CancellationException -> started.kept.completeExceptionally(PaykitRequestsError.PreparationTimeout())
-                else -> started.kept.completeExceptionally(it)
-            }
-        }
+        sending.invokeOnCompletion { it?.let(started::fail) }
         val limit = scope.launch { started.end(awaitLimit()) }
         started.kept.invokeOnCompletion {
             limit.cancel()
@@ -141,16 +134,24 @@ class PaykitRequestSend internal constructor() : PaykitSendWatch {
     override fun mayKeep(): Boolean = preparation.compareAndSet(Preparation.RUNNING, Preparation.DONE)
 
     override fun onKept(order: PaykitSentRequest) {
-        kept.complete(order)
+        // A send that returns without having asked is decided here.
+        if (mayKeep() || preparation.get() == Preparation.DONE) kept.complete(order)
     }
 
     override fun mayDrop(): Boolean = told.compareAndSet(Told.NOTHING, Told.REFUSED)
 
     /** Ends it with [reason] while it is only prepared. Returns whether that is so. */
-    internal fun end(reason: Exception): Boolean =
+    internal fun end(reason: Throwable): Boolean =
         preparation.compareAndSet(Preparation.RUNNING, Preparation.ENDED).also {
             if (it) kept.completeExceptionally(reason)
         }
+
+    /** The send itself failed with [error]. That tells nothing more of one that was ended, or whose order is kept. */
+    internal fun fail(error: Throwable) {
+        // Where nothing ended it from here, a time limit of one of its own calls canceled it.
+        val reason = if (error is CancellationException) PaykitRequestsError.PreparationTimeout() else error
+        if (!end(reason) && preparation.get() == Preparation.DONE) kept.completeExceptionally(reason)
+    }
 
     /** The user goes back. Returns whether that ended it with nothing sent; one whose order is kept goes on. */
     fun leave(): Boolean {

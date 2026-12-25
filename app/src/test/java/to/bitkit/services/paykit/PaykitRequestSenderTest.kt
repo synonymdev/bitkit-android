@@ -8,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -47,6 +48,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
         send = { watch ->
             withContext(NonCancellable) { prepare() }
             mayKeep += watch.mayKeep()
+            if (!mayKeep.last()) throw CancellationException("The send ended before its order was kept")
             keepError?.let { throw it }
             watch.onKept(order)
             runCatching { paykit.await() }
@@ -114,6 +116,68 @@ class PaykitRequestSenderTest : BaseUnitTest() {
         assertEquals(listOf(false), mayKeep)
         assertTrue(queued.isEmpty())
         assertTrue(ends.isEmpty())
+    }
+
+    @Test
+    fun `a send that failed before its order was kept can't be left any more, as its end is told`() = test {
+        for (error in listOf(PaykitRequestsError.Unavailable(), WalletException.Closed())) {
+            ends.clear()
+            val send = start { throw error }
+
+            assertFalse(send.leave(), "$error")
+            advanceUntilIdle()
+
+            assertEquals(error.javaClass, ends.single().exceptionOrNull()?.javaClass)
+        }
+        assertTrue(mayKeep.isEmpty())
+    }
+
+    @Test
+    fun `a send left at the moment its time is up is either left or told as ended, never both`() = test {
+        for (isLeftFirst in listOf(true, false)) {
+            ends.clear()
+            val network = CompletableDeferred<Unit>()
+            lateinit var send: PaykitRequestSend
+            var isLeft: Boolean? = null
+            suspend fun leave() {
+                delay(10.seconds)
+                isLeft = send.leave()
+            }
+
+            // What waits for the same moment goes on in the order it began to wait.
+            if (isLeftFirst) launch { leave() }
+            send = start { network.await() }
+            if (!isLeftFirst) launch { leave() }
+            advanceTimeBy(11.seconds)
+            network.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(isLeftFirst, isLeft)
+            assertEquals(if (isLeftFirst) 0 else 1, ends.size)
+            ends.forEach { assertIs<PaykitRequestsError.PreparationTimeout>(it.exceptionOrNull()) }
+        }
+        assertEquals(listOf(false, false), mayKeep)
+    }
+
+    @Test
+    fun `what ended a send first is what is told, and one that was ended keeps nothing`() = test {
+        val ended = PaykitRequestSend()
+        assertTrue(ended.end(PaykitRequestsError.Offline()))
+        ended.fail(CancellationException("The send ended before its order was kept"))
+        ended.onKept(order)
+        assertFalse(ended.mayKeep())
+        assertIs<PaykitRequestsError.Offline>(ended.kept.getCompletionExceptionOrNull())
+
+        val failed = PaykitRequestSend()
+        failed.fail(PaykitRequestsError.Unavailable())
+        assertFalse(failed.end(PaykitRequestsError.Offline()))
+        assertIs<PaykitRequestsError.Unavailable>(failed.kept.getCompletionExceptionOrNull())
+
+        val kept = PaykitRequestSend()
+        assertTrue(kept.mayKeep())
+        kept.onKept(order)
+        kept.fail(WalletException.Closed())
+        assertEquals(order, kept.kept.await())
     }
 
     @Test
