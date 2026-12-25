@@ -19,6 +19,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -53,6 +55,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -106,11 +109,11 @@ class PaykitAutomaticPaymentsTest {
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
     private var isAdmitted = true
+    private var deleted = emptySet<String>()
+    private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
-    private var deleted = emptySet<String>()
-    private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private val passing by lazy {
         listOf(
             WalletException.NeedsUser(failure("identity_unconfirmed")),
@@ -415,6 +418,185 @@ class PaykitAutomaticPaymentsTest {
         val later = receive(2)
         sut.afterReceive()
         assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `a deleted contact isn't paid by itself after the user paid an earlier request of theirs`() = runTest {
+        startPaying()
+        payingWallet.isReady = false
+        val request = receive(1)
+        sut.afterReceive()
+        assertAwaited(request)
+
+        deleteContact()
+        payingWallet.isReady = true
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            // The proof goes to them, so the wallet admits them again.
+            isAdmitted = true
+            paidResult(it.getArgument(0))
+        }
+        payByHand().join()
+
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        assertNoneOfTheirRequestsIsPaid()
+    }
+
+    @Test
+    fun `a deleted contact isn't paid by itself after another allowance with them ended`() = runTest {
+        entries.value = listOf(allowance(), allowance().copy(id = "0505"))
+        startPaying()
+        deleteContact()
+
+        // They are told of the end, so the wallet admits them again.
+        entries.value = listOf(allowance())
+        isAdmitted = true
+
+        assertNoneOfTheirRequestsIsPaid()
+    }
+
+    @Test
+    fun `a deleted contact isn't paid by itself once the proof of an earlier payment reaches them`() = runTest {
+        startPaying()
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+        deleteContact()
+
+        isAdmitted = true
+
+        assertNoneOfTheirRequestsIsPaid()
+    }
+
+    @Test
+    fun `a payment doesn't go out when its contact is deleted while its request is looked at again`() = runTest {
+        startPaying()
+        val request = receive(1)
+        // Admitted all along, as by a message that went out meanwhile.
+        onRequests = {
+            if (plans.current != null) {
+                deleted = setOf(PAYEE)
+                readContacts = { emptyList() }
+            }
+        }
+
+        sut.afterReceive()
+
+        assertEquals(setOf(PAYEE), deleted)
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a deleted contact saved again is paid only what they ask for after that`() = runTest {
+        val events = events()
+        startPaying()
+        payingWallet.isReady = false
+        val before = receive(1)
+        sut.afterReceive()
+        deleteContact()
+        payingWallet.isReady = true
+        isAdmitted = true
+        sut.afterReceive()
+        nowMs += MINUTE
+        val meanwhile = listOf(receive(2), receive(3, sats = PER_PAYMENT + 1uL))
+        sut.afterReceive()
+
+        // As a save does: they are noted as gone, the wallet keeps them, and they are off the list of the deleted.
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        readContacts = { listOf(PAYEE) }
+        sut.afterReceive()
+        deleted = emptySet()
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        (meanwhile + before).forEach { assertLeftToUser(it) }
+
+        val later = receive(4)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a contact saved again is paid as before when an older backup still has them as deleted`() = runTest {
+        var reads = 0
+        readContacts = { listOf(PAYEE).also { reads++ } }
+        startPaying()
+        val first = receive(1)
+        sut.afterReceive()
+        assertEquals(0, reads, "The allow list is asked about a deleted contact only")
+
+        deleted = setOf(PAYEE)
+        val second = receive(2)
+        sut.afterReceive()
+
+        assertEquals(listOf(first, second), paid.map { it.first })
+    }
+
+    @Test
+    fun `a contact deleted before a restore isn't paid by itself, also once the user resumed`() = runTest {
+        deleted = setOf(PAYEE)
+        readContacts = { emptyList() }
+        entries.value = listOf(allowance(isPaused = true))
+        startPaying()
+
+        entries.value = listOf(allowance())
+
+        assertNoneOfTheirRequestsIsPaid()
+    }
+
+    @Test
+    fun `nothing is paid while the allow list can't be read, and the allowance goes on once it can`() = runTest {
+        val offline = WalletException.RetryLater(failure("transport"))
+        startPaying()
+        deleted = setOf(PAYEE)
+        readContacts = { throw offline }
+        val request = receive(1)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        readContacts = { listOf(PAYEE) }
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `a contact is deleted only for the identity that deleted them, and until the wallet keeps them`() = runTest {
+        val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
+        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+        var stored = PubkyStoreData(deletedContacts = mapOf(OTHER_PAYEE to setOf(PAYEE)))
+        val contactLists = mock<PaykitContactLists> {
+            onBlocking { contacts(any()) } doAnswer { readContacts() }
+        }
+        val sut = PaykitAutomaticPayments(
+            walletService = Lazy { mock { on { payingWallet } doReturn nativeWallet } },
+            requests = Lazy { requests },
+            allowances = allowances,
+            journal = journal,
+            lightningRepo = Lazy { mock() },
+            settingsStore = mock {
+                on { areAllowancesEnabled } doReturn isEnabled
+                on { allowancesEnabledAtMs } doReturn enabledAtMs
+            },
+            pubkyStore = mock { on { data } doAnswer { flowOf(stored) } },
+            contactLists = Lazy { contactLists },
+            ioDispatcher = ioDispatcher,
+        )
+        val request = receive(1)
+        val incoming = requests.receivedRequests()
+        assertEquals(setOf(request), sut.covered(incoming, tried = emptySet()).waiting)
+
+        stored = PubkyStoreData(deletedContacts = mapOf(identity to setOf(PAYEE)))
+        readContacts = { emptyList() }
+        assertEquals(PaykitCoveredRequests(), sut.covered(incoming, tried = emptySet()))
+
+        readContacts = { listOf(PAYEE) }
+        assertEquals(setOf(request), sut.covered(incoming, tried = emptySet()).waiting)
     }
 
     @Test
@@ -2063,6 +2245,29 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(later), paid.map { it.first })
     }
 
+    /** The user deletes the contact, which is noted before the wallet removes them. */
+    private suspend fun deleteContact() {
+        deleted = setOf(PAYEE)
+        readContacts = { listOf(OTHER_PAYEE) }
+        isAdmitted = false
+        sut.afterReceive()
+    }
+
+    /** The deleted contact, admitted again, asks for more within the limits, also after a restart. */
+    private suspend fun assertNoneOfTheirRequestsIsPaid() {
+        assertTrue(isAdmitted)
+        val earlier = paid.map { it.first }
+        repeat(2) {
+            sut.afterReceive()
+            nowMs += MINUTE
+            val request = receive(10 + it)
+            sut.afterReceive()
+            assertEquals(earlier, paid.map { (key) -> key })
+            assertLeftToUser(request)
+            restart()
+        }
+    }
+
     /** Another contact's Allowance starts to pay, so the ones that pay aren't the same any more. */
     private fun changeAllowances() {
         val allowances = entries.value.orEmpty()
@@ -2219,6 +2424,8 @@ class PaykitAutomaticPaymentsTest {
         enabledAtMs = enabledAtMs,
         isReconciled = { isReconciled },
         isAppOnScreen = isAppOnScreen,
+        deletedContacts = { deleted },
+        contacts = { readContacts() },
         clock = clock,
     )
 
@@ -2247,5 +2454,3 @@ class PaykitAutomaticPaymentsTest {
 
     private fun file(name: String) = File(folder.root, "$name.json")
 }
-        deletedContacts = { deleted },
-        contacts = { readContacts() },
