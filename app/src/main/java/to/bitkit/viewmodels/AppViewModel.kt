@@ -6446,10 +6446,10 @@ class AppViewModel @Inject constructor(
                 description = it,
             )
         }
+        // "Subscribed" is shown only for the first payment itself, not for another one that blocked it.
+        val requestKey = activeContactPayment?.request?.key
+        val paysRequest = previous != null && requestKey != null && paykitSavingsRetry.paysFor(previous) == requestKey
         if (previous != null && session == sendSession) {
-            // "Subscribed" is shown only for the first payment itself, not for another one that blocked it.
-            val requestKey = activeContactPayment?.request?.key
-            val paysRequest = requestKey != null && paykitSavingsRetry.paysFor(previous) == requestKey
             _sendUiState.update {
                 it.copy(
                     address = previous.address,
