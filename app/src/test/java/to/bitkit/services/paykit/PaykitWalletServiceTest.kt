@@ -6238,20 +6238,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             report(stopped = true)
         }
         runCurrent()
-        enrolling {
-            val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
-            runCurrent()
-            service.onReturn()
-            runCurrent()
-            assertEquals(2, reads)
-            service.onPaused(checkNotNull(service.nativeWallet))
-            runCurrent()
-            assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
+        try {
+            enrolling {
+                val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
+                runCurrent()
+                service.onReturn()
+                runCurrent()
+                assertEquals(2, reads)
+                service.onPaused(checkNotNull(service.nativeWallet))
+                runCurrent()
+                assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
 
-            answer.complete(NEW_SIGNER)
-            assertFalse(start.await())
+                answer.complete(NEW_SIGNER)
+                assertFalse(start.await())
+            }
+        } finally {
+            // A read that never ends would keep the test from ending too.
+            reading.complete(Unit)
         }
-        reading.complete(Unit)
         service.shutdown()
     }
 
