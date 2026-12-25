@@ -906,6 +906,8 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             var wasGateUp = false
             wipeState.collect {
+                // The sign-in, whose end clears this too, stays the same for a wipe with nobody signed in.
+                keyToldExpired = null
                 if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
                 when {
                     it.isGateUp -> setIsAuthenticated(false)
@@ -3027,7 +3029,7 @@ class AppViewModel @Inject constructor(
 
     /** Says why a payment's review ends, and notes a request's expiry, so that it isn't told again. */
     private fun toastRequestRefusal(refusal: PaykitRefusal, request: PaykitIncomingRequest?) {
-        if (refusal == PaykitRefusal.EXPIRED) keyToldExpired = request?.key
+        if (refusal == PaykitRefusal.EXPIRED && request != null) keyToldExpired = request.key
         toastPaykitRefusal(refusal, isRequest = request != null)
     }
 

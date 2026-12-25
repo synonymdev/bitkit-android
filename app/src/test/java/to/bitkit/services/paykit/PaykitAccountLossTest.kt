@@ -158,6 +158,7 @@ class PaykitAccountLossTest : BaseUnitTest() {
                 writeFailure?.let { throw it }
                 call.getArgument<() -> Unit>(0)()
             }
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
         }
         return PaykitAccountLoss(store, testDispatcher)
     }

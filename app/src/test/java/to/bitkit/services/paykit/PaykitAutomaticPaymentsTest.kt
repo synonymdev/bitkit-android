@@ -727,6 +727,45 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request over the monthly limit is shown when nothing can tell whether its payee is a contact`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        var isOffline = false
+        val sut = createSut(
+            contactsNow = {
+                if (isOffline) throw WalletException.RetryLater(failure("transport"))
+                listOf(PAYEE)
+            },
+        )
+        val events = events(sut)
+        requests.onSynced()
+        sut.afterReceive()
+        deleted = setOf(PAYEE)
+        pay = {
+            // The connection drops right after Paykit said no.
+            isOffline = true
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        val request = receive(1)
+        suspend fun covered() = sut.covered(requests.receivedRequests(), emptySet())
+
+        sut.afterReceive()
+        assertEquals(emptyList(), events)
+        assertEquals(setOf(request), covered().beingPaid)
+        var changes = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { changes++ } }
+        nowMs += MINUTE
+        advanceTimeBy(61.seconds)
+        assertEquals(1, changes)
+        assertEquals(setOf(request), covered().waiting)
+
+        isOffline = false
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        sut.afterReceive()
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, 1_000uL)), events)
+        assertTrue(request in journal.load().manualRequests)
+    }
+
+    @Test
     fun `a contact deleted before a restore isn't paid by itself, also once the user resumed`() = runTest {
         deleted = setOf(PAYEE)
         readContacts = { emptyList() }

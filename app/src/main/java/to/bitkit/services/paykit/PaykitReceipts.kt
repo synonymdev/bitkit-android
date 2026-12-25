@@ -119,11 +119,10 @@ class PaykitReceipts internal constructor(
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyList()) } }
 
     private fun change(change: (List<PaykitReceipt>) -> List<PaykitReceipt>) = synchronized(lock) {
-        val current = file.load()
-        val changed = change(current)
-        if (changed != current) file.save(changed)
+        var sentBefore = emptyList<PaykitReceipt>()
+        val changed = file.update { receipts -> change(receipts).also { sentBefore = sent(receipts) } }
         state.update { changed }
-        if (sent(changed) != sent(current)) onBackupChanged()
+        if (sent(changed) != sentBefore) onBackupChanged()
     }
 
     private fun sent(receipts: List<PaykitReceipt>) = receipts.filter { it.status == PaykitReceiptStatus.SENT }

@@ -187,7 +187,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private val store = mock<PaykitWalletStore>()
+    private val store = mock<PaykitWalletStore> {
+        on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+    }
     private val keychain = mock<Keychain>()
     private val publicKey = MutableStateFlow<String?>(ALICE)
     private val awaitsSession = MutableStateFlow(false)
@@ -6001,7 +6003,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubStoreFiles()
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
-        stubReads(wallet) { report(generation = 2uL) }
+        var reads = 0
+        stubReads(wallet) {
+            reads++
+            report(generation = 2uL)
+        }
         whenever(wallet.feedWait(any())).doSuspendableAnswer {
             delay(it.getArgument<Int>(0).seconds)
             FeedWake.QUIET
@@ -6014,9 +6020,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runWallet(wallet)
         advanceTimeBy(5.seconds)
         assertFalse(service.isReconciledSinceLoss(wallet))
+        verify(requests).onReconciled()
+        assertEquals(1, reads)
+
+        advanceTimeBy(1.minutes)
+        assertTrue(service.isReconciledSinceLoss(wallet))
+        // What couldn't be credited before is asked about again, with another read right away.
+        verify(requests, times(2)).onReconciled()
+        assertEquals(3, reads)
 
         advanceTimeBy(10.minutes)
-        assertTrue(service.isReconciledSinceLoss(wallet))
         verifyBlocking(wallet, times(2)) { reconcile() }
     }
 
@@ -6208,15 +6221,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             runCurrent()
             assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
-            service.onReturn()
-            runCurrent()
-            assertEquals(2, reads, "$index")
+            val ending = try {
+                service.onReturn()
+                runCurrent()
+                assertEquals(2, reads, "$index")
 
-            val ending = launch(StandardTestDispatcher(testScheduler)) { end(service) }
-            runCurrent()
-            assertFalse(service.startAccountAgain(), "$index")
-
-            reading.complete(Unit)
+                launch(StandardTestDispatcher(testScheduler)) { end(service) }.also {
+                    runCurrent()
+                    assertFalse(service.startAccountAgain(), "$index")
+                }
+            } finally {
+                // A read that never ends would keep the test from ending too.
+                reading.complete(Unit)
+            }
             ending.join()
             service.shutdown()
         }
@@ -6235,20 +6252,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             report(stopped = true)
         }
         runCurrent()
-        enrolling {
-            val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
-            runCurrent()
-            service.onReturn()
-            runCurrent()
-            assertEquals(2, reads)
-            service.onPaused(checkNotNull(service.nativeWallet))
-            runCurrent()
-            assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
+        try {
+            enrolling {
+                val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
+                runCurrent()
+                service.onReturn()
+                runCurrent()
+                assertEquals(2, reads)
+                service.onPaused(checkNotNull(service.nativeWallet))
+                runCurrent()
+                assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
 
-            answer.complete(NEW_SIGNER)
-            assertFalse(start.await())
+                answer.complete(NEW_SIGNER)
+                assertFalse(start.await())
+            }
+        } finally {
+            // A read that never ends would keep the test from ending too.
+            reading.complete(Unit)
         }
-        reading.complete(Unit)
         service.shutdown()
     }
 
