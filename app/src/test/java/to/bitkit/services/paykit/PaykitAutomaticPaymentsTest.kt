@@ -1077,6 +1077,32 @@ class PaykitAutomaticPaymentsTest {
         }
     }
 
+    // The Dispatch can refuse a record for good, as over a quota, and Paykit writes it once there is room.
+    @Test
+    fun `a request whose record is still owed as an allowance starts stays the user's`() = runTest {
+        startPaying()
+        val accepted = allowance(acceptedAtMs = 60 * MINUTE).copy(id = "04", isProposedByMe = false)
+        for ((index, before) in listOf(emptyList(), listOf(allowance(isPaused = true))).withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = before
+            sut.afterReceive()
+            // As far ahead as a clock may be.
+            val owed = receive(
+                seed = 2 * index + 1,
+                status = OneTimeRequestStatus.UNRECORDED,
+                createdAtMs = nowMs + 5 * MINUTE,
+            )
+            entries.value = listOf(if (before.isEmpty()) accepted else allowance())
+            sut.afterReceive()
+
+            received[0] = received.single().copy(status = OneTimeRequestStatus.OPEN)
+            requests.notifyChanged()
+            assertPaysOnlyLater(owed, later = 2 * index + 2)
+        }
+    }
+
     @Test
     fun `a read that began before the last look at the allowances starts none seen then`() = runTest {
         requests.onSynced()
