@@ -92,8 +92,11 @@ class ContactRestartViewModelTest : BaseUnitTest() {
             WalletException.SignerRestoreRequired() to null,
         )
 
+        var thrown: Throwable? = null
+        whenever(walletService.startAccountAgain()).doSuspendableAnswer { throw checkNotNull(thrown) }
+
         for ((error, text) in errors) {
-            whenever(walletService.startAccountAgain()).doSuspendableAnswer { throw error }
+            thrown = error
             val toasts = toastsOf(sut::onClickRestart)
             assertEquals(listOfNotNull(text).map { Toast.ToastType.ERROR to it }, toasts)
         }

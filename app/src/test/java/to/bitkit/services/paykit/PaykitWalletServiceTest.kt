@@ -236,7 +236,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val storeBackups = mock<PaykitStoreBackups>()
     private val storeBackupStore = mock<PaykitStoreBackupStore>()
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
-    private val accountLoss = PaykitAccountLoss(store, testDispatcher)
+
+    // Dispatched like the services' own work: an unconfined dispatcher can leave its part until the test waits.
+    private val accountLoss = PaykitAccountLoss(store, StandardTestDispatcher(testDispatcher.scheduler))
     private val created = mutableListOf<PaykitWalletService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -5222,13 +5224,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             listed.complete(report(generation = 2uL))
             runCurrent()
             assertFalse(service.isReconciledSinceLoss(wallet))
-            clearInvocations(requests)
+            // The lists also reload for the changed store, which is before the user may pay.
+            var isToldOnceReconciled = false
+            doAnswer { isToldOnceReconciled = isToldOnceReconciled || service.isReconciledSinceLoss(wallet) }
+                .whenever(requests).notifyChanged()
             answer.complete(reconciliation().copy(resolved = listOf(paid)))
             runCurrent()
 
             assertTrue(service.isReconciledSinceLoss(wallet))
             verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
-            verify(requests).notifyChanged()
+            assertTrue(isToldOnceReconciled)
             verifyBlocking(wallet, times(1)) { reconcile() }
             service.shutdown()
 
