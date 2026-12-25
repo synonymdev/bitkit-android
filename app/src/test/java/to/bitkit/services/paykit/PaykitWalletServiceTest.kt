@@ -3100,6 +3100,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval found ended during a wipe writes nothing once the keychain is empty`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session", appId = "0102")
+        val (answered, deleted) = List(2) { CompletableDeferred<Unit>() }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0102")).doSuspendableAnswer {
+            answered.await()
+            false
+        }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).doSuspendableAnswer { deleted.await() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val check = async { service.checkApproval(RING_PUBKY) }
+        runCurrent()
+
+        service.tearingDown {
+            answered.complete(Unit)
+            runCurrent()
+            // As the wipe leaves the keychain.
+            keepEnrollment(null)
+            deleted.complete(Unit)
+            runCurrent()
+        }
+
+        assertNull(savedEnrollment())
+        assertNull(check.await())
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
     fun `an approval taken back before anybody signed in with it changes nothing for another identity`() = test {
         keepEnrollment(ringEnrollment(BOB))
         stubRingSignIn(sessionSecret = "new_session")

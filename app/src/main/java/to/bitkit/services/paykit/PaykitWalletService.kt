@@ -738,7 +738,7 @@ class PaykitWalletService @Inject constructor(
      * Whether the approval of [pubky] that is kept can be used, or null when none is. It can have waited while Ring was
      * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
      * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it. Null also
-     * when it ended while a newer one took its place, which is left alone.
+     * when it ended while a newer one took its place, which is left alone, or during a wipe.
      */
     suspend fun checkApproval(pubky: String): RingApproval? = checkApproval(pubky) { appId ->
         // In this service's own scope, so a caller that is cancelled while it waits for the lock leaves it to finish.
@@ -762,6 +762,8 @@ class PaykitWalletService @Inject constructor(
     // Under the lock: a start that opens with it brings the identity's records back, and has its own marker saved.
     // False when nothing was ended.
     private suspend fun endApproval(pubky: String, appId: String): Boolean = withContext(NonCancellable) {
+        // A wipe that begins later waits for the lock. One that has begun may clear the keychain at any time.
+        if (isTearingDown) return@withContext false
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val saved = stateStore.load()
         val own = saved?.takeIf { it.isFor(pubky) }
