@@ -1509,6 +1509,45 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an attempt is pending from before it is saved, on every way to pay`() = runTest {
+        val usdt = FakeUsdt(spendable = 9_000_000uL)
+        val payments = listOf(
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_000uL) to
+                payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "lightning"),
+            savingsPlan() to payment(onchain, ADDRESS, attemptId = "savings"),
+            usdtPlan(feeCap = 100uL) to usdtPayment("usdt"),
+        )
+
+        payments.forEach { (plan, payment) ->
+            rails.plan = plan
+            val answers = mutableListOf<MethodOutcome?>()
+            lateinit var sut: PaykitWalletPaymentMethod
+            // Asked right before the journal saves the attempt, and again before anything is sent.
+            sut = method(
+                usdt = usdt,
+                isWalletOpen = {
+                    answers += runBlocking { sut.payment(payment.attemptId) }
+                    true
+                },
+            )
+
+            sut.pay(payment)
+
+            assertEquals(setOf<MethodOutcome?>(MethodOutcome.Pending), answers.toSet(), payment.endpoint)
+        }
+    }
+
+    @Test
+    fun `an attempt that couldn't be saved was never sent`() = runTest {
+        val sut = method(isWalletOpen = { false })
+
+        assertFailsWith<MethodException.NotSubmitted> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+
+        assertNull(sut.payment("attempt"))
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
     fun `a paid attempt is read back after a restart`() = runTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
         sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
