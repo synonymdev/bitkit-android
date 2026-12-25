@@ -16,6 +16,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,8 +51,9 @@ class PaykitRequestSender @Inject constructor(
     /**
      * Prepares and sends one request with [send], which asks its [PaykitSendWatch] before it keeps the order and when
      * Paykit refuses it. [onQueued] is given the order when Paykit's answer takes longer than [ANSWER_WAIT], and
-     * [onEnd] is told how the send ended, also once its screen is gone. Neither is called for one the user left before
-     * its order was kept.
+     * [onEnd] is told how the send ended, also once its screen is gone: with the order as it was kept when the send may
+     * have gone out, but ended without Paykit's answer. Neither is called for one the user left before its order was
+     * kept.
      */
     fun start(
         send: suspend (PaykitSendWatch) -> PaykitSentRequest,
@@ -60,7 +62,7 @@ class PaykitRequestSender @Inject constructor(
     ): PaykitRequestSend {
         val started = PaykitRequestSend()
         // On its own, as a call to the node can't be canceled: without a network it waits for its remote store.
-        val sending = scope.async { send(started).also { started.mayKeep(it) } }
+        val sending = scope.async { send(started).also { started.onKept(it) } }
         sending.invokeOnCompletion {
             when (it) {
                 null -> Unit
@@ -69,7 +71,7 @@ class PaykitRequestSender @Inject constructor(
                 else -> started.kept.completeExceptionally(it)
             }
         }
-        val limit = scope.launch { started.kept.completeExceptionally(awaitLimit()) }
+        val limit = scope.launch { started.end(awaitLimit()) }
         started.kept.invokeOnCompletion {
             limit.cancel()
             if (it != null) sending.cancel()
@@ -79,20 +81,25 @@ class PaykitRequestSender @Inject constructor(
                 val order = started.kept.await()
                 val isAnswered = withTimeoutOrNull(ANSWER_WAIT) { sending.join() } != null
                 if (!isAnswered && started.markTold()) onQueued(order)
-                answer(sending)
+                answer(sending) ?: order
             }
             onEnd(result)
         }
         return started
     }
 
-    // Nothing here cancels a send whose order is kept. One canceled all the same, as by a time limit within it, may
-    // have gone out, so it ends like one whose wallet closed: its order stays listed, and no one is told to try again.
-    private suspend fun answer(sending: Deferred<PaykitSentRequest>): PaykitSentRequest = try {
+    // Null when the wallet closed during the send, which may have gone out: its order stays listed, and a second try
+    // could be a second request. Nothing here cancels a send whose order is kept, so one canceled all the same, as by a
+    // time limit within it, ended like that too.
+    private suspend fun answer(sending: Deferred<PaykitSentRequest>): PaykitSentRequest? = try {
         sending.await()
     } catch (e: CancellationException) {
         currentCoroutineContext().ensureActive()
-        throw WalletException.Closed().apply { initCause(e) }
+        Logger.warn("Canceled a Paykit request's send after its order was kept", e, context = TAG)
+        null
+    } catch (e: WalletException.Closed) {
+        Logger.warn("Closed the Paykit wallet during a request's send", e, context = TAG)
+        null
     }
 
     private suspend fun awaitLimit(): PaykitRequestsError {
@@ -105,12 +112,18 @@ class PaykitRequestSender @Inject constructor(
 
 /** What the wallet asks about a request it sends, as its user can leave meanwhile. */
 interface PaykitSendWatch {
-    /** Asked right before [order] is kept: when this says no, nothing may be kept or sent. */
-    fun mayKeep(order: PaykitSentRequest): Boolean
+    /**
+     * Asked right before the order is kept: when this says no, nothing may be kept or sent. After a yes the send goes
+     * on, whether or not the user leaves.
+     */
+    fun mayKeep(): Boolean
+
+    /** Told once [order] is kept. Nothing is told for one that can't be: its error ends the send, with nothing sent. */
+    fun onKept(order: PaykitSentRequest)
 
     /**
      * Asked once Paykit refused the request whose order is kept: whether the order may just go, as the user still waits
-     * for the answer. One the user left behind, or saw as queued, stays listed as failed.
+     * for the answer. One the user left behind, or saw as queued, stays, as failed.
      */
     fun mayDrop(): Boolean
 }
@@ -118,18 +131,30 @@ interface PaykitSendWatch {
 /** A payment request or subscription proposal on its way out, see [PaykitRequestSender]. */
 class PaykitRequestSend internal constructor() : PaykitSendWatch {
     private enum class Told { NOTHING, ON_ITS_WAY, REFUSED }
+    private enum class Preparation { RUNNING, ENDED, DONE }
 
     /** Completed once, by whichever comes first: the order that is kept, or what ends the send before that. */
     internal val kept = CompletableDeferred<PaykitSentRequest>()
     private val told = AtomicReference(Told.NOTHING)
+    private val preparation = AtomicReference(Preparation.RUNNING)
 
-    override fun mayKeep(order: PaykitSentRequest): Boolean = kept.complete(order)
+    override fun mayKeep(): Boolean = preparation.compareAndSet(Preparation.RUNNING, Preparation.DONE)
+
+    override fun onKept(order: PaykitSentRequest) {
+        kept.complete(order)
+    }
 
     override fun mayDrop(): Boolean = told.compareAndSet(Told.NOTHING, Told.REFUSED)
 
+    /** Ends it with [reason] while it is only prepared. Returns whether that is so. */
+    internal fun end(reason: Exception): Boolean =
+        preparation.compareAndSet(Preparation.RUNNING, Preparation.ENDED).also {
+            if (it) kept.completeExceptionally(reason)
+        }
+
     /** The user goes back. Returns whether that ended it with nothing sent; one whose order is kept goes on. */
     fun leave(): Boolean {
-        if (kept.completeExceptionally(CancellationException("The user left"))) return true
+        if (end(CancellationException("The user left"))) return true
         markTold()
         return false
     }

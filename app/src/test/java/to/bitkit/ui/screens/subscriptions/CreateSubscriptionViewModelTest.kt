@@ -13,6 +13,7 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -83,9 +84,10 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
     private val changes = MutableSharedFlow<Unit>()
     private val requests = mock<PaykitWalletRequests> { on { changes } doReturn changes }
+    private val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn MutableStateFlow(emptyList())
-        on { signIn } doReturn MutableStateFlow(null)
+        on { signIn } doReturn signIn
     }
     private val eligible = PaykitPaymentRequestTargets(
         targets = listOf(PaykitPaymentRequestTarget(PAYER)),
@@ -133,6 +135,21 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
         this,
         viewModelFactory { initializer { createSut() } },
     )[CreateSubscriptionViewModel::class]
+
+    /** The wallet keeps the order of the proposal, as it still may. */
+    private fun PaykitSendWatch.keep() {
+        assertTrue(mayKeep())
+        onKept(sent)
+    }
+
+    /** The wallet keeps the order of each proposal, and then waits for Paykit's answer, one of [paykit] each. */
+    private suspend fun keepsThenAwaits(vararg paykit: CompletableDeferred<PaykitSentRequest>) {
+        val answers = ArrayDeque(paykit.toList())
+        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<PaykitSendWatch>(2).keep()
+            answers.removeFirst().await()
+        }
+    }
 
     /** Android's decoder gives a bitmap that compresses to one byte. */
     private inline fun withIcon(block: () -> Unit) {
@@ -195,7 +212,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal still goes out after its sheet closed, and a notice says so`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
@@ -215,7 +232,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal Paykit doesn't answer shows as queued after five seconds, and then as it is listed`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             throw WalletException.NotJoined()
         }
@@ -234,7 +251,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
             assertEquals(sent.toSubscription(), sut.uiState.value.created)
             expectNoEvents()
 
-            changes.emit(Unit)
+            // The wallet told of the refused order before the screen had one to look for.
             gate.complete(Unit)
             advanceUntilIdle()
 
@@ -248,7 +265,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal told as queued once is not told so again when it was sent`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
@@ -268,22 +285,84 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a proposal Paykit could not send after its sheet closed is never told as queued`() = test {
-        val gate = CompletableDeferred<Unit>()
-        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
-            gate.await()
-            sent.copy(status = PaykitSentRequest.Status.FAILED)
+        val refused = CompletableDeferred<PaykitSentRequest>()
+        val undelivered = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(refused, undelivered)
+        repeat(2) {
+            val store = ViewModelStore()
+            store.sut().create(draft, PAYER)
+            store.clear()
         }
-        val store = ViewModelStore()
-        store.sut().create(draft, PAYER)
 
         ToastEventBus.events.test {
-            store.clear()
-            gate.complete(Unit)
+            refused.completeExceptionally(WalletException.NotJoined())
+            undelivered.complete(sent.copy(status = PaykitSentRequest.Status.FAILED))
             advanceUntilIdle()
 
-            assertEquals(Toast.ToastType.ERROR, awaitItem().type)
+            repeat(2) { assertEquals(Toast.ToastType.ERROR, awaitItem().type) }
+            expectNoEvents()
         }
+    }
+
+    @Test
+    fun `a proposal whose wallet closed during the send shows as queued, so it isn't proposed twice`() = test {
+        val paykit = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(paykit)
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER)
+            advanceTimeBy(1.seconds)
+            paykit.completeExceptionally(WalletException.Closed())
+            runCurrent()
+
+            expectNoEvents()
+        }
+        assertEquals(sent.toSubscription(), sut.uiState.value.created)
+        assertFalse(sut.uiState.value.isCreating)
+
+        val found = sent.copy(status = PaykitSentRequest.Status.REQUESTED)
+        whenever(requests.sentRequests()).thenReturn(listOf(found))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(found.toSubscription(), sut.uiState.value.created)
+    }
+
+    @Test
+    fun `a sign-out or another sign-in is told nothing of a proposal sent before it`() = test {
+        val signOut = CompletableDeferred<PaykitSentRequest>()
+        val another = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(signOut, another)
+        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
+            signIn.value = PubkySignIn("alice", generation = 1L)
+            val store = ViewModelStore()
+            store.sut().create(draft, PAYER)
+
+            ToastEventBus.events.test {
+                store.clear()
+                signIn.value = next
+                // Past the notice that it is queued.
+                advanceTimeBy(6.seconds)
+                refused.completeExceptionally(WalletException.NotJoined())
+                advanceUntilIdle()
+
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
+    fun `a proposal being sent keeps the icon it is sent with`() = test {
+        whenever(context.contentResolver).thenReturn(mock())
+        whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        sut.create(draft, PAYER)
+
+        withIcon { sut.loadIcon(mock()) }
+
+        assertNull(sut.uiState.value.iconUri)
+        assertFalse(sut.uiState.value.isLoadingIcon)
+        sut.leaveProposal()
     }
 
     @Test
@@ -339,7 +418,7 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     fun `a proposal left for its details once its order is kept goes on, and can't be sent twice`() = test {
         val gate = CompletableDeferred<Unit>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(2).mayKeep(sent))
+            it.getArgument<PaykitSendWatch>(2).keep()
             gate.await()
             sent
         }
@@ -389,8 +468,6 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a proposal goes out only in the sign-in it was begun in, and ends quietly after it`() = test {
-        val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
-        whenever(pubkyRepo.signIn).thenReturn(signIn)
         val answers = mutableListOf<Boolean>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
             val isCurrent = it.getArgument<() -> Boolean>(3)

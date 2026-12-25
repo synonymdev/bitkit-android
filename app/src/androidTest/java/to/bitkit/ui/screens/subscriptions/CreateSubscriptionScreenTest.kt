@@ -69,6 +69,7 @@ class CreateSubscriptionScreenTest {
                     frequency = frequency,
                     selectedIconUri = null,
                     isLoadingIcon = isLoadingIcon,
+                    isCreating = false,
                     onAmountClick = {},
                     onClickMethod = { clickedMethod = it },
                     onNameChange = { name = it },

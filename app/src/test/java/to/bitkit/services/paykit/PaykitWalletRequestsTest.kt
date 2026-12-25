@@ -3239,6 +3239,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `an order that can't be saved is never told as kept, and doesn't reach Paykit`() = runTest {
+        assertTrue(File(folder.root, "sent.json.tmp").mkdir())
+        val send = PaykitRequestSend()
+
+        assertFailsWith<Exception> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), send) }
+
+        assertFalse(send.kept.isCompleted)
+        assertTrue(orders.load().isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a request is listed as being sent once its order is kept, and goes out once also when the user leaves`() =
         runTest {
             val paykit = CompletableDeferred<Unit>()
@@ -3284,7 +3296,8 @@ class PaykitWalletRequestsTest {
                     null,
                     emptyList(),
                     object : PaykitSendWatch {
-                        override fun mayKeep(order: PaykitSentRequest) = true
+                        override fun mayKeep() = true
+                        override fun onKept(order: PaykitSentRequest) = assertEquals(orders.load().single(), order)
                         override fun mayDrop() = false
                     },
                 )

@@ -52,12 +52,14 @@ import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRequestSender
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSendWatch
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
@@ -95,7 +97,11 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
     private val currencyState = MutableStateFlow(CurrencyState())
     private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn currencyState }
-    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { contacts } doReturn MutableStateFlow(emptyList())
+        on { signIn } doReturn signIn
+    }
     private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
     private val receivingMethods = MutableStateFlow(listOf(LIGHTNING, ONCHAIN))
     private val lightningInboundSats = MutableStateFlow<ULong?>(null)
@@ -146,7 +152,9 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     private suspend fun keepsThenAwaits(vararg paykit: CompletableDeferred<PaykitSentRequest>) {
         val answers = ArrayDeque(paykit.toList())
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
-            assertTrue(it.getArgument<PaykitSendWatch>(5).mayKeep(kept))
+            val watch = it.getArgument<PaykitSendWatch>(5)
+            assertTrue(watch.mayKeep())
+            watch.onKept(kept)
             answers.removeFirst().await()
         }
     }
@@ -537,7 +545,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertEquals(kept, sut.uiState.value.sent)
                 expectNoEvents()
 
-                changes.emit(Unit)
+                // The wallet told of the refused order before the screen had one to look for.
                 paykit.completeExceptionally(WalletException.NotJoined())
                 advanceUntilIdle()
 
@@ -572,6 +580,28 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out or another sign-in is told nothing of a request sent before it`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val signOut = CompletableDeferred<PaykitSentRequest>()
+        val another = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(signOut, another)
+        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
+            signIn.value = PubkySignIn("alice", generation = 1L)
+            val store = ViewModelStore()
+
+            ToastEventBus.events.test {
+                store.filledIn().send()
+                store.clear()
+                signIn.value = next
+                refused.completeExceptionally(WalletException.NotJoined())
+                advanceUntilIdle()
+
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
     fun `a request that may have gone out is shown as it is kept, without a retry hint`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val kept = PaykitSentRequest(
@@ -598,21 +628,45 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet that closed during the send reports nothing, as its request may have gone out`() = test {
+    fun `a request whose wallet closed during the send shows as queued, so it isn't sent twice`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val paykit = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(paykit)
+        val sut = ViewModelStore().filledIn()
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceTimeBy(1.seconds)
+            paykit.completeExceptionally(WalletException.Closed())
+            runCurrent()
+
+            expectNoEvents()
+        }
+        assertEquals(kept, sut.uiState.value.sent)
+        assertFalse(sut.uiState.value.isSending)
+
+        val found = kept.copy(status = PaykitSentRequest.Status.REQUESTED)
+        whenever(requests.sentRequests()).thenReturn(listOf(found))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a request whose wallet closed before its order was kept can be sent again`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { throw WalletException.Closed() }
-        val sut = createSut()
-        sut.start(PAYER)
-        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
-        sut.toggleMethod(PaykitPaymentOption.Savings)
+            .doSuspendableAnswer { throw PaykitWalletClosedError() }
+        val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
             sut.send()
             advanceUntilIdle()
 
-            expectNoEvents()
+            assertEquals(TRY_AGAIN, awaitItem().description)
         }
+        assertNull(sut.uiState.value.sent)
         assertFalse(sut.uiState.value.isSending)
     }
 

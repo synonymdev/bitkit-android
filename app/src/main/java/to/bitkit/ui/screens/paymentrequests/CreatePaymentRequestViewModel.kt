@@ -5,7 +5,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.ListEndpoint
-import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -80,7 +79,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val targetsRepo: PaykitRequestTargetsRepo,
     private val clock: Clock,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
     receivingMethods: PaykitReceivingMethodsRepo,
 ) : ViewModel() {
     companion object {
@@ -202,16 +201,19 @@ class CreatePaymentRequestViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(isSending = true) }
+        // Whoever signs in meanwhile has nothing to do with it, so they aren't told how it ended.
+        val signIn = pubkyRepo.signIn.value
         sending = sender.start(
             send = { watch -> sendRequest(state, payer, watch) },
             onQueued = ::show,
             onEnd = { result ->
                 result.onSuccess { show(it) }.onFailure {
                     Logger.error("Failed to send payment request", it, context = TAG)
-                    // A wallet that closed during the send may have sent it, and its order stays listed.
-                    if (it !is WalletException.Closed) showSendError(it)
+                    if (pubkyRepo.signIn.value == signIn) showSendError(it)
                     _uiState.update { state -> state.copy(isSending = false) }
                 }
+                // Paykit can refuse it just before it is shown as queued.
+                refreshSent()
             },
         )
     }
