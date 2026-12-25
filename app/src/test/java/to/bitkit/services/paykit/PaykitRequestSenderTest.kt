@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -163,6 +164,27 @@ class PaykitRequestSenderTest : BaseUnitTest() {
         assertEquals(1, queued.size)
         assertEquals(3, ends.size)
         ends.forEach { assertIs<PaykitRequestsError.RecipientUnavailable>(it.exceptionOrNull()) }
+    }
+
+    @Test
+    fun `a send canceled from within once its order is kept ends as one that may have gone out`() = test {
+        val answers = List(2) { CompletableDeferred<PaykitSentRequest>() }
+
+        start(answers[0])
+        answers[0].cancel()
+        runCurrent()
+        assertIs<WalletException.Closed>(ends.single().exceptionOrNull())
+        assertTrue(queued.isEmpty())
+
+        start(answers[1])
+        advanceTimeBy(6.seconds)
+        answers[1].cancel()
+        advanceUntilIdle()
+
+        assertIs<WalletException.Closed>(ends.last().exceptionOrNull())
+        assertEquals(2, ends.size)
+        assertEquals(1, queued.size)
+        assertTrue(mayDrop.isEmpty())
     }
 
     @Test

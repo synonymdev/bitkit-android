@@ -1,9 +1,13 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,11 +79,20 @@ class PaykitRequestSender @Inject constructor(
                 val order = started.kept.await()
                 val isAnswered = withTimeoutOrNull(ANSWER_WAIT) { sending.join() } != null
                 if (!isAnswered && started.markTold()) onQueued(order)
-                sending.await()
+                answer(sending)
             }
             onEnd(result)
         }
         return started
+    }
+
+    // Nothing here cancels a send whose order is kept. One canceled all the same, as by a time limit within it, may
+    // have gone out, so it ends like one whose wallet closed: its order stays listed, and no one is told to try again.
+    private suspend fun answer(sending: Deferred<PaykitSentRequest>): PaykitSentRequest = try {
+        sending.await()
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        throw WalletException.Closed().apply { initCause(e) }
     }
 
     private suspend fun awaitLimit(): PaykitRequestsError {
