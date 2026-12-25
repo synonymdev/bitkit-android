@@ -26,6 +26,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -75,8 +77,8 @@ class RingSignInRepo @Inject constructor(
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
-                // Once Ring removed Bitkit, only its new approval signs in, never the key it shares.
-                if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.isRemovedByRing(pubky)) {
+                // Once Ring is known to have to approve Bitkit, only that signs in, never the key it shares.
+                if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
                     val isLeftToRing = leaveToRing() ?: return@runSuspendCatching null
@@ -225,13 +227,20 @@ class RingSignInRepo @Inject constructor(
 
     // An identity Ring had removed Bitkit from was disconnected until now.
     private suspend fun openApproved(open: suspend () -> Unit = { paykitWalletService.startIfInUse() }) {
+        // This approval can end as the one before did.
+        pubkyRepo.askAgainForRevocation()
         if (pubkyRepo.currentSignIn() == null) pubkyRepo.restoreSessionIfNeeded()
         open()
     }
 
     // Null when the approved sign-in ended before it was used, as in a wipe.
     private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean? {
-        if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
+        when (paykitWalletService.checkApproval(pubky)) {
+            RingApproval.STANDING -> Unit
+            RingApproval.ENDED -> throw RingSignInError()
+            RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+            null -> return null
+        }
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         pubkyRepo.completeRingAdoption()
         paykitWalletService.startIfInUse()

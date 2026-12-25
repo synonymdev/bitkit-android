@@ -112,12 +112,14 @@ import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitRingGrant
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
@@ -3417,13 +3419,319 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
 
-    // The session no longer works, so the key ring shares signs in again.
-    private suspend fun restoreRingIdentity() {
+    @Test
+    fun `a sign-in the user ended in ring stays ended over restarts, and the user is told once`() = test {
+        var isRemoved = false
+        val ringPubky = stubManagedByRing()
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenAnswer { isRemoved }
+        whenever(paykitWalletService.onSignInRevoked(ringPubky)).thenAnswer { isRemoved = true }
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+
+        restoreRingIdentity(unauthorized())
+
+        assertNull(sut.publicKey.value)
+        assertTrue(sut.sessionRestorationFailed.value)
+        assertTrue(sut.hasIdentity())
+        repeat(2) {
+            sut = createSut()
+            sut.awaitInitialization()
+            assertFalse(sut.restoreSessionIfNeeded())
+            assertNull(sut.publicKey.value)
+            assertFalse(sut.sessionRestorationFailed.value)
+        }
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+        verifyBlocking(pubkyService, times(1)) { importSession(any()) }
+        verifyBlocking(pubkyService, times(1)) { isGrantOver(any()) }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+
+        // Ring approved it again.
+        isRemoved = false
+        whenever(paykitWalletService.isManagedByRing(ringPubky)).thenReturn(false)
+        assertTrue(sut.restoreSessionIfNeeded())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
+    }
+
+    @Test
+    fun `a sign-in that came back is asked about again in the same run, as is a forgotten one`() = test {
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+        restoreRingIdentity(unauthorized())
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
+        // Ring approved it again.
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("stale_session")
+        assertTrue(sut.restoreSessionIfNeeded())
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("stale_session")
+        repeat(2) { assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure) }
+        verifyBlocking(paykitWalletService, times(2)) { onSignInRevoked(ringPubky) }
+
+        assertTrue(sut.signOut().isSuccess)
+        // As a wallet backup brings it back.
+        stubAdoptedRingSource()
+        assertFalse(sut.restoreSessionIfNeeded())
+        verifyBlocking(paykitWalletService, times(3)) { onSignInRevoked(ringPubky) }
+    }
+
+    @Test
+    fun `a refusal without proof keeps the session of a pubky ring manages, and is asked about once a start`() = test {
+        stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(false)
+
+        restoreRingIdentity(unauthorized())
+        for (start in 1..2) {
+            assertFalse(sut.restoreSessionIfNeeded())
+            assertNull(sut.publicKey.value)
+            assertTrue(sut.sessionRestorationFailed.value)
+            verifyBlocking(pubkyService, times(start)) { isGrantOver("stale_session") }
+            sut = createSut()
+            sut.awaitInitialization()
+        }
+
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
+        verifyBlocking(keychain, never()) { delete(any()) }
+
+        // The clock is right again.
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("stale_session")
+        assertTrue(sut.restoreSessionIfNeeded())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `a refusal without proof that passed hides no revoke later in the same run`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
+        // The clock is wrong for a while.
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(false)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("test_secret")
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+    }
+
+    @Test
+    fun `a sign-in that an approval renews can end later in the same run`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(false)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+
+        whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(RingApproval.STANDING)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+
+        // The approval was used, and the user ends the sign-in after that.
+        whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(null)
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+    }
+
+    // It can have waited while Ring was in front or Bitkit closed.
+    @Test
+    fun `an approval that waited signs in, whatever refused the session before, only while it stands`() = test {
+        val ringPubky = stubManagedByRing()
+        val refusals = listOf(unauthorized(), AppError(PubkyException.Identity("restore grant session (HTTP 404)")))
+        for (refusal in refusals) {
+            for (approval in RingApproval.entries) {
+                clearInvocations(pubkyService)
+                whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(approval)
+                val isStanding = approval == RingApproval.STANDING
+
+                restoreRingIdentity(refusal)
+
+                assertEquals(VALID_SELF_KEY.takeIf { isStanding }, sut.publicKey.value, "$approval")
+                assertEquals(!isStanding, sut.sessionRestorationFailed.value, "$approval")
+                assertTrue(sut.hasIdentity())
+                verifyBlocking(pubkyService, times(if (isStanding) 1 else 0)) { signIn("ring_secret") }
+                verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
+            }
+
+            // The next try asks again.
+            whenever(paykitWalletService.checkApproval(ringPubky)).thenReturn(RingApproval.STANDING)
+            assertTrue(sut.restoreSessionIfNeeded())
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        }
+    }
+
+    // Ring can approve a new app before Bitkit found that the user had ended the sign-in before.
+    @Test
+    fun `an old session that is over ends no app ring approved since, whose own session tells`() = test {
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+        whenever(paykitWalletService.ringGrant(ringPubky)).thenReturn(PaykitRingGrant("app_session", "0102"))
+        for ((isStanding, signIns) in listOf(null to 0, true to 1)) {
+            whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(isStanding)
+
+            restoreRingIdentity(unauthorized())
+
+            assertEquals(VALID_SELF_KEY.takeIf { isStanding == true }, sut.publicKey.value)
+            verifyBlocking(pubkyService, times(signIns)) { signIn("ring_secret") }
+            verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
+        }
+
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+        verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
+
+        // The user ends that one, too, still in the same run.
+        whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(false)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
+        restoreRingIdentity(unauthorized())
+        assertNull(sut.publicKey.value)
+        verifyBlocking(paykitWalletService, times(2)) { onSignInRevoked(ringPubky) }
+        verifyBlocking(pubkyService, times(1)) { signIn(any()) }
+    }
+
+    @Test
+    fun `the user's tap asks again whether ring ended the sign-in`() = test {
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(false)
+        restoreRingIdentity(unauthorized())
+
+        whenever(pubkyService.isGrantOver("stale_session")).thenReturn(true)
+        assertFalse(sut.restoreSessionIfNeeded())
+        verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
+
+        sut.askAgainForRevocation()
+        repeat(2) { assertFalse(sut.restoreSessionIfNeeded()) }
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+        verifyBlocking(pubkyService, times(2)) { isGrantOver("stale_session") }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `only a refusal with 401 has the homeserver asked, and an outage is waited for`() = test {
+        stubManagedByRing()
+        val refusals = listOf(
+            "restore Pubky grant session (HTTP 404)",
+            "restore Pubky grant session (authentication failure)",
+        )
+        for (reason in refusals) {
+            restoreRingIdentity(AppError(PubkyException.Identity(reason)))
+            assertNull(sut.publicKey.value, reason)
+            assertFalse(sut.awaitsSession.value, reason)
+        }
+
+        restoreRingIdentity(AppError(PubkyException.Transport("offline")))
+        assertNull(sut.publicKey.value)
+        assertTrue(sut.awaitsSession.value)
+
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("stale_session")
+        assertTrue(sut.restoreSessionIfNeeded())
+        verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
+    }
+
+    @Test
+    fun `a pubky ring shares but doesn't manage, or bitkit made, signs in again after a refusal`() = test {
+        stubManagedByRing(isManaged = false)
+        restoreRingIdentity(unauthorized())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { signIn("ring_secret") }
+
+        adoptedSource = null
+        whenever(paykitWalletService.ringPubky()).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        sut = createSut()
+        sut.awaitInitialization()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { signIn("local_secret") }
+
+        verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
+    }
+
+    @Test
+    fun `a refused save signs a pubky ring manages in again only while its sign-in stands`() = test {
+        verifyRenewsOnlyStandingSignIn(isSetupPending = false) { saveNewProfile() }
+    }
+
+    @Test
+    fun `saving an unfinished profile signs a pubky ring manages in again only while its sign-in stands`() = test {
+        verifyRenewsOnlyStandingSignIn(isSetupPending = true) {
+            sut.createIdentity("New", "", emptyList(), emptyList(), null)
+        }
+    }
+
+    private suspend fun verifyRenewsOnlyStandingSignIn(isSetupPending: Boolean, save: suspend () -> Result<*>) {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = isSetupPending
+        stubAdoptedRingSource()
+        stubRingCredential()
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw AppError(PubkyException.Identity("Missing capabilities")) }
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+
+        assertTrue(save().isFailure)
+        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
+        verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
+
+        whenever(pubkyService.importSession("test_secret")).thenAnswer { throw unauthorized() }
+        repeat(2) { assertTrue(save().isFailure) }
+        verifyBlocking(pubkyService, times(1)) { signIn(any()) }
+        verifyBlocking(pubkyService, times(1)) { isGrantOver("test_secret") }
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+    }
+
+    @Test
+    fun `the wallet's wider session of a pubky ring manages is only signed in while the one before stands`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
+        clearInvocations(pubkyService)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+        verifyBlocking(pubkyService) { importSession("test_secret") }
+        verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
+
+        whenever(pubkyService.importSession("test_secret")).thenAnswer { throw unauthorized() }
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        verifyBlocking(paykitWalletService) { onSignInRevoked(ringPubky) }
+
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
+        assertEquals(
+            PubkySignInEndedError,
+            sut.ensureDispatchSession("ring_secret") { true }.exceptionOrNull(),
+        )
+        verifyBlocking(pubkyService, times(1)) { ensureDispatchSession(any()) }
+        verifyBlocking(pubkyService, times(2)) { importSession(any()) }
+    }
+
+    private fun unauthorized() = AppError(PubkyException.Identity("restore Pubky grant session (HTTP 401)"))
+
+    private fun stubManagedByRing(isManaged: Boolean = true): String {
+        val ringPubky = VALID_SELF_KEY.removePrefix("pubky")
+        whenever(paykitWalletService.ringPubky()).thenReturn(ringPubky)
+        whenever(paykitWalletService.isManagedByRing(ringPubky)).thenReturn(isManaged)
+        return ringPubky
+    }
+
+    // The session no longer works. Unless ring manages the pubky, the key it shares signs in again.
+    private suspend fun restoreRingIdentity(refusal: Exception = TestAppError("Expired")) {
         val session = "stale_session"
         stubAdoptedRingSource()
         val ringPubky = stubRingCredential()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(session)
-        whenever(pubkyService.importSession(session)).thenAnswer { throw TestAppError("Expired") }
+        doAnswer { throw refusal }.whenever(pubkyService).importSession(session)
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(ringPubky)))
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
             .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Ring User")))

@@ -127,25 +127,30 @@ class ProfileViewModel @Inject constructor(
     val effects = _effects.asSharedFlow()
 
     /**
-     * Loads the profile again, on the user's tap. Once Pubky Ring removed Bitkit from it, Ring is asked to approve
-     * Bitkit again instead. While that waits, another tap opens Ring again with the same request.
+     * Loads the profile again, on the user's tap. Once Pubky Ring removed Bitkit from it, which the load can find, Ring
+     * is asked to approve Bitkit again. While that waits, another tap opens Ring again with the same request.
      */
     fun retry() {
         reconnectJob?.cancel()
         reconnectJob = viewModelScope.launch {
-            ringSignInRepo.reconnectRemoved()
-                .onSuccess { isRemoved -> if (!isRemoved) loadProfile() }
-                .onFailure {
-                    Logger.error("Failed to connect a profile Ring removed Bitkit from", it, context = TAG)
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.profile__auth_error_title),
-                        description = it.toastDescription(context),
-                        waitsForUnlock = true,
-                    )
-                }
+            if (reconnectRemoved()) return@launch
+            pubkyRepo.askAgainForRevocation()
+            loadProfile()
+            profileLoadJob?.join()
+            reconnectRemoved()
         }
     }
+
+    // False when Ring didn't remove Bitkit.
+    private suspend fun reconnectRemoved(): Boolean = ringSignInRepo.reconnectRemoved().onFailure {
+        Logger.error("Failed to connect a profile Ring removed Bitkit from", it, context = TAG)
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.profile__auth_error_title),
+            description = it.toastDescription(context),
+            waitsForUnlock = true,
+        )
+    }.getOrDefault(true)
 
     /** The user is back on the profile. Pubky Ring may have shared or removed the pubky's key meanwhile. */
     fun onResume() = resumes.update { it + 1 }

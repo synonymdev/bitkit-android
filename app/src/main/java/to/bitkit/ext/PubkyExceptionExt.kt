@@ -6,11 +6,21 @@ import to.bitkit.services.PubkySessionIdentityError
 /** bitkit-core's error for a social v1 profile link that is not an http(s) URL (`pubky/profile_json.rs`). */
 private const val NON_WEB_PROFILE_LINK_REASON = "Pubky profile link URL must be a canonical http or https URL"
 
+/** How bitkit-core ends the reason of a refusal that the homeserver answered with 401 (`pubky/errors.rs`). */
+private const val UNAUTHORIZED_REASON_SUFFIX = "(HTTP 401)"
+
 private inline fun Throwable.anyCause(predicate: (Throwable) -> Boolean): Boolean =
     generateSequence(this) { it.cause }.any(predicate)
 
 /** The session or key can't do this: a missing, expired or foreign grant, or a key that does not match it. */
 fun Throwable.isPubkyIdentityError(): Boolean = anyCause { it is PubkyException.Identity }
+
+/**
+ * The homeserver doesn't take the session any more. That alone doesn't say why: the session was ended, or this phone's
+ * clock is off.
+ */
+fun Throwable.isPubkySessionUnauthorized(): Boolean =
+    anyCause { it is PubkyException.Identity && it.reason.endsWith(UNAUTHORIZED_REASON_SUFFIX) }
 
 /** The homeserver answered that the session is none, or can't do what was asked, unlike when it gave no answer. */
 fun Throwable.isPubkySessionRefused(): Boolean = anyCause {

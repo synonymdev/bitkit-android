@@ -91,6 +91,25 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertTrue(next.isReplacement)
         // One removed for real after it opened again is named.
         assertEquals("0102", next.after(given.replaced().removed()).removedAppId)
+        assertEquals("0102", next.after(given.replaced().revoked()).removedAppId)
+    }
+
+    @Test
+    fun `that ring manages an identity stays known with the next enrollment, until bitkit signs for it`() = test {
+        val given = PaykitEnrollmentState("aa", "bb", "cc", "0102", PaykitEnrollmentState.SCOPES, IDENTITY)
+        val next = PaykitEnrollmentState.fresh(IDENTITY)
+        assertFalse(next.after(null).isManagedByRing)
+        assertFalse(next.after(given.removed()).isManagedByRing)
+        val signedOut = given.withRingSession("session").withoutRingSession()
+        for (earlier in listOf(signedOut, given.signedElsewhere(), next.revoked())) {
+            assertTrue(next.after(earlier).isManagedByRing)
+        }
+        val ended = next.after(next.signedElsewhere().revoked())
+        assertEquals(true to false, ended.isManagedByRing to ended.isRemoved)
+
+        stateStore.state = next.signedElsewhere()
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+        assertFalse(assertNotNull(stateStore.state).isManagedByRing)
     }
 
     @Test
