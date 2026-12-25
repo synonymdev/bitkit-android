@@ -1,0 +1,152 @@
+package to.bitkit.onchain
+
+import androidx.datastore.core.CorruptionException
+import com.synonym.bitkitcore.AddressType
+import org.junit.Test
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class OnchainRevealFloorStoreTest : BaseUnitTest() {
+    private companion object {
+        val SEGWIT = OnchainAccount(AddressType.P2WPKH)
+        val TAPROOT = OnchainAccount(AddressType.P2TR)
+        val SERVER_ACCOUNT = OnchainAccount(AddressType.P2WPKH, 1u)
+    }
+
+    private val sut = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData()))
+
+    @Test
+    fun `a wallet the app never opened has no record`() = test {
+        assertNull(sut.load(0))
+    }
+
+    @Test
+    fun `a floor goes up and never down`() = test {
+        val floors = OnchainWalletFloors().raise(SEGWIT, 0u)
+        assertEquals(0u, floors.floorOf(SEGWIT))
+
+        val raised = floors.raise(SEGWIT, 7u).raise(SEGWIT, 3u).raise(SEGWIT, 7u)
+
+        assertEquals(7u, raised.floorOf(SEGWIT))
+        assertNull(raised.floorOf(TAPROOT))
+    }
+
+    @Test
+    fun `floors are kept per wallet, address type and account index`() = test {
+        sut.update(0) { OnchainWalletFloors().raise(SEGWIT, 7u).raise(TAPROOT, 2u).raise(SERVER_ACCOUNT, 5u) }
+        sut.update(1) { OnchainWalletFloors().raise(SEGWIT, 40u) }
+
+        val first = sut.load(0)
+        val second = sut.load(1)
+
+        assertEquals(listOf(7u, 2u, 5u), listOf(SEGWIT, TAPROOT, SERVER_ACCOUNT).map { first?.floorOf(it) })
+        assertEquals(40u, second?.floorOf(SEGWIT))
+        assertNull(second?.floorOf(TAPROOT))
+    }
+
+    @Test
+    fun `an account of an unsupported address type gets no floor`() = test {
+        assertFailsWith<IllegalArgumentException> {
+            sut.update(0) { OnchainWalletFloors().raise(OnchainAccount(AddressType.P2WSH), 1u) }
+        }
+
+        assertNull(sut.load(0))
+    }
+
+    @Test
+    fun `an update returns the new record and null removes it without touching other wallets`() = test {
+        sut.update(1) { OnchainWalletFloors(isStoreCreated = true) }
+
+        val written = sut.update(0) { (it ?: OnchainWalletFloors()).raise(SEGWIT, 7u) }
+        val removed = sut.update(0) { null }
+
+        assertEquals(7u, written?.floorOf(SEGWIT))
+        assertNull(removed)
+        assertNull(sut.load(0))
+        assertEquals(OnchainWalletFloors(isStoreCreated = true), sut.load(1))
+    }
+
+    @Test
+    fun `a required gap never shrinks and an account owes a scan until one that wide covered it`() = test {
+        val required = OnchainWalletFloors().requireGap(50u).requireGap(20u)
+        assertEquals(50u, required.requiredGap)
+        assertEquals(1_000u, required.requireGap(1_000u).requiredGap)
+
+        assertTrue(required.isScanOwed(SEGWIT))
+        assertTrue(required.scanned(49u, listOf(SEGWIT)).isScanOwed(SEGWIT))
+        val scanned = required.scanned(50u, listOf(SEGWIT))
+        assertFalse(scanned.isScanOwed(SEGWIT))
+        assertTrue(scanned.isScanOwed(TAPROOT))
+        assertTrue(scanned.isScanOwed(SERVER_ACCOUNT))
+        assertEquals(50u, scanned.requiredGap)
+
+        assertTrue(scanned.unscanned(SEGWIT).isScanOwed(SEGWIT))
+        val lost = scanned.withLostStore(1_000u)
+        assertTrue(lost.isScanOwed(SEGWIT))
+        assertEquals(1_000u, lost.requiredGap)
+        assertTrue(lost.isStoreCreated)
+        assertEquals(
+            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u, isComplete = false),
+            lostOnchainWalletFloors(1_000u),
+        )
+        assertTrue(scanned.requireGap(1_000u).scanned(50u, listOf(TAPROOT)).isScanOwed(TAPROOT))
+        assertTrue(scanned.requireGap(1_000u).isScanOwed(SEGWIT))
+        assertFalse(scanned.requireGap(50u).isScanOwed(SEGWIT))
+    }
+
+    @Test
+    fun `a record shows whether its wallet had a store`() = test {
+        assertFalse(OnchainWalletFloors().hadStore)
+        assertFalse(OnchainWalletFloors(requestedGap = 200u).hadStore)
+        assertTrue(OnchainWalletFloors(isStoreCreated = true).hadStore)
+        assertTrue(OnchainWalletFloors(walletTag = "tag").hadStore)
+        assertTrue(OnchainWalletFloors().raise(SEGWIT, 0u).hadStore)
+        assertTrue(OnchainWalletFloors(isComplete = false).hadStore)
+    }
+
+    @Test
+    fun `a wallet that requires no gap owes no scan`() = test {
+        val floors = OnchainWalletFloors().raise(SEGWIT, 3u)
+
+        assertFalse(floors.isScanOwed(SEGWIT))
+        assertFalse(floors.isScanOwed(TAPROOT))
+        assertEquals(floors, floors.scanned(20u, listOf(SEGWIT)))
+        assertEquals(floors, floors.requestGap(null))
+        assertEquals(200u, floors.requestGap(200u).requestGap(20u).requestedGap)
+    }
+
+    @Test
+    fun `the file keeps what was written`() = test {
+        val written = OnchainRevealFloorData(
+            mapOf(
+                "0" to OnchainWalletFloors(isStoreCreated = true, isComplete = false)
+                    .raise(SEGWIT, 7u)
+                    .requireGap(1_000u)
+                    .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
+                    .requestGap(200u),
+                "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
+            )
+        )
+        val bytes = ByteArrayOutputStream().also { OnchainRevealFloorSerializer.writeTo(written, it) }.toByteArray()
+
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(bytes))
+
+        assertEquals(written, read)
+    }
+
+    @Test
+    fun `a file that cannot be read is reported as corrupt and not read as empty`() = test {
+        listOf("", "{", "[]", """{"wallets":{"0":{"floors":{"nativeSegwit:0":-1}}}}""").forEach { content ->
+            assertFailsWith<CorruptionException>(content) {
+                OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
+            }
+        }
+    }
+}
