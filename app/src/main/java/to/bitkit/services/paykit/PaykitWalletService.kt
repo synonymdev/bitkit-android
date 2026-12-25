@@ -2331,8 +2331,6 @@ class PaykitWalletService @Inject constructor(
         // The identity still lists it, so what it sent can be paid.
         state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         if (ringPubky == null) return stateStore.save(state)
-        // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
-        state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.withoutRingSession())
         // Not awaited: it waits for this start.
         scope.launch { disconnectRemoved(state, ringPubky) }
