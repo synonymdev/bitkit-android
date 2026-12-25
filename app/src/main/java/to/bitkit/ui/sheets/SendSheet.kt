@@ -365,6 +365,9 @@ private fun NavController.leavePayableScreens() {
 }
 
 private fun NavController.leaveSendApproval(isUsdtBusy: Boolean) {
+    // An error goes with its send. The USDT review it covered can't tell whether its payment is under way, so it stays.
+    val hadError = currentDestination?.hasRoute<SendRoute.Error>() == true
+    if (hadError) popBackStack()
     val shown = currentDestination ?: return
     when {
         // Every other Savings payment waits for as long as a pending one asks for an approval.
@@ -377,7 +380,7 @@ private fun NavController.leaveSendApproval(isUsdtBusy: Boolean) {
             shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
 
         // A payment under way ends with its review, which then stays to show the result.
-        shown.hasRoute<SendRoute.UsdtReview>() && !isUsdtBusy -> popBackStack()
+        shown.hasRoute<SendRoute.UsdtReview>() && !isUsdtBusy && !hadError -> popBackStack()
     }
 }
 

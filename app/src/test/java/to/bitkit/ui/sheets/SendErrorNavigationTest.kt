@@ -216,7 +216,7 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `another payment leaves no earlier QuickPay or withdrawal behind`() {
+    fun `another payment leaves no earlier QuickPay, withdrawal or error behind`() {
         setContent(SendRoute.Recipient)
         val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
             SendRoute.Confirm to { navigateToSendConfirm() },
@@ -229,6 +229,9 @@ class SendErrorNavigationTest {
             listOf(SendRoute.QuickPay),
             listOf(SendRoute.WithdrawConfirm),
             listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+            listOf(SendRoute.Error()),
+            listOf(SendRoute.Confirm, SendRoute.Error()),
+            listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L), SendRoute.Error()),
         )
         for (earlier in shown) {
             for ((payment, open) in payments) {
@@ -423,6 +426,7 @@ class SendErrorNavigationTest {
         val coverings = listOf(
             listOf(SendRoute.Confirm, SendRoute.CoinSelection),
             listOf(SendRoute.Confirm),
+            listOf(SendRoute.Error()),
         )
         for (covering in coverings) {
             show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
