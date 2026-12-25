@@ -296,6 +296,45 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `no other payment closes the USDT review of a payment under way`() {
+        setContent(SendRoute.Recipient)
+        val stacks = listOf(
+            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.UsdtReview),
+            listOf(SendRoute.UsdtReview),
+            // Coins picked from a review stay below the next one.
+            listOf(SendRoute.Recipient, SendRoute.Confirm, SendRoute.CoinSelection, SendRoute.UsdtReview),
+        )
+        for (screens in stacks) {
+            val payments = mapOf<SendRoute, NavHostController.(Boolean) -> Unit>(
+                SendRoute.Confirm to { navigateToSendConfirm(it) },
+                SendRoute.Amount to { navigateToSendAmount(screens.first(), it) },
+                SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay, it) },
+                SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm, it) },
+            )
+            for ((payment, open) in payments) {
+                for ((later, openLater) in payments) {
+                    show(screens)
+                    val review = navController.currentBackStackEntry?.id
+
+                    composeRule.runOnUiThread { navController.open(true) }
+                    composeRule.waitForIdle()
+
+                    assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, "$payment")
+                    assertEquals(review, navController.previousBackStackEntry?.id, "$payment over $screens")
+
+                    // The covered review doesn't tell any more that its payment is under way.
+                    composeRule.runOnUiThread { navController.openLater(false) }
+                    composeRule.waitForIdle()
+
+                    val name = "$later over $payment and $screens"
+                    assertTrue(navController.currentDestination?.hasRoute(later::class) == true, name)
+                    assertEquals(review, navController.getBackStackEntry(SendRoute.UsdtReview).id, name)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `the USDT review of another payment is a new one`() {
         setContent()
         show(listOf(SendRoute.UsdtReview))

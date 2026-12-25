@@ -311,14 +311,18 @@ internal fun NavController.returnToSendConfirm() {
 
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 private fun NavController.replaceSendConfirmation(route: SendRoute) {
+    // Over a USDT payment only the screen on top is replaced, as others can be below its review.
+    val isOverUsdtPayment = isUsdtPaymentOpen()
     val replaced = listOf(SendRoute.Confirm, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
+        .filter { !isOverUsdtPayment || currentDestination?.hasRoute(it::class) == true }
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
-    if (popBackStack(SendRoute.Amount, inclusive = false)) return
     leaveSendApproval(isUsdtBusy)
+    if (isUsdtPaymentOpen()) return navigateTo(SendRoute.Amount) { popUpTo(SendRoute.UsdtReview) }
+    if (popBackStack(SendRoute.Amount, inclusive = false)) return
     if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
         // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
         navigateTo(SendRoute.Amount) { popUpTo(graph.id) }
@@ -332,9 +336,19 @@ internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy
     leaveSendApproval(isUsdtBusy)
     // QuickPay that is shown takes the next payment itself.
     if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
-    if (route == SendRoute.QuickPay) leavePayableScreens()
+    if (route == SendRoute.QuickPay) {
+        if (isUsdtPaymentOpen()) return navigateTo(route) { popUpTo(SendRoute.UsdtReview) }
+        leavePayableScreens()
+    }
     replaceSendConfirmation(route)
 }
+
+/**
+ * Whether a USDT payment is under way, also below other screens: [leaveSendApproval] keeps no other USDT review. The
+ * payment ends with its review, so nothing may close that.
+ */
+private fun NavController.isUsdtPaymentOpen(): Boolean =
+    runCatching { getBackStackEntry(SendRoute.UsdtReview) }.isSuccess
 
 /** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
 private fun NavController.leavePayableScreens() {
