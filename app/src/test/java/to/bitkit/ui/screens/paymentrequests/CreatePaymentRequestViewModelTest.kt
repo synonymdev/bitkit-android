@@ -602,15 +602,17 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request whose sheet closed once its order was kept says only that it was refused`() = test {
+    fun `a request whose sheet closed once its order was kept says only that it was refused or failed`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(context.getString(R.string.settings__support__title_unsuccess)).thenReturn("Failed to send")
         val sent = CompletableDeferred<PaykitSentRequest>()
         val refused = CompletableDeferred<PaykitSentRequest>()
-        keepsThenAwaits(sent, refused)
+        val undelivered = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(sent, refused, undelivered)
 
         ToastEventBus.events.test {
-            repeat(2) {
+            repeat(3) {
                 val store = ViewModelStore()
                 store.filledIn().send()
                 store.clear()
@@ -622,27 +624,37 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertEquals(TRY_AGAIN, awaitItem().description)
+            undelivered.complete(kept.copy(status = PaykitSentRequest.Status.FAILED))
+            advanceUntilIdle()
+
+            assertEquals("Failed to send", awaitItem().description)
+            expectNoEvents()
         }
     }
 
     @Test
     fun `a sign-out or another sign-in is told nothing of a request sent before it`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        val signOut = CompletableDeferred<PaykitSentRequest>()
-        val another = CompletableDeferred<PaykitSentRequest>()
-        keepsThenAwaits(signOut, another)
-        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
-            signIn.value = PubkySignIn("alice", generation = 1L)
-            val store = ViewModelStore()
+        val ends = listOf<(CompletableDeferred<PaykitSentRequest>) -> Unit>(
+            { it.complete(kept.copy(status = PaykitSentRequest.Status.FAILED)) },
+            { it.completeExceptionally(WalletException.NotJoined()) },
+        )
+        for (next in listOf(null, PubkySignIn("bob", generation = 2L))) {
+            for (end in ends) {
+                signIn.value = PubkySignIn("alice", generation = 1L)
+                val paykit = CompletableDeferred<PaykitSentRequest>()
+                keepsThenAwaits(paykit)
+                val store = ViewModelStore()
 
-            ToastEventBus.events.test {
-                store.filledIn().send()
-                store.clear()
-                signIn.value = next
-                refused.completeExceptionally(WalletException.NotJoined())
-                advanceUntilIdle()
+                ToastEventBus.events.test {
+                    store.filledIn().send()
+                    store.clear()
+                    signIn.value = next
+                    end(paykit)
+                    advanceUntilIdle()
 
-                expectNoEvents()
+                    expectNoEvents()
+                }
             }
         }
     }

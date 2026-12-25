@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.env.Defaults
@@ -47,6 +48,7 @@ import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -210,9 +212,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
         sender.start(
             started = started,
             send = { watch -> sendRequest(state, payer, watch) },
-            onQueued = { show(it, started) },
+            onQueued = { show(it, started, signIn) },
             onEnd = { result ->
-                result.onSuccess { show(it, started) }.onFailure {
+                result.onSuccess { show(it, started, signIn) }.onFailure {
                     Logger.error("Failed to send payment request", it, context = TAG)
                     if (pubkyRepo.signIn.value == signIn) showSendError(it)
                     _uiState.update { state -> if (sending === started) state.copy(isSending = false) else state }
@@ -223,9 +225,16 @@ class CreatePaymentRequestViewModel @Inject constructor(
         )
     }
 
-    private fun show(sent: PaykitSentRequest, started: PaykitRequestSend) = _uiState.update {
-        val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
-        if (isItsScreen) it.copy(isSending = false, sent = sent) else it
+    // The sheet shows how the request stands; once it is gone, a notice says so if the request failed.
+    private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
+        _uiState.update {
+            val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
+            if (isItsScreen) it.copy(isSending = false, sent = sent) else it
+        }
+        if (viewModelScope.isActive || pubkyRepo.signIn.value != signIn) return
+        if (sent.status == PaykitSentRequest.Status.FAILED) {
+            toastError(context.getString(R.string.settings__support__title_unsuccess))
+        }
     }
 
     private suspend fun sendRequest(
@@ -294,12 +303,14 @@ class CreatePaymentRequestViewModel @Inject constructor(
             else -> error.toastDescription(context)?.takeIf { it.isNotBlank() }
                 ?: context.getString(R.string.common__error_body)
         }
-        ToastEventBus.send(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.common__error),
-            description = description,
-        )
+        toastError(description)
     }
+
+    private suspend fun toastError(description: String) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = description,
+    )
 
     private suspend fun refreshSent() {
         val id = _uiState.value.sent?.id ?: return
