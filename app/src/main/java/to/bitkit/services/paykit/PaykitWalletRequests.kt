@@ -2180,9 +2180,8 @@ class PaykitWalletRequests internal constructor(
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                val end = PaykitFeedReadEnd.of(report)
-                if (end.hasSentAll) readWhole = wallet
-                onKeptSent(ends, cancels, end)
+                if (PaykitFeedReadEnd.hasAllOwn(report)) readWhole = wallet
+                onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
@@ -2232,7 +2231,7 @@ class PaykitWalletRequests internal constructor(
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
-    /** Whether a read of [wallet]'s feed got to its end since it opened, with everything it had kept sent. */
+    /** Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn]. */
     fun wasReadWhole(wallet: NativeWallet): Boolean = readWhole === wallet
 
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record there. */

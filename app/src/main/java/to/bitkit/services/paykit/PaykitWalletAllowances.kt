@@ -90,9 +90,9 @@ class PaykitWalletAllowances internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
-    /** Reads the feed, also on while it has more, and tells where that ended. */
-    private val receive: suspend (NativeWallet) -> PaykitFeedReadEnd = { PaykitFeedReadEnd.of(it.receive()) },
-    /** Whether a read of the feed got to its end since the wallet opened, with all it had kept sent. */
+    /** Reads the feed, also on while it has more. */
+    private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
+    /** Whether a read of the feed since the wallet opened brought all it did itself. */
     private val wasReadWhole: (NativeWallet) -> Boolean = { true },
     /** The keys of the one-time requests a contact made so far. */
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
@@ -422,7 +422,8 @@ class PaykitWalletAllowances internal constructor(
      */
     private suspend fun findEarlierProposal(publicKey: String, wallet: NativeWallet): PaykitAllowance? {
         val shown = _entries.value.orEmpty().map { it.id }.toSet()
-        if (!receive(wallet).hasSentAll) throw PaykitAllowanceError.Unavailable
+        receive(wallet)
+        if (!wasReadWhole(wallet)) throw PaykitAllowanceError.Unavailable
         return read(wallet).firstOrNull {
             it.isAllower && it.canEnd && it.id !in shown && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }

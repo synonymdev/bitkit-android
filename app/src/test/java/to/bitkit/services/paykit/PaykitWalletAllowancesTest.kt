@@ -92,10 +92,10 @@ class PaykitWalletAllowancesTest {
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
-    private var readEnd = PaykitFeedReadEnd.COMPLETE
 
-    /** Whether a read of the feed got to its end since the wallet opened. */
+    /** Whether a read of the feed got to its end since the wallet opened, and whether the next one does. */
     private var wasReadWhole = true
+    private var readsWhole = false
     private var requestsOf: (String) -> Set<String> = { emptySet() }
     private val sut by lazy {
         PaykitWalletAllowances(
@@ -106,7 +106,7 @@ class PaykitWalletAllowancesTest {
             isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
             receive = {
                 onReceive()
-                readEnd
+                wasReadWhole = wasReadWhole || readsWhole
             },
             wasReadWhole = { wasReadWhole },
             requestsOf = { requestsOf(it) },
@@ -229,8 +229,9 @@ class PaykitWalletAllowancesTest {
         val accepted = allowance(AllowanceStatus.ACCEPTED)
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
             .thenReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
-        wasReadWhole = false
+        readsWhole = true
         for (earlier in listOf(sent, accepted)) {
+            wasReadWhole = false
             whenever(wallet.allowances()).thenReturn(allowanceList())
             sut.refresh()
             onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(earlier)) }
@@ -255,8 +256,9 @@ class PaykitWalletAllowancesTest {
         )
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
             .thenReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
-        wasReadWhole = false
+        readsWhole = true
         for ((index, other) in others.withIndex()) {
+            wasReadWhole = false
             val (name, view) = other
             whenever(wallet.allowances()).thenReturn(if (index == 0) allowanceList(view) else allowanceList())
             sut.refresh()
@@ -278,10 +280,7 @@ class PaykitWalletAllowancesTest {
         onReceive = { throw offline }
         assertEquals(offline, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
         onReceive = {}
-        for (end in listOf(PaykitFeedReadEnd.MORE, PaykitFeedReadEnd.INCOMPLETE)) {
-            readEnd = end
-            assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
-        }
+        assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
 
         wasReadWhole = true

@@ -402,11 +402,12 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a wallet was read whole once a read ended with all it had kept sent, until it closes or opens again`() =
+    fun `a wallet was read whole once a read brought all it did itself, until it closes or opens again`() =
         runTest {
             for (report in listOf(
                 receiveReport(more = true),
                 receiveReport(stopped = true),
+                receiveReport(certificateRefused = mock()),
                 receiveReport(recordsUnlisted = "code"),
                 receiveReport(keptBatches()),
             )) {
@@ -414,13 +415,16 @@ class PaykitWalletRequestsTest {
                 assertFalse(sut.wasReadWhole(wallet))
             }
 
-            read(receiveReport(deferred()))
-            read(receiveReport(more = true))
-            assertTrue(sut.wasReadWhole(wallet), "Once is enough")
-            assertFalse(sut.wasReadWhole(mock()))
+            // The keys of others can take until the identity's signer is online.
+            for (report in listOf(receiveReport(deferred()), receiveReport(scopeKeysAwaited = true))) {
+                read(report)
+                read(receiveReport(more = true))
+                assertTrue(sut.wasReadWhole(wallet), "Once is enough")
+                assertFalse(sut.wasReadWhole(mock()))
 
-            sut.onReset()
-            assertFalse(sut.wasReadWhole(wallet))
+                sut.onReset()
+                assertFalse(sut.wasReadWhole(wallet))
+            }
         }
 
     @Test
