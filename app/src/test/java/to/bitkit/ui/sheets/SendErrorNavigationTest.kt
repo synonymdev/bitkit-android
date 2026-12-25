@@ -510,17 +510,19 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `the USDT review of another payment is a new one`() {
+    fun `the USDT review or withdrawal of another payment is a new one`() {
         setContent()
-        show(listOf(SendRoute.UsdtReview))
-        val earlier = navController.currentBackStackEntry?.id
+        for (route in listOf(SendRoute.UsdtReview, SendRoute.WithdrawConfirm)) {
+            show(listOf(route))
+            val earlier = navController.currentBackStackEntry?.id
 
-        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.UsdtReview) }
-        composeRule.waitForIdle()
+            composeRule.runOnUiThread { navController.navigateOverSendApproval(route) }
+            composeRule.waitForIdle()
 
-        assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true)
-        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
-        assertNull(navController.previousBackStackEntry)
+            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
+            assertNotEquals(earlier, navController.currentBackStackEntry?.id, "$route")
+            assertNull(navController.previousBackStackEntry, "$route")
+        }
     }
 
     @Test

@@ -354,10 +354,9 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isU
 internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
     val shown = currentBackStackEntry
     leaveSendApproval(isUsdtBusy)
-    // QuickPay that is shown takes the next payment itself. A screen that only comes back to light doesn't, and a USDT
-    // payment has its own review.
-    val isReused = currentBackStackEntry?.id == shown?.id && route != SendRoute.UsdtReview
-    if (isReused && currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    // QuickPay that is shown takes the next payment itself. One that only comes back to light doesn't.
+    val isReused = route == SendRoute.QuickPay && currentBackStackEntry?.id == shown?.id
+    if (isReused && currentDestination?.hasRoute<SendRoute.QuickPay>() == true) return navigateTo(route)
     if (route == SendRoute.QuickPay && !isUsdtPaymentOpen()) leavePayableScreens()
     replaceSendConfirmation(route)
 }
