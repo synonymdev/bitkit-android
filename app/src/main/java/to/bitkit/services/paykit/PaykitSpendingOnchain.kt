@@ -185,8 +185,6 @@ class PaykitSpendingOnchain(
         if (isSettlingHere(address, contact)) {
             throw PaykitRailNotSent("spark withdrawal settling", PaykitPaymentFailure.WITHDRAWAL_SETTLING)
         }
-        // Asked here too, so no provider commits a swap for a payment that can't be made any more.
-        beforeSubmit()
         return sendThroughSwap(
             address = address,
             sats = sats,
@@ -277,7 +275,7 @@ class PaykitSpendingOnchain(
         val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now())
         begin(attemptId, record, isWalletOpen, onBegun)
         val (payment, swapFeeSats) = runSuspendCatching {
-            commitSwap(PaykitEndpoint(identifier, address), sats, provider, maxFeeSats)
+            commitSwap(PaykitEndpoint(identifier, address), sats, provider, maxFeeSats, beforeSubmit)
         }.getOrElse {
             noteNotSent(attemptId)
             throw it
@@ -348,6 +346,7 @@ class PaykitSpendingOnchain(
         sats: ULong,
         provider: String,
         maxFeeSats: ULong?,
+        beforeSubmit: () -> Unit,
     ): Pair<PubkySwapRoutePayment, ULong> {
         val quote = swapQuote(endpoint, sats, provider)
             ?: throw PaykitRailNotSent("no swap route", PaykitPaymentFailure.ROUTE_CHANGED)
@@ -355,6 +354,8 @@ class PaykitSpendingOnchain(
         if (maxFeeSats != null && reviewedFeeSats(quote, sats) > maxFeeSats) {
             throw PaykitRailNotSent("swap fee above the reviewed fee", PaykitPaymentFailure.FEE_CHANGED)
         }
+        // Asked here too, so no provider commits a swap for a payment that can't be made any more.
+        beforeSubmit()
         val payment = swaps.commit(quote.quoteId).getOrElse {
             Logger.warn("Failed to commit Pubky Swaps route for a Paykit payment", it, context = TAG)
             throw PaykitRailNotSent("no swap route")

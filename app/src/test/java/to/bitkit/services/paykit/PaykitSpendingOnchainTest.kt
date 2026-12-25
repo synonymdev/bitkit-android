@@ -434,6 +434,23 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
+    fun `a payment that ends while its swap is quoted commits none`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        var hasEnded = false
+        stubSwap()
+        whenever(swaps.route(eq(SATS), any(), any(), eq(0uL), anyOrNull())).doSuspendableAnswer {
+            hasEnded = true
+            Result.success(swapRoute(SATS))
+        }
+
+        val error = assertFailsWith<PaykitRailNotSent> { sendSwap { if (hasEnded) throw refusal } }
+
+        assertSame(refusal, error)
+        verify(swaps, never()).commit(any())
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
     fun `a payment refused once its swap was committed pays no hold invoice`() = runTest {
         val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
         var checks = 0
