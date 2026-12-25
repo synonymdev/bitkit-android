@@ -427,7 +427,7 @@ class PaykitWalletService @Inject constructor(
     private val closes = AtomicLong(0L)
 
     // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
-    // profile, and the user who turns Paykit off. A shutdown keeps it.
+    // profile, the user who turns Paykit off, and another pubky that signed in. A shutdown keeps it.
     private val identityEnds = AtomicLong(0L)
 
     // The wallet that one of those closes. It reads on until then, and no loss it still finds is told.
@@ -842,6 +842,7 @@ class PaykitWalletService @Inject constructor(
         if (key.secretKeyHex == open.secretKeyHex) return
         stop {
             if (nativeWallet !== open.wallet) return@stop
+            beginIdentityEnd()
             _signInId.update { it + 1 }
             shutdownLocked()
             reminders.get().removeAll()
@@ -1135,11 +1136,13 @@ class PaykitWalletService @Inject constructor(
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
         val endsBefore = identityEnds.get()
+        val wallet = nativeWallet
         return scope.async {
             val start = runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
-                // Nothing is paid by itself before a read of the account that started accounted for what was paid.
-                reconciled = null
+                // Nothing is paid by itself before a read of the account that started accounted for what was paid. The
+                // open wallet can be the next identity's by now.
+                if (reconciled?.wallet === wallet) reconciled = null
             }.onFailure {
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
             }
