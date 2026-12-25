@@ -5492,16 +5492,17 @@ class PubkyRepoTest : BaseUnitTest() {
         error = null
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
 
+        val none = emptySet<String>()
         val noted = setOf(VALID_CONTACT_KEY_A)
         assertEquals(
             listOf(
-                "begins" to emptySet(),
+                "begins" to none,
                 "removes" to noted,
-                "ended" to emptySet(),
-                "begins" to emptySet(),
+                "ended" to none,
+                "begins" to none,
                 "removes all" to noted,
-                "ended" to emptySet(),
-                "begins" to emptySet(),
+                "ended" to none,
+                "begins" to none,
                 "removes" to noted,
                 "ended" to noted,
             ),
