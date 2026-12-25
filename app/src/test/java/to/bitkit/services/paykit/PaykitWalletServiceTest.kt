@@ -2788,6 +2788,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertNull(service.ringGrant(BOB))
 
             repeat(2) { service.onSignInRevoked(RING_PUBKY) }
+            assertEquals(wallet, service.nativeWallet)
+            verify(requests).forgetActions()
             runCurrent()
 
             assertNull(service.nativeWallet)
@@ -3294,7 +3296,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
         // The wallet still writes with the session until it closed. Revoking it sets the client up first.
-        inOrder(wallet, pubkyService) {
+        inOrder(requests, wallet, pubkyService) {
+            verify(requests).forgetActions()
             verifyBlocking(wallet) { shutdown() }
             verifyBlocking(pubkyService, times(1)) { initialize() }
         }

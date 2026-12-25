@@ -794,6 +794,8 @@ class PaykitWalletService @Inject constructor(
         // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
         state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.revoked())
+        // At once, as Ring can approve Bitkit again before the wallet is closed.
+        requests.get().forgetActions()
         approvedAppId?.let { ringSignIn.cancelApp(it) }
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
@@ -2763,6 +2765,7 @@ class PaykitWalletService @Inject constructor(
         // First, as an approval still kept for this app would count as a new one.
         ringSignIn.cancel()
         stateStore.save(state.removed().withoutRingSession())
+        requests.get().forgetActions()
         Logger.warn("Closed the Paykit wallet, as Pubky Ring removed Bitkit", context = TAG)
         scope.launch {
             shutdownRemoved(state)
