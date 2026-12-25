@@ -490,8 +490,8 @@ class PaykitWalletAllowancesTest {
     fun `an allowance that may have ended after the backup resumes only once the pause said so`() = runTest {
         val token = mock<AllowanceResumeToken>()
         val offer = AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = true, token))
-        whenever(wallet.allowances())
-            .thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)))
+        val restored = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(resumeNeeded = true)
+        whenever(wallet.allowances()).thenReturn(allowanceList(restored))
         whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
         whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))
         sut.refresh()
@@ -501,6 +501,22 @@ class PaykitWalletAllowancesTest {
         assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
         verify(wallet, never()).confirmAllowanceResume(any(), any())
         assertEquals(PaykitAllowancePause.RESTORED_MAYBE_ENDED, sut.automaticPaymentPause.value)
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+        verify(wallet).confirmAllowanceResume(token, true)
+    }
+
+    @Test
+    fun `after a loss of the account the pause tells of no backup, and one yes still covers both`() = runTest {
+        val token = mock<AllowanceResumeToken>()
+        val offer = AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = true, token))
+        val beforeLoss = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+        whenever(wallet.allowances()).thenReturn(allowanceList(beforeLoss))
+        whenever(wallet.allowanceResume(any())).thenReturn(offer)
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
+
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
 
         assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
         verify(wallet).confirmAllowanceResume(token, true)

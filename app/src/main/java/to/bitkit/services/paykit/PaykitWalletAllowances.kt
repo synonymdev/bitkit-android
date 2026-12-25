@@ -44,7 +44,7 @@ enum class PaykitAllowancePause {
     /** This wallet was restored from a backup that may be older than the end of an Allowance. */
     RESTORED_MAYBE_ENDED,
 
-    /** This wallet was restored from a backup. */
+    /** This wallet was restored from a backup, or its account started again after the server lost it. */
     RESTORED,
 
     /** This wallet's records of what it paid under an Allowance are behind what it already used. */
@@ -296,14 +296,17 @@ class PaykitWalletAllowances internal constructor(
         paused.resume is AllowanceResume.NotOffered && !paused.resume.isHeldByAllowance(paused.view) ->
             PaykitAllowancePause.UNAVAILABLE
 
-        paused.resume?.confirmsAllowance() == true -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
+        mayHaveEndedSinceBackup(paused) -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
         paused.view.resumeNeeded -> PaykitAllowancePause.RESTORED
         else -> PaykitAllowancePause.LEDGER_BEHIND
     }
 
-    /** Whether resuming could bring back an Allowance that was ended after the backup. */
-    private fun AllowanceResume.confirmsAllowance(): Boolean =
-        this is AllowanceResume.Offered && offer.confirmsAllowance
+    /**
+     * Whether resuming could bring back an Allowance that was ended after the backup. Resuming one from before a loss
+     * of the account can confirm it too, but only after a restore does its view ask for that by itself.
+     */
+    private fun mayHaveEndedSinceBackup(paused: PaykitPausedAllowance): Boolean =
+        paused.view.confirmationNeeded && (paused.resume as? AllowanceResume.Offered)?.offer?.confirmsAllowance == true
 
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
