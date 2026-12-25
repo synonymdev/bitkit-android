@@ -3,6 +3,8 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -86,6 +88,58 @@ class PaykitSendPassesTest {
         sent.complete(Unit)
         runCurrent()
         assertEquals(2, passes)
+    }
+
+    @Test
+    fun `a pass that waits for a contact who can't be reached goes on beside the next, until the wallet closes`() =
+        runTest {
+            val reached = CompletableDeferred<Unit>()
+            var passes = 0
+            val ended = mutableListOf<Int>()
+            val running = backgroundScope.launch {
+                sut.run {
+                    val pass = ++passes
+                    if (pass != 2) reached.await()
+                    ended += pass
+                }
+            }
+            sut.ask()
+            runCurrent()
+
+            sut.ask()
+            advanceTimeBy(3.seconds)
+            assertEquals(1, passes)
+            runCurrent()
+            assertEquals(listOf(2), ended)
+
+            reached.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(2, 1), ended)
+
+            running.cancelAndJoin()
+            sut.ask()
+            runCurrent()
+            assertEquals(2, passes)
+        }
+
+    @Test
+    fun `a pass stops waiting for contacts who stay silent, so passes don't pile up`() = runTest {
+        var ended = 0
+        backgroundScope.launch {
+            sut.run {
+                try {
+                    awaitCancellation()
+                } finally {
+                    ended++
+                }
+            }
+        }
+        sut.ask()
+
+        advanceTimeBy(1.minutes)
+        assertEquals(0, ended)
+        runCurrent()
+        assertEquals(1, ended)
     }
 
     @Test
