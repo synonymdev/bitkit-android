@@ -598,7 +598,8 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
 
     private val lock = Any()
 
-    fun send(attemptId: String): PaykitRailOnchainSend? = synchronized(lock) { file.load()[attemptId] }
+    fun send(attemptId: String): PaykitRailOnchainSend? =
+        synchronized(lock) { file.withFile { file.load()[attemptId] } }
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }
