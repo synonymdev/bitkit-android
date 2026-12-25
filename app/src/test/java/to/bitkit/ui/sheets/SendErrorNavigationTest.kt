@@ -57,6 +57,7 @@ class SendErrorNavigationTest {
                 composable<SendRoute.HardwareSign> {}
                 composable<SendRoute.QuickPay> {}
                 composable<SendRoute.WithdrawConfirm> {}
+                composable<SendRoute.WithdrawError> {}
                 composable<SendRoute.FeeRate> {}
                 composable<SendRoute.FeeCustom> {}
                 composable<SendRoute.AddTag> {}
@@ -224,18 +225,25 @@ class SendErrorNavigationTest {
             SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
             SendRoute.UsdtReview to { navigateOverSendApproval(SendRoute.UsdtReview) },
         )
-        for (earlier in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+        val shown = listOf(
+            listOf(SendRoute.QuickPay),
+            listOf(SendRoute.WithdrawConfirm),
+            listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+        )
+        for (earlier in shown) {
             for ((payment, open) in payments) {
-                for (start in listOf(null, SendRoute.Recipient)) {
-                    show(listOfNotNull(start, earlier))
+                // The USDT review below is that of a payment under way.
+                for (start in listOf(null, SendRoute.Recipient, SendRoute.UsdtReview)) {
+                    if (start == payment) continue
+                    show(listOfNotNull(start) + earlier)
 
                     composeRule.runOnUiThread { navController.open() }
                     composeRule.waitForIdle()
 
-                    val name = "$payment over $earlier"
+                    val name = "$payment over $earlier and $start"
                     val lower = navController.previousBackStackEntry?.destination
                     assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, name)
-                    assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                    assertEquals(start != null, start != null && lower?.hasRoute(start::class) == true, name)
                     assertEquals(start == null, lower == null, name)
                 }
             }

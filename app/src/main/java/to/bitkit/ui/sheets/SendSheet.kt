@@ -271,7 +271,7 @@ internal fun NavDestination.isPaymentReview(): Boolean =
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
 private fun NavDestination.isOtherReview(): Boolean =
-    hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>()
+    hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>() || hasRoute<SendRoute.WithdrawError>()
 
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
@@ -311,10 +311,10 @@ internal fun NavController.returnToSendConfirm() {
 
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 private fun NavController.replaceSendConfirmation(route: SendRoute) {
-    // Over a USDT payment only the screen on top is replaced, as others can be below its review.
-    val isOverUsdtPayment = isUsdtPaymentOpen()
+    // A Confirm that isn't shown can be below the review of a USDT payment, which stays.
+    val keepsConfirm = isUsdtPaymentOpen() && currentDestination?.hasRoute<SendRoute.Confirm>() != true
     val replaced = listOf(SendRoute.Confirm, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
-        .filter { !isOverUsdtPayment || currentDestination?.hasRoute(it::class) == true }
+        .filterNot { keepsConfirm && it == SendRoute.Confirm }
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
