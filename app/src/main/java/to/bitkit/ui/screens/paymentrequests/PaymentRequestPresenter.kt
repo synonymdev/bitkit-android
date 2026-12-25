@@ -166,7 +166,7 @@ class PaymentRequestPresenter internal constructor(
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            forgetGone(identity, started, shownBefore, shownBefore.filterNot { it in listed })
+            forgetGone(identity, started, shownBefore.filterNot { it in listed })
             for (request in unshown(unpaid, shownBefore)) {
                 if (!canPresent()) return
                 val destinations = waysWithoutWarning(request) ?: continue
@@ -205,7 +205,7 @@ class PaymentRequestPresenter internal constructor(
     }
 
     // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
-    private suspend fun forgetGone(identity: String, started: Int, shown: Set<String>, unlisted: List<String>) {
+    private suspend fun forgetGone(identity: String, started: Int, unlisted: List<String>) {
         if (unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
