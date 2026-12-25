@@ -1136,13 +1136,12 @@ class PaykitWalletService @Inject constructor(
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
         val endsBefore = identityEnds.get()
-        val wallet = nativeWallet
         return scope.async {
             val start = runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
-                // Nothing is paid by itself before a read of the account that started accounted for what was paid. The
-                // open wallet can be the next identity's by now.
-                if (reconciled?.wallet === wallet) reconciled = null
+                // Nothing is paid by itself before a read of the account that started accounted for what was paid. What
+                // the next identity's wallet reconciled stays.
+                if (identityEnds.get() == endsBefore) reconciled = null
             }.onFailure {
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
             }
