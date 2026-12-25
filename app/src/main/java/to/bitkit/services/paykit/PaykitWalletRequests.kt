@@ -2266,14 +2266,16 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Warns of every payment whose end isn't known, as the store that knew it can't be opened any more: a new app never
-     * hears how they ended, and a restored one hears it later.
+     * Warns of every payment whose end Paykit never told, as the store that knew it can't be opened any more: a new app
+     * never hears how they ended, and a restored one hears it later. The next store can list the request of one known
+     * to be paid as open.
      */
     suspend fun keepUnfinished() = withContext(ioDispatcher) {
         outcomesMutex.withLock {
             val outcomes = ledger.load()
             journal.attempts()
-                .filter { it.state == PaykitMethodAttempt.State.SUBMITTING }
+                .filter { it.state != PaykitMethodAttempt.State.FAILED }
+                .filter { it.state == PaykitMethodAttempt.State.SUBMITTING || it.paysFor != null }
                 .filter { (outcomes[it.attemptId] ?: PaykitOutcomeRank.OPEN) == PaykitOutcomeRank.OPEN }
                 .forEach { attempt ->
                     effects()?.keepUnanswered(
