@@ -1155,6 +1155,43 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a new allowance reads the feed itself again after a sign-out, a whole read or another start`() = runTest {
+        requests.onSynced()
+        var feedReads = 0
+        var isWhole = false
+        var meanwhile: suspend () -> Unit = {}
+        onReceive = {
+            feedReads++
+            meanwhile()
+            report(scopeKeysAwaited = !isWhole)
+        }
+        val first = allowance(acceptedAtMs = nowMs).copy(isProposedByMe = false)
+        entries.value = listOf(first)
+        repeat(2) { sut.pay() }
+        assertEquals(1, feedReads)
+
+        sut.reset()
+        // The next read is overtaken by one that brings all there is.
+        meanwhile = { sut.onReceived(isAtEnd = true, mayStart = true) }
+        sut.pay()
+        meanwhile = {}
+        assertEquals(2, feedReads, "After a sign-out")
+        repeat(2) { sut.pay() }
+        assertEquals(3, feedReads, "After a whole read")
+
+        isWhole = true
+        entries.value = listOf(first, first.copy(id = "04"))
+        sut.pay()
+        // The user pauses the first and resumes it.
+        entries.value = listOf(first.copy(isPaused = true), first.copy(id = "04"))
+        sut.pay()
+        assertEquals(4, feedReads)
+        entries.value = listOf(first, first.copy(id = "04"))
+        sut.pay()
+        assertEquals(5, feedReads, "After another start")
+    }
+
+    @Test
     fun `a read that began before the last look at the allowances starts none seen then`() = runTest {
         requests.onSynced()
         sut.onReceived(isAtEnd = true, mayStart = true)

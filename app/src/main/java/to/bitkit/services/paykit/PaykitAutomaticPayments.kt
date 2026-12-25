@@ -246,6 +246,9 @@ class PaykitAutomaticPayments internal constructor(
     @Volatile
     private var heldBack = emptySet<String>()
 
+    // Counts the reads that brought all there is. Only used under [reviewMutex].
+    private var wholeReads = 0L
+
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
@@ -289,7 +292,10 @@ class PaykitAutomaticPayments internal constructor(
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
-                    if (mayStart) heldBack = emptySet()
+                    if (mayStart) {
+                        heldBack = emptySet()
+                        wholeReads++
+                    }
                     review(if (mayStart) unstarted else emptySet())
                     val found = findUnstarted()
                     unstarted = found.ids
@@ -321,13 +327,16 @@ class PaykitAutomaticPayments internal constructor(
     // One that became active between two reads needs a read of its own to start, or its first request would come with
     // the next one and be the user's.
     private suspend fun startNew(wallet: NativeWallet): List<PaykitAllowance> {
-        val (paying, new) = reviewMutex.withLock { review() to findUnstarted().startable(wallet).ids }
+        val (paying, new, readsBefore) = reviewMutex.withLock {
+            Triple(review(), findUnstarted().startable(wallet).ids, wholeReads)
+        }
         if (new.isEmpty() || !requests().isSynced) return paying
         if (heldBack.containsAll(new) || !requests().readToEnd(wallet)) {
-            heldBack = new
+            // One that brought all meanwhile lets them read again.
+            reviewMutex.withLock { if (wholeReads == readsBefore) heldBack = new }
             return paying.also { awaitEnd(coveringAllowances()) }
         }
-        return reviewMutex.withLock { review(starting = new) }
+        return reviewMutex.withLock { review(starting = new).also { heldBack = emptySet() } }
     }
 
     private suspend fun logged(failure: String = "Failed to pay automatically", block: suspend () -> Unit) {
@@ -734,8 +743,12 @@ class PaykitAutomaticPayments internal constructor(
         _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
     }
 
-    /** Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. */
+    /**
+     * Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. No Allowance waits
+     * for a read any more either.
+     */
     fun reset() {
+        heldBack = emptySet()
         while (_events.tryReceive().isSuccess) Unit
     }
 }
