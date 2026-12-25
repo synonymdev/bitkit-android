@@ -2481,6 +2481,8 @@ class PaykitWalletService @Inject constructor(
         val isAtEnd: Boolean,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
+        /** Since when contacts were noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
+        val gone: Map<String, Long>,
     )
 
     /**
@@ -2495,6 +2497,7 @@ class PaykitWalletService @Inject constructor(
         val number = readsBegun.incrementAndGet()
         val lossVersion = accountLoss.version
         val removals = contactLists.get().onReading()
+        val gone = allowances.get().onReading()
         val report = runSuspendCatching { requests.get().receive(wallet) }
             .onFailure { lookForLoss(wallet, lossVersion, it) }
             .getOrThrow()
@@ -2530,7 +2533,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         val isRead = isListed && (report.stopped || !report.more)
-        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.generation))
+        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.generation, gone))
         passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
@@ -2572,7 +2575,10 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun followRead(wallet: NativeWallet, read: FeedRead) {
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
-        allowances.get().afterReceive(wallet, reconciled?.takeIf { isReconciled(wallet) }?.generation, read.isAtEnd)
+        // A message that waits for another record can still bring an Allowance.
+        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else emptyMap()
+        val generation = reconciled?.takeIf { isReconciled(wallet) }?.generation
+        allowances.get().afterReceive(wallet, generation, read.isAtEnd, gone)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }

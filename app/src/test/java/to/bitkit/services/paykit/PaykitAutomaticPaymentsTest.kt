@@ -627,6 +627,28 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an allowance the list lacks until the feed is read starts over after its contact was gone`() = runTest {
+        whenever(nativeWallet.allowances()).thenReturn(allowanceList())
+        allowances = createAllowances { nativeWallet }
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+        sut.noteGone(listOf(PAYEE))
+
+        // The screens read the list, and so does what follows a read that isn't at the end yet.
+        allowances.refresh()
+        allowances.afterReceive(nativeWallet, isAtEnd = false)
+
+        // The proposal got no answer, and was accepted before they were gone.
+        doReturn(allowanceList(view())).whenever(nativeWallet).allowances()
+        val gone = allowances.onReading()
+        assertEquals(setOf(PAYEE), gone.keys)
+        allowances.afterReceive(nativeWallet, gone = gone)
+
+        assertStartsOver(request)
+    }
+
+    @Test
     fun `an allowance accepted after its contact was saved pays from its acceptance`() = runTest {
         entries.value = emptyList()
         startPaying()

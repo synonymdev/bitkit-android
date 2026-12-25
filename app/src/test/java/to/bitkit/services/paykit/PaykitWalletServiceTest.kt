@@ -5835,6 +5835,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the allowances hear who was gone as a read began only once it brought all there is`() = test {
+        val wallet = mock<NativeWallet>()
+        var gone = emptyMap<String, Long>()
+        whenever(allowances.onReading()).thenAnswer { gone }
+        stubReads(wallet) {
+            // Noted while the feed is read, so this read can't tell.
+            gone = mapOf(ALICE to 1L, BOB to 2L)
+            report()
+        }
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
+        val ends = ArrayDeque(PaykitFeedReadEnd.entries)
+        whenever(requests.onRead(any(), any())).thenAnswer { ends.removeFirst() }
+
+        repeat(ends.size) {
+            gone = mapOf(ALICE to 1L)
+            readOnce(wallet)
+        }
+
+        verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = mapOf(ALICE to 1L)) }
+        verifyBlocking(allowances, times(3)) { afterReceive(wallet, null, isAtEnd = true, gone = emptyMap()) }
+    }
+
+    @Test
     fun `a start whose end isn't known is made again only by the user, and then the same`() = feedTest {
         val host = mock<WalletHost>()
         val unknown = WalletException.OutcomeUnknown(failure("transport_no_answer"))

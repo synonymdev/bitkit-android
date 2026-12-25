@@ -776,17 +776,27 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a contact who was gone is forgotten once no allowance with them is left`() = runTest {
-        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 2 }))
-        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L)) }
+    fun `a contact who was gone is forgotten once the feed was read and no allowance with them is left`() = runTest {
+        val (other, goneAgain) = listOf(2, 3).map { seed ->
+            checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { seed.toByte() }))
+        }
+        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L, goneAgain to 1L)) }
+        val before = sut.onReading()
+        journal.update { it.copy(goneAtMs = it.goneAtMs + (goneAgain to 2L)) }
+        val noted = journal.load().goneAtMs
 
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
-        sut.refresh()
-        assertEquals(setOf(CONTACT, other), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(noted, journal.load().goneAtMs)
 
+        // A screen reads the list at any time, and a read of the feed can end before it brought all there is.
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         sut.refresh()
-        assertEquals(setOf(CONTACT), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet)
+        assertEquals(noted, journal.load().goneAtMs)
+
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(mapOf(CONTACT to 1L, goneAgain to 2L), journal.load().goneAtMs)
     }
 
     @Test
