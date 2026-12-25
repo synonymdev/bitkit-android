@@ -96,7 +96,7 @@ class PaykitHomeserver(
         runSuspendCatching {
             val secret = (if (isPublic(path)) sessionSecret(publicKey) else restoredSessionSecret(publicKey))
                 ?: return@runSuspendCatching getPublic(publicKey, path)
-            runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES) }
+            runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES, timeoutMs = null) }
                 .getOrElse { if (isRefusedSession(it)) getPublic(publicKey, path) else throw it }
         }.getOrElse { throw readError(it) }
     }
@@ -117,7 +117,7 @@ class PaykitHomeserver(
         if (!isPublic(path)) throw HomeserverException.Refused()
         val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
             ?: throw HomeserverException.Refused()
-        return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES)
+        return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, timeoutMs = null)
     }
 
     private suspend fun ownSessionSecret(identity: ByteArray): String =
