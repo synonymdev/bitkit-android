@@ -66,6 +66,7 @@ import javax.inject.Inject
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /** Requests a payment from a contact: recipient, amount, then note, expiry and rails, then the sent request. */
 @HiltViewModel
@@ -122,7 +123,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
         viewModelScope.launch {
             currencyRepo.currencyState.map { it.paykitRate }.distinctUntilChanged().collect { rate ->
                 _uiState.first { !it.isSending }
-                _uiState.update { it.copy(rate = rate) }
+                _uiState.update { it.copy(rate = rate, pricedAtMillis = clock.now().toEpochMilliseconds()) }
             }
         }
         viewModelScope.launch {
@@ -153,6 +154,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
             receivingMethods = it.receivingMethods,
             lightningInboundSats = it.lightningInboundSats,
             rate = it.rate,
+            pricedAtMillis = it.pricedAtMillis,
             hasPrefilledAmount = true,
         )
     }
@@ -163,6 +165,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
             receivingMethods = it.receivingMethods,
             lightningInboundSats = it.lightningInboundSats,
             rate = it.rate,
+            pricedAtMillis = it.pricedAtMillis,
         )
     }
 
@@ -193,8 +196,11 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     fun send() {
         if (_uiState.value.isSending) return
-        // Read again as the request is built: the rate decides which ways can take a dollar amount.
-        _uiState.update { it.copy(rate = currencyRepo.currencyState.value.paykitRate) }
+        // Read again as the request is built: the rate and its age decide which ways are offered and at what price.
+        val pricedAt = clock.now()
+        _uiState.update {
+            it.copy(rate = currencyRepo.currencyState.value.paykitRate, pricedAtMillis = pricedAt.toEpochMilliseconds())
+        }
         val state = _uiState.value
         val payer = state.payer ?: return
         if (!state.canSend) return
@@ -209,7 +215,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
         val signIn = pubkyRepo.signIn.value
         sender.start(
             started = started,
-            send = { watch -> sendRequest(state, payer, watch) },
+            send = { watch -> sendRequest(state, payer, pricedAt, watch) },
             onQueued = { show(it, started) },
             onEnd = { result ->
                 result.onSuccess { show(it, started) }.onFailure {
@@ -231,12 +237,13 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private suspend fun sendRequest(
         state: CreatePaymentRequestUiState,
         payer: String,
+        pricedAt: Instant,
         watch: PaykitSendWatch,
     ): PaykitSentRequest {
         val note = state.note.trim()
         val now = clock.now()
         val lifetime = state.expiration.duration
-        val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, now)
+        val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, pricedAt)
         return requests.sendRequest(
             payer = payer,
             price = price,
@@ -326,6 +333,8 @@ data class CreatePaymentRequestUiState(
     val excludedMethods: ImmutableSet<PaykitPaymentOption> = persistentSetOf(),
     /** The market rate a dollar amount is quoted at, null while none is known. */
     val rate: PaykitExchangeRate? = null,
+    /** When the ways to be paid were last judged by [rate]'s age, null to take it as fresh. */
+    val pricedAtMillis: Long? = null,
     val isSending: Boolean = false,
     val sent: PaykitSentRequest? = null,
     /** The amount came from the invoice being edited, so the recipient step leads straight to the details. */
@@ -333,14 +342,23 @@ data class CreatePaymentRequestUiState(
 ) {
     /** The ways this request can be paid. */
     val availableMethods: ImmutableList<String>
-        get() = PaymentRequestEndpoints.available(amount, receivingMethods, rate, lightningInboundSats)
-            .toImmutableList()
+        get() = PaymentRequestEndpoints.available(
+            amount = amount,
+            methods = receivingMethods,
+            rate = rate,
+            lightningInboundSats = lightningInboundSats,
+            excluded = excludedEndpoints,
+            nowMillis = pricedAtMillis ?: rate?.timestampMillis ?: 0,
+        ).toImmutableList()
 
     val selectedMethods: ImmutableList<String>
         get() {
-            val excluded = excludedMethods.flatMapTo(mutableSetOf()) { it.endpoints(receivingMethods) }
+            val excluded = excludedEndpoints
             return availableMethods.filter { it !in excluded }.toImmutableList()
         }
+
+    private val excludedEndpoints: Set<String>
+        get() = excludedMethods.flatMapTo(mutableSetOf()) { it.endpoints(receivingMethods) }
 
     /** Whether this request takes an on-chain address as filled in so far. While it has no amount, any may follow. */
     val needsOnchainAddress: Boolean
@@ -367,14 +385,16 @@ object PaymentRequestEndpoints {
     /**
      * The ways in [methods] that a request for [amount] can be paid. On-chain needs more than the dust limit, which
      * payers refuse, and Lightning takes no more than [lightningInboundSats]; a dollar amount is held to both in the
-     * sats [rate] quotes. A way that can't be priced without a rate is left out, unless none can: then all stay, and
-     * sending says that the rate is missing.
+     * sats [rate] quotes. A way that needs a rate is left out while there is none that is fresh at [nowMillis], as long
+     * as another way the user didn't exclude remains: otherwise all stay, and sending says that the rate is missing.
      */
     fun available(
         amount: PaykitAmount,
         methods: List<String>,
         rate: PaykitExchangeRate? = null,
         lightningInboundSats: ULong? = null,
+        excluded: Set<String> = emptySet(),
+        nowMillis: Long = rate?.timestampMillis ?: 0,
     ): List<String> {
         // Only the size is asked here, so the rate's age doesn't count: sending prices the request at a fresh one.
         val sats = runCatching {
@@ -392,7 +412,9 @@ object PaymentRequestEndpoints {
         val needsRate = { method: String ->
             (method == MethodId.UsdtArbitrum.rawValue) == (amount.asset == PaykitAsset.BTC)
         }
-        return if (rate == null) taking.filterNot(needsRate).ifEmpty { taking } else taking
+        val isPriceable = rate != null && runCatching { rate.value(nowMillis) }.isSuccess
+        val priced = if (isPriceable) taking else taking.filterNot(needsRate)
+        return if (priced.any { it !in excluded }) priced else taking
     }
 
     /** An invoice for exactly [sats] that lives as long as the request, an on-chain address and USDT, for [methods]. */

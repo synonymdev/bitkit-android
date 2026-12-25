@@ -73,6 +73,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -928,6 +929,79 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
         assertFalse(sut.uiState.value.isSending)
         assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a fresh rate offers a bitcoin request every way`() = test {
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+
+        assertEquals(listOf(LIGHTNING, ONCHAIN, USDT), sut.uiState.value.selectedMethods)
+    }
+
+    @Test
+    fun `an old rate leaves USDT out of a bitcoin request that has another way`() = test {
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
+    }
+
+    @Test
+    fun `an old rate leaves bitcoin out of a dollar request that has USDT`() = test {
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
+
+        assertEquals(listOf(USDT), sut.uiState.value.selectedMethods)
+    }
+
+    @Test
+    fun `a request for USDT alone keeps it at an old rate and says that the rate is missing`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_rate_unavailable)).thenReturn("no rate")
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        assertEquals(listOf(USDT), sut.uiState.value.selectedMethods)
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("no rate", awaitItem().description)
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a rate that has aged by the time of sending leaves USDT out of the request and its price`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(kept)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        advanceUntilIdle()
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+
+        sut.send()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any())
+        assertEquals(bitcoin(25_000uL), price.firstValue)
+        verify(requests, never()).usdtEndpoint()
+    }
+
+    private fun createRatedSut(): CreatePaymentRequestViewModel {
+        receivingMethods.value = listOf(LIGHTNING, ONCHAIN, USDT)
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        return createSut().also { it.start(PAYER) }
     }
 
     @Test
