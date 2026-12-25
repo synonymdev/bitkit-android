@@ -201,6 +201,9 @@ class PaykitContactLists internal constructor(
     // The count as of which Paykit sent everything it kept.
     private val sentRemovals = AtomicLong(0L)
 
+    // Whom each removal kept since the app started was for, with its count: nothing else notes whom an import blocks.
+    private val removedLater = ConcurrentHashMap<String, Long>()
+
     // The deletions under way here, each from before its contacts are noted as deleted.
     private val deletions = AtomicInteger(0)
 
@@ -264,7 +267,9 @@ class PaykitContactLists internal constructor(
     fun onRead(removals: Long, hasSentAll: Boolean) {
         if (hasKeptRemoval()) contactsVersion.incrementAndGet()
         // Reads can end in another order than they began.
-        if (hasSentAll) sentRemovals.updateAndGet { maxOf(it, removals) }
+        if (!hasSentAll) return
+        val sent = sentRemovals.updateAndGet { maxOf(it, removals) }
+        removedLater.values.removeIf { it <= sent }
     }
 
     /** The keys of the contacts of [wallet], as last read for the lists. */
@@ -281,6 +286,7 @@ class PaykitContactLists internal constructor(
 
     /** One of the contacts of a save that goes on was saved. */
     fun contactSaved(wallet: NativeWallet, contact: String) {
+        removedLater.remove(contact)
         added[contact] = AddedContact(wallet, isSaved = true)
     }
 
@@ -309,7 +315,7 @@ class PaykitContactLists internal constructor(
                 .onFailure { mayArriveLater = it.leavesMessage() }
                 .getOrThrow()
         } finally {
-            if (mayArriveLater) keptRemovals.incrementAndGet()
+            if (mayArriveLater) removedLater[contact] = keptRemovals.incrementAndGet()
             if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)
             contactsVersion.incrementAndGet()
@@ -465,12 +471,12 @@ class PaykitContactLists internal constructor(
     private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
 
     /**
-     * Whom the user deleted, while a removal may still have to arrive. The allow list as read can have them until then,
-     * and a list for them would go out right after the removal, as Paykit sends what it kept first. That would also
-     * let them write to this identity again.
+     * Whom the user deleted or an import blocked, while a removal may still have to arrive. The allow list as read can
+     * have them until then, and a list for them would go out right after the removal, as Paykit sends what it kept
+     * first. That would also let a deleted one write to this identity again.
      */
     private suspend fun awaitingRemoval(wallet: NativeWallet): Set<String> =
-        if (hasPendingRemoval()) deletedContacts(wallet) else emptySet()
+        if (hasPendingRemoval()) deletedContacts(wallet) + removedLater.keys else emptySet()
 
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {

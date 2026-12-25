@@ -1728,6 +1728,34 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(ALICE to list(2)), seen())
     }
 
+    // Unlike a deletion, nothing else notes whom an import blocks.
+    @Test
+    fun `a contact blocked without an answer gets no list until all that was kept is sent, or they are saved again`() =
+        test {
+            val wallet = wallet()
+            open(wallet = wallet)
+            seen()
+            suspend fun block() = assertFailsWith<WalletException.OutcomeUnknown> {
+                sut.removing<Unit>(wallet, ALICE) {
+                    throw WalletException.OutcomeUnknown(
+                        mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) },
+                    )
+                }
+            }
+
+            block()
+            read(hasSentAll = false)
+            assertEquals(emptyList(), seen())
+            read()
+            assertEquals(listOf(ALICE to list(2)), seen())
+
+            block()
+            sut.contactSaved(wallet, ALICE)
+            sut.contactsSaved()
+            read(hasSentAll = false)
+            assertEquals(listOf(ALICE to list(3)), seen())
+        }
+
     @Test
     fun `a removal is pending while any deletion is under way, and one cut short until all that was kept is sent`() =
         test {
