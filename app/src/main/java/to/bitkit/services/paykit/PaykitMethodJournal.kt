@@ -103,7 +103,8 @@ class PaykitJsonFile<T>(
     val canWrite: () -> Boolean = { true },
     private val empty: () -> T,
 ) {
-    fun load(): T = if (file.exists()) json.decodeFromString(serializer, file.readText()) else empty()
+    /** What the file holds, read while no deletion of the store can take it away. */
+    fun load(): T = withFile { if (file.exists()) json.decodeFromString(serializer, file.readText()) else empty() }
 
     /** Writes to a temporary file first, so a crash leaves the old content or the new one, never half of it. */
     fun save(value: T, canWrite: () -> Boolean = this.canWrite) {

@@ -642,6 +642,24 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a file next to the store is read before the store is deleted`() {
+        val sut = newStore(tempFolder.newFolder())
+        open(sut)
+        val deletion = Thread { sut.delete() }
+        val file = PaykitJsonFile(sut.file("sends.json"), String.serializer(), store = sut) {
+            deletion.start()
+            deletion.join(DELETION_MS)
+            assertTrue(deletion.isAlive)
+            "nothing"
+        }
+
+        assertEquals("nothing", file.load())
+        deletion.join()
+
+        assertFalse(sut.hasFiles)
+    }
+
+    @Test
     fun `an attempt is changed before the store is deleted, and never brought back into the next one`() {
         val sut = newStore(tempFolder.newFolder())
         open(sut)
