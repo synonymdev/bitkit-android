@@ -201,6 +201,83 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that was given stands when the recovery is declined after it`() = test {
+        val original = pendingOriginal()
+        val receipt = OnchainPreparedReceipt(
+            requireNotNull(original.txid),
+            emptyList(),
+            original.address,
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        val sending = CompletableDeferred<Unit>()
+        sut.retryOriginal(2uL) { _, _ ->
+            sut.approveRecoveryFee(receipt, emptyList(), requiresPin = false, useBiometrics = false)
+            sending.await()
+            Result.success(OnchainSendOutcome.Unknown(requireNotNull(original.txid)))
+        }
+        runCurrent()
+        assertEquals(RecoveryApproval.Fee(receipt), sut.uiState.value.recoveryApproval)
+
+        sut.answerRecoveryApproval(true)
+        sut.answerRecoveryPin(false)
+        runCurrent()
+        assertTrue(sut.uiState.value.isRecovering)
+        sending.complete(Unit)
+        runCurrent()
+
+        assertEquals(false, sut.uiState.value.isRecovering)
+        assertEquals(original.txid, sut.uiState.value.currentTxid)
+    }
+
+    @Test
+    fun `a release declined at any approval gives up nothing`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        val receipt = OnchainPreparedReceipt(
+            "cd".repeat(32),
+            emptyList(),
+            "release-address",
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        var releases = 0
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            it.getArgument<suspend (OnchainPreparedReceipt) -> Unit>(1)(receipt)
+            releases++
+            Result.success(Unit)
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        for (approval in listOf(RecoveryApproval.Release(receipt), RecoveryApproval.Biometrics)) {
+            sut.abandonExpired(requiresPin = true, useBiometrics = true)
+            runCurrent()
+            if (approval == RecoveryApproval.Biometrics) sut.answerRecoveryApproval(true)
+            runCurrent()
+            assertEquals(approval, sut.uiState.value.recoveryApproval)
+
+            sut.answerRecoveryPin(false)
+            runCurrent()
+
+            assertEquals(false, sut.uiState.value.isAbandoning, "$approval")
+            assertEquals(false, sut.uiState.value.abandoned, "$approval")
+            assertEquals(original, sut.uiState.value.abandonableAttempt, "$approval")
+        }
+        assertEquals(0, releases)
+    }
+
+    @Test
     fun `declined recovery pin preserves the original and allows one authorized retry`() = test {
         val original = pendingOriginal()
         val receipt = OnchainPreparedReceipt(
