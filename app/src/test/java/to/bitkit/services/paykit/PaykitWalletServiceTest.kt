@@ -64,6 +64,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -5864,7 +5865,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a start tells of no failure once the sign-in ended or another phone went on, but does after a shutdown`() =
+    fun `a start tells of no end once the sign-in ended or another phone went on, but does after a shutdown`() =
         feedTest {
             val ends = listOf<suspend (PaykitWalletService) -> Unit>(
                 { it.signOut() },
@@ -5872,16 +5873,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 { it.close() },
                 // As the wallet stands still for the other phone.
                 { accountLoss.reset() },
+                // The next identity's server lost its account too.
+                {
+                    accountLoss.reset()
+                    accountLoss.found(PaykitAccountLoss.State.Lost(null), accountLoss.version)
+                },
             )
+            val closed = Result.failure<LocalSigner>(WalletException.Closed())
+            val started = Result.success(NEW_SIGNER)
             for ((index, end) in ends.withIndex()) {
-                assertEquals(false, startCutShortBy(end).getOrThrow(), "$index")
+                assertEquals(false, startCutShortBy(closed, end).getOrThrow(), "failed $index")
+                assertEquals(false, startCutShortBy(started, end).getOrThrow(), "started $index")
             }
 
-            assertIs<WalletException.Closed>(startCutShortBy { it.shutdown() }.exceptionOrNull())
+            assertIs<WalletException.Closed>(startCutShortBy(closed) { it.shutdown() }.exceptionOrNull())
+            assertTrue(startCutShortBy(started) { it.shutdown() }.getOrThrow())
         }
 
-    /** What a start that fails after [end] began answers. */
-    private suspend fun TestScope.startCutShortBy(end: suspend (PaykitWalletService) -> Unit): Result<Boolean> {
+    /** What a start answers that ends as [outcome] after [end] began. */
+    private suspend fun TestScope.startCutShortBy(
+        outcome: Result<LocalSigner>,
+        end: suspend (PaykitWalletService) -> Unit,
+    ): Result<Boolean> {
         accountLoss.reset()
         val host = mock<WalletHost>()
         val answer = CompletableDeferred<LocalSigner>()
@@ -5897,7 +5910,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
             val ending = launch(dispatcher) { end(service) }
             runCurrent()
-            answer.completeExceptionally(WalletException.Closed())
+            answer.completeWith(outcome)
             ending.join()
             result.join()
         }

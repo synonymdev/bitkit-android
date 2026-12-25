@@ -81,12 +81,14 @@ class PaykitAccountLoss @Inject constructor(
         (_state.value as? State.Lost)?.let { State.Running(it.loss) }?.also { running -> _state.update { running } }
     }
 
-    /** The start [begun] ended, and leaves [state] unless the sign-in ended first. */
-    fun ended(begun: State.Running, state: State) = synchronized(lock) {
-        if (_state.value === begun) {
+    /** The start [begun] ended, and leaves [state]. False where the sign-in ended first, as it counts no more then. */
+    fun ended(begun: State.Running, state: State): Boolean = synchronized(lock) {
+        val isCurrent = _state.value === begun
+        if (isCurrent) {
             version++
             _state.update { state }
         }
+        isCurrent
     }
 
     /** The sign-in ended, the user turned Paykit off, or another phone goes on with the wallet. */

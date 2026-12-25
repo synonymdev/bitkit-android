@@ -1110,8 +1110,8 @@ class PaykitWalletService @Inject constructor(
     /**
      * Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start
      * that had begun when it is asked for the same loss again, so one that failed is made again as it was. It runs to
-     * its end without its caller too. False without one to begin, as while another one runs, and for one that failed as
-     * the user signed out, wiped the wallet or turned Paykit off, or as another phone went on with the wallet.
+     * its end without its caller too. False without one to begin, as while another one runs, and for one that ended
+     * after the user signed out, wiped the wallet or turned Paykit off, or after another phone went on with the wallet.
      */
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
@@ -1121,17 +1121,17 @@ class PaykitWalletService @Inject constructor(
                 Logger.info("Started the Paykit account again", context = TAG)
                 // Nothing is paid by itself before a read of the account that started accounted for what was paid.
                 reconciled = null
-                accountLoss.ended(begun, State.None)
             }.onFailure {
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
-                val isElsewhere = isManagedElsewhere(it)
-                accountLoss.ended(begun, if (isElsewhere) State.InRing(begun.loss) else State.Lost(begun.loss))
+            }
+            val end = start.fold({ State.None }) {
+                if (isManagedElsewhere(it)) State.InRing(begun.loss) else State.Lost(begun.loss)
             }
             // What ends the identity's use of Paykit forgets the loss only once the wallet is closed.
-            val isCutShort = identityEnds.get() != endsBefore || accountLoss.state.value == State.None
+            val isCurrent = accountLoss.ended(begun, end) && identityEnds.get() == endsBefore
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)
-            if (start.isFailure && isCutShort) return@async false
+            if (!isCurrent) return@async false
             start.getOrThrow()
             true
         }.await()
