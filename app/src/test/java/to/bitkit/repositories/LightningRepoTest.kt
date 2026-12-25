@@ -74,7 +74,6 @@ import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doCallRealMethod
@@ -114,7 +113,15 @@ import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.onchain.LdkOnchainBackend
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.toOnchainUtxo
 import to.bitkit.services.ActivityService
+import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeError
@@ -226,6 +233,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
+            onchainBackend = LdkOnchainBackend(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -2502,11 +2510,10 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `pending wallet recovery blocks new receiving data while node remains available`() = test {
         startNodeForTesting()
-        whenever(lightningService.newAddress()).thenReturn("address")
+        whenever(lightningService.newAddressInfo()).thenReturn(AddressDerivationInfo("address", 0))
         for (marker in listOf(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE, Keychain.Key.USDT_PENDING_BACKUP_RESTORE)) {
             whenever(keychain.exists(marker.name)).thenReturn(true)
             assertIs<WalletBackupRestorePendingError>(sut.newAddress().exceptionOrNull())
-            assertIs<WalletBackupRestorePendingError>(sut.newAddressForType(AddressType.P2WPKH).exceptionOrNull())
             assertIs<WalletBackupRestorePendingError>(sut.newAddressInfoForType(AddressType.P2WPKH).exceptionOrNull())
             assertIs<WalletBackupRestorePendingError>(sut.createInvoice(description = "test").exceptionOrNull())
             assertIs<WalletBackupRestorePendingError>(sut.createInvoiceMsats(1000uL, "test").exceptionOrNull())
@@ -2514,8 +2521,7 @@ class LightningRepoTest : BaseUnitTest() {
             assertTrue(sut.sync().isSuccess)
             whenever(keychain.exists(marker.name)).thenReturn(false)
         }
-        verify(lightningService, never()).newAddress()
-        verify(lightningService, never()).newAddressForType(any())
+        verify(lightningService, never()).newAddressInfo()
         verify(lightningService, never()).newAddressInfoForType(any())
         verify(lightningService, never()).receive(anyOrNull(), any(), any())
         verify(lightningService, never()).receiveMsats(any(), any(), any())
@@ -4001,6 +4007,7 @@ class LightningRepoTest : BaseUnitTest() {
     private fun repoWith(store: CacheStore) = LightningRepo(
         bgDispatcher = testDispatcher,
         lightningService = lightningService,
+        onchainBackend = LdkOnchainBackend(lightningService),
         settingsStore = settingsStore,
         coreService = coreService,
         keychain = keychain,
@@ -4127,6 +4134,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
+            onchainBackend = LdkOnchainBackend(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -4205,7 +4213,7 @@ class LightningRepoTest : BaseUnitTest() {
         val failure = IllegalStateException("Keychain unavailable")
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenThrow(failure)
         assertEquals(failure, sut.newAddress().exceptionOrNull())
-        verify(lightningService, never()).newAddress()
+        verify(lightningService, never()).newAddressInfo()
     }
 
     @Test
@@ -4216,7 +4224,7 @@ class LightningRepoTest : BaseUnitTest() {
             startNodeForTesting()
             assertIs<WalletBackupRestorePendingError>(sut.newAddress().exceptionOrNull())
         }
-        verify(lightningService, never()).newAddress()
+        verify(lightningService, never()).newAddressInfo()
     }
 
     @Test
@@ -4262,10 +4270,10 @@ class LightningRepoTest : BaseUnitTest() {
     fun `newAddress should succeed when node is running`() = test {
         startNodeForTesting()
         val testAddress = "test_address"
-        whenever(lightningService.newAddress()).thenReturn(testAddress)
+        whenever(lightningService.newAddressInfo()).thenReturn(AddressDerivationInfo(testAddress, 0))
 
         val result = sut.newAddress()
-        assertTrue(result.isSuccess)
+        assertEquals(testAddress, result.getOrNull())
         assertEquals(testAddress, result.getOrNull())
     }
 
@@ -5611,6 +5619,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
+            onchainBackend = LdkOnchainBackend(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -5631,7 +5640,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(mock())
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         val prepared = PreparedOnchainSend(
-            OnchainPreparedReceipt(txid, listOf(OnchainSendInput("11".repeat(32), 0u)), "address", 1_000uL),
+            OnchainPreparedReceipt(txid, listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", 1_000uL),
         ) { throw to.bitkit.utils.ServiceError.NodeNotSetup() }
         whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
             .thenReturn(prepared)
@@ -5648,7 +5657,7 @@ class LightningRepoTest : BaseUnitTest() {
         val repo = prepareGuardedSend(original)
         val txid = "ab".repeat(32)
         val prepared = PreparedOnchainSend(
-            OnchainPreparedReceipt(txid, listOf(OnchainSendInput("11".repeat(32), 0u)), "address", 900uL),
+            OnchainPreparedReceipt(txid, listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", 900uL),
         ) { beforeDispatch ->
             beforeDispatch()
             OnchainSendOutcome.Accepted(txid)
@@ -5680,7 +5689,7 @@ class LightningRepoTest : BaseUnitTest() {
             val prepared = PreparedOnchainSend(
                 OnchainPreparedReceipt(
                     txid = txid,
-                    inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                    inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                     address = "address",
                     amountSats = amount,
                     miningFeeSats = fee,
@@ -5985,7 +5994,7 @@ class LightningRepoTest : BaseUnitTest() {
         return PreparedOnchainSend(
             OnchainPreparedReceipt(
                 txid = txid,
-                inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 address = "address",
                 amountSats = 1_000uL,
                 miningFeeSats = 212uL,
@@ -6005,7 +6014,7 @@ class LightningRepoTest : BaseUnitTest() {
         val prepared = PreparedOnchainSend(
             OnchainPreparedReceipt(
                 txid = "ab".repeat(32),
-                inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 address = "address",
                 amountSats = 1_000uL,
                 miningFeeSats = 212uL,
@@ -6046,7 +6055,7 @@ class LightningRepoTest : BaseUnitTest() {
         val prepared = PreparedOnchainSend(
             OnchainPreparedReceipt(
                 txid = txid,
-                inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 address = "address",
                 amountSats = 1_000uL,
                 miningFeeSats = feeSats,
@@ -6074,6 +6083,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
+            onchainBackend = LdkOnchainBackend(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -6102,7 +6112,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     private fun preparedOutcome(outcome: OnchainSendOutcome, amountSats: ULong = 1_000uL) = PreparedOnchainSend(
-        OnchainPreparedReceipt(outcome.txid, listOf(OnchainSendInput("11".repeat(32), 0u)), "address", amountSats),
+        OnchainPreparedReceipt(outcome.txid, listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", amountSats),
     ) {
         it()
         outcome
@@ -6111,7 +6121,7 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `original retry delegates saved outpoints to native validation when fresh outputs are absent`() = test {
         startNodeForTesting()
-        val originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u), OnchainSendInput("22".repeat(32), 1u))
+        val originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u), OnchainOutpoint("22".repeat(32), 1u))
         val original = pendingSendAttempt().copy(
             evidence = OnchainSendEvidence.Unknown,
             txid = "aa".repeat(32),
@@ -6132,7 +6142,7 @@ class LightningRepoTest : BaseUnitTest() {
             eq(original.address),
             eq(original.amountSats),
             eq(4uL),
-            argThat { map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) } == originalInputs },
+            eq(originalInputs),
             eq(false),
             eq(original.walletIndex),
             isNull(),
@@ -6485,6 +6495,7 @@ class LightningRepoTest : BaseUnitTest() {
         val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            onchainBackend = LdkOnchainBackend(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6559,6 +6570,7 @@ class LightningRepoTest : BaseUnitTest() {
         val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            onchainBackend = LdkOnchainBackend(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6644,6 +6656,7 @@ class LightningRepoTest : BaseUnitTest() {
         }.whenever(store).broadcastPreparedCandidate(any(), any(), any(), any())
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            onchainBackend = LdkOnchainBackend(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -7792,6 +7805,7 @@ class LightningRepoTest : BaseUnitTest() {
         val sutWithFailingValidator = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
+            onchainBackend = LdkOnchainBackend(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -7951,18 +7965,14 @@ class LightningRepoTest : BaseUnitTest() {
         )
         whenever(settingsStore.data).thenReturn(flowOf(mockSettingsData))
 
-        val mockUtxos = listOf(
-            mock<SpendableUtxo>(),
-            mock<SpendableUtxo>(),
-            mock<SpendableUtxo>()
-        )
+        val mockUtxos = List(3) { SpendableUtxo(OutPoint("a".repeat(64), it.toUInt()), 1_000uL) }
         whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(mockUtxos))
 
         val result = sut.determineUtxosToSpend(1000uL, 10u)
 
         assertNotNull(result)
         assertEquals(3, result.size)
-        assertEquals(mockUtxos, result)
+        assertEquals(mockUtxos.map { it.toOnchainUtxo() }, result)
     }
 
     @Test
@@ -8229,13 +8239,13 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.success(listOf(kept)))
 
-        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = true)
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent.toOnchainUtxo()), coinSelectAuto = true)
 
         verify(lightningService).prepareOnchainSend(
             address = eq("bcrt1qtest"),
             sats = eq(40_000uL),
             satsPerVByte = any(),
-            utxosToSpend = eq(listOf(kept)),
+            utxosToSpend = eq(listOf(OnchainOutpoint("b".repeat(64), 0u))),
             isMaxAmount = any(),
             walletIndex = any(),
             paymentDeadlineAt = anyOrNull(),
@@ -8249,13 +8259,13 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
         whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
 
-        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = false)
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent.toOnchainUtxo()), coinSelectAuto = false)
 
         verify(lightningService).prepareOnchainSend(
             address = eq("bcrt1qtest"),
             sats = eq(40_000uL),
             satsPerVByte = any(),
-            utxosToSpend = eq(listOf(spent)),
+            utxosToSpend = eq(listOf(OnchainOutpoint("a".repeat(64), 0u))),
             isMaxAmount = any(),
             walletIndex = any(),
             paymentDeadlineAt = anyOrNull(),
@@ -8371,7 +8381,7 @@ class LightningRepoTest : BaseUnitTest() {
         sats: ULong,
         feeRates: FeeRates? = FeeRates(fast = 20u, mid = 10u, slow = 5u),
         preparedSats: ULong = sats,
-        utxosToSpend: List<SpendableUtxo>? = null,
+        utxosToSpend: List<OnchainUtxo>? = null,
         coinSelectAuto: Boolean = false,
     ): Result<OnchainSendOutcome> {
         val attempt = pendingSendAttempt().copy(address = "bcrt1qtest", amountSats = sats)

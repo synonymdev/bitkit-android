@@ -71,8 +71,9 @@ import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.security.WipeCoordinator
-import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
 import to.bitkit.test.BaseUnitTest
@@ -193,10 +194,7 @@ class WalletRepoTest : BaseUnitTest() {
             .thenReturn(
                 Result.success(
                     listOf(
-                        AddressDerivationInfo(
-                            address = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
-                            index = 0,
-                        ),
+                        OnchainAddress("bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", 0u, OnchainKeychain.RECEIVE),
                     ),
                 ),
             )
@@ -997,14 +995,14 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
         whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
             if (nodeState.value.nodeLifecycleState.isRunning()) {
-                Result.success(AddressDerivationInfo(publicAddress, 1))
+                Result.success(OnchainAddress(publicAddress, 1u, OnchainKeychain.RECEIVE))
             } else {
                 Result.failure(NodeNotRunningError("addressInfoForType", nodeState.value.nodeLifecycleState))
             }
         }
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
-            .thenReturn(Result.success(AddressDerivationInfo(ADDRESS_NEW, 2)))
+            .thenReturn(Result.success(OnchainAddress(ADDRESS_NEW, 2u, OnchainKeychain.RECEIVE)))
         whenever(coreService.isAddressUsed(address)).thenReturn(false)
         val reservationRepo = PrivatePaykitAddressReservationRepo(
             testDispatcher,

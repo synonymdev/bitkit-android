@@ -44,10 +44,10 @@ import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
-import to.bitkit.repositories.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BalanceHeaderView

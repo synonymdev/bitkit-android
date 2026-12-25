@@ -87,13 +87,15 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
+import to.bitkit.onchain.toLdkUtxo
+import to.bitkit.onchain.toOnchainUtxo
 import to.bitkit.repositories.NodeStopWork
-import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.OnchainSendInput
-import to.bitkit.repositories.OnchainSendOutcome
-import to.bitkit.repositories.PreparedOnchainSend
-import to.bitkit.repositories.PreparedOnchainSendRefused
 import to.bitkit.repositories.releaseInputSets
 import to.bitkit.repositories.releaseOutbids
 import to.bitkit.utils.AppError
@@ -906,9 +908,14 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun newAddressForType(addressType: AddressType): String {
-        val addressInfo = newAddressInfoForType(addressType)
-        return addressInfo.address
+    suspend fun newAddressInfo(): AddressDerivationInfo {
+        val node = this.node ?: throw ServiceError.NodeNotSetup()
+
+        return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
+            val addressInfo = node.onchainPayment().newAddressInfo()
+            AddressDerivationInfo(address = addressInfo.address, index = addressInfo.index.toInt())
+        }
     }
 
     suspend fun newAddressInfoForType(addressType: AddressType): AddressDerivationInfo {
@@ -1179,7 +1186,7 @@ class LightningService internal constructor(
         address: Address,
         sats: ULong,
         satsPerVByte: ULong,
-        utxosToSpend: List<SpendableUtxo>? = null,
+        utxosToSpend: List<OnchainOutpoint>? = null,
         isMaxAmount: Boolean = false,
         walletIndex: Int = currentWalletIndex,
         paymentDeadlineAt: Instant? = null,
@@ -1200,12 +1207,12 @@ class LightningService internal constructor(
                 address,
                 sats,
                 onchainFeeRateFactory(satsPerVByte),
-                utxosToSpend,
+                utxosToSpend?.map { it.toLdkUtxo() },
             )
         }
         val receipt = OnchainPreparedReceipt(
             prepared.txid(),
-            prepared.inputs().map { OnchainSendInput(it.txid, it.vout) },
+            prepared.inputs().map { OnchainOutpoint(it.txid, it.vout) },
             address,
             prepared.recipientAmountSats(),
             miningFeeSats = prepared.miningFeeSats(),
@@ -1270,7 +1277,7 @@ class LightningService internal constructor(
         val original = attempt.originalInputs.orEmpty()
         if (original.isEmpty()) return false
         val spendable = listSpendableOutputs().getOrThrow()
-            .map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }
+            .map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) }
             .toSet()
         return original.any { it !in spendable }
     }
@@ -1302,12 +1309,12 @@ class LightningService internal constructor(
         val confirmedTxids = listPayments().orEmpty().mapNotNull { payment ->
             (payment.kind as? PaymentKind.Onchain)?.takeIf { it.status is ConfirmationStatus.Confirmed }?.txid
         }.toSet()
-        val spendable = listSpendableOutputs().getOrThrow().filter {
-            OnchainSendInput(it.outpoint.txid, it.outpoint.vout) in original || it.outpoint.txid in confirmedTxids
+        val spendable = listSpendableOutputs().getOrThrow().map { it.toOnchainUtxo() }.filter {
+            it.outpoint in original || it.outpoint.txid in confirmedTxids
         }
         val inputSets = releaseInputSets(spendable, original)
         if (inputSets.isEmpty() || attempt.walletIndex != currentWalletIndex) throw ServiceError.NodeNotSetup()
-        val originalCoins = inputSets.first().map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }.toSet()
+        val originalCoins = inputSets.first().map { it.outpoint }.toSet()
         val address = newAddress()
         var lastError: Throwable = ServiceError.NodeNotSetup()
         for (utxos in inputSets) {
@@ -1319,7 +1326,7 @@ class LightningService internal constructor(
                         address = address,
                         sats = RELEASE_AMOUNT_SATS,
                         satsPerVByte = feeRate,
-                        utxosToSpend = utxos,
+                        utxosToSpend = utxos.map { it.outpoint },
                         walletIndex = attempt.walletIndex,
                     )
                 }.getOrElse {
@@ -1569,8 +1576,8 @@ class LightningService internal constructor(
 
     suspend fun accelerateByCpfp(
         txid: Txid,
-        satsPerVByte: ULong,
-        toAddress: Address,
+        satsPerVByte: ULong?,
+        toAddress: Address?,
     ): Txid {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
@@ -1581,7 +1588,7 @@ class LightningService internal constructor(
             return@onLdkQueueAfterWalletSync try {
                 node.onchainPayment().accelerateByCpfp(
                     txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
+                    feeRate = satsPerVByte?.let { FeeRate.fromSatPerVbUnchecked(it) },
                     destinationAddress = toAddress,
                 )
             } catch (e: NodeException) {
@@ -1592,7 +1599,7 @@ class LightningService internal constructor(
     // endregion
 
     // region fee
-    suspend fun calculateCpfpFeeRate(parentTxid: Txid): FeeRate {
+    suspend fun calculateCpfpFeeRate(parentTxid: Txid, urgent: Boolean): FeeRate {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.debug("Calculating CPFP fee for parentTxid $parentTxid", context = TAG)
@@ -1601,7 +1608,7 @@ class LightningService internal constructor(
             return@background try {
                 node.onchainPayment().calculateCpfpFeeRate(
                     parentTxid = parentTxid,
-                    urgent = true
+                    urgent = urgent,
                 )
             } catch (e: NodeException) {
                 throw LdkError(e)
@@ -1837,10 +1844,10 @@ class WalletStorageDeleteError : AppError("Failed to delete wallet node storage"
 /** Exact signed transaction inputs/prevouts, never an estimate or a backend-absence inference. */
 internal fun exactOriginalSendFee(
     details: TransactionDetails,
-    originalInputs: List<OnchainSendInput>,
+    originalInputs: List<OnchainOutpoint>,
     previous: (String) -> TransactionDetails?,
 ): ULong? {
-    val inputs = details.inputs.map { OnchainSendInput(it.txid, it.vout) }
+    val inputs = details.inputs.map { OnchainOutpoint(it.txid, it.vout) }
     check(inputs.isNotEmpty() && inputs.distinct().size == inputs.size && inputs.toSet() == originalInputs.toSet())
     fun checkedSum(values: List<Long>): ULong = values.fold(0uL) { sum, value ->
         check(value >= 0 && ULong.MAX_VALUE - sum >= value.toULong())

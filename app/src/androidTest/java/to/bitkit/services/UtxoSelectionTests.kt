@@ -15,7 +15,8 @@ import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
-import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.LocalRegtest
 import to.bitkit.test.annotations.CoreServiceIntegration
@@ -200,7 +201,7 @@ class UtxoSelectionTests {
             address = destinationAddress,
             sats = sendAmount,
             satsPerVByte = feeRate,
-            utxosToSpend = utxosToSpend
+            utxosToSpend = utxosToSpend.map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) },
         ).broadcast()
         val txId = assertIs<OnchainSendOutcome.Accepted>(outcome).txid
 

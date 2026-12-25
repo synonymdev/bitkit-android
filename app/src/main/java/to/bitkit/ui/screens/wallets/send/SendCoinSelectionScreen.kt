@@ -34,11 +34,10 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.SpendableUtxo
 import to.bitkit.R
-import to.bitkit.ext.uniqueUtxoKey
 import to.bitkit.models.formatToModernDisplay
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.components.BodyM
@@ -68,7 +67,7 @@ fun SendCoinSelectionScreen(
     requiredAmount: ULong,
     address: String,
     onBack: () -> Unit,
-    onContinue: (List<SpendableUtxo>) -> Unit,
+    onContinue: (List<OnchainUtxo>) -> Unit,
     viewModel: SendCoinSelectionViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -103,7 +102,7 @@ fun SendCoinSelectionContent(
     tagsByTxId: ImmutableMap<String, ImmutableList<String>> = persistentMapOf(),
     onBack: () -> Unit = {},
     onContinue: () -> Unit = {},
-    onClickUtxo: (SpendableUtxo) -> Unit = {},
+    onClickUtxo: (OnchainUtxo) -> Unit = {},
     onRenderUtxo: (String) -> Unit = {},
     onRetry: () -> Unit = {},
 ) {
@@ -226,7 +225,7 @@ private fun LoadErrorState(
 
 @Composable
 private fun UtxoRow(
-    utxo: SpendableUtxo,
+    utxo: OnchainUtxo,
     isSelected: Boolean,
     tags: ImmutableList<String>,
     onTap: () -> Unit,
@@ -240,7 +239,7 @@ private fun UtxoRow(
             .fillMaxWidth()
             .height(72.dp)
             .clickableAlpha { onTap() }
-            .testTag("utxo_row_${utxo.uniqueUtxoKey()}")
+            .testTag("utxo_row_${utxo.outpoint.txid}_${utxo.outpoint.vout}")
     ) {
         Column {
             val amount = utxo.valueSats.toLong()
@@ -293,12 +292,12 @@ private fun Preview() {
             SendCoinSelectionContent(
                 uiState = CoinSelectionUiState(
                     availableUtxos = listOf(
-                        SpendableUtxo(outpoint = OutPoint(txid = "abc123", vout = 0u), valueSats = 50000uL),
-                        SpendableUtxo(outpoint = OutPoint(txid = "def456", vout = 1u), valueSats = 25000uL),
-                        SpendableUtxo(outpoint = OutPoint(txid = "ghi789", vout = 0u), valueSats = 10000uL)
+                        OnchainUtxo(outpoint = OnchainOutpoint(txid = "abc123", vout = 0u), valueSats = 50000uL),
+                        OnchainUtxo(outpoint = OnchainOutpoint(txid = "def456", vout = 1u), valueSats = 25000uL),
+                        OnchainUtxo(outpoint = OnchainOutpoint(txid = "ghi789", vout = 0u), valueSats = 10000uL)
                     ).toImmutableList(),
                     selectedUtxos = listOf(
-                        SpendableUtxo(outpoint = OutPoint(txid = "abc123", vout = 0u), valueSats = 50000uL),
+                        OnchainUtxo(outpoint = OnchainOutpoint(txid = "abc123", vout = 0u), valueSats = 50000uL),
                     ).toImmutableList(),
                     totalRequiredSat = 30000uL,
                     totalSelectedSat = 50000uL,

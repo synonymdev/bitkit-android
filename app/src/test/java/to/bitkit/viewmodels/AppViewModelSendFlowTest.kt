@@ -92,7 +92,6 @@ import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PaymentFailureReason
-import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
@@ -177,6 +176,12 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransportType
 import to.bitkit.models.USD
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -196,14 +201,11 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
-import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
-import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitAllowanceEvent
@@ -273,7 +275,6 @@ import to.bitkit.security.PinVerifier
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.security.WipeState
 import to.bitkit.services.ActivityService
-import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
 import to.bitkit.services.LnurlWithdrawResponse
@@ -7664,7 +7665,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payMethod = SendMethod.ONCHAIN,
             )
         )
-        val selectedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
 
         sut.sendEffect.test {
             repeat(2) {
@@ -7693,7 +7694,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             SendUiState(
                 address = REGTEST_ADDRESS,
                 amount = 1_000u,
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
             )
         )
 
@@ -7711,7 +7712,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `automatic savings switch keeps preparing coins while tags change`() = test {
         val selectionStarted = CompletableDeferred<Unit>()
         val finishSelection = CompletableDeferred<Unit>()
-        val selectedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).doSuspendableAnswer {
             selectionStarted.complete(Unit)
             finishSelection.await()
@@ -11065,11 +11066,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         var nextIndex = 0
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
             val index = nextIndex++
-            Result.success(AddressDerivationInfo(addresses[index], index))
+            Result.success(OnchainAddress(addresses[index], index.toUInt(), OnchainKeychain.RECEIVE))
         }
         whenever(lightningRepo.addressInfoForType(eq(AddressType.P2WPKH), any())).doSuspendableAnswer {
             val index = it.getArgument<Int>(1)
-            Result.success(AddressDerivationInfo(addresses[index], index))
+            Result.success(OnchainAddress(addresses[index], index.toUInt(), OnchainKeychain.RECEIVE))
         }
         whenever(lightningRepo.revealReceiveAddresses(any(), eq(AddressType.P2WPKH)))
             .thenReturn(Result.success(Unit))
@@ -11211,7 +11212,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         val taprootAddress = "bcrt1ppublic"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2TR))
-            .thenReturn(Result.success(AddressDerivationInfo(taprootAddress, 0)))
+            .thenReturn(Result.success(OnchainAddress(taprootAddress, 0u, OnchainKeychain.RECEIVE)))
         whenever(lightningRepo.revealReceiveAddresses(any(), eq(AddressType.P2TR)))
             .thenReturn(Result.success(Unit))
         settingsData.update {
@@ -20828,7 +20829,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payMethod = SendMethod.ONCHAIN,
                 isAmountInputValid = true,
                 onchainFeeUi = OnchainFeeUi(sats = 150),
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 isInitialSubscriptionPayment = true,
                 initialSubscriptionPaymentAutoStartPending = true,
             )
@@ -20866,7 +20867,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payMethod = SendMethod.ONCHAIN,
                 isAmountInputValid = true,
                 onchainFeeUi = OnchainFeeUi(sats = 600),
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 isInitialSubscriptionPayment = true,
                 initialSubscriptionPaymentAutoStartPending = true,
             )
@@ -20893,7 +20894,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payMethod = SendMethod.ONCHAIN,
                 isAmountInputValid = true,
                 onchainFeeUi = OnchainFeeUi(sats = 600),
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 isInitialSubscriptionPayment = true,
                 initialSubscriptionPaymentAutoStartPending = true,
             )
@@ -20910,7 +20911,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `initial onchain subscription payment checks the fee of the preselected coins`() = test {
         val selectionStarted = CompletableDeferred<Unit>()
         val finishSelection = CompletableDeferred<Unit>()
-        val selectedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).doSuspendableAnswer {
             selectionStarted.complete(Unit)
             finishSelection.await()
@@ -20990,7 +20991,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 isAmountInputValid = false,
                 isInitialSubscriptionPayment = true,
                 initialSubscriptionPaymentAutoStartPending = true,
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 onchainFeeUi = OnchainFeeUi(sats = 141L),
             )
         )
@@ -22751,7 +22752,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             evidence = OnchainSendEvidence.Accepted,
             txid = txid,
             candidateTxids = listOf(txid),
-            originalInputs = listOf(to.bitkit.repositories.OnchainSendInput("11".repeat(32), 0u)),
+            originalInputs = listOf(to.bitkit.onchain.OnchainOutpoint("11".repeat(32), 0u)),
         )
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         setSendState(SendUiState(address = "bcrt1qdifferentrecipient", amount = 2_000u, payMethod = SendMethod.ONCHAIN))
@@ -23012,7 +23013,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
-        val receipt = to.bitkit.repositories.OnchainPreparedReceipt(
+        val receipt = to.bitkit.onchain.OnchainPreparedReceipt(
             txid = "ab".repeat(32),
             inputs = emptyList(),
             address = original.address,
@@ -23024,7 +23025,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.failure(Exception("USD unavailable")))
         whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
             .doSuspendableAnswer { invocation ->
-                val approve = invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)
+                val approve = invocation.getArgument<suspend (to.bitkit.onchain.OnchainPreparedReceipt) -> Unit>(4)
                 runCatching {
                     approve(receipt)
                     OnchainSendOutcome.Unknown(receipt.txid)
@@ -23491,7 +23492,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val derived = CompletableDeferred<Unit>()
         val deliverAddress = CompletableDeferred<Unit>()
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
-            val oldWalletAddress = AddressDerivationInfo("bcrt1qoldwallet", 1)
+            val oldWalletAddress = OnchainAddress("bcrt1qoldwallet", 1u, OnchainKeychain.RECEIVE)
             derived.complete(Unit)
             deliverAddress.await()
             Result.success(oldWalletAddress)
@@ -23917,7 +23918,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success(200uL))
         whenever { lightningRepo.determineUtxosToSpend(any(), any()) }
             .thenReturn(null)
-        val selectedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
         setSendState(
             SendUiState(
                 address = REGTEST_ADDRESS,
@@ -24910,7 +24911,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 if (preparedFeeSats > approvedFeeSats) {
                     val receipt = OnchainPreparedReceipt(
                         txid = "txid",
-                        inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                        inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                         address = invocation.getArgument(0),
                         amountSats = invocation.getArgument<Long>(1).toULong(),
                         feeRateSatsPerVByte = 1uL,
@@ -26677,8 +26678,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
         sut = createViewModel()
         runCurrent()
-        val cachedUtxos = persistentListOf(mock<SpendableUtxo>())
-        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val cachedUtxos = persistentListOf(mock<OnchainUtxo>())
+        val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
@@ -26752,8 +26753,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
         sut = createViewModel()
         runCurrent()
-        val swipedUtxos = persistentListOf(mock<SpendableUtxo>())
-        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val swipedUtxos = persistentListOf(mock<OnchainUtxo>())
+        val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
@@ -27026,7 +27027,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 amount = 60_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.ONCHAIN,
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 onchainFeeUi = OnchainFeeUi(sats = 141L),
             ),
         )
@@ -27052,7 +27053,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
         sut = createViewModel()
         runCurrent()
-        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.PaymentRequests)
@@ -27062,7 +27063,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 address = "bcrt1qtest",
                 amount = 10_000u,
                 payMethod = SendMethod.ONCHAIN,
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
             ),
         )
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
@@ -28198,7 +28199,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 amount = 10_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.ONCHAIN,
-                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                selectedUtxos = persistentListOf(mock<OnchainUtxo>()),
                 onchainFeeUi = OnchainFeeUi(sats = swipedFeeSats),
             )
             setSendState(reviewed)

@@ -56,12 +56,10 @@ import org.lightningdevkit.ldknode.ChannelConfig
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
-import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NodeStatus
-import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentHash
@@ -69,7 +67,6 @@ import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.PeerDetails
-import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
@@ -105,7 +102,16 @@ import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoinSelectAlgorithm
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
-import to.bitkit.services.AddressDerivationInfo
+import to.bitkit.onchain.OnchainAccount
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainBackend
+import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainCoinSelection
+import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
@@ -141,6 +147,7 @@ import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 class LightningRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val lightningService: LightningService,
+    private val onchainBackend: OnchainBackend,
     private val settingsStore: SettingsStore,
     private val coreService: CoreService,
     private val keychain: Keychain,
@@ -1586,7 +1593,7 @@ class LightningRepo @Inject constructor(
     suspend fun getBalanceForAddressType(addressType: AddressType): Result<ULong> = withContext(bgDispatcher) {
         executeWhenNodeRunning("getBalanceForAddressType") {
             runCatching {
-                lightningService.getBalanceForAddressType(addressType).totalSats
+                onchainBackend.balance(OnchainAccount(addressType)).totalSats
             }
         }
     }
@@ -1598,16 +1605,16 @@ class LightningRepo @Inject constructor(
         val typesToSum = (listOfNotNull(selectedType) + monitoredTypes).distinct().filter { it != AddressType.P2PKH }
 
         if (typesToSum.isEmpty()) {
-            return@withContext getBalancesAsync().getOrNull()?.spendableOnchainBalanceSats ?: 0uL
+            return@withContext getOnchainBalance().getOrNull()?.spendableSats ?: 0uL
         }
 
         var total = 0uL
         for (type in typesToSum) {
             val balance = executeWhenNodeRunning("getBalanceForAddressType") {
-                runCatching { lightningService.getBalanceForAddressType(type).spendableSats }
+                runCatching { onchainBackend.balance(OnchainAccount(type)).spendableSats }
             }.getOrNull()
             if (balance == null) {
-                return@withContext getBalancesAsync().getOrNull()?.spendableOnchainBalanceSats ?: 0uL
+                return@withContext getOnchainBalance().getOrNull()?.spendableSats ?: 0uL
             }
             total = total.safe() + balance.safe()
         }
@@ -1642,7 +1649,7 @@ class LightningRepo @Inject constructor(
             settingsStore.update {
                 it.copy(selectedAddressType = selectedType, addressTypesToMonitor = requiredMonitoredTypes)
             }
-            lightningService.setPrimaryAddressType(addressType)
+            onchainBackend.setPrimaryAddressType(addressType)
             syncMonitoredTypesFromNode()
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
@@ -1680,9 +1687,9 @@ class LightningRepo @Inject constructor(
         return runCatching {
             settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
             if (enabled) {
-                lightningService.addAddressTypeToMonitor(addressType)
+                onchainBackend.addMonitoredAddressType(addressType)
             } else {
-                lightningService.removeAddressTypeFromMonitor(addressType)
+                onchainBackend.removeMonitoredAddressType(addressType)
             }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
@@ -1717,7 +1724,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun syncMonitoredTypesFromNode() {
         runCatching {
-            val nodeMonitored = lightningService.listMonitoredAddressTypes()
+            val nodeMonitored = onchainBackend.monitoredAddressTypes()
             val settings = settingsStore.data.first()
             val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
             val combined = (nodeMonitored + selectedType + AddressType.P2WPKH).distinct()
@@ -1735,7 +1742,7 @@ class LightningRepo @Inject constructor(
 
     /** Whether the node tracks wallets besides the primary one, which sync in their own pass. */
     suspend fun hasAdditionalWallets(): Result<Boolean> = runSuspendCatching {
-        lightningService.listOnchainWalletAccounts().size > 1
+        onchainBackend.accounts().size > 1
     }
 
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
@@ -1762,7 +1769,7 @@ class LightningRepo @Inject constructor(
         settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
         for (typeStr in toRemove) {
             val type = typeStr.toAddressType() ?: continue
-            runCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure {
+            runCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure {
                 Logger.error("Failed to remove address type $typeStr from monitor", it, context = TAG)
             }
         }
@@ -1868,24 +1875,20 @@ class LightningRepo @Inject constructor(
 
     suspend fun newAddress(): Result<String> = executeWhenNodeRunning("newAddress") {
         requireWalletRestoreComplete()
-        runCatching { lightningService.newAddress() }
+        runCatching { onchainBackend.newAddress().address }
     }
 
-    suspend fun newAddressForType(addressType: AddressType): Result<String> =
-        executeWhenNodeRunning("newAddressForType") {
-            requireWalletRestoreComplete()
-            runCatching { lightningService.newAddressForType(addressType) }
-        }
-
-    suspend fun newAddressInfoForType(addressType: AddressType): Result<AddressDerivationInfo> =
+    suspend fun newAddressInfoForType(addressType: AddressType): Result<OnchainAddress> =
         executeWhenNodeRunning("newAddressInfoForType") {
             requireWalletRestoreComplete()
-            runSuspendCatching { lightningService.newAddressInfoForType(addressType) }
+            runSuspendCatching { onchainBackend.newAddress(OnchainAccount(addressType)) }
         }
 
-    suspend fun addressInfoForType(addressType: AddressType, receiveIndex: Int): Result<AddressDerivationInfo> =
+    suspend fun addressInfoForType(addressType: AddressType, receiveIndex: Int): Result<OnchainAddress> =
         executeWhenNodeRunning("addressInfoForType") {
-            runSuspendCatching { lightningService.addressInfoForType(addressType, receiveIndex) }
+            runSuspendCatching {
+                onchainBackend.addressAt(OnchainAccount(addressType), OnchainKeychain.RECEIVE, receiveIndex.toUInt())
+            }
         }
 
     suspend fun addressInfosForType(
@@ -1893,14 +1896,23 @@ class LightningRepo @Inject constructor(
         isChange: Boolean,
         startIndex: Int,
         count: Int,
-    ): Result<List<AddressDerivationInfo>> =
+    ): Result<List<OnchainAddress>> =
         executeWhenNodeRunning("addressInfosForType") {
-            runCatching { lightningService.addressInfosForType(addressType, isChange, startIndex, count) }
+            runCatching {
+                onchainBackend.addresses(
+                    account = OnchainAccount(addressType),
+                    keychain = if (isChange) OnchainKeychain.CHANGE else OnchainKeychain.RECEIVE,
+                    start = startIndex.toUInt(),
+                    count = count.toUInt(),
+                )
+            }
         }
 
     suspend fun revealReceiveAddresses(toReceiveIndex: Int, forType: AddressType): Result<Unit> =
         executeWhenNodeRunning("revealReceiveAddresses") {
-            runSuspendCatching { lightningService.revealReceiveAddresses(toReceiveIndex, forType) }
+            runSuspendCatching {
+                onchainBackend.revealReceiveAddresses(OnchainAccount(forType), toReceiveIndex.toUInt())
+            }
         }
 
     /**
@@ -2642,7 +2654,7 @@ class LightningRepo @Inject constructor(
         address: Address,
         sats: ULong,
         speed: TransactionSpeed? = null,
-        utxosToSpend: List<SpendableUtxo>? = null,
+        utxosToSpend: List<OnchainUtxo>? = null,
         feeRates: FeeRates? = null,
         isTransfer: Boolean = false,
         channelId: String? = null,
@@ -2733,7 +2745,7 @@ class LightningRepo @Inject constructor(
                     address,
                     sats,
                     satsPerVByte,
-                    utxosForSend,
+                    utxosForSend?.map { it.outpoint },
                     isDrain,
                     attempt.walletIndex,
                     paymentDeadlineAt,
@@ -2860,10 +2872,10 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
-        val spendableSats = getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+        val spendableSats = getOnchainBalance().getOrThrow().spendableSats
         if (spendableSats == 0uL) return@runSuspendCatching 0uL
 
-        val fee = lightningService.estimateSendAllFee(address, satsPerVByte)
+        val fee = onchainBackend.sendAllFee(address, satsPerVByte)
         spendableSats.safe() - fee.safe()
     }.getOrNull()
 
@@ -2909,7 +2921,7 @@ class LightningRepo @Inject constructor(
         sats: ULong,
         isDrain: Boolean,
         isTransfer: Boolean,
-        utxosForSend: List<SpendableUtxo>?,
+        utxosForSend: List<OnchainUtxo>?,
     ) {
         when {
             // a drain also sweeps coins synced after the recheck, so it must still match sats
@@ -2920,9 +2932,7 @@ class LightningRepo @Inject constructor(
             }
 
             utxosForSend != null -> check(
-                receipt.inputs.toSet() == utxosForSend.map {
-                    OnchainSendInput(it.outpoint.txid, it.outpoint.vout)
-                }.toSet()
+                receipt.inputs.toSet() == utxosForSend.map { it.outpoint }.toSet()
             )
         }
     }
@@ -2942,16 +2952,13 @@ class LightningRepo @Inject constructor(
                     val inputs = requireNotNull(attempt.originalInputs)
                     // The saved signed receipt is the input identity. Native preparation resolves
                     // the actual values and spendability; never replace missing inputs from a fresh list.
-                    val selected = inputs.map { input ->
-                        SpendableUtxo(OutPoint(input.txid, input.vout), 0uL)
-                    }
                     requireWalletRestoreComplete()
                     return guardPreparedBroadcast(
                         lightningService.prepareOnchainSend(
                             attempt.address,
                             attempt.amountSats,
                             feeRateSatsPerVByte,
-                            selected,
+                            inputs,
                             false,
                             attempt.walletIndex,
                             paymentDeadlineAt,
@@ -3215,8 +3222,12 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun areStillSpendable(utxos: List<SpendableUtxo>): Boolean {
-        val spendable = lightningService.listSpendableOutputs().getOrNull()?.map { it.outpoint }?.toSet() ?: return true
+    private suspend fun areStillSpendable(utxos: List<OnchainUtxo>): Boolean {
+        val spendable = runSuspendCatching { onchainBackend.spendableOutputs() }.getOrElse {
+            // Only a failed listing keeps the picked coins: without a node the send stops here, as before.
+            if (it is ServiceError.NodeNotSetup) throw it
+            return true
+        }.map { it.outpoint }.toSet()
         return (utxos.isNotEmpty() && utxos.all { it.outpoint in spendable }).also {
             if (!it) Logger.info("Picked UTXOs were spent during the sync, picking again", context = TAG)
         }
@@ -3225,12 +3236,12 @@ class LightningRepo @Inject constructor(
     suspend fun determineUtxosToSpend(
         sats: ULong,
         satsPerVByte: ULong,
-    ): List<SpendableUtxo>? = withContext(bgDispatcher) {
+    ): List<OnchainUtxo>? = withContext(bgDispatcher) {
         return@withContext runCatching {
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
-                val allSpendableUtxos = lightningService.listSpendableOutputs().getOrThrow()
+                val allSpendableUtxos = onchainBackend.spendableOutputs()
 
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
                     Logger.debug("Consolidating by spending all ${allSpendableUtxos.size} UTXOs", context = TAG)
@@ -3242,14 +3253,14 @@ class LightningRepo @Inject constructor(
                 Logger.debug("Selecting UTXOs with algorithm: $coinSelectionAlgorithm for sats: $sats", context = TAG)
                 Logger.verbose("All spendable UTXOs(${allSpendableUtxos.size}): $allSpendableUtxos", context = TAG)
 
-                lightningService.selectUtxosWithAlgorithm(
-                    targetAmountSats = sats,
-                    algorithm = coinSelectionAlgorithm,
+                onchainBackend.selectUtxos(
+                    targetSats = sats,
                     satsPerVByte = satsPerVByte,
-                    utxos = allSpendableUtxos,
-                ).onSuccess {
+                    algorithm = coinSelectionAlgorithm,
+                    from = allSpendableUtxos.map { it.outpoint },
+                ).also {
                     Logger.debug("Selected ${it.size} UTXOs", context = TAG)
-                }.getOrThrow()
+                }
             } else {
                 null // let ldk-node handle utxos
             }
@@ -3264,25 +3275,27 @@ class LightningRepo @Inject constructor(
 
     suspend fun getAddressBalance(address: String): Result<ULong> = executeWhenNodeRunning("getAddressBalance") {
         runCatching {
-            lightningService.getAddressBalance(address)
+            onchainBackend.addressBalanceSats(address)
         }
     }
 
-    suspend fun listSpendableOutputs(): Result<List<SpendableUtxo>> = executeWhenNodeRunning("listSpendableOutputs") {
-        lightningService.listSpendableOutputs()
+    suspend fun listSpendableOutputs(): Result<List<OnchainUtxo>> = executeWhenNodeRunning("listSpendableOutputs") {
+        Result.success(onchainBackend.spendableOutputs())
     }
 
     suspend fun selectUtxosWithAlgorithm(
         targetAmountSats: ULong,
         satsPerVByte: ULong,
-        algorithm: CoinSelectionAlgorithm = CoinSelectionAlgorithm.LARGEST_FIRST,
-        utxos: List<SpendableUtxo>? = null,
-    ): Result<List<SpendableUtxo>> = executeWhenNodeRunning("selectUtxosWithAlgorithm") {
-        lightningService.selectUtxosWithAlgorithm(
-            targetAmountSats = targetAmountSats,
-            satsPerVByte = satsPerVByte,
-            algorithm = algorithm,
-            utxos = utxos,
+        algorithm: OnchainCoinSelection = OnchainCoinSelection.LARGEST_FIRST,
+        utxos: List<OnchainUtxo>? = null,
+    ): Result<List<OnchainUtxo>> = executeWhenNodeRunning("selectUtxosWithAlgorithm") {
+        Result.success(
+            onchainBackend.selectUtxos(
+                targetSats = targetAmountSats,
+                satsPerVByte = satsPerVByte,
+                algorithm = algorithm,
+                from = utxos?.map { it.outpoint },
+            )
         )
     }
 
@@ -3290,7 +3303,7 @@ class LightningRepo @Inject constructor(
         amountSats: ULong,
         address: Address? = null,
         speed: TransactionSpeed? = null,
-        utxosToSpend: List<SpendableUtxo>? = null,
+        utxosToSpend: List<OnchainUtxo>? = null,
         feeRates: FeeRates? = null,
         /** False when a placeholder fee would be shown as the real one: any error then fails the call. */
         allowFallback: Boolean = true,
@@ -3300,11 +3313,11 @@ class LightningRepo @Inject constructor(
             val satsPerVByte = getFeeRateForSpeed(transactionSpeed, feeRates).getOrThrow()
             val addressOrDefault = address ?: cacheStore.data.first().onchainAddress
 
-            val fee = lightningService.calculateTotalFee(
+            val fee = onchainBackend.totalFee(
                 address = addressOrDefault,
                 amountSats = amountSats,
                 satsPerVByte = satsPerVByte,
-                utxosToSpend = utxosToSpend,
+                utxos = utxosToSpend?.map { it.outpoint },
             )
             return@runCatching fee
         }.recoverCatching {
@@ -3325,7 +3338,7 @@ class LightningRepo @Inject constructor(
             val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
             val satsPerVByte = getFeeRateForSpeed(transactionSpeed, feeRates).getOrThrow()
             val addressOrDefault = address ?: cacheStore.data.first().onchainAddress
-            lightningService.estimateSendAllFee(address = addressOrDefault, satsPerVByte = satsPerVByte)
+            onchainBackend.sendAllFee(address = addressOrDefault, satsPerVByte = satsPerVByte)
         }
     }
 
@@ -3336,7 +3349,7 @@ class LightningRepo @Inject constructor(
         feeRates: FeeRates? = null,
     ): Result<ULong> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val spendableSats = getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+            val spendableSats = getOnchainBalance().getOrThrow().spendableSats
             if (spendableSats == 0uL) return@runSuspendCatching 0uL
 
             val fee = estimateSendAllFee(address = address, speed = speed, feeRates = feeRates).getOrThrow()
@@ -3366,7 +3379,7 @@ class LightningRepo @Inject constructor(
     suspend fun calculateCpfpFeeRate(
         parentTxId: Txid,
     ): Result<ULong> = executeWhenNodeRunning("calculateCpfpFeeRate") {
-        Result.success(lightningService.calculateCpfpFeeRate(parentTxId).toSatPerVbCeil())
+        Result.success(onchainBackend.cpfpFeeRate(parentTxId, urgent = true))
     }
 
     suspend fun openChannel(
@@ -3563,6 +3576,10 @@ class LightningRepo @Inject constructor(
             ?: Result.failure(AppError("Balances not available"))
     }
 
+    suspend fun getOnchainBalance(): Result<OnchainBalance> = executeWhenNodeRunning("getOnchainBalance") {
+        Result.success(onchainBackend.balance())
+    }
+
     suspend fun getChannelsAsync(): Result<List<ChannelDetails>> = executeWhenNodeRunning("getChannelsAsync") {
         lightningService.channels?.let { Result.success(it) }
             ?: Result.failure(AppError("Channels not available"))
@@ -3650,7 +3667,7 @@ class LightningRepo @Inject constructor(
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
 
-            val replacementTxId = lightningService.bumpFeeByRbf(
+            val replacementTxId = onchainBackend.bumpFeeByRbf(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
             )
@@ -3682,10 +3699,10 @@ class LightningRepo @Inject constructor(
             require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
 
-            val newDestinationTxId = lightningService.accelerateByCpfp(
+            val newDestinationTxId = onchainBackend.accelerateByCpfp(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
-                toAddress = destinationAddress,
+                destination = destinationAddress,
             )
             Logger.debug(
                 "accelerateByCpfp success, " +

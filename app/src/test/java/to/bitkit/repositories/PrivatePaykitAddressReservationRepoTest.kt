@@ -32,7 +32,8 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
-import to.bitkit.services.AddressDerivationInfo
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import java.io.IOException
@@ -108,10 +109,10 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `public addresses exclude Receive and private assignments without contact attribution`() = test {
         cacheData.value = AppCacheData(onchainAddress = "bcrt1qreceive")
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qreceive", 0)),
-            Result.success(AddressDerivationInfo("bcrt1qpublic", 1)),
-            Result.success(AddressDerivationInfo(PRIVATE_ADDRESS, 2)),
-            Result.success(AddressDerivationInfo("bcrt1qnext", 3)),
+            Result.success(OnchainAddress("bcrt1qreceive", 0u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qpublic", 1u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 2u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qnext", 3u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
 
@@ -129,8 +130,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `public assignment survives restart and rotates without releasing exposed indexes`() = test {
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qpublic", 1)),
-            Result.success(AddressDerivationInfo("bcrt1qrotated", 2)),
+            Result.success(OnchainAddress("bcrt1qpublic", 1u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qrotated", 2u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
@@ -152,7 +153,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         verify(lightningRepo, never()).newAddressInfoForType(any())
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qpublic", 1)),
+            Result.success(OnchainAddress("bcrt1qpublic", 1u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
@@ -176,8 +177,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     @Test
     fun `public address acknowledgement holds its match through rotation and clear`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qpublic", 1)),
-            Result.success(AddressDerivationInfo("bcrt1qrotated", 2)),
+            Result.success(OnchainAddress("bcrt1qpublic", 1u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qrotated", 2u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
@@ -229,8 +230,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `public assignments are scoped to profile identity`() = test {
         val otherIdentity = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qfirst", 1)),
-            Result.success(AddressDerivationInfo("bcrt1qsecond", 2)),
+            Result.success(OnchainAddress("bcrt1qfirst", 1u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qsecond", 2u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         sut.currentOrRotatedPublicAddress(CONTACT_KEY.removePrefix("pubky")).getOrThrow()
@@ -242,8 +243,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     @Test
     fun `failed reservation write cannot become a reusable public assignment`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qfailed", 1)),
-            Result.success(AddressDerivationInfo("bcrt1qdurable", 2)),
+            Result.success(OnchainAddress("bcrt1qfailed", 1u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qdurable", 2u, OnchainKeychain.RECEIVE)),
         )
         var failWrite = true
         whenever(reservationStore.update(any())).thenAnswer {
@@ -264,7 +265,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val writing = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qpublic", 1)),
+            Result.success(OnchainAddress("bcrt1qpublic", 1u, OnchainKeychain.RECEIVE)),
         )
         whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
         whenever(reservationStore.update(any())).doSuspendableAnswer {
@@ -296,8 +297,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         sut.restoreBackup(mapOf("nativeSegwit" to 4), legacy).getOrThrow()
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(PRIVATE_ADDRESS, 5)),
-            Result.success(AddressDerivationInfo("bcrt1qsafe", 6)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 5u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("bcrt1qsafe", 6u, OnchainKeychain.RECEIVE)),
         )
         assertEquals("bcrt1qsafe", sut.nextReusableReceiveAddress().getOrThrow())
         assertEquals(setOf(5), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
@@ -318,7 +319,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(mapOf("nativeSegwit" to 10), sut.backupSnapshot().getOrThrow())
         whenever(lightningRepo.revealReceiveAddresses(10, AddressType.P2WPKH)).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qfresh", 11)),
+            Result.success(OnchainAddress("bcrt1qfresh", 11u, OnchainKeychain.RECEIVE)),
         )
         assertEquals("bcrt1qfresh", sut.currentOrRotatedPublicAddress(CONTACT_KEY).getOrThrow())
     }
@@ -408,7 +409,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.newAddressInfoForType(any())).doSuspendableAnswer {
             allocationStarted.complete(Unit)
             finishAllocation.await()
-            Result.success(AddressDerivationInfo("bcrt1qreceive", 0))
+            Result.success(OnchainAddress("bcrt1qreceive", 0u, OnchainKeychain.RECEIVE))
         }
         val allocation = async { sut.nextReusableReceiveAddress() }
         allocationStarted.await()
@@ -655,7 +656,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         whenever(lightningRepo.revealReceiveAddresses(2, AddressType.P2WPKH)).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = "address3", index = 3)),
+            Result.success(OnchainAddress("address3", 3u, OnchainKeychain.RECEIVE)),
         )
 
         val result = sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow()
@@ -671,7 +672,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         whenever(lightningRepo.revealReceiveAddresses(505, AddressType.P2WPKH)).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = "address506", index = 506)),
+            Result.success(OnchainAddress("address506", 506u, OnchainKeychain.RECEIVE)),
         )
 
         val result = sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow()
@@ -683,7 +684,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     @Test
     fun `an issued receive address a ceiling raised later covers is unavailable`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = "address3", index = 3)),
+            Result.success(OnchainAddress("address3", 3u, OnchainKeychain.RECEIVE)),
         )
         assertEquals("address3", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
         assertFalse(sut.isUnavailableForReusableReceive("address3"))
@@ -698,8 +699,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `a merged ceiling below this device's own reservation still covers the issued receive address`() = test {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = "address12", index = 12)),
-            Result.success(AddressDerivationInfo(address = "address13", index = 13)),
+            Result.success(OnchainAddress("address12", 12u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("address13", 13u, OnchainKeychain.RECEIVE)),
         )
         assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
         assertEquals("address13", sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
@@ -758,7 +759,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         reservationData.value = original
         whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).thenReturn(
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 1u, OnchainKeychain.RECEIVE)),
         )
 
         sut.removeContactAssignments(listOf(CONTACT_KEY.removePrefix("pubky"), historyOnlyKey))
@@ -839,7 +840,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         )
         whenever(lightningRepo.addressInfoForType(any(), any())).thenReturn(
             Result.failure(IllegalStateException("unavailable")),
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 1u, OnchainKeychain.RECEIVE)),
         )
 
         assertFailsWith<IllegalStateException> { sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS) }
@@ -906,7 +907,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     @Test
     fun `failed reservation persistence cannot expose the unacknowledged address on retry`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 1u, OnchainKeychain.RECEIVE)),
         )
         whenever(reservationStore.update(any())).doSuspendableAnswer { throw IOException("Reservation write refused") }
         whenever(coreService.isAddressUsed(PRIVATE_ADDRESS)).thenReturn(false)
@@ -920,7 +921,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     @Test
     fun `lost reservation write acknowledgement reloads committed state without allocating again`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+            Result.success(OnchainAddress(PRIVATE_ADDRESS, 1u, OnchainKeychain.RECEIVE)),
         )
         whenever(coreService.isAddressUsed(PRIVATE_ADDRESS)).thenReturn(false)
         whenever(lightningRepo.getAddressBalance(PRIVATE_ADDRESS)).thenReturn(Result.success(0u))
