@@ -86,8 +86,9 @@ data class PaymentRequestItem(
             needsCheck: Boolean = false,
             isBusy: Boolean = false,
         ): PaymentRequestItem {
+            val mayBePaid = needsCheck && request.status != PaykitIncomingRequest.Status.PAID
             // A payment that may already have gone out is never offered again.
-            val isPayable = request.isPayable && !needsCheck
+            val isPayable = request.isPayable && !mayBePaid
             return PaymentRequestItem(
                 key = request.key,
                 tagId = listOfNotNull(
@@ -99,12 +100,12 @@ data class PaymentRequestItem(
                 amount = request.amount.toPaykitAmount(),
                 note = request.note,
                 createdAtMs = request.createdAtMs,
-                statusRes = if (needsCheck) {
+                statusRes = if (mayBePaid) {
                     R.string.wallet__payment_request_needs_check
                 } else {
                     PaymentRequestDisplay.statusRes(request.status)
                 },
-                isActive = request.isOpen && !needsCheck,
+                isActive = request.isOpen && !mayBePaid,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
                 isAutoPaid = request.isAutoPaid,
@@ -113,7 +114,7 @@ data class PaymentRequestItem(
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
-                isUnlisted = request.awaitsAutomaticPayment && !request.isOpen && !needsCheck,
+                isUnlisted = request.awaitsAutomaticPayment && !request.isOpen && !mayBePaid,
             )
         }
 

@@ -2036,11 +2036,15 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `every payment Paykit told no end of is kept to be checked once its store is gone`() = runTest {
+    fun `every payment that no end was told of, or that paid a request, is kept once its store is gone`() = runTest {
         val kept = mutableListOf<Triple<String, String?, ULong?>>()
+        val toldPaid = mutableListOf<String>()
         sut = createSut(
             effects = recordingEffects(
-                onKeep = { attempt, hash, period -> kept += Triple(attempt.attemptId, hash?.toHex(), period) },
+                onKeep = { attempt, hash, period, isToldPaid ->
+                    kept += Triple(attempt.attemptId, hash?.toHex(), period)
+                    if (isToldPaid) toldPaid += attempt.attemptId
+                },
             ) { _, _ -> },
         )
         val id = RequestId(PAYER_BYTES, HASH)
@@ -2055,11 +2059,16 @@ class PaykitWalletRequestsTest {
             open.copy(attemptId = "paid", paysFor = request, state = PaykitMethodAttempt.State.PAID),
             open.copy(attemptId = "paid contact", state = PaykitMethodAttempt.State.PAID),
             open.copy(attemptId = "told paid", paysFor = request, state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "told paid contact", state = PaykitMethodAttempt.State.PAID),
             open.copy(attemptId = "failed", paysFor = request, state = PaykitMethodAttempt.State.FAILED),
         ).forEach(sut.journal::begin)
         // Paykit told how these ended, though the rail never did for the first.
         whenever(wallet.payments()).thenReturn(emptyList())
-        val told = listOf(PaymentOutcome.Failed("told", "no route"), PaymentOutcome.Paid("told paid", "message"))
+        val told = listOf(
+            PaymentOutcome.Failed("told", "no route"),
+            PaymentOutcome.Paid("told paid", "message"),
+            PaymentOutcome.Paid("told paid contact", "message"),
+        )
         sut.handleOutcomes(told, wallet)
 
         sut.keepUnfinished()
@@ -2070,8 +2079,10 @@ class PaykitWalletRequestsTest {
             Triple("period", hash, 5uL),
             Triple("contact", null, null),
             Triple("paid", hash, null),
+            Triple("told paid", hash, null),
         )
         assertEquals<List<Triple<String, String?, ULong?>>>(expected, kept)
+        assertEquals(listOf("told paid"), toldPaid)
     }
 
     @Test
@@ -2092,8 +2103,39 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request told to be paid is not offered by an older store, and its payment is not in doubt`() = runTest {
+        val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+        val paid = lightningAttempt().copy(
+            paysFor = key,
+            state = PaykitMethodAttempt.State.PAID,
+            paymentHash = OTHER_HASH.toHex(),
+        )
+        journal().begin(paid)
+        sut = createSut(effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = { _, _ -> }))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        sut.handleOutcomes(listOf(PaymentOutcome.PaidUnreported(paid.attemptId)), wallet)
+        assertEquals(emptyList(), checks().all())
+
+        sut.keepUnfinished()
+
+        suspend fun listed(status: OneTimeRequestStatus): PaymentRequestItem {
+            val request = request(9, status)
+            whenever(wallet.requests()).thenReturn(requestList(request))
+            sut.notifyChanged()
+            val incoming = sut.incomingRequests().single()
+            return PaymentRequestItem.from(incoming, needsCheck = checks().all().any { it.isFor(incoming) })
+        }
+        val open = listed(OneTimeRequestStatus.OPEN)
+        assertEquals(R.string.wallet__payment_request_needs_check, open.statusRes)
+        assertNull(open.payable)
+        // Its activity shows it as paid.
+        assertFalse(checks().all().any { it.isFor(OTHER_HASH.toHex()) })
+        assertEquals(R.string.wallet__payment_request_status_paid, listed(OneTimeRequestStatus.PAID).statusRes)
+    }
+
+    @Test
     fun `payments left open that can't be kept to be checked fail the caller`() = runTest {
-        sut = createSut(effects = recordingEffects(onKeep = { _, _, _ -> throw AppError("full") }) { _, _ -> })
+        sut = createSut(effects = recordingEffects(onKeep = { _, _, _, _ -> throw AppError("full") }) { _, _ -> })
         sut.keepUnfinished()
         sut.journal.begin(lightningAttempt())
 
@@ -2101,7 +2143,7 @@ class PaykitWalletRequestsTest {
     }
 
     private fun recordingEffects(
-        onKeep: (PaykitMethodAttempt, ByteArray?, ULong?) -> Unit = { _, _, _ -> },
+        onKeep: (PaykitMethodAttempt, ByteArray?, ULong?, Boolean) -> Unit = { _, _, _, _ -> },
         onApply: (PaymentOutcome, Boolean) -> Unit,
     ) = object : PaykitOutcomeEffects {
         override suspend fun apply(
@@ -2117,7 +2159,8 @@ class PaykitWalletRequestsTest {
             attempt: PaykitMethodAttempt,
             requestHash: ByteArray?,
             periodStartsAt: ULong?,
-        ) = onKeep(attempt, requestHash, periodStartsAt)
+            isToldPaid: Boolean,
+        ) = onKeep(attempt, requestHash, periodStartsAt, isToldPaid)
     }
 
     @Test
@@ -4171,6 +4214,7 @@ class PaykitWalletRequestsTest {
                 attempt: PaykitMethodAttempt,
                 requestHash: ByteArray?,
                 periodStartsAt: ULong?,
+                isToldPaid: Boolean,
             ) = Unit
         }
         val concurrent = createSut(effects = effects)

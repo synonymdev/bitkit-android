@@ -2288,22 +2288,29 @@ class PaykitWalletRequests internal constructor(
     /**
      * Warns of every payment whose end Paykit never told, as the store that knew it can't be opened any more: a new app
      * never hears how they ended, and a restored one hears it later. The next store can list the request of one known
-     * to be paid as open.
+     * to be paid as open, also of one that Paykit told was paid: it needn't have told anyone else yet.
      */
     suspend fun keepUnfinished() = withContext(ioDispatcher) {
         outcomesMutex.withLock {
             val outcomes = ledger.load()
-            journal.attempts()
-                .filter { it.state != PaykitMethodAttempt.State.FAILED }
-                .filter { it.state == PaykitMethodAttempt.State.SUBMITTING || it.paysFor != null }
-                .filter { (outcomes[it.attemptId] ?: PaykitOutcomeRank.OPEN) == PaykitOutcomeRank.OPEN }
-                .forEach { attempt ->
-                    effects()?.keepUnanswered(
-                        attempt = attempt,
-                        requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
-                        periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
-                    )
+            for (attempt in journal.attempts()) {
+                val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
+                val isKept = when (told) {
+                    PaykitOutcomeRank.OPEN -> attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
+                        attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
+
+                    PaykitOutcomeRank.PAID -> attempt.paysFor != null
+                    // One to check was kept as it was told.
+                    PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.FAILED -> false
                 }
+                if (!isKept) continue
+                effects()?.keepUnanswered(
+                    attempt = attempt,
+                    requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
+                    periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
+                    isToldPaid = told == PaykitOutcomeRank.PAID,
+                )
+            }
         }
         notifyChanged()
     }
@@ -2755,8 +2762,16 @@ interface PaykitOutcomeEffects {
     /** Leaves the end of [attemptId], still open, to the screen that made it, unless [isShown] says that it closed. */
     fun leaveToScreen(attemptId: String, isShown: () -> Boolean)
 
-    /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
-    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, periodStartsAt: ULong? = null)
+    /**
+     * Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. With
+     * [isToldPaid] it did, so only the request is held back, which another store can list as open.
+     */
+    suspend fun keepUnanswered(
+        attempt: PaykitMethodAttempt,
+        requestHash: ByteArray?,
+        periodStartsAt: ULong? = null,
+        isToldPaid: Boolean = false,
+    )
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {

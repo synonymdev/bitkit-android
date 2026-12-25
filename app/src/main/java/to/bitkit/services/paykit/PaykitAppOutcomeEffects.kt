@@ -171,7 +171,11 @@ class PaykitAppOutcomeEffects internal constructor(
         attempt: PaykitMethodAttempt,
         requestHash: ByteArray?,
         periodStartsAt: ULong?,
-    ) = checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activityOf(attempt)))
+        isToldPaid: Boolean,
+    ) {
+        val activity = if (isToldPaid) null else activityOf(attempt)
+        checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activity))
+    }
 
     private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {
         val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
@@ -209,7 +213,8 @@ class PaykitAppOutcomeEffects internal constructor(
 
 /**
  * A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
- * awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
+ * awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it. Also
+ * the request of one that paid, for a store that can list it as open; that one names no activity.
  */
 @Serializable
 data class PaykitPaymentCheck(
