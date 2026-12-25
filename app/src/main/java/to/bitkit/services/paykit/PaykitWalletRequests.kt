@@ -2300,8 +2300,9 @@ class PaykitWalletRequests internal constructor(
             for (attempt in journal.attempts()) {
                 val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
                 val isKept = when (told) {
-                    PaykitOutcomeRank.OPEN -> attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
-                        attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
+                    PaykitOutcomeRank.OPEN ->
+                        attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
+                            attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
 
                     PaykitOutcomeRank.PAID -> attempt.paysFor != null
                     // One to check was kept as it was told.
