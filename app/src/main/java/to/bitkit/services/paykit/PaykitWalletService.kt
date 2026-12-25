@@ -2793,6 +2793,8 @@ class PaykitWalletService @Inject constructor(
         if (wallet != null) closes.incrementAndGet()
         mutex.withLock {
             if (!isStillRemoved(removed)) return@withLock
+            // Also for a wallet that a start opened meanwhile.
+            closes.incrementAndGet()
             shutdownLocked(opensAgain = true)
             onClosed()
         }
