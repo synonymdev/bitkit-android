@@ -5466,6 +5466,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact deleted twice at once stays known as deleted when only the first deletion fails`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val answer = CompletableDeferred<Unit>()
+        var removals = 0
+        whenever(paykitWalletService.deleteContact(any())).doSuspendableAnswer {
+            if (++removals > 1) return@doSuspendableAnswer
+            answer.await()
+            throw TestAppError("Wallet busy")
+        }
+
+        val first = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        val second = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        assertEquals(1, removals)
+        answer.complete(Unit)
+
+        assertTrue(first.await().isFailure)
+        assertTrue(second.await().isSuccess)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
+    }
+
+    @Test
     fun `a deletion is under way from before it is noted until it ended, also when it failed`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
