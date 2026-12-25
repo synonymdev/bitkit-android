@@ -170,11 +170,11 @@ class SubscriptionsViewModel @Inject constructor(
             on = Subject.Subscription(subscription.id),
             // What Paykit kept changes no list yet, which a wallet waiting for its server can be long to give.
             isListed = { it != PaykitSubscriptionAcceptance.Kept && isChanged(subscription) },
+            onFailed = { ToastEventBus.sendDescribed(it, context) },
         ) {
             runSuspendCatching { call() }.onFailure {
                 val name = action.name.lowercase()
                 Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
-                ToastEventBus.sendDescribed(it, context)
             }.getOrThrow()
         }?.onFailure { viewModelScope.launch { load() } }
     }.await()

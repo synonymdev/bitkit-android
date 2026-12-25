@@ -161,6 +161,29 @@ class PaykitActionsUnderWayTest {
     }
 
     @Test
+    fun `why a call failed is told before its action ends, and to nobody once the sign-in ended`() = runTest {
+        val subject: Subject = Subject.Allowance("1")
+        for (hasSignedOut in listOf(false, true)) {
+            val toldWhileUnderWay = mutableListOf<Boolean>()
+            val answer = CompletableDeferred<Unit>()
+            val accepting = async(start = CoroutineStart.UNDISPATCHED) {
+                sut.run(
+                    action = Action.ACCEPT,
+                    on = subject,
+                    onFailed = { toldWhileUnderWay += subject in sut.actions.value },
+                ) { answer.await() }
+            }
+
+            if (hasSignedOut) sut.reset()
+            answer.completeExceptionally(AppError("Refused"))
+
+            assertTrue(accepting.await()?.isFailure == true)
+            assertEquals(listOf(true).filter { !hasSignedOut }, toldWhileUnderWay)
+            assertTrue(sut.actions.value.isEmpty())
+        }
+    }
+
+    @Test
     fun `an action from before a sign-out touches none after it`() = runTest {
         val told = told()
         val subject: Subject = Subject.Allowance("1")

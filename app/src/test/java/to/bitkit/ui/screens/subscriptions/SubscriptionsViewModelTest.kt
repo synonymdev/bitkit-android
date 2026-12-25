@@ -398,6 +398,26 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel that fails once its identity signed out tells the next one nothing`() = test {
+        stubLoaded()
+        val answer = CompletableDeferred<Unit>()
+        whenever(requests.endSubscription(running.id)).doSuspendableAnswer { answer.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+        val canceling = backgroundScope.async { sut.cancel(sut.subscription(running.key)) }
+        advanceUntilIdle()
+
+        ToastEventBus.events.test {
+            actions.reset()
+            answer.completeExceptionally(AppError("Closed"))
+            advanceUntilIdle()
+
+            assertTrue(canceling.await()?.isFailure == true)
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a failed cancel is a failure and shows a retry hint, never Paykit's own text`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(context.getString(R.string.common__error)).thenReturn("Oops")

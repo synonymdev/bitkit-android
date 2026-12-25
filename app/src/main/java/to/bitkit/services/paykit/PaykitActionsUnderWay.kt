@@ -98,12 +98,14 @@ class PaykitActionsUnderWay(
      * way it makes none and returns null. After a call that went through the action stays under way until the list
      * shows it, as [isListed] tells, or else until the feed was read to its end: Paykit can have kept the call to send
      * it later, and then lists nothing of it yet. A read that began before the call returned doesn't count, so another
-     * one follows at once.
+     * one follows at once. [onFailed] tells why the call failed, unless the sign-in ended meanwhile: the next identity
+     * has nothing to do with it.
      */
     suspend fun <T> run(
         action: Action,
         on: Subject,
         isListed: suspend (T) -> Boolean = { true },
+        onFailed: suspend (Throwable) -> Unit = {},
         call: suspend () -> T,
     ): Result<T>? {
         val entry = Entry(action)
@@ -113,6 +115,8 @@ class PaykitActionsUnderWay(
                 runSuspendCatching { call() }.onSuccess {
                     onWentThrough(on, entry)
                     entry.isListed = isListed(it)
+                }.onFailure {
+                    if (isUnderWay(on, entry)) onFailed(it)
                 }
             } finally {
                 if (entry.endedAt == null || entry.isListed) leave(on, entry) else onAwaitsRead()
@@ -150,6 +154,8 @@ class PaykitActionsUnderWay(
         publish()
         true
     }
+
+    private fun isUnderWay(subject: Subject, entry: Entry): Boolean = synchronized(lock) { entries[subject] === entry }
 
     // One from before a [reset] tells nobody any more, and leaves alone what is under way on the same since.
     private fun onWentThrough(subject: Subject, entry: Entry) {
