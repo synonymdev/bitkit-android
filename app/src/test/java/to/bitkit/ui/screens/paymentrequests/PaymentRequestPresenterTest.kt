@@ -37,6 +37,7 @@ import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -78,7 +79,15 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     )
 
     @Test
-    fun `a wipe waits out a mark under way, so nothing is saved after it`() = test {
+    fun `a wipe waits out a mark under way, so nothing is saved after it`() = wipeWaitsFor { markShown(payable()) }
+
+    @Test
+    fun `a wipe waits out the marks of a deletion too`() = wipeWaitsFor {
+        whenever(requests.receivedRequests(any())).thenReturn(listOf(payable().copy(payee = BOB)))
+        markRequestsShown(setOf(BOB))
+    }
+
+    private fun wipeWaitsFor(mark: suspend PaymentRequestPresenter.() -> Unit) = test {
         val saving = CompletableDeferred<Unit>()
         val finishSave = CompletableDeferred<Unit>()
         whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
@@ -86,7 +95,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             finishSave.await()
         }
         val sut = presenter()
-        launch { sut.markShown(payable()) }
+        launch { sut.mark() }
         saving.await()
         var isWipeDone = false
         val wipe = launch {
@@ -136,6 +145,92 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             presenter().presentNext({ true }) { request, _ -> shown += request }
             assertEquals(4, shown.size)
         }
+
+    @Test
+    fun `no open request of a deleted contact opens by itself, also after a relaunch, and all stay in the list`() =
+        test {
+            whenever(requests.isSynced).thenReturn(true)
+            val before = payable().copy(payee = ALICE)
+            val covered = payable(2).copy(payee = BOB, awaitsAutomaticPayment = true)
+            val beingPaid = payable(3, PaykitIncomingRequest.Status.BEING_PAID).copy(payee = BOB)
+            val over = payable(4, PaykitIncomingRequest.Status.PAID).copy(payee = BOB)
+            var incoming = listOf(covered, beingPaid, over, before)
+            whenever(requests.incomingRequests()).thenAnswer { incoming }
+            whenever(requests.receivedRequests(any())).thenAnswer { incoming }
+            val shown = mutableListOf<String>()
+            val sut = presenter()
+
+            sut.markRequestsShown(setOf(BOB))
+            assertEquals(setOf(covered.key, beingPaid.key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
+
+            // Once they are gone no allowance pays the first two any more.
+            incoming = listOf(covered.copy(awaitsAutomaticPayment = false), payable(3).copy(payee = BOB), over, before)
+            listOf(sut, presenter()).forEach { it.presentNext({ true }) { request, _ -> shown += request.key } }
+            assertEquals(listOf(before.key, before.key), shown)
+            assertEquals(3, sut.payableCount.first())
+        }
+
+    @Test
+    fun `a deletion goes on when the requests or the shown ones can't be read`() = test {
+        val sut = presenter()
+        var read: () -> List<PaykitIncomingRequest> = { throw PaykitWalletClosedError() }
+        whenever(requests.receivedRequests(any())).thenAnswer { read() }
+        sut.markRequestsShown(setOf(BOB))
+        assertNull(stored)
+
+        read = { listOf(payable().copy(payee = BOB)) }
+        stored = "unreadable"
+        sut.markRequestsShown(setOf(BOB))
+        assertEquals("unreadable", stored)
+    }
+
+    @Test
+    fun `a deletion goes on while a check waits for another contact, and the check then opens none of theirs`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val slow = payable().copy(payee = ALICE)
+        val deleted = listOf(payable(2), payable(3)).map { it.copy(payee = BOB) }
+        whenever(requests.incomingRequests()).thenReturn(listOf(slow) + deleted)
+        whenever(requests.receivedRequests(any())).thenReturn(listOf(slow) + deleted)
+        val answer = CompletableDeferred<List<PaykitDestination>>()
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer {
+            if (PaykitIncomingRequest.key(it.getArgument(0)) == slow.key) answer.await() else emptyList()
+        }
+        val sut = presenter()
+        val shown = mutableListOf<String>()
+        val check = launch { sut.presentNext({ true }) { request, _ -> shown += request.key } }
+        testScheduler.runCurrent()
+
+        val deletion = launch { sut.markRequestsShown(setOf(BOB)) }
+        testScheduler.runCurrent()
+        assertTrue(deletion.isCompleted)
+        assertTrue(check.isActive)
+
+        answer.completeExceptionally(AppError("no answer"))
+        check.join()
+        assertEquals(emptyList(), shown)
+        assertEquals(deleted.map { it.key }.toSet(), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
+    }
+
+    @Test
+    fun `a sign-out while the requests of a deleted contact are read marks none for the next identity`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val read = CompletableDeferred<List<PaykitIncomingRequest>>()
+        whenever(requests.receivedRequests(any())).doSuspendableAnswer { read.await() }
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val sut = presenter()
+        val deletion = launch { sut.markRequestsShown(setOf(payable().payee)) }
+        testScheduler.runCurrent()
+
+        identity = BOB
+        sut.reset()
+        read.complete(listOf(payable()))
+        deletion.join()
+        assertNull(stored)
+
+        val shown = mutableListOf<String>()
+        sut.presentNext({ true }) { request, _ -> shown += request.key }
+        assertEquals(listOf(payable().key), shown)
+    }
 
     @Test
     fun `a shown request of a payee blocked for a while doesn't open again once they are unblocked`() = test {

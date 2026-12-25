@@ -106,6 +106,9 @@ class PaymentRequestPresenter internal constructor(
 
     // A check asked while one runs waits for it and reads again, so a change seen during the first is never lost.
     private val checkMutex = Mutex()
+
+    // Held while the shown requests are read or saved, never while a contact is asked for their payment list.
+    private val shownMutex = Mutex()
     private var generation = 0
 
     // The incoming requests that wait for the user, by key, as of the last check.
@@ -163,13 +166,20 @@ class PaymentRequestPresenter internal constructor(
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            forgetGone(identity, started, shownBefore, shownBefore.filterNot { it in listed })
+            forgetGone(identity, started, shownBefore.filterNot { it in listed })
             for (request in unshown(unpaid, shownBefore)) {
                 if (!canPresent()) return
                 val destinations = waysWithoutWarning(request) ?: continue
                 if (!canPresent()) return
-                if (synchronized(lock) { generation == started }) present(request, destinations)
-                return
+                // The user can delete its contact while the ways of this one or of one before it are read.
+                val isShown = synchronized(lock) {
+                    if (generation != started) return
+                    request.key in shown
+                }
+                if (!isShown) {
+                    present(request, destinations)
+                    return
+                }
             }
         }
     }
@@ -195,14 +205,14 @@ class PaymentRequestPresenter internal constructor(
     }
 
     // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
-    private suspend fun forgetGone(identity: String, started: Int, shown: Set<String>, unlisted: List<String>) {
+    private suspend fun forgetGone(identity: String, started: Int, unlisted: List<String>) {
         if (unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
-        if (gone.isNotEmpty()) saveShown(identity, started, shown - gone.toSet())
+        if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
     }
 
     /**
@@ -284,8 +294,22 @@ class PaymentRequestPresenter internal constructor(
     suspend fun markShown(request: PaykitIncomingRequest) = checkMutex.withLock {
         val started = synchronized(lock) { generation }
         val identity = identity() ?: return@withLock
-        val shownBefore = loadShown(identity, started) ?: return@withLock
-        if (request.key !in shownBefore) saveShown(identity, started, shownBefore + request.key)
+        updateShown(identity, started) { it + request.key }
+    }
+
+    /**
+     * Marks the open requests of [payees] shown, whom the user deletes: they stay in the list, and none opens. This
+     * never waits for a check, which can wait for another contact. The check looks for new marks before it presents.
+     */
+    suspend fun markRequestsShown(payees: Set<String>) {
+        val started = synchronized(lock) { generation }
+        val identity = identity() ?: return
+        // Nothing depends on it, so it never keeps a contact from being deleted.
+        val open = runSuspendCatching { requests.receivedRequests() }.getOrElse {
+            Logger.warn("Failed to read the requests of deleted contacts", it, context = TAG)
+            return
+        }.filter { !it.isOver && it.payee in payees }.map { it.key }
+        if (open.isNotEmpty()) updateShown(identity, started) { it + open }
     }
 
     /** Marks the Allowance [id] names shown once its sheet is visible. */
@@ -302,7 +326,17 @@ class PaymentRequestPresenter internal constructor(
         }
 
     // Fails closed: a set that can't be read presents nothing, and nothing is saved over it.
-    private suspend fun loadShown(identity: String, started: Int): Set<String>? {
+    private suspend fun loadShown(identity: String, started: Int): Set<String>? =
+        shownMutex.withLock { readShown(identity, started) }
+
+    private suspend fun updateShown(identity: String, started: Int, update: (Set<String>) -> Set<String>) =
+        shownMutex.withLock {
+            val before = readShown(identity, started) ?: return@withLock
+            val after = update(before)
+            if (after != before) saveShown(identity, started, after)
+        }
+
+    private suspend fun readShown(identity: String, started: Int): Set<String>? {
         synchronized(lock) {
             if (generation != started) return null
             if (shownFor == identity) return shown.toSet()
@@ -342,6 +376,7 @@ class PaymentRequestPresenter internal constructor(
     suspend fun resetForWipe() {
         reset()
         checkMutex.withLock {}
+        shownMutex.withLock {}
     }
 }
 

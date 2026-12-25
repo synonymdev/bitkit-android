@@ -163,6 +163,9 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
         private const val SUBSCRIBED = "subscribed"
+
+        /** Refusals to accept a proposal that its payee canceled, or the user declined on another device. */
+        private val PROPOSAL_ENDED = setOf("cancelled", "rejected")
         private const val LIMIT_REACHED = "allowance_limit"
 
         /**
@@ -1084,18 +1087,24 @@ class PaykitWalletRequests internal constructor(
     /**
      * Reads the feed of [wallet] anew, for as long as a payment the user waits for does, and answers where that ended.
      * [activeSubscriptions] is up to date only after [PaykitFeedReadEnd.COMPLETE]: the sent requests, also one whose
-     * send ended unclear, followed their records then too, which a read alone leaves to the next pass.
+     * send ended unclear, followed their records then too, which a read alone leaves to the next pass. A subscription
+     * that may have gone out, so its payer can have accepted it, leaves it [PaykitFeedReadEnd.INCOMPLETE].
      */
     suspend fun bringUpToDate(wallet: NativeWallet): PaykitFeedReadEnd = withContext(ioDispatcher) {
+        // Before the read, so none is judged by an older one.
+        val unclear = unclearSends()
         val end = catchUp(wallet)
-        if (end == PaykitFeedReadEnd.COMPLETE) {
-            decideUnclearSends(wallet)
-            // Before the records, so those are at least as new.
-            val decided = decidedCancels(wallet)
-            if (follow(ownActivity(wallet), wallet, decided)) notifyChanged()
-        }
-        end
+        if (end != PaykitFeedReadEnd.COMPLETE) return@withContext end
+        // Before the records, so those are at least as new.
+        val decided = decidedCancels(wallet)
+        val activity = soldActivity(wallet)
+        val hasDecided = decideSends(unclear, activity, wallet)
+        if (follow(activity.records, wallet, decided) || hasDecided) notifyChanged()
+        if (isSubscriptionUndecided()) PaykitFeedReadEnd.INCOMPLETE else end
     }
+
+    private fun isSubscriptionUndecided(): Boolean = synchronized(ordersLock) { orders.load() }
+        .any { it.frequency != null && it.isSendUnclear && it.isUnanswered }
 
     private suspend fun paying(
         key: String,
@@ -1420,8 +1429,14 @@ class PaykitWalletRequests internal constructor(
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             onCallFailed(it)
+            val code = (it as? WalletException)?.let(::failure)?.code()
+            if (code in PROPOSAL_ENDED) {
+                // The screens can still show it open.
+                notifyChanged()
+                throw PaykitRequestsError.Unavailable()
+            }
             // One accepted earlier, as on another device, is subscribed to all the same.
-            if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
+            if (code != SUBSCRIBED) throw it
         }
         notifyChanged()
         onStoreChanged()
@@ -1788,16 +1803,17 @@ class PaykitWalletRequests internal constructor(
 
     private class SoldActivity(val records: List<PayeeRequest>, val isComplete: Boolean)
 
+    private suspend fun soldActivity(wallet: NativeWallet): SoldActivity {
+        val activity = wallet.payeeActivity()
+        // Each record Paykit can't open may be any request's.
+        return SoldActivity(activity.own(wallet), isComplete = activity.leftOut == 0uL)
+    }
+
     // What this wallet sold, once its feed was read to the end; null while something may still be missing.
     private suspend fun activityOfWholeFeed(wallet: NativeWallet): SoldActivity? {
         repeat(MAX_FEED_READS) {
             when (readFeed(wallet)) {
-                PaykitFeedReadEnd.COMPLETE -> {
-                    val activity = wallet.payeeActivity()
-                    // Each record Paykit can't open may be any request's.
-                    return SoldActivity(activity.own(wallet), isComplete = activity.leftOut == 0uL)
-                }
-
+                PaykitFeedReadEnd.COMPLETE -> return soldActivity(wallet)
                 PaykitFeedReadEnd.DEFERRED, PaykitFeedReadEnd.INCOMPLETE -> return null
                 PaykitFeedReadEnd.MORE -> Unit
             }
@@ -1809,12 +1825,19 @@ class PaykitWalletRequests internal constructor(
     // record was sent, and one without never was, unless Paykit can't open every record. The feed is read after those
     // sends ended, so none is judged by an older read.
     private suspend fun decideUnclearSends(wallet: NativeWallet) {
-        val unclear = synchronized(ordersLock) {
-            orders.load().filter { it.isSendUnclear && it.id !in sendsInFlight }.map { it.id }.toSet()
-        }
+        val unclear = unclearSends()
         if (unclear.isEmpty()) return
         val activity = activityOfWholeFeed(wallet) ?: return
-        val isChanged = mutateOrders(wallet) { orders ->
+        if (decideSends(unclear, activity, wallet)) notifyChanged()
+    }
+
+    private fun unclearSends(): Set<String> = synchronized(ordersLock) {
+        orders.load().filter { it.isSendUnclear && it.id !in sendsInFlight }.map { it.id }.toSet()
+    }
+
+    // By the activity of a feed read after they ended. Returns whether one changed.
+    private fun decideSends(unclear: Set<String>, activity: SoldActivity, wallet: NativeWallet): Boolean =
+        mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { decided, index ->
                 val order = decided[index]
                 if (order.id !in unclear || !order.isSendUnclear) return@fold decided
@@ -1825,8 +1848,6 @@ class PaykitWalletRequests internal constructor(
                 decided.toMutableList().apply { set(index, record?.let(order::linkedTo) ?: order.neverSent()) }
             }
         }
-        if (isChanged) notifyChanged()
-    }
 
     /** Whether a send under way asks for the same as [order], so that nothing in their records tells the two apart. */
     private fun hasTwinInFlight(order: PaykitSentRequest, orders: List<PaykitSentRequest>): Boolean {
@@ -2050,7 +2071,7 @@ class PaykitWalletRequests internal constructor(
     // stand. A message that waits then can still be the payer's answer to an order.
     private fun onKeptSent(ends: Set<String>, cancels: Set<String>, end: PaykitFeedReadEnd) =
         synchronized(keptEndsLock) {
-            if (end == PaykitFeedReadEnd.COMPLETE || end == PaykitFeedReadEnd.DEFERRED) keptEnds -= ends
+            if (end.hasSentAll) keptEnds -= ends
             if (end == PaykitFeedReadEnd.COMPLETE) keptCancels -= cancels
         }
 
@@ -2611,7 +2632,7 @@ interface PaykitOutcomeEffects {
     suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)
 }
 
-sealed class PaykitRequestsError(message: String) : AppError(message) {
+sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
     class Unavailable : PaykitRequestsError("The payment request can't be paid any more")
@@ -2621,7 +2642,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
-    class NotUpToDate : PaykitRequestsError("The wallet couldn't read everything that waits for it")
+    class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 
