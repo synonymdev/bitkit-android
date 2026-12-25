@@ -116,7 +116,7 @@ class PaykitWalletPaymentMethodTest {
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
         clock: Clock = Clock.System,
-        onUsdtReceived: (String, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+        onUsdtReceived: (String?, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
         onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
         isWalletOpen: () -> Boolean = { true },
         isUsdtEnabled: () -> Boolean = { true },
@@ -2255,7 +2255,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `every usdt transfer verified for an attempt is reported, whatever Paykit is answered`() = runTest {
         val usdt = FakeUsdt()
-        val received = mutableListOf<Pair<String, PaykitUsdtReceived>>()
+        val received = mutableListOf<Pair<String?, PaykitUsdtReceived>>()
         val sut = method(usdt, onUsdtReceived = { attemptId, payer, transfer ->
             assertContentEquals(PAYER, payer)
             received += attemptId to transfer
@@ -2265,7 +2265,7 @@ class PaykitWalletPaymentMethodTest {
 
         usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_OWN, 999_999uL, 9L)
         assertNull(sut.verify(proof))
-        assertEquals(listOf("a" to PaykitUsdtReceived("0xab:17", 999_999uL, 9_000L)), received)
+        assertEquals("a" to PaykitUsdtReceived("0xab:17", 999_999uL, 9_000L), received.single())
 
         usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_ADDRESS, 1_000_000uL, 9L)
         assertNull(sut.verify(proof))
@@ -2308,6 +2308,37 @@ class PaykitWalletPaymentMethodTest {
             ),
             verified,
         )
+    }
+
+    @Test
+    fun `a payment without a request is verified, but told for no attempt`() = runTest {
+        val usdt = FakeUsdt()
+        val verified = mutableListOf<String>()
+        val transfers = mutableListOf<String?>()
+        val sut = method(
+            usdt,
+            onUsdtReceived = { attemptId, _, _ -> transfers += attemptId },
+            onVerified = { attemptId, _, _ -> verified += attemptId },
+        )
+        rails.received[HASH] = 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        val sats = PaykitBitcoin.amount(1_000uL)
+        val units = PaykitUsdtProfile.amount(1_000_000uL)
+        val preimage = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
+        val script = PaykitBitcoin.Proof.Onchain(SCRIPT).json
+        fun proofs(paidFor: PaidFor) = listOf(
+            methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, sats, "lightning", preimage, paidFor),
+            methodProof(onchain, ADDRESS, sats, "onchain", script, paidFor),
+            methodProof(PaykitUsdtProfile.IDENTIFIER, null, units, "usdt", usdt.proof.json, paidFor),
+        )
+
+        assertEquals(listOf<ULong?>(3uL, 3uL, 9_000uL), proofs(PaidFor.UNREQUESTED).map { sut.verify(it) })
+        assertTrue(verified.isEmpty())
+        assertEquals(listOf<String?>(null), transfers)
+
+        assertEquals(listOf<ULong?>(3uL, 3uL, 9_000uL), proofs(PaidFor.REQUEST).map { sut.verify(it) })
+        assertEquals(listOf("lightning", "onchain", "usdt"), verified)
+        assertEquals(listOf(null, "usdt"), transfers)
     }
 
     @Test

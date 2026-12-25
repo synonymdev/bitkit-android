@@ -396,12 +396,13 @@ class PaykitWalletPaymentMethod(
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
      * Told of each USDT transfer to this wallet that [verify] finds signed by a payer, 32 bytes, also one of another
-     * amount than the payment's, and again each time Paykit asks again.
+     * amount than the payment's, and again each time Paykit asks again. The attempt is null without a request.
      */
-    private val onUsdtReceived: (attemptId: String, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+    private val onUsdtReceived: (attemptId: String?, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
-     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again.
+     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again, and
+     * never for a payment without a request.
      */
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
@@ -1068,9 +1069,7 @@ class PaykitWalletPaymentMethod(
         val hash = parsed.settlementId.toHex()
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         if (rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }?.also {
-            onVerified(proof.attemptId, listOf(hash), null)
-        }
+        return received { rails.receivedLightning(hash, msats) }?.also { tellVerified(proof, listOf(hash)) }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -1080,9 +1079,18 @@ class PaykitWalletPaymentMethod(
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
         val received = received { rails.receivedOnchain(script, sats) } ?: return null
-        onVerified(proof.attemptId, received.txids, null)
+        tellVerified(proof, received.txids)
         return received.confirmedAtMs
     }
+
+    private fun tellVerified(proof: MethodProof, payments: List<String>, usdt: PaykitUsdtReceived? = null) {
+        requestAttemptId(proof)?.let { onVerified(it, payments, usdt) }
+    }
+
+    // Paykit also asks about payments without a request, for the payer's next list. No order or receipt takes what is
+    // told of them, so it would stay kept.
+    private fun requestAttemptId(proof: MethodProof): String? =
+        proof.attemptId.takeUnless { proof.paidFor == PaidFor.UNREQUESTED }
 
     // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after
     // either.
@@ -1104,14 +1112,14 @@ class PaykitWalletPaymentMethod(
         if (verified.recipient.lowercase() != own) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
-        runCatching { onUsdtReceived(proof.attemptId, proof.payer, received) }
+        runCatching { onUsdtReceived(requestAttemptId(proof), proof.payer, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // No transfer shows that zero was paid. A request may be paid more than it asks for. Without one the payer
         // states the amount, which Paykit records as the amount paid, so the transfer must be exactly that.
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
-        onVerified(proof.attemptId, listOf(received.transfer), received)
+        tellVerified(proof, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }
 
