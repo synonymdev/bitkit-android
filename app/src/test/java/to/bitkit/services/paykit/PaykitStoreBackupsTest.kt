@@ -80,6 +80,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         stopped = stopped,
         more = more,
         heldCursor = null,
+        sendersAwaited = 0u,
         events = events,
         applied = emptyList(),
         heldMessages = WalletHeldMessages(released = 0u, withdrawn = 0u, stillHeld = null),

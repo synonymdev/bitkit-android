@@ -10,6 +10,7 @@ import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.EndpointSource
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
@@ -23,6 +24,7 @@ import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
@@ -5738,7 +5740,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFailsWith<MethodException.NotSubmitted> { wake.pay(mock<MethodPayment>()) }
         assertFailsWith<MethodException.NotSubmitted> { wake.transfer("endpoint", "payload", mock<Amount>()) }
         // Undecided, or the payee would hear that this wallet can use none of them.
-        val selected = wake.selectEndpoints(listOf(EndpointCandidate(3u, "endpoint", "payload")), mock<Amount>())
+        val candidate =
+            EndpointCandidate(3u, "endpoint", "payload", EndpointSource.PRIVATE_PAYMENT_LIST, PaidFor.UNREQUESTED)
+        val selected = wake.selectEndpoints(listOf(candidate), mock<Amount>())
         assertEquals(emptyList(), selected.payable)
         assertIs<MethodException.NotSubmitted>(selected.undecided.single { it.id == 3u }.error)
         assertNull(wake.payment("attempt"))
