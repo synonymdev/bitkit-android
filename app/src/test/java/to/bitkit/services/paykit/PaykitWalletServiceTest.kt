@@ -1958,6 +1958,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start whose key another one replaced leaves what the start for that one found out`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var key = SECRET_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
+        val asked = CompletableDeferred<Unit>()
+        val session = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).doSuspendableAnswer {
+            if (it.getArgument<String>(0) != SECRET_KEY) {
+                Result.failure(PubkyException.Transport("offline"))
+            } else {
+                asked.complete(Unit)
+                session.await()
+            }
+        }
+        val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+        asked.await()
+
+        key = "bb"
+        service.start(DISPATCH_ORIGIN)
+        session.complete(Result.success(Unit))
+        overtaken.join()
+
+        assertTrue(service.mayOpenLater.value)
+    }
+
+    @Test
     fun `an open the server asked to wait with is not tried again by itself before that`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val limited = mock<WalletFailure> {

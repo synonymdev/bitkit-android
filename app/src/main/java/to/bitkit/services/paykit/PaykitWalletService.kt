@@ -715,7 +715,11 @@ class PaykitWalletService @Inject constructor(
                 onEnd(null, false)
                 return@withLock null
             }
-            if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
+            // The start for the key that came meanwhile tells what it found.
+            if (identityKey()?.secretKeyHex != key.secretKeyHex) {
+                onEnd(null, false)
+                return@withLock null
+            }
             if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
