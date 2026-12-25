@@ -69,6 +69,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -3935,6 +3936,141 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(Json.decodeFromString<PaykitEnrollmentState>(saved).isEnrolledUnread)
             verifyBlocking(wallet, never()) { allowList() }
         }
+
+    @Test
+    fun `a new enrollment reconciles once, beside the feed and only after its first whole read`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        val outcomes = listOf(PaymentOutcome.Paid("first", "message"))
+        val answer = CompletableDeferred<WalletReconciliation>()
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { reports.receive() }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.reconcile()).doSuspendableAnswer { answer.await() }
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        for (part in listOf(report(more = true), report(recordsUnlisted = "retry"))) {
+            reports.send(part)
+            advanceTimeBy(5.seconds)
+        }
+        verifyBlocking(wallet, never()) { reconcile() }
+
+        repeat(2) {
+            reports.send(report())
+            advanceTimeBy(5.seconds)
+        }
+        verifyBlocking(wallet) { reconcile() }
+        verifyBlocking(wallet, times(5)) { receive() }
+        verifyBlocking(requests, times(4)) { afterReceive(wallet) }
+        verify(storeBackups, never()).onChanged()
+
+        answer.complete(WalletReconciliation(outcomes, doubtful = emptyList(), payerSkipped = false))
+        advanceTimeBy(1.seconds)
+        verifyBlocking(requests) { handleOutcomes(outcomes, wallet) }
+        verify(storeBackups).onChanged()
+
+        val opened = mock<NativeWallet>()
+        stubReads(opened) { reports.receive() }
+        whenever(opened.resumePayments()).thenReturn(emptyList())
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(opened)
+        repeat(4) { reports.send(report()) }
+        advanceTimeBy(5.seconds)
+
+        verifyBlocking(wallet) { reconcile() }
+        verifyBlocking(opened, never()) { reconcile() }
+    }
+
+    @Test
+    fun `a new enrollment's reconciliation that failed follows the next whole read, also after a restart`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        var asked = 0
+        suspend fun open(): PaykitWalletService {
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { reports.receive() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.reconcile()).doSuspendableAnswer {
+                if (++asked < 3) throw WalletException.RetryLater(mock<WalletFailure>())
+                reconciliation()
+            }
+            return createSut(StandardTestDispatcher(testScheduler)).also { it.runWallet(wallet) }
+        }
+        suspend fun readWhole() {
+            reports.send(report())
+            advanceTimeBy(10.minutes)
+        }
+
+        val service = open()
+        readWhole()
+        assertEquals(1, asked)
+        readWhole()
+        assertEquals(2, asked)
+        service.shutdown()
+
+        open()
+        assertEquals(2, asked)
+        repeat(2) { readWhole() }
+        assertEquals(3, asked)
+    }
+
+    @Test
+    fun `an app read before and a restored one aren't reconciled as a new enrollment is`() = feedTest {
+        val readBefore = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, ALICE)
+        val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null)
+        for (state in listOf(readBefore, restored)) {
+            keepEnrollment(state)
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report(), report())))
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runWallet(wallet)
+            advanceTimeBy(5.minutes)
+
+            verifyBlocking(wallet, times(3)) { receive() }
+            verifyBlocking(wallet, never()) { reconcile() }
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a new enrollment reconciles only once signed in, off the pay screen and between payments`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        publicKey.value = null
+        val isPayScreenOpen = MutableStateFlow(true)
+        whenever(storeBackups.awaitPayScreenClosed()).doSuspendableAnswer {
+            isPayScreenOpen.first { !it }
+            Unit
+        }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.reconcile()).thenReturn(reconciliation())
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+
+        val waits = listOf(
+            { publicKey.value = ALICE },
+            { paymentNews.update { it.begun() } },
+            { isPayScreenOpen.value = false },
+        )
+        for (end in waits) {
+            advanceTimeBy(1.minutes)
+            verifyBlocking(wallet, never()) { reconcile() }
+            end()
+        }
+        advanceTimeBy(1.minutes)
+        verifyBlocking(wallet, never()) { reconcile() }
+
+        paymentNews.update { it.ended(isDecided = true) }
+        advanceTimeBy(1.minutes)
+        verifyBlocking(wallet) { reconcile() }
+    }
+
+    /** Keeps [state] as the keychain does, and what is saved in its place. */
+    private suspend fun keepEnrollment(state: PaykitEnrollmentState) {
+        var saved = Json.encodeToString(state)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
+        whenever(keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()))
+            .thenAnswer { saved = it.getArgument(1) }
+    }
 
     @Test
     fun `an enrollment for other scopes is dropped with its store so the identity enrolls anew`() = test {

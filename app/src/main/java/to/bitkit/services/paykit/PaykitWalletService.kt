@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1963,6 +1964,7 @@ class PaykitWalletService @Inject constructor(
             }
             // A Ring sign-in shares nothing before it knows whether its pubky has a profile.
             pubkyRepo.get().awaitRingAdoption()
+            launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
                 besideFeed(wallet, "follow whether public endpoints are shared") {
                     publicEndpoints.get().followSharing(wallet)
@@ -2017,6 +2019,36 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun readLists(wallet: NativeWallet) = runSuspendCatching { requests.get().readLists(wallet) }
         .onFailure { Logger.debug("Read no Paykit lists first: '${describe(it)}'", context = TAG) }
+
+    /**
+     * Has a new app learn once what the identity's earlier ones paid, which can take long: after one of [reads], and
+     * while nobody waits for the wallet. One that fails follows the next of them, also at a later open.
+     */
+    private suspend fun reconcileEnrolled(wallet: NativeWallet, reads: Flow<FeedRead>) {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val unreconciled = suspend {
+            stateStore.load()?.takeIf { it.isUnreconciled && it.appId == wallet.appId().toHex() }
+        }
+        var isOwed = true
+        reads.takeWhile { isOwed }.collect { read ->
+            besideFeed(wallet, "reconcile a new Paykit app") {
+                isOwed = unreconciled() != null
+                if (!isOwed) return@besideFeed
+                followedRead.first { it >= read.number }
+                letListsBeRead(wallet)
+                storeBackups.awaitPayScreenClosed()
+                requests.get().paymentNews.first { !it.isPaying }
+                try {
+                    val reconciliation = settling { wallet.reconcile() }
+                    requests.get().handleOutcomes(reconciliation.resolved, wallet)
+                    unreconciled()?.let { stateStore.save(it.reconciled()) }
+                } finally {
+                    onStoreChanged()
+                    requests.get().notifyChanged()
+                }
+            }
+        }
+    }
 
     // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
     private fun endRequestsOfRemovedApp(wallet: NativeWallet) {

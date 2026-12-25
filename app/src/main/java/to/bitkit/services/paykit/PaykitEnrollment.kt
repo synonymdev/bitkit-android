@@ -53,6 +53,8 @@ class PaykitEnrollmentState(
     val removedAppId: String? = null,
     /** Enrolled, and the feed not read whole since: until then the new store doesn't know whom the user blocked. */
     val isEnrolledUnread: Boolean = false,
+    /** Enrolled, and not told yet what the identity's earlier apps paid. */
+    val isUnreconciled: Boolean = false,
     /** Whether Pubky Ring approved the app, which stays so when its session ends. */
     val isRingApproved: Boolean = ringSession != null,
     /** The name the app's store goes aside under, as Paykit can't open it, until another one takes its place. */
@@ -77,7 +79,10 @@ class PaykitEnrollmentState(
         fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
     }
 
-    fun installed(appId: ByteArray) = changed(appId = appId.toHex(), isEnrolledUnread = true)
+    fun installed(appId: ByteArray) =
+        changed(appId = appId.toHex(), isEnrolledUnread = true, isUnreconciled = true)
+
+    fun reconciled() = changed(isUnreconciled = false)
 
     fun restored(appId: ByteArray, missingSignerId: ByteArray?) =
         changed(appId = appId.toHex(), isRestoredUnread = true, missingSignerId = missingSignerId?.toHex())
@@ -117,6 +122,7 @@ class PaykitEnrollmentState(
         missingSignerId: String? = this.missingSignerId,
         removedAppId: String? = this.removedAppId,
         isEnrolledUnread: Boolean = this.isEnrolledUnread,
+        isUnreconciled: Boolean = this.isUnreconciled,
         isRingApproved: Boolean = this.isRingApproved,
         refusedStore: String? = this.refusedStore,
         isReplacement: Boolean = this.isReplacement,
@@ -132,6 +138,7 @@ class PaykitEnrollmentState(
         missingSignerId,
         removedAppId,
         isEnrolledUnread,
+        isUnreconciled,
         isRingApproved,
         refusedStore,
         isReplacement,

@@ -145,13 +145,17 @@ class PaykitStoreBackups internal constructor(
     /** No backup starts while the Pay screen is open, so none holds a payment up. Its result page doesn't count. */
     fun setPayScreenOpen(isOpen: Boolean) = isPayScreenOpen.update { isOpen }
 
+    suspend fun awaitPayScreenClosed() {
+        isPayScreenOpen.first { !it }
+    }
+
     /**
      * Uploads the store as it is now. Fails when Paykit can't back it up now, or the server didn't take it: the change
      * then still waits for its backup. What is stored stays once the wallet closed, whose next open asks again, and
      * once its app left or stopped.
      */
     suspend fun upload() {
-        isPayScreenOpen.first { !it }
+        awaitPayScreenClosed()
         // It goes on when its caller ends, as at a reset, whose own last upload then waits for it. It keeps the
         // caller's context, which holds it to the wallet whose backup this is.
         scope.async(currentCoroutineContext().minusKey(Job)) { uploadMutex.withLock { uploadStore() } }.await()
