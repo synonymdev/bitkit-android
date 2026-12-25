@@ -1649,24 +1649,24 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             }
         }
         assertEquals(listOf(ALICE), sut.contacts(wallet))
-        assertTrue(sut.hasKeptRemoval())
+        assertTrue(sut.hasPendingRemoval())
 
         // Neither a read that began before the removal nor one that couldn't send it settles it.
         sut.onRead(overtaken, hasSentAll = true)
         assertEquals(listOf(ALICE), sut.contacts(wallet))
         readFeed(hasSentAll = false)
         assertEquals(listOf(ALICE), sut.contacts(wallet))
-        assertTrue(sut.hasKeptRemoval())
+        assertTrue(sut.hasPendingRemoval())
 
         peers.clear()
         readFeed(hasSentAll = true)
         assertEquals(emptyList(), sut.contacts(wallet))
-        assertFalse(sut.hasKeptRemoval())
+        assertFalse(sut.hasPendingRemoval())
 
         // One that began before the removal and ends last changes nothing.
         clearInvocations(wallet)
         sut.onRead(overtaken, hasSentAll = true)
-        assertFalse(sut.hasKeptRemoval())
+        assertFalse(sut.hasPendingRemoval())
         assertEquals(emptyList(), sut.contacts(wallet))
         verify(wallet, never()).allowList()
     }
@@ -1687,6 +1687,29 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(emptyList(), sut.contacts(wallet))
     }
+
+    @Test
+    fun `a removal is pending while any deletion is under way, and one cut short until all that was kept is sent`() =
+        test {
+            val wallet = wallet()
+            open(wallet = wallet)
+            sut.onRead(sut.onReading(), hasSentAll = true)
+            assertFalse(sut.hasPendingRemoval())
+
+            repeat(2) { sut.onDeletionBegins() }
+            sut.removing(wallet, ALICE) { peers.clear() }
+            sut.onRead(sut.onReading(), hasSentAll = true)
+            assertTrue(sut.hasPendingRemoval())
+            sut.onDeletionEnded()
+            assertTrue(sut.hasPendingRemoval())
+            sut.onDeletionEnded()
+            assertFalse(sut.hasPendingRemoval())
+
+            assertNull(withTimeoutOrNull(3.seconds) { sut.removing(wallet, ALICE) { awaitCancellation() } })
+            assertTrue(sut.hasPendingRemoval())
+            sut.onRead(sut.onReading(), hasSentAll = true)
+            assertFalse(sut.hasPendingRemoval())
+        }
 
     @Test
     fun `feed reads leave the list of contacts as read once everything kept was sent`() = test {

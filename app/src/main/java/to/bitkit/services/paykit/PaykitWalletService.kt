@@ -1441,6 +1441,15 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /**
+     * To be called before contacts are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance pays
+     * a deleted contact the wallet still has.
+     */
+    fun onDeletionBegins() = contactLists.get().onDeletionBegins()
+
+    /** The deletion of contacts ended, however it did. */
+    fun onDeletionEnded() = contactLists.get().onDeletionEnded()
+
     /** Deletes every contact, as deleting the profile does. */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {

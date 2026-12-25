@@ -36,6 +36,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -195,6 +196,9 @@ class PaykitContactLists internal constructor(
     // The count as of which Paykit sent everything it kept.
     private val sentRemovals = AtomicLong(0L)
 
+    // The deletions under way here, each from before its contacts are noted as deleted.
+    private val deletions = AtomicInteger(0)
+
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
 
@@ -290,12 +294,17 @@ class PaykitContactLists internal constructor(
         if (!isOpen(wallet)) throw PaykitWalletClosedError()
         added.remove(contact)
         var hasWithdrawn = false
+        var mayArriveLater = false
         try {
             hasWithdrawn = withdraw(wallet, contact)
+            // One cancelled on the way tells nothing of its end.
+            mayArriveLater = true
             runSuspendCatching { remove() }
-                .onFailure { if (it.leavesMessage()) keptRemovals.incrementAndGet() }
+                .onSuccess { mayArriveLater = false }
+                .onFailure { mayArriveLater = it.leavesMessage() }
                 .getOrThrow()
         } finally {
+            if (mayArriveLater) keptRemovals.incrementAndGet()
             if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)
             contactsVersion.incrementAndGet()
@@ -435,8 +444,20 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
-    /** Whether Paykit may still keep a contact's removal, which can arrive with any call then. */
-    fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
+    /** Contacts are to be noted as deleted, and removed after that. Once that ended, [onDeletionEnded] has to follow. */
+    fun onDeletionBegins() {
+        deletions.incrementAndGet()
+    }
+
+    /** A deletion [onDeletionBegins] was called for ended, also when it failed. */
+    fun onDeletionEnded() {
+        deletions.decrementAndGet()
+    }
+
+    /** Whether a contact is being deleted, or Paykit may still keep a removal, which can arrive with any call then. */
+    fun hasPendingRemoval(): Boolean = deletions.get() > 0 || hasKeptRemoval()
+
+    private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
 
     // While Paykit keeps a removal no copy serves: any call can bring it to the server, and nobody tells of that here.
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =

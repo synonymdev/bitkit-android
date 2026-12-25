@@ -4474,6 +4474,16 @@ class PubkyRepo @Inject constructor(
      * can arrive after any look at the wallet's contacts.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
+        // Before they are noted, as the wallet still has them until the removal arrives.
+        paykitWalletService.onDeletionBegins()
+        try {
+            noteAndDelete(signIn, publicKeys, delete)
+        } finally {
+            paykitWalletService.onDeletionEnded()
+        }
+    }
+
+    private suspend fun noteAndDelete(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
         var noted = emptySet<String>()
         updateStoreWhile(signIn) {

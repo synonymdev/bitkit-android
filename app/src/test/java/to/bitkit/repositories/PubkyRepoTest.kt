@@ -5464,6 +5464,50 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a deletion is under way from before it is noted until it ended, also when it failed`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val steps = mutableListOf<Pair<String, Set<String>>>()
+        fun step(name: String) {
+            steps += name to store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        }
+        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins()
+        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded()
+        var error: Throwable? = TestAppError("Wallet busy")
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer {
+            step("removes")
+            error?.let { throw it }
+        }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            step("removes all")
+            throw TestAppError("Wallet busy")
+        }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertTrue(sut.deleteProfile().isFailure)
+        error = null
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        val noted = setOf(VALID_CONTACT_KEY_A)
+        assertEquals(
+            listOf(
+                "begins" to emptySet(),
+                "removes" to noted,
+                "ended" to emptySet(),
+                "begins" to emptySet(),
+                "removes all" to noted,
+                "ended" to emptySet(),
+                "begins" to emptySet(),
+                "removes" to noted,
+                "ended" to noted,
+            ),
+            steps,
+        )
+    }
+
+    @Test
     fun `a contact of a Ring identity is known as deleted before its wallet removes it`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
