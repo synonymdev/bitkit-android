@@ -3384,7 +3384,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `an approval still saved for the app ring removed doesn't open it again`() = test {
         stubRingIdentity()
         keepEnrollment(ringEnrollment())
-        stubRingSignIn(sessionSecret = "ring_session")
+        stubRingSignIn(sessionSecret = "ring_session", appId = "0102")
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         refusingWallet(removal())
 
@@ -3395,6 +3395,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(keychain) { upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
         }
         verifyBlocking(pubkyService, times(1).description("Revoked once")) { initialize() }
+    }
+
+    @Test
+    fun `an approval newer than the app ring removed stays, and the identity counts as approved`() = test {
+        stubRingIdentity()
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session")
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        val (service, _) = refusingWallet(removal())
+
+        testScheduler.advanceTimeBy(1.minutes)
+
+        assertEquals("0102", savedEnrollment()?.removedAppId)
+        assertTrue(service.ringSignIn.isApprovedFor(RING_PUBKY))
+        assertFalse(service.isRemovedByRing())
     }
 
     @Test

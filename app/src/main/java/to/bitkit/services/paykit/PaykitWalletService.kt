@@ -2772,7 +2772,7 @@ class PaykitWalletService @Inject constructor(
             return@runSuspendCatching true
         }
         // First, as an approval still kept for this app would count as a new one.
-        ringSignIn.cancel()
+        ringSignIn.cancelApp(appId)
         stateStore.save(state.removed().withoutRingSession())
         requests.get().forgetActions()
         Logger.warn("Closed the Paykit wallet, as Pubky Ring removed Bitkit", context = TAG)
@@ -2811,6 +2811,8 @@ class PaykitWalletService @Inject constructor(
         state.ringSession?.let { ringSignIn.revoke(it) }
         pubkyRepo.get().disconnectRemovedIdentity(pubky)
             .onFailure { Logger.warn("Failed to disconnect an identity Ring removed", it, context = TAG) }
+        // The start for a newer approval can have found the wallet still open.
+        if (ringSignIn.isApprovedFor(pubky)) startIfInUse()
     }
 
     /** Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing. */
