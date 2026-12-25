@@ -210,9 +210,9 @@ data class PaykitAllowanceState(
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
 
-    private companion object {
+    companion object {
         /** How far ahead of this phone's clock Paykit lets a contact's be. */
-        val CLOCK_TOLERANCE = 5.minutes
+        private val CLOCK_TOLERANCE = 5.minutes
     }
 }
 
