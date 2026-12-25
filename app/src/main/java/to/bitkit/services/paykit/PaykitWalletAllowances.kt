@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import androidx.compose.runtime.Immutable
 import com.synonym.paykit.AllowanceList
 import com.synonym.paykit.AllowanceResume
 import com.synonym.paykit.AllowanceStatus
@@ -13,6 +14,8 @@ import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.WalletException
 import dagger.Lazy
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -60,6 +63,13 @@ class PaykitPausedAllowance internal constructor(
     internal val view: AllowanceView,
     /** What Paykit offered to go on with it; null when that couldn't be read. */
     internal val resume: AllowanceResume?,
+)
+
+/** The Allowances that pay again only once the user says so, and why, as one: the yes is for those shown with it. */
+@Immutable
+data class PaykitPausedAllowances(
+    val reason: PaykitAllowancePause,
+    val allowances: ImmutableList<PaykitPausedAllowance>,
 )
 
 /** The contacts noted as gone as a read of the feed began, see [PaykitWalletAllowances.onReading]. */
@@ -201,15 +211,10 @@ class PaykitWalletAllowances internal constructor(
     // Whether [entries] are those of a wallet that closed and opens again, which stay until it gives them anew.
     private var isKept = false
 
-    /** The Allowances [automaticPaymentPause] is about, as they were read for it. */
-    @Volatile
-    var paused: List<PaykitPausedAllowance> = emptyList()
-        private set
+    private val _automaticPaymentPause = MutableStateFlow<PaykitPausedAllowances?>(null)
 
-    private val _automaticPaymentPause = MutableStateFlow<PaykitAllowancePause?>(null)
-
-    /** Why automatic payments wait for the user, null when they don't. */
-    val automaticPaymentPause: StateFlow<PaykitAllowancePause?> = _automaticPaymentPause.asStateFlow()
+    /** The Allowances whose automatic payments wait for the user, as they were last read, null when none do. */
+    val automaticPaymentPause: StateFlow<PaykitPausedAllowances?> = _automaticPaymentPause.asStateFlow()
 
     private val _hasLedgerAlarm = MutableStateFlow(false)
 
@@ -317,9 +322,12 @@ class PaykitWalletAllowances internal constructor(
         }
         // One Paykit can't open right now stays paused as it was read last.
         val unreadIds = unread.map { it.id }.toSet()
-        this.paused = paused + this.paused.filter { it.wallet === from && it.view.record.toHex() in unreadIds }
-        // The user resumes all of them at once, so one that can be resumed decides what shows.
-        _automaticPaymentPause.update { this.paused.minOfOrNull(::reason) }
+        _automaticPaymentPause.update { last ->
+            val all = paused + last?.allowances.orEmpty()
+                .filter { it.wallet === from && it.view.record.toHex() in unreadIds }
+            // The user resumes all of them at once, so one that can be resumed decides what shows.
+            all.minOfOrNull(::reason)?.let { PaykitPausedAllowances(it, all.toImmutableList()) }
+        }
         allowances
     }
 
@@ -667,7 +675,6 @@ class PaykitWalletAllowances internal constructor(
                 if (!isKept) _entries.update { if (isExpected) null else emptyList() }
                 readFrom = null
                 _offersToAnnounce.update { emptyList() }
-                paused = emptyList()
                 _automaticPaymentPause.update { null }
                 _hasLedgerAlarm.update { false }
             }

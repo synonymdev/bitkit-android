@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.AllowanceStatus
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -41,6 +42,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
@@ -83,7 +85,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
     private val contacts = MutableStateFlow(listOf(profile(LEO_KEY, "Leo"), profile(MIA_KEY, "Mia")))
 
     private val targets = MutableSharedFlow<PaykitPaymentRequestTargets>(replay = 1)
-    private val pause = MutableStateFlow<PaykitAllowancePause?>(null)
+    private val pause = MutableStateFlow<PaykitPausedAllowances?>(null)
     private val hasLedgerAlarm = MutableStateFlow(false)
 
     private lateinit var sut: AllowancesViewModel
@@ -249,12 +251,13 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a ledger alarm reads as paused with nothing to resume`() = test {
-        pause.value = PaykitAllowancePause.LEDGER_BEHIND
-        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, loadedState().automaticPaymentPause)
+        val behind = pauseOf(PaykitAllowancePause.LEDGER_BEHIND, mock())
+        pause.value = behind
+        assertEquals(behind, loadedState().automaticPaymentPause)
 
         hasLedgerAlarm.value = true
 
-        assertEquals(PaykitAllowancePause.UNAVAILABLE, loadedState().automaticPaymentPause)
+        assertEquals(pauseOf(PaykitAllowancePause.UNAVAILABLE), loadedState().automaticPaymentPause)
     }
 
     @Test
@@ -367,19 +370,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
         whenever(walletAllowances.resumeAutomaticPayments(any())).thenReturn(Result.success(Unit))
 
-        val shown = listOf(mock<PaykitPausedAllowance>())
-        whenever(walletAllowances.paused).thenReturn(shown)
+        val shown = pauseOf(PaykitAllowancePause.RESTORED, mock())
+        // Read since the screen last changed.
+        pause.value = pauseOf(PaykitAllowancePause.RESTORED, mock(), mock())
 
-        sut.resumeAutomaticPayments()
+        sut.resumeAutomaticPayments(shown)
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
         verify(walletAllowances, never()).resumeAutomaticPayments(any())
-        // Read while the user confirms what they saw before.
-        whenever(walletAllowances.paused).thenReturn(listOf(mock<PaykitPausedAllowance>()))
 
         sut.onAuthorized()
 
-        verify(walletAllowances).resumeAutomaticPayments(shown)
+        verify(walletAllowances).resumeAutomaticPayments(shown.allowances)
         assertNull(loadedState().authorization)
     }
 
@@ -456,6 +458,9 @@ class AllowancesViewModelTest : BaseUnitTest() {
         runCurrent()
         return sut.uiState.value.also { assertTrue(it.isLoaded) }
     }
+
+    private fun pauseOf(reason: PaykitAllowancePause, vararg allowances: PaykitPausedAllowance) =
+        PaykitPausedAllowances(reason, allowances.toList().toImmutableList())
 
     private fun entry(
         state: AllowanceStatus = AllowanceStatus.ACCEPTED,

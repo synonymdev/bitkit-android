@@ -44,6 +44,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -120,7 +121,7 @@ class AllowancesViewModel @Inject constructor(
         authorization,
         combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
-            if (hasAlarm) PaykitAllowancePause.UNAVAILABLE else pause
+            if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
     ) { allowances, contacts, (isWorking, failures), authorization, pause ->
         AllowancesUiState(
@@ -169,12 +170,9 @@ class AllowancesViewModel @Inject constructor(
         runAction(onSuccess) { walletAllowances.end(entryId) }
     }
 
-    fun resumeAutomaticPayments() {
-        // What the user sees now is what they confirm, whatever is read while they do.
-        val paused = walletAllowances.paused
-        authorizeThen(isGated = true) {
-            runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(paused) }
-        }
+    /** The user's yes for the Allowances of [pause] as the screen shows it, whatever is read before they confirm it. */
+    fun resumeAutomaticPayments(pause: PaykitPausedAllowances) = authorizeThen(isGated = true) {
+        runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(pause.allowances) }
     }
 
     fun onAuthorized() {
@@ -368,7 +366,7 @@ data class AllowancesUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isWorking: Boolean = false,
     val authorization: AllowanceAuthorization? = null,
-    val automaticPaymentPause: PaykitAllowancePause? = null,
+    val automaticPaymentPause: PaykitPausedAllowances? = null,
     /** Failed actions so far: a swipe starts over on each. */
     val failures: Int = 0,
 )

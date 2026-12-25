@@ -43,6 +43,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.USD_SYMBOL
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.ButtonSize
@@ -114,7 +115,7 @@ private fun AllowancesContent(
     onClickAdd: () -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
-    onClickResume: () -> Unit = {},
+    onClickResume: (PaykitPausedAllowances) -> Unit = {},
     walletPausedCard: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
@@ -122,7 +123,11 @@ private fun AllowancesContent(
     // While another phone goes on with the wallet nothing can be resumed here.
     val pausedCard: (@Composable () -> Unit)? = walletPausedCard ?: uiState.automaticPaymentPause?.let { pause ->
         @Composable {
-            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isWorking, onClickResume = onClickResume)
+            AutomaticPaymentsPaused(
+                pause = pause.reason,
+                isWorking = uiState.isWorking,
+                onClickResume = { onClickResume(pause) },
+            )
         }
     }
 
@@ -339,7 +344,7 @@ private fun Preview2() {
         AllowancesContent(
             uiState = AllowancesUiState(
                 isLoaded = true,
-                automaticPaymentPause = PaykitAllowancePause.LEDGER_BEHIND,
+                automaticPaymentPause = PaykitPausedAllowances(PaykitAllowancePause.LEDGER_BEHIND, persistentListOf()),
                 allowances = persistentListOf(
                     previewAllowance(),
                     previewAllowance(id = "allowance-2", name = "Mia").copy(
@@ -368,7 +373,10 @@ private fun PreviewRestored() {
         AllowancesContent(
             uiState = AllowancesUiState(
                 isLoaded = true,
-                automaticPaymentPause = PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+                automaticPaymentPause = PaykitPausedAllowances(
+                    PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+                    persistentListOf(),
+                ),
                 allowances = persistentListOf(previewAllowance()),
             ),
             topPadding = 0.dp,
