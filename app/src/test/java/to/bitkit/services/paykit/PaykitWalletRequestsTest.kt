@@ -4336,6 +4336,21 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // Any app of the identity can go on with one that the payer has.
+    @Test
+    fun `a subscription ends with its app only when it never went out and the app's store is lost`() = runTest {
+        val sent = PaykitSentRequest("sent", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), msgId = "msg")
+            .copy(frequency = SubscriptionFrequency.MONTHLY, status = PaykitSentRequest.Status.REQUESTED)
+        val sending = sent.copy(id = "sending", status = PaykitSentRequest.Status.SENDING)
+        orders.save(listOf(sent, sending))
+
+        sut.onAppRemoved("0102", wallet)
+        assertEquals(listOf(sent, sending), orders.load())
+
+        sut.onAppRemoved("0102", wallet, endsSent = false)
+        assertEquals(listOf(sent, sending.copy(status = PaykitSentRequest.Status.CANCELLED)), orders.load())
+    }
+
     @Test
     fun `what never went out also ends right after its app's store made way, before the next one is there`() = runTest {
         val store = PaykitWalletStore(folder.newFolder(), mock())

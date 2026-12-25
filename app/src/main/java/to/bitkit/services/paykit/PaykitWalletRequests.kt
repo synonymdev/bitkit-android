@@ -2062,6 +2062,7 @@ class PaykitWalletRequests internal constructor(
      * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
      * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
      * Without [endsSent] only those end that never went out: the app may still be there, so the payer can pay the rest.
+     * A subscription is one of them then, as what waits to be sent goes with the app's store.
      */
     fun onAppRemoved(
         appId: String,
@@ -2076,7 +2077,7 @@ class PaykitWalletRequests internal constructor(
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
-                    val isOfApp = it.appId == appId || endsUnknown && it.appId == null
+                    val isOfApp = it.appId == appId || it.appId == null && (endsUnknown || !endsSent)
                     if (isOfApp && isEnding(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
