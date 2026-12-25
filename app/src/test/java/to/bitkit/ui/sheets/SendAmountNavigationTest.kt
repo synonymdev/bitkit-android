@@ -63,6 +63,18 @@ class SendAmountNavigationTest {
     }
 
     @Test
+    fun `another payment replaces the amount that Send was opened on`() {
+        setContent(start = SendRoute.Amount)
+        onUiThread { input.setSats(2_000L, CurrencyState()) }
+        assertAmount(2_000L, "entered", isStart = true)
+
+        onUiThread { send = SendUiState(session = send.session + 1) }
+        onUiThread { navigateToSendAmount(SendRoute.Amount) }
+
+        assertAmount(0L, "another payment", isStart = true)
+    }
+
+    @Test
     fun `going back to the amount of the same payment keeps it`() {
         setContent()
         enterAmount()
@@ -76,11 +88,11 @@ class SendAmountNavigationTest {
         assertAmount(2_000L, "another amount needed")
     }
 
-    private fun setContent() {
+    private fun setContent(start: SendRoute = SendRoute.Recipient) {
         composeRule.setContent {
             AppThemeSurface {
                 navController = rememberNavController()
-                NavHost(navController, SendRoute.Recipient) {
+                NavHost(navController, start) {
                     composable<SendRoute.Recipient> {}
                     composable<SendRoute.Amount> {
                         SendAmountScreen(
@@ -111,11 +123,11 @@ class SendAmountNavigationTest {
         composeRule.waitForIdle()
     }
 
-    private fun assertAmount(sats: Long, message: String) {
+    private fun assertAmount(sats: Long, message: String, isStart: Boolean = false) {
         assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true, message)
         assertEquals(sats.toULong(), send.amount, message)
         assertEquals(sats, input.uiState.value.sats, message)
         val lower = navController.previousBackStackEntry?.destination
-        assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, message)
+        assertEquals(!isStart, lower?.hasRoute<SendRoute.Recipient>() == true, message)
     }
 }
