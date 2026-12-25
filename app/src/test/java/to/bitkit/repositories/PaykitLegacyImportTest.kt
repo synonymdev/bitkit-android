@@ -931,7 +931,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity whose key Ring doesn't share takes the backup's copy, until a start that finds the key`() = test {
+    fun `an identity whose key Ring doesn't share takes the backup's contacts and is done`() = test {
         list.secretKey = { null }
         keep(export = true)
         reader.export = { UPLOADED }
@@ -941,19 +941,11 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(emptyList(), reader.fetches)
         assertEquals(setOf(SAVED, REMOVED), list.contacts)
         assertEquals(setOf(BLOCKED), list.blocked)
-        assertTrue(sut.areBlocksIn())
-        assertFalse(isDone())
-
-        openToken.value = 2
-        list.secretKey = { SECRET_KEY }
-        reader.server = { CURRENT }
-        assertTrue(sut.run(list))
-        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
         assertTrue(isDone())
     }
 
     @Test
-    fun `while Ring can't be read the backup's older copy blocks nobody and the homeserver is asked again`() = test {
+    fun `while Ring is away the older copy blocks nobody, and the homeserver is asked at the next start`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
         list.secretKey = { throw AppError("Ring unavailable") }

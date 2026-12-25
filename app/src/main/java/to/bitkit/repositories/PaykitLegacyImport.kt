@@ -289,8 +289,9 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     // What the homeserver holds, else what it held when it was [lastRead], else the backup's copy. That one is older,
-    // so the next start tries again. It is outdated unless Ring doesn't share the key the homeserver's state is read
-    // with, the homeserver's answer is final, or the wait [isOver]: then what can't be read counts as nothing.
+    // so an import from it is complete only when Ring doesn't share the key the homeserver's copy is read with. It is
+    // outdated unless the homeserver's answer is final, or the wait [isOver]: then what can't be read counts as
+    // nothing.
     private suspend fun read(
         contacts: ContactList,
         kept: Result<PaykitLegacyBackup>,
@@ -299,11 +300,9 @@ class PaykitLegacyImport @Inject constructor(
     ): Source {
         val publicKey = contacts.publicKey
         val generation = keychain.loadString("${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey")?.toULongOrNull()
-        var isShared = true
+        val secretKey = runSuspendCatching { contacts.secretKey() }
         val current = runSuspendCatching {
-            val secretKey = contacts.secretKey()
-            isShared = secretKey != null
-            secretKey?.let { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
+            secretKey.getOrThrow()?.let { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
         current.getOrNull()?.let {
             return Source(importState(it), publicKey, isComplete = true, receipts = it.receipts, isNew = true)
@@ -319,11 +318,12 @@ class PaykitLegacyImport @Inject constructor(
         }
         if (!isOver && export.getOrThrow() == null) current.getOrThrow()
         val copy = export.getOrNull()
+        val isUnshared = secretKey.isSuccess && secretKey.getOrNull() == null
+        val hasNothing = current.isSuccess && copy == null && generation == null
         return Source(
             copy?.first,
             publicKey,
-            // Nothing tells of 3.2: neither the homeserver nor the backup nor this phone.
-            isComplete = isShared && current.isSuccess && export.isSuccess && copy == null && generation == null,
+            isComplete = export.isSuccess && (isUnshared || hasNothing),
             receipts = copy?.second.orEmpty(),
             isOutdated = !isOver && current.exceptionOrNull()?.isFinal() == false,
         )
