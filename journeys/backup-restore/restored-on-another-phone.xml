@@ -18,11 +18,11 @@
     <action>On "contact", send "first" a one-time Payment Request for $2 with the note "After"; verify its confirmation (id "PaymentRequestConfirm") opens on "second" and nothing opens on "first"</action>
     <action>On "second", complete Swipe To Pay and verify Bitcoin Sent shows about $2.00</action>
     <action>Terminate and relaunch Bitkit on "first", open the drawer menu, tap Subscriptions and verify the card is still there</action>
-    <action>On "first", open the profile from the Home header, open Edit Profile, scroll to "Delete Profile" and tap it; verify "Payments paused on this phone" (id "WalletPausedToast") shows, no confirmation opens and the profile stays</action>
+    <action>On "first", return to Home, open the profile from the Home header, open Edit Profile, scroll to "Delete Profile" and tap it; verify "Payments paused on this phone" (id "WalletPausedToast") shows, no confirmation opens and the profile stays</action>
     <action>On "second", open "Data Backups" and wait until no row reports a backup that is still running</action>
-    <action>On "first", tap "Use This Phone" (id "WalletPausedUseThisPhone") and wait up to one minute until the card is gone</action>
-    <action>On "first", open the profile from the Home header, open Edit Profile, scroll to "Delete Profile" and tap it; verify the confirmation "Delete Profile?" opens and close it without deleting</action>
-    <action>On "first", tap the Payments tab and verify the "After" row is listed as paid and the "Before" row can be paid</action>
+    <action>On "first", open the drawer menu, tap Subscriptions, tap "Use This Phone" (id "WalletPausedUseThisPhone") and wait up to one minute until the card is gone</action>
+    <action>On "first", return to Home, open the profile from the Home header, open Edit Profile, scroll to "Delete Profile" and tap it; verify the confirmation "Delete Profile?" opens and close it without deleting</action>
+    <action>On "first", open the drawer menu, tap Subscriptions, tap the Payments tab and verify the "After" row is listed as paid and the "Before" row can be paid</action>
     <action>On "second", open the drawer menu, tap Subscriptions and wait up to two minutes for the card "Payments paused on this phone"</action>
     <action>On "first", open the "Before" row, pay it and verify Bitcoin Sent shows about $2.00</action>
     <action>On "contact", tap the Payments tab and verify "Before" and "After" are each listed as paid once</action>
