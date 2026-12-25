@@ -87,17 +87,23 @@ class ReceiveSheetSendingTest {
     private var dismissCount = 0
 
     @Test
-    fun `the back button and the system's Back leave a request being sent`() {
+    fun `the back button leaves a request being sent`() = verifyLeaves {
+        composeRule.onNodeWithTag("NavigationBack").performClick()
+    }
+
+    @Test
+    fun `the system's Back leaves a request being sent`() = verifyLeaves {
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+    }
+
+    // Once, as the sheet has no screen left after it.
+    private fun verifyLeaves(goBack: () -> Unit) {
         val order = inOrder(createRequest, app)
         showDetails()
 
-        composeRule.onNodeWithTag("NavigationBack").performClick()
+        goBack()
         composeRule.waitForIdle()
-        order.verify(createRequest).leaveSend()
-        order.verify(app).hideSheet()
 
-        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
-        composeRule.waitForIdle()
         order.verify(createRequest).leaveSend()
         order.verify(app).hideSheet()
     }

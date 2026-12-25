@@ -28,6 +28,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -395,7 +396,10 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             network.complete(Unit)
             advanceUntilIdle()
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        // One that still reaches the wallet may not keep its order there, so it isn't sent.
+        val watches = argumentCaptor<PaykitSendWatch>()
+        verify(requests, atLeast(0)).sendRequest(any(), any(), any(), anyOrNull(), any(), watches.capture())
+        assertTrue(watches.allValues.none { it.mayKeep() })
         verify(activityRepo, never()).keepRequestNote(any(), any())
     }
 

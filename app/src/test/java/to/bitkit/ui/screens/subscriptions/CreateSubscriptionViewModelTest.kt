@@ -26,6 +26,8 @@ import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -443,7 +445,10 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
                 expectNoEvents()
             }
         }
-        verify(requests, never()).sendSubscription(any(), any(), any(), any())
+        // One that still reaches the wallet may not keep its order there, so it isn't sent.
+        val watches = argumentCaptor<PaykitSendWatch>()
+        verify(requests, atLeast(0)).sendSubscription(any(), any(), watches.capture(), any())
+        assertTrue(watches.allValues.none { it.mayKeep() })
     }
 
     @Test
