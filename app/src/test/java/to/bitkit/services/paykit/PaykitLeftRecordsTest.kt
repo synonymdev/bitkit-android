@@ -332,5 +332,6 @@ class PaykitLeftRecordsTest {
             File(storeDirectory, name).writeText("damaged")
             sut.putAway(alice)
         }
+        assertEquals(emptyList(), orders.load(), "The next identity goes on with that file")
     }
 }

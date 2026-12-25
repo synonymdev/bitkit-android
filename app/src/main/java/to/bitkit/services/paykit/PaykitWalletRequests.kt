@@ -2025,18 +2025,18 @@ class PaykitWalletRequests internal constructor(
         backedUp(synchronized(ordersLock) { orders.load() }, receipts)
 
     /**
-     * Has [keep] keep the sent requests elsewhere and then forgets them, as another identity goes on with their file.
-     * No wallet may be open.
+     * Has [keep] keep the sent requests elsewhere and then forgets them, as another identity goes on with their file:
+     * also one that can't be decoded, which would keep that identity from its own. No wallet may be open.
      */
     fun putAwaySent(keep: (List<PaykitSentRequest>) -> Unit) = synchronized(ordersLock) {
         val sent = try {
             orders.load()
         } catch (e: SerializationException) {
             Logger.warn("Failed to decode the sent requests: '${PaykitWalletService.describe(e)}'", context = TAG)
-            emptyList()
+            null
         }
-        keep(sent)
-        if (sent.isNotEmpty()) orders.save(emptyList()) { isOpen(null) }
+        keep(sent.orEmpty())
+        if (sent == null || sent.isNotEmpty()) orders.save(emptyList()) { isOpen(null) }
         receivedContacts = null
     }
 
