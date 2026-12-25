@@ -519,9 +519,10 @@ class PaykitWalletService @Inject constructor(
     /**
      * Whether this phone, whose wallet of [publicKey] is closed, has one or may still get one, so nobody knows what it
      * holds. One that was set up here counts whatever keeps it closed, also Paykit's switch. Where none was, as on a
-     * phone just restored, none can come with Paykit switched off, without a key that signs, before Pubky Ring approved
-     * the app of its identity, or once another app signs. A build without payments or a Dispatch has none. A key store
-     * or backup that can't be read fails the caller.
+     * phone just restored, none can come with Paykit switched off, once another app signs, or without a key that signs,
+     * for a Ring identity the one Pubky Ring shares. Ring's approval brings one too, and only that does after Ring
+     * removed the app. A build without payments or a Dispatch has none. A key store or backup that can't be read fails
+     * the caller.
      */
     suspend fun mayHoldWallet(publicKey: String): Boolean =
         mayHoldWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
@@ -538,13 +539,15 @@ class PaykitWalletService @Inject constructor(
         val wasSetUp = state?.appId != null || state?.removedAppId != null
         // Switched off, none opens that could tell what it holds, and none is set up.
         if (!settingsStore.isPaykitSwitchOn.first()) return@withContext wasSetUp
-        if (ringPubky() != null) {
-            return@withContext state?.appId != null && !state.isRemoved || ringSignIn.isApprovedFor(publicKey)
-        }
+        val ringPubky = ringPubky()
+        if (isRemovedByRing(ringPubky)) return@withContext false
         when {
+            state?.appId != null || ringPubky != null && ringSignIn.isApprovedFor(publicKey) -> true
             // Bitkit enrolls the app after a removed one by itself.
-            wasSetUp -> true
-            keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
+            ringPubky == null && wasSetUp -> true
+            // With the key Ring shares, a start sets the wallet up without asking Ring.
+            ringPubky != null && identityKey() == null -> false
+            ringPubky == null && keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
             !isSignedElsewhere -> true
             // An app this wallet had before, here or on another phone, goes on while another one signs.
             else -> loadStoreBackup(peer(publicKey)) != null
@@ -711,7 +714,8 @@ class PaykitWalletService @Inject constructor(
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
-                isSignedElsewhere = failure is WalletException.NotSigner
+                // One that only took the answer of another start leaves what that one found.
+                if (signer == null || failure != null) isSignedElsewhere = failure is WalletException.NotSigner
                 // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
                 _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
             }
