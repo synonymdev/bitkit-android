@@ -1553,7 +1553,7 @@ class PaykitWalletService @Inject constructor(
                 contactLists.get().withdrawAll(wallet)
                 // Paykit only keeps these until it is told to send, like a payment's proof or a request made just
                 // before. No feed read follows, and a deletion takes the store.
-                while (flush(wallet)) Unit
+                flush(wallet)
             } ?: Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG) }
     }
@@ -1934,7 +1934,7 @@ class PaykitWalletService @Inject constructor(
         val beside = launch {
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
-                    besideFeed(wallet, "send what waits for contacts") { sendWaiting(wallet) }
+                    besideFeed(wallet, "send what waits for contacts") { flush(wallet) }
                 }
             }
             awaitSignIn()
@@ -2023,15 +2023,9 @@ class PaykitWalletService @Inject constructor(
             ?.let { requests.get().onAppRemoved(it, wallet) }
     }
 
-    // One flush sends to only a few contacts, so the lists aren't held up until the last one was reached.
-    private suspend fun sendWaiting(wallet: NativeWallet) {
-        while (flush(wallet)) letListsBeRead(wallet)
-    }
-
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The
     // next read of the feed tells only of some of that. What it delivered is looked up before the lists are told, once.
-    // Returns whether it left something to send.
-    private suspend fun flush(wallet: NativeWallet): Boolean = try {
+    private suspend fun flush(wallet: NativeWallet) = try {
         try {
             wallet.flush()
         } finally {

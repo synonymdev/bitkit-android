@@ -1266,16 +1266,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out sends the withdrawn lists until none is left, but closes the wallet in a few seconds`() = feedTest {
+    fun `a sign-out sends the withdrawn lists, but closes the wallet in a few seconds`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
         whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { delay(2.seconds) }
         service.runWallet(wallet)
         runCurrent()
-        // The first sends the others' withdrawals, and only a contact who can't be reached is left.
-        val answers = ArrayDeque(listOf(true))
-        whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirstOrNull() ?: awaitCancellation() }
+        // It tries every contact, and one of them can't be reached.
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
         clearInvocations(wallet)
         val start = testScheduler.currentTime
 
@@ -1284,7 +1283,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
         val order = inOrder(contactLists, wallet)
         order.verify(contactLists).withdrawAll(wallet)
-        order.verify(wallet, times(2)).flush()
+        order.verify(wallet, times(1)).flush()
         order.verify(wallet).shutdown()
     }
 
@@ -1302,15 +1301,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
             service.runWallet(wallet)
             runCurrent()
-            // As the proof of a payment made just before, and more than one flush sends.
-            val answers = ArrayDeque(listOf(true, false))
-            whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() }
             clearInvocations(wallet)
 
             end(service)
 
             inOrder(wallet, requests) {
-                verifyBlocking(wallet, times(2)) { flush() }
+                // As the proof of a payment made just before.
+                verifyBlocking(wallet, times(1)) { flush() }
                 // The backup and the next open tell what went out.
                 verifyBlocking(requests) { followDeliveries(wallet) }
                 verifyBlocking(wallet) { closes(this) }
@@ -2948,7 +2945,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 if (reports.size == 1) arrival.await()
                 reports.removeFirstOrNull() ?: awaitCancellation()
             }
-            val lookup = CompletableDeferred<Boolean>()
+            val lookup = CompletableDeferred<Unit>()
             whenever(wallet.flush()).doSuspendableAnswer { lookup.await() }
 
             service.runIfCurrent(wallet, isCurrent = true)
@@ -2961,7 +2958,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(requests, times(2)) { afterReceive(wallet) }
             verifyBlocking(wallet, times(1)) { flush() }
 
-            lookup.complete(false)
+            lookup.complete(Unit)
             runCurrent()
             verifyBlocking(wallet, times(2)) { flush() }
         }
@@ -3020,32 +3017,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sending pass goes on until nothing is left or it fails, with the lists read in between`() = feedTest {
+    fun `a sending pass lets the lists be read before it and after it, also when it fails`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
 
-        val answers = ArrayDeque<Boolean?>()
-        whenever(wallet.flush()).doSuspendableAnswer { answers.removeFirst() ?: throw AppError("offline") }
-
-        val passes = mapOf(listOf(true, true, false) to 3, listOf(true, null) to 2)
-        for ((flushes, sent) in passes) {
-            answers.addAll(flushes)
+        for (failure in listOf(null, AppError("offline"))) {
+            whenever(wallet.flush()).doSuspendableAnswer { failure?.let { throw it } }
             clearInvocations(wallet, requests)
 
             service.sendQueued()
             runCurrent()
 
             inOrder(requests, wallet) {
-                repeat(sent) {
-                    verifyBlocking(requests) { readLists(wallet) }
-                    verifyBlocking(wallet) { flush() }
-                    // Before the lists are told, once, so they show a request that it delivered as sent.
-                    verifyBlocking(requests) { followDeliveries(wallet) }
-                    verify(requests).notifyChanged()
-                }
+                verifyBlocking(requests) { readLists(wallet) }
+                verifyBlocking(wallet) { flush() }
+                // Before the lists are told, once, so they show a request that it delivered as sent.
+                verifyBlocking(requests) { followDeliveries(wallet) }
+                verify(requests).notifyChanged()
                 verifyBlocking(wallet, never()) { flush() }
             }
         }
@@ -3101,7 +3092,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val sending = CompletableDeferred<Unit>()
             whenever(wallet.flush()).doSuspendableAnswer {
                 sending.await()
-                failure?.let { throw it } ?: false
+                failure?.let { throw it }
             }
             service.sendQueued()
             runCurrent()
