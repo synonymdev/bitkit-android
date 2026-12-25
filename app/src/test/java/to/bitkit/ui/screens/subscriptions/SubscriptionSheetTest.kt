@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.subscriptions
 
+import android.content.Context
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,10 +24,12 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.theme.AppThemeSurface
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -51,11 +54,15 @@ class SubscriptionSheetTest {
     private val running = proposal.copy(isSubscribed = true)
 
     private var received: PaykitIncomingRequest? = proposal
+    private var readError: Exception? = null
     private val requestChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn requestChanges
         on { storeVersion } doReturn MutableStateFlow(0L)
-        onBlocking { recurringRequests() } doSuspendableAnswer { listOfNotNull(received) }
+        onBlocking { recurringRequests() } doSuspendableAnswer {
+            readError?.let { throw it }
+            listOfNotNull(received)
+        }
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
@@ -76,6 +83,55 @@ class SubscriptionSheetTest {
 
         assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
+        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `the review of a proposal that ended closes also when the list can't be read again`() {
+        endProposal { readError = IOException() }
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `the review of a proposal that expired closes once, also when the list has it no more`() {
+        endProposal(PaykitRequestsError.Expired()) { received = null }
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `the review of a proposal that wasn't accepted stays`() {
+        requests.stub { onBlocking { subscribe(any()) } doSuspendableAnswer { throw IOException() } }
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(0, closed)
+        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `its sheet closes when the subscription to cancel had ended, and stays when the cancel failed`() {
+        received = running
+        var error: Exception = IOException()
+        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { throw error } }
+        show(SubscriptionRoute.Cancel(running.key))
+
+        swipe()
+        assertEquals(0, closed)
+
+        error = PaykitRequestsError.Unavailable()
+        swipe()
+        assertEquals(1, closed)
         assertFalse(isLocked)
     }
 
@@ -112,6 +168,17 @@ class SubscriptionSheetTest {
         assertEquals(0, closed)
     }
 
+    /** Paykit answers that the proposal has ended, and [reload] sets what the lists give then. */
+    private fun endProposal(
+        error: PaykitRequestsError = PaykitRequestsError.Unavailable(),
+        reload: () -> Unit,
+    ) = requests.stub {
+        onBlocking { subscribe(any()) } doSuspendableAnswer {
+            reload()
+            throw error
+        }
+    }
+
     private fun swipe() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
@@ -122,7 +189,8 @@ class SubscriptionSheetTest {
     }
 
     private fun show(route: SubscriptionRoute) {
-        val viewModel = SubscriptionsViewModel(mock(), requests, pubkyRepo)
+        val context = mock<Context> { on { getString(any()) } doReturn "" }
+        val viewModel = SubscriptionsViewModel(context, requests, pubkyRepo)
         composeRule.setContent {
             AppThemeSurface {
                 SubscriptionSheet(
