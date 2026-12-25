@@ -3413,6 +3413,38 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { revokeSession() }
     }
 
+    // Its session is still the one the user ended, so the homeserver refuses the next call.
+    @Test
+    fun `an identity ring approved again before it was disconnected signs in again with its next save`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        stubRingCredential()
+        val ringPubky = stubManagedByRing()
+        var isRefused = true
+        whenever(pubkyService.importSession("test_secret")).thenAnswer { throw unauthorized() }
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
+            isRefused = false
+            Unit
+        }
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).thenAnswer {
+            if (isRefused) throw unauthorized()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New"))
+        }
+        assertTrue(saveNewProfile().isFailure)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
+        whenever(paykitWalletService.ringGrant(ringPubky)).thenReturn(PaykitRingGrant("app_session", "0102"))
+        whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(true)
+        sut.askAgainForRevocation()
+        assertTrue(sut.disconnectRemovedIdentity(ringPubky).isSuccess)
+        assertTrue(saveNewProfile().isSuccess)
+
+        assertEquals("New", sut.profile.value?.name)
+        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+    }
+
     @Test
     fun `an identity ring removed bitkit from stays disconnected after a restart, until ring approved again`() = test {
         whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
