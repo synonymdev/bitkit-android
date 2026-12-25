@@ -86,6 +86,7 @@ class SubscriptionSheetTest {
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
 
+    private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
 
@@ -97,6 +98,28 @@ class SubscriptionSheetTest {
 
         assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
+    }
+
+    @Test
+    fun `a payment due opens nothing in the place of a review that the user closes already`() {
+        val answer = CompletableDeferred<Unit>()
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer {
+                answer.await()
+                received = running
+                PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+            }
+        }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+
+        isClosing = true
+        composeRule.waitForIdle()
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), opened)
+        assertEquals(1, closed)
     }
 
     @Test
@@ -275,6 +298,7 @@ class SubscriptionSheetTest {
         initialRoute = route,
         onClose = { closed++ },
         onPay = { opened += it },
+        isClosing = isClosing,
         requestNotifications = {},
     )
 
