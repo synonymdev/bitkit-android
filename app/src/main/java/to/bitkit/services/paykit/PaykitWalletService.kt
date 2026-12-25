@@ -1906,6 +1906,7 @@ class PaykitWalletService @Inject constructor(
         // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
         allowances.get().awaitLimits()
         feed?.join()
+        endingWallet = null
         return hasLeft
     }
 
