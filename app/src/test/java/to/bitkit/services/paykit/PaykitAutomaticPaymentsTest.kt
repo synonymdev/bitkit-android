@@ -178,6 +178,7 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(nativeWallet.hasUnjudgedMessageFrom(any())).thenReturn(false)
         whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer { isAdmitted }
         whenever(nativeWallet.admits(OTHER_PAYEE_BYTES)).thenReturn(true)
         whenever(nativeWallet.receive()).doSuspendableAnswer { onReceive() }
