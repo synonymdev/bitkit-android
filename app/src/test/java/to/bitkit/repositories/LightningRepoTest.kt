@@ -6077,6 +6077,20 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel broken off at its fee leaves the payment as it was`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet()
+
+        assertTrue(repo.releaseEndedOnchainSend(attempt, approveRelease = { error("declined") }).isFailure)
+
+        assertEquals(attempt, store.current(), "It can still be sent again")
+        assertEquals(1, releasesPrepared)
+        assertEquals(0, releasesBroadcast)
+    }
+
+    @Test
     fun `refused Blocktank funding is released`() = test {
         val (repo, store) = feeReviewRepo()
         val attempt = unconfirmedSend().copy(
