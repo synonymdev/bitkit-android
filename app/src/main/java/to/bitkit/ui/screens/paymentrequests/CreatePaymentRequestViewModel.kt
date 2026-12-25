@@ -14,6 +14,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.env.Defaults
 import to.bitkit.ext.runSuspendCatching
@@ -82,6 +84,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
         /** How long the check of who can be asked stays subscribed after the screen stops listening. */
         private const val SUBSCRIPTION_TIMEOUT_MS = 5_000L
+
+        /** How long each invoice or address of a request may take to be made. */
+        private val ENDPOINT_TIMEOUT = 10.seconds
     }
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
@@ -229,14 +234,24 @@ class CreatePaymentRequestViewModel @Inject constructor(
         lifetime = lifetime,
         methods = methods,
         invoice = { amount, description, expiry ->
-            lightningRepo.createInvoice(amount, description, expiry).getOrThrow().also {
+            made { lightningRepo.createInvoice(amount, description, expiry).getOrThrow() }.also {
                 // A note too long for the description is kept for the payment, so its activity shows it.
                 if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
             }
         },
-        address = { walletRepo.newRequestAddress(payer).getOrThrow() },
-        usdt = { requests.usdtEndpoint() },
+        address = { made { walletRepo.newRequestAddress(payer).getOrThrow() } },
+        usdt = { made { requests.usdtEndpoint() } },
     )
+
+    // Without a network the node waits for its remote store, and the user can't leave the screen while it sends. That
+    // wait can't be canceled, so the call runs on its own, and what it makes after the limit isn't used.
+    private suspend fun <T : Any> made(make: suspend () -> T): T {
+        val making = viewModelScope.async { make() }
+        return withTimeoutOrNull(ENDPOINT_TIMEOUT) { making.await() } ?: run {
+            making.cancel()
+            throw AppError("Gave up after '$ENDPOINT_TIMEOUT'")
+        }
+    }
 
     private suspend fun showSendError(error: Throwable) {
         if (ToastEventBus.sendPaused(error, context)) return
