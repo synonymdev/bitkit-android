@@ -728,6 +728,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a request over the monthly limit is shown when nothing can tell whether its payee is a contact`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         var isOffline = false
         val sut = createSut(
             contactsNow = {
@@ -750,7 +751,11 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
         assertEquals(emptyList(), events)
         assertEquals(setOf(request), covered().beingPaid)
+        var changes = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { changes++ } }
         nowMs += MINUTE
+        advanceTimeBy(61.seconds)
+        assertEquals(1, changes)
         assertEquals(setOf(request), covered().waiting)
 
         isOffline = false
