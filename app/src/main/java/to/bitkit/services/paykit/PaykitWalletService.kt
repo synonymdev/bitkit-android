@@ -589,10 +589,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * The payments the user is told may have gone out, for the open wallet. Throws while warnings can be missing, see
-     * [PaykitLeftRecords.paymentChecks].
+     * [PaykitLeftRecords.paymentChecks], and while no wallet is open, as nothing says then whose they are.
      */
-    suspend fun warnedPayments(): List<PaykitPaymentCheck> =
-        withContext(ioDispatcher) { leftRecords.get().paymentChecks(nativeWallet?.identity()) }
+    suspend fun warnedPayments(): List<PaykitPaymentCheck> = withContext(ioDispatcher) {
+        val wallet = nativeWallet ?: throw PaykitWalletClosedError()
+        leftRecords.get().paymentChecks(wallet.identity())
+    }
 
     /** The open wallet while it may pay. */
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }

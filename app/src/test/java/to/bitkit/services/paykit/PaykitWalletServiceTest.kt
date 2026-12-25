@@ -2993,6 +2993,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val check = PaykitPaymentCheck(attemptId = "a")
         whenever(leftRecords.paymentChecks(identity)).thenReturn(listOf(check))
         val service = createSut(StandardTestDispatcher(testScheduler))
+        assertFailsWith<PaykitWalletClosedError>("Nothing says whose they are") { service.warnedPayments() }
 
         runningWallet(service) { whenever(it.identity()).thenReturn(identity) }
 

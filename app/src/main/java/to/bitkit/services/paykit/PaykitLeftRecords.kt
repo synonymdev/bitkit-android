@@ -113,8 +113,8 @@ class PaykitLeftRecords internal constructor(
      * The payments the user is told may have gone out. Throws while what [identity] left isn't all back, as warnings
      * can be missing then.
      */
-    fun paymentChecks(identity: ByteArray?): List<PaykitPaymentCheck> {
-        check(identity?.toHex() !in load()) { "What the identity left isn't all back" }
+    fun paymentChecks(identity: ByteArray): List<PaykitPaymentCheck> {
+        check(identity.toHex() !in load()) { "What the identity left isn't all back" }
         return checks.all()
     }
 
