@@ -215,6 +215,34 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `another payment leaves no earlier QuickPay or withdrawal behind`() {
+        setContent(SendRoute.Recipient)
+        val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
+            SendRoute.Confirm to { navigateToSendConfirm() },
+            SendRoute.Amount to { navigateToSendAmount(SendRoute.Recipient) },
+            SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay) },
+            SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
+            SendRoute.UsdtReview to { navigateOverSendApproval(SendRoute.UsdtReview) },
+        )
+        for (earlier in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
+            for ((payment, open) in payments) {
+                for (start in listOf(null, SendRoute.Recipient)) {
+                    show(listOfNotNull(start, earlier))
+
+                    composeRule.runOnUiThread { navController.open() }
+                    composeRule.waitForIdle()
+
+                    val name = "$payment over $earlier"
+                    val lower = navController.previousBackStackEntry?.destination
+                    assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, name)
+                    assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                    assertEquals(start == null, lower == null, name)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `back never returns to the fee, the tags or the coins of another send`() {
         setContent(SendRoute.Recipient)
         val payments = mapOf<String, NavHostController.() -> Unit>(

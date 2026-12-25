@@ -270,6 +270,9 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+private fun NavDestination.isOtherReview(): Boolean =
+    hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>()
+
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
     send.hardwareWalletId.takeIf { send.session == session }
@@ -277,6 +280,8 @@ internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm(isUsdtBusy: Boolean = false) {
     leaveSendApproval(isUsdtBusy)
+    // QuickPay and a withdrawal have their own screen, whose place this one takes.
+    if (currentDestination?.isOtherReview() == true) return replaceSendConfirmation(SendRoute.Confirm)
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
@@ -304,17 +309,21 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
+/** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
+private fun NavController.replaceSendConfirmation(route: SendRoute) {
+    val replaced = listOf(SendRoute.Confirm, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
+}
+
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     leaveSendApproval(isUsdtBusy)
-    navigateTo(SendRoute.Amount) {
-        if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
-            // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
-            popUpTo(graph.id)
-        } else {
-            // Another send's review, which Back never returns to.
-            popUpTo<SendRoute.Confirm> { inclusive = true }
-        }
+    if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
+        // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
+        navigateTo(SendRoute.Amount) { popUpTo(graph.id) }
+    } else {
+        replaceSendConfirmation(SendRoute.Amount)
     }
 }
 
@@ -324,7 +333,7 @@ internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy
     // QuickPay that is shown takes the next payment itself.
     if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
     if (route == SendRoute.QuickPay) leavePayableScreens()
-    navigateTo(route) { popUpTo<SendRoute.Confirm> { inclusive = true } }
+    replaceSendConfirmation(route)
 }
 
 /** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
