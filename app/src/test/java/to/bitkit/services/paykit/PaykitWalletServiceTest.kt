@@ -4011,7 +4011,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an allowance may start only after a read that brought all that others sent`() = test {
+    fun `an allowance may start only after a read that left nothing waiting`() = test {
         val wallet = mock<NativeWallet>()
         val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
         val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
@@ -4019,7 +4019,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             report(events = events.map { WalletEvent(byteArrayOf(1), emptyList(), it) })
         val reads = listOf(
             brought() to true,
-            brought(kept) to true,
+            brought(kept) to false,
             brought(deferred) to false,
             brought(deferred, kept) to false,
             report(scopeKeysAwaited = true) to false,

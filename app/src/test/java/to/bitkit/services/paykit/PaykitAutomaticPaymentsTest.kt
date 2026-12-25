@@ -1047,20 +1047,19 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(later), paid.map { it.first })
     }
 
-    // What the contact asked for before can come with a later read otherwise. One who can't be reached only keeps what
-    // this wallet sends them waiting.
+    // What the contact asked for before can come with a later read otherwise, also when only its record isn't written.
     @Test
-    fun `an allowance the user accepted starts only after a read that brought all that others sent`() = runTest {
+    fun `an allowance the user accepted starts only after a read that left nothing waiting`() = runTest {
         val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
         val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
         val reads = listOf(
-            report(certificateRefused = mock()) to false,
-            report(scopeKeysAwaited = true) to false,
-            report(deferred) to false,
-            report(deferred, kept) to false,
-            report(kept) to true,
+            report(certificateRefused = mock()),
+            report(scopeKeysAwaited = true),
+            report(deferred),
+            report(deferred, kept),
+            report(kept),
         )
-        reads.forEachIndexed { index, (read, isStarting) ->
+        reads.forEachIndexed { index, read ->
             paid.clear()
             received.clear()
             restart()
@@ -1074,12 +1073,7 @@ class PaykitAutomaticPaymentsTest {
             // As far ahead as a clock may be.
             val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
             onReceive = { report() }
-            if (isStarting) {
-                sut.afterReceive()
-                assertEquals(listOf(earlier), paid.map { it.first }, "$index")
-            } else {
-                assertPaysOnlyLater(earlier, later = 2 * index + 2)
-            }
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
         }
     }
 

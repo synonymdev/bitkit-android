@@ -279,7 +279,7 @@ class PaykitAutomaticPayments internal constructor(
      * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
      * read to its end, as the payee can cancel a request further on in it. A feed that stopped may not get there, so
      * what an Allowance would pay is shown once it waited long enough. [mayStart] tells whether the read brought all
-     * that others sent, and began after the last one was looked at here.
+     * there is, with every record there, and began after the last one was looked at here.
      */
     suspend fun onReceived(isAtEnd: Boolean, mayStart: Boolean) {
         withContext(ioDispatcher) {

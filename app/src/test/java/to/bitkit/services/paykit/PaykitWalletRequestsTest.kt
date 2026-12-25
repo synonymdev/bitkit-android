@@ -506,12 +506,12 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the feed is read to its end once all that others sent is there, also while something waits to be sent`() =
+    fun `the feed is read to its end only once nothing waits any more, also no record this wallet has to write`() =
         runTest {
             val refusal = mock<PaymentRefusal>()
             val reads = listOf(
                 receiveReport() to true,
-                receiveReport(keptBatches()) to true,
+                receiveReport(keptBatches()) to false,
                 receiveReport(deferred()) to false,
                 receiveReport(deferred(), keptBatches()) to false,
                 receiveReport(scopeKeysAwaited = true) to false,
