@@ -356,7 +356,9 @@ class SubscriptionsScreenTest {
             recurrence = active.recurrence.copy(endsAt = Instant.parse("2027-01-10T08:00:00Z").ms),
         )
 
-        assertEquals(listOf(active, unavailable), subscriptionSections(listOf(active, unavailable), now).active)
+        val sections = subscriptionSections(listOf(active, unavailable), now)
+        assertEquals(listOf(active), sections.active)
+        assertEquals(listOf(unavailable), sections.expired)
         assertEquals(R.string.wallet__payment_request_status_unavailable, unavailable.statusRes(now))
         assertEquals(R.string.wallet__payment_request_status_unavailable to null, unavailable.rowSubtitleSpec(now))
         assertFalse(unavailable.shouldShowTiming(now))
@@ -367,6 +369,16 @@ class SubscriptionsScreenTest {
         )
         assertEquals(R.string.subscriptions__expired, ended.statusRes(now))
         assertEquals(listOf(ended), subscriptionSections(listOf(ended), now).expired)
+    }
+
+    @Test
+    fun `an unavailable subscription the user created stays under created`() {
+        val created = subscription(RecurrenceUnit.MONTH)
+            .copy(role = PaykitSubscriptionRole.Payee, isUnavailable = true)
+        val sections = subscriptionSections(listOf(created), now)
+
+        assertEquals(listOf(created), sections.created)
+        assertEquals(emptyList(), sections.expired)
     }
 
     @Test

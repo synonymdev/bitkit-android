@@ -343,9 +343,10 @@ internal fun subscriptionSections(
     now: Instant,
 ) = SubscriptionSections(
     proposals = subscriptions.filter { it.isPayer && it.isProposalVisible(now) },
-    active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) },
+    active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) && !it.isStopped(now) },
     expired = subscriptions.filter {
-        (it.isPayer && it.hasEnded(now) && it.wasAccepted) || it.isCreatedAndLapsed(now) || it.hasFailed
+        it.isPayer && (it.hasEnded(now) && it.wasAccepted || it.isStopped(now)) ||
+            it.isCreatedAndLapsed(now) || it.hasFailed
     },
     created = subscriptions.filter { it.isCreatedVisible(now) && !it.isCreatedAndLapsed(now) },
 )
@@ -1315,6 +1316,10 @@ internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
 
 internal fun PaykitSubscription.expiryDate(): Instant? =
     canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
+
+/** One Paykit pays nothing of doesn't run, unless it is canceled and still paid for: listed as expired. */
+private fun PaykitSubscription.isStopped(now: Instant): Boolean =
+    isUnavailable && canceledPaidThrough()?.let { it > now } != true
 
 /**
  * A canceled subscription the user created with a payment, confirmed or not, past its last confirmed period: listed as
