@@ -10244,6 +10244,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the sheet to start contact payments again closes at once where nothing is lost any more`() = test {
+        sut.showSheet(Sheet.ContactRestart)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
         clearInvocations(timedSheetManager)
 

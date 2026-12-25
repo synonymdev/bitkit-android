@@ -984,6 +984,12 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // Its sheet can appear just after the loss is gone.
+            currentSheet.collect {
+                if (contactRestartSheet.loss.value == PaykitAccountLoss.State.None) hideContactRestart()
+            }
+        }
+        viewModelScope.launch {
             combine(
                 currentSheet,
                 isAuthenticated,
