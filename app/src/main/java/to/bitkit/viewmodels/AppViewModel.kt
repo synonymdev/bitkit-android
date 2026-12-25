@@ -7802,27 +7802,7 @@ class AppViewModel @Inject constructor(
             return
         }
         if (proofPreparation.isFailure) {
-            if (incomingPaymentRequest != null && _sendUiState.value.payMethod == SendMethod.ONCHAIN) {
-                val previous = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
-                    ?.takeIf { it.requestId == incomingPaymentRequest.id }
-                if (previous != null) {
-                    val txid = previous.txid
-                    if (previous.hasPositiveEvidence && txid != null) {
-                        onSendSuccess(
-                            NewTransactionSheetDetails(
-                                type = NewTransactionSheetType.ONCHAIN,
-                                direction = NewTransactionSheetDirection.SENT,
-                                paymentHashOrTxId = txid,
-                                sats = previous.amountSats.toLong(),
-                                isLoadingDetails = false,
-                            )
-                        )
-                    } else {
-                        showUnresolvedOnchainSend(txid, previous.amountSats, requestId = previous.requestId)
-                    }
-                    return
-                }
-            }
+            if (showEarlierOnchainSend(incomingPaymentRequest)) return
             handlePaymentPreparationFailure(
                 requireNotNull(proofPreparation.exceptionOrNull()),
                 contactPaymentContext,
@@ -7948,6 +7928,29 @@ class AppViewModel @Inject constructor(
                 session,
             )
         }
+    }
+
+    /** Shows the on-chain payment already made for [request], and returns whether there is one. */
+    private suspend fun showEarlierOnchainSend(request: PaykitPaymentRequest?): Boolean {
+        if (request == null || _sendUiState.value.payMethod != SendMethod.ONCHAIN) return false
+        val previous = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.requestId == request.id }
+            ?: return false
+        val txid = previous.txid
+        if (previous.hasPositiveEvidence && txid != null) {
+            onSendSuccess(
+                NewTransactionSheetDetails(
+                    type = NewTransactionSheetType.ONCHAIN,
+                    direction = NewTransactionSheetDirection.SENT,
+                    paymentHashOrTxId = txid,
+                    sats = previous.amountSats.toLong(),
+                    isLoadingDetails = false,
+                )
+            )
+        } else {
+            showUnresolvedOnchainSend(txid, previous.amountSats, requestId = previous.requestId)
+        }
+        return true
     }
 
     /** Whether another send replaced the one of [session], which then gives back what it was prepared with. */
