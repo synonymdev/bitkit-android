@@ -12,6 +12,8 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletScopes
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -204,11 +206,23 @@ class KeychainPaykitEnrollmentStateStore(
     private val keychain: Keychain,
     private val json: Json,
 ) : PaykitEnrollmentStateStore {
+    companion object {
+        // One for all, as every caller makes its own store.
+        private val saving = Mutex()
+    }
+
     override fun load(): PaykitEnrollmentState? = keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         ?.let { json.decodeFromString<PaykitEnrollmentState>(it) }
 
-    override suspend fun save(state: PaykitEnrollmentState) =
+    /**
+     * Fails for a [state] read before its app was removed, or before Ring ended its sign-in, which can come while the
+     * caller waits for something: saved, it would bring that app back. The next app has an enrollment of its own.
+     */
+    override suspend fun save(state: PaykitEnrollmentState) = saving.withLock {
+        val removed = load()?.takeIf { it.isRemoved && it.reference == state.reference }
+        check(removed == null || state.isRemoved) { "The Paykit app was removed meanwhile" }
         keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))
+    }
 
     override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
 }

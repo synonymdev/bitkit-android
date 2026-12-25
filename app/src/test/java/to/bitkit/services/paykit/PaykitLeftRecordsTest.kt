@@ -116,7 +116,7 @@ class PaykitLeftRecordsTest {
         KeychainPaykitEnrollmentStateStore(keychain, Json).save(marker)
 
     private fun app(identity: String, appId: String) =
-        PaykitEnrollmentState("ref", "key", "auth", appId, PaykitEnrollmentState.SCOPES, identity)
+        PaykitEnrollmentState("ref of $appId", "key", "auth", appId, PaykitEnrollmentState.SCOPES, identity)
 
     private fun request(id: String, status: PaykitSentRequest.Status = REQUESTED, appId: String? = "0102") =
         PaykitSentRequest(

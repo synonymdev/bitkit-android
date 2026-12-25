@@ -5485,6 +5485,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `an app whose sign-in ring ends while its first whole read is saved stays out`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).withRingSession("ring_session").installed(byteArrayOf(1, 2)))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isRead = false
+        stubReads(wallet) { report().also { isRead = true } }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        // What the save asks between reading the marker and writing it.
+        whenever(wallet.appId()).doSuspendableAnswer {
+            if (isRead && savedEnrollment()?.isRemoved == false) service.onSignInRevoked(RING_PUBKY)
+            byteArrayOf(1, 2)
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved)
+        assertNull(state.ringSession)
+        assertTrue(service.isRemovedByRing())
+        assertNull(service.nativeWallet)
+    }
+
+    @Test
     fun `a new enrollment reconciles once, beside the feed and only after its first whole read`() = feedTest {
         keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
         val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
