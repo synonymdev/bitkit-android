@@ -288,8 +288,9 @@ class SendPendingViewModel @Inject constructor(
                     abandonableAttempt = saved,
                     abandonError = when (error) {
                         is CancellationException -> null
-                        is OnchainSendAbandonSyncError, is OnchainSendReviewInterruptedError ->
-                            AbandonError.SyncUnavailable
+                        is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
+                        // The node stopped at the fee, before anything was saved or sent.
+                        is OnchainSendReviewInterruptedError -> AbandonError.SyncUnavailable
                         is OnchainSendAbandonPendingError -> AbandonError.ReleasePending
                         else -> AbandonError.MayStillConfirm
                     },
