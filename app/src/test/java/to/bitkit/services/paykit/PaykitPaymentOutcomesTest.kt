@@ -203,6 +203,41 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `a payment a restore brought back is left to its request to tell`() = runTest {
+        val hash = ByteArray(32) { 1 }
+        val needsCheck = listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK)
+        // A payment to a contact has no request that could tell.
+        val cases = listOf(
+            Triple(true, hash, emptyList()),
+            Triple(true, null, needsCheck),
+            Triple(false, hash, needsCheck),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (isRestored, request, told) = case
+            val checks = PaykitPaymentChecks(
+                PaykitJsonFile(File(folder.root, "$index.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                    emptyList()
+                },
+            )
+            val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+            val effects = PaykitAppOutcomeEffects(
+                checks,
+                linkContact = { _, _ -> },
+                notify = { notice, _ -> notices += notice },
+            )
+            val payment = mock<PaymentEntry> {
+                on { restored } doReturn isRestored
+                on { requestHash } doReturn request
+            }
+
+            effects.apply(PaymentOutcome.Uncertain("a1"), payment = payment, attempt = null)
+
+            assertEquals(told, notices, "restored $isRestored, request ${request != null}")
+            assertEquals(listOf("a1"), checks.all().map { it.attemptId }, "the request shows the check either way")
+        }
+    }
+
+    @Test
     fun `an automatic payment tells whom it paid, and nothing when it failed`() = runTest {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {

@@ -3298,16 +3298,16 @@ class LightningRepo @Inject constructor(
             if (!onchainCandidatesNeverReachedNetwork(attempt)) {
                 throw OnchainSendAbandonRefusedError(requestOpen = false)
             }
-            // Approve before anything changes, so a release cut short can still finish.
-            val approved = if (attempt.releaseApproved) attempt else approveOnchainRelease(attempt)
-            approved ?: throw OnchainSendBlockedError(attempt)
             // A coin is already spent: an earlier release or another transaction made the original unconfirmable.
-            if (originalCoinSpentElsewhere(approved)) {
+            if (originalCoinSpentElsewhere(attempt)) {
+                val approved = approveOnchainRelease(attempt) ?: throw OnchainSendBlockedError(attempt)
                 return@runSuspendCatching finishRelease(approved, notePaykitRelease)
             }
-            val prepared = prepareRelease(approved)
-            check(releaseOutbids(prepared.receipt, approved))
+            val prepared = prepareRelease(attempt)
+            check(releaseOutbids(prepared.receipt, attempt))
             approveRelease(prepared.receipt)
+            // Not before the user's yes: a payment whose release is approved can't be sent again.
+            val approved = approveOnchainRelease(attempt) ?: throw OnchainSendBlockedError(attempt)
             val recorded = recordOnchainRelease(approved, prepared.receipt.txid)
                 ?: throw OnchainSendBlockedError(attempt)
             when (prepared.broadcast()) {
