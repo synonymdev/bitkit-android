@@ -114,7 +114,8 @@ class PaykitActionsUnderWay(
             try {
                 runSuspendCatching { call() }.onSuccess {
                     onWentThrough(on, entry)
-                    entry.isListed = isListed(it)
+                    val isShown = isListed(it)
+                    synchronized(lock) { entry.isListed = isShown }
                 }.onFailure {
                     if (isUnderWay(on, entry)) onFailed(it)
                 }
