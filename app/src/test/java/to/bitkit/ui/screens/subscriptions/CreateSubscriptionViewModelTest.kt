@@ -26,6 +26,7 @@ import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -280,6 +281,37 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `an earlier proposal that ends late changes nothing of the one being sent`() = test {
+        val ends = listOf<(CompletableDeferred<PaykitSentRequest>) -> Unit>(
+            { it.complete(sent.copy(status = PaykitSentRequest.Status.REQUESTED)) },
+            { it.completeExceptionally(WalletException.NotJoined()) },
+        )
+        for (end in ends) {
+            clearInvocations(requests)
+            val first = CompletableDeferred<PaykitSentRequest>()
+            val second = CompletableDeferred<PaykitSentRequest>()
+            keepsThenAwaits(first, second)
+            val sut = createSut()
+            sut.create(draft, PAYER)
+            advanceTimeBy(6.seconds)
+            assertEquals(sent.toSubscription(), sut.uiState.value.created)
+            sut.create(draft, PAYER)
+
+            end(first)
+            runCurrent()
+
+            assertTrue(sut.uiState.value.isCreating)
+            sut.create(draft, PAYER)
+            verify(requests, times(2)).sendSubscription(any(), any(), any(), any())
+            val next = sent.copy(id = "next")
+            second.complete(next)
+            advanceUntilIdle()
+            assertEquals(next.toSubscription(), sut.uiState.value.created)
+            assertFalse(sut.uiState.value.isCreating)
         }
     }
 
