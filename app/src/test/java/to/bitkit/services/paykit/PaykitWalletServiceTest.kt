@@ -2988,6 +2988,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval found ended leaves alone the app of a newer one, installed before that got the lock`() = feedTest {
+        stubRingIdentity()
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session")
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val closed = CompletableDeferred<Unit>()
+        runningWallet(service) { whenever(it.shutdown()).doSuspendableAnswer { closed.await() } }
+        val shutdown = launch { service.shutdown() }
+        runCurrent()
+        val check = launch { service.checkApproval(RING_PUBKY) }
+        runCurrent()
+
+        stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
+        keepEnrollment(
+            PaykitEnrollmentState.fresh(ALICE).withRingSession("newer_session").installed(byteArrayOf(5, 6)),
+        )
+        closed.complete(Unit)
+        joinAll(shutdown, check)
+        runCurrent()
+
+        assertEquals("newer_session", savedEnrollment()?.ringSession)
+        assertFalse(service.isRemovedByRing(RING_PUBKY))
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
     fun `an approval taken back goes also when the removal is recorded by another caller meanwhile`() = test {
         stubRingIdentity()
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
