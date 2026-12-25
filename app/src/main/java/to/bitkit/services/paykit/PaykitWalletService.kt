@@ -490,6 +490,26 @@ class PaykitWalletService @Inject constructor(
         KeychainPaykitEnrollmentStateStore(keychain, json).load()
             ?.takeIf { it.isFor(publicKey) && !it.isRemoved }?.appId != null
 
+    /**
+     * Whether this phone has a wallet of [publicKey], also one that can't open: payments are on, a Dispatch is set and
+     * an app was installed. One Pubky Ring removed doesn't count. For an identity made in Bitkit it does, as the next
+     * open enrolls a new one. A key store that can't be read fails the caller.
+     */
+    suspend fun holdsWallet(publicKey: String): Boolean =
+        holdsWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun holdsWallet(publicKey: String, paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) {
+            if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
+                return@withContext false
+            }
+            val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(publicKey) }
+            // Also while the next app isn't installed yet, whose marker still names the removed one.
+            if (ringPubky() == null && state?.removedAppId != null) return@withContext true
+            state?.appId != null && !state.isRemoved
+        }
+
     private val _isPaused = MutableStateFlow(false)
 
     /**
@@ -1249,7 +1269,8 @@ class PaykitWalletService @Inject constructor(
     /**
      * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
      * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
-     * that can't be read to its end refuses too. Only where no read can end any more does what the wallet holds decide.
+     * that can't be read to its end refuses too. Only where no read can end any more does what the wallet holds decide,
+     * as once Pubky Ring removed the app.
      */
     suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
         whileOpen {
@@ -1261,9 +1282,14 @@ class PaykitWalletService @Inject constructor(
                 onPaused(wallet)
                 throw PaykitRequestsError.WalletPaused()
             }
+            if (error != null && isRemoved(error) && ringPubky() == null) {
+                // An identity made in Bitkit gets a new app, which reads on, once the feed finds the removal too.
+                feedReads.trySend(Unit)
+                throw error
+            }
             val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
             val isAppGone = error != null && isRemoved(error)
-            // Neither a removed app nor an account its Dispatch lost can read the feed any more.
+            // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
             if (!isUpToDate && !isAppGone && wallet.accountLoss() == null) {
                 throw error ?: PaykitRequestsError.NotUpToDate()
             }

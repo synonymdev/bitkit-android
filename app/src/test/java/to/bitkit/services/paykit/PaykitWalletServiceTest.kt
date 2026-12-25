@@ -2029,6 +2029,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             answer = { throw error }
             service.start(DISPATCH_ORIGIN)
             assertEquals(mayOpenAgain, service.mayOpenAgain(ALICE), "$error")
+            val holdsWallet = service.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+            assertTrue(holdsWallet, "$error")
         }
 
         answer = { awaitCancellation() }
@@ -2037,6 +2039,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(service.mayOpenAgain(ALICE), "Another start is under way")
         start.cancelAndJoin()
         assertTrue(service.mayOpenAgain(ALICE), "It told nothing")
+    }
+
+    @Test
+    fun `this phone has a wallet once its app was installed, until ring removes that or payments are off`() = test {
+        suspend fun holdsWallet() = sut.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+        val installed = asked.installed(byteArrayOf(1, 2))
+        val next = asked.after(installed.removed())
+
+        for (ringPubky in listOf(null, "to.pubky.ring:$RING_PUBKY")) {
+            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(ringPubky)
+            for (state in listOf(null, asked, ringEnrollment(identity = BOB))) {
+                stubEnrollment(state)
+                assertFalse(holdsWallet(), "Never set up here: $ringPubky")
+            }
+            for (state in listOf(installed, next.installed(byteArrayOf(3, 4)))) {
+                stubEnrollment(state)
+                assertTrue(holdsWallet(), "Set up here, though no key that signs is: $ringPubky")
+            }
+            for (state in listOf(installed.removed(), next)) {
+                stubEnrollment(state)
+                assertEquals(ringPubky == null, holdsWallet(), "Bitkit enrolls a new app by itself: $ringPubky")
+            }
+        }
+
+        stubEnrollment(installed)
+        assertFalse(sut.holdsWallet(ALICE, paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+        assertFalse(sut.holdsWallet(ALICE, paymentsAvailable = true, dispatchOrigin = null))
+        isPaykitSwitchOn.value = false
+        assertFalse(holdsWallet())
+        isPaykitSwitchOn.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+        assertFailsWith<KeychainError> { holdsWallet() }
     }
 
     @Test
@@ -4247,10 +4283,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var read: () -> PaykitFeedReadEnd = { throw removal() }
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         runningWallet { whenever(it.accountLoss()).thenAnswer { loss } }
 
+        // Pubky Ring removed the app.
         sut.requireDeletableProfile()
 
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
         loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST)
         read = { throw WalletException.RetryLater(failure("transport")) }
         sut.requireDeletableProfile()
@@ -4258,6 +4297,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.requireDeletableProfile()
         subscribed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+    }
+
+    @Test
+    fun `a profile made in bitkit stays once its app was removed, and the feed makes way for a new one`() = feedTest {
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isRemoved = false
+        stubReads(wallet) { if (isRemoved) throw removal() else report() }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.bringUpToDate(wallet)).thenAnswer {
+            isRemoved = true
+            throw removal()
+        }
+        service.runWallet(wallet)
+        advanceTimeBy(1.seconds)
+
+        assertFailsWith<WalletException.NeedsUser> { service.requireDeletableProfile() }
+        advanceTimeBy(1.seconds)
+
+        verify(requests, never()).activeSubscriptions()
+        verifyBlocking(wallet, times(2)) { receive() }
+        verifyBlocking(wallet, times(1)) { shutdown() }
+        verify(requests, times(1)).onAppRemoved("0102", wallet)
+        assertNull(service.nativeWallet)
     }
 
     @Test

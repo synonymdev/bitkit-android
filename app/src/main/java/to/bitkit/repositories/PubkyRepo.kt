@@ -1913,7 +1913,7 @@ class PubkyRepo @Inject constructor(
             whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
                 requireNotPaused()
-                if (awaitWallet(signIn)) paykitWalletService.requireDeletableProfile()
+                requireDeletableWallet(signIn)
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
@@ -1950,6 +1950,18 @@ class PubkyRepo @Inject constructor(
 
     private fun requireNotPaused() {
         if (paykitWalletService.isPaused.value) throw PaykitRequestsError.WalletPaused()
+    }
+
+    /**
+     * Only the open wallet tells whether another phone goes on with it and which subscriptions still run. So one this
+     * phone has must open, whatever keeps it closed: another signer can be the phone that uses the profile.
+     */
+    private suspend fun requireDeletableWallet(signIn: PubkySignIn) {
+        if (awaitWallet(signIn)) {
+            paykitWalletService.requireDeletableProfile()
+        } else if (paykitWalletService.holdsWallet(signIn.publicKey)) {
+            throw PaykitWalletClosedError()
+        }
     }
 
     /** Whether a profile deletion is under way, its sign-out included. */
@@ -2031,7 +2043,7 @@ class PubkyRepo @Inject constructor(
     /**
      * A wallet set up here holds the identity's contacts and subscriptions: a deletion waits for it, and fails rather
      * than leave them kept while it may still open, as without a connection. False for one that can't open here (Paykit
-     * off, no Dispatch, a session-only key, never set up here, another signer), which keeps nobody from deleting.
+     * off, no Dispatch, a session-only key, never set up here, another signer), see [requireDeletableWallet].
      */
     private suspend fun awaitWallet(signIn: PubkySignIn): Boolean {
         if (!paykitWalletService.canOpen()) return false
