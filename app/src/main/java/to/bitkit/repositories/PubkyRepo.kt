@@ -1103,7 +1103,7 @@ class PubkyRepo @Inject constructor(
     suspend fun ringSignInLink(pubky: String): Result<String?> = identityChange {
         withContext(ioDispatcher) {
             val dispatchOrigin = checkNotNull(Env.paykitDispatchOrigin) { "No Paykit Dispatch" }
-            paykitWalletService.ringSignIn.begin(pubky, dispatchOrigin)
+            paykitWalletService.beginRingSignIn(pubky, dispatchOrigin)
         }
     }
 

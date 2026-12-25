@@ -3033,6 +3033,90 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).delete()
     }
 
+    // Paykit enrolls the next app in the store the removed one left.
+    @Test
+    fun `an unreadable store that only a removed app left goes aside, and the next app gets another`() = feedTest {
+        val removed = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed()
+        // A start that ended before the next app joined.
+        val begun = PaykitEnrollmentState.fresh(ALICE).after(removed)
+        for (state in listOf(removed, begun)) {
+            clearInvocations(store, requests)
+            installUnreadable(state)
+            var isAside = false
+            whenever(store.replace("0102-1")).thenAnswer { isAside = true }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val enrolled = openWallet()
+
+            withHost(onLoad = { error("It never opens again") }, enrolled = enrolled) { _, enrollment ->
+                stubEnrolling(enrollment) { if (!isAside) throw unreadable() }
+                service.tryStart(DISPATCH_ORIGIN)
+                runCurrent()
+            }
+
+            assertSame(enrolled, service.nativeWallet)
+            val next = assertNotNull(savedEnrollment())
+            assertEquals("0304" to null, next.appId to next.removedAppId)
+            assertTrue(next.isReplacement)
+            inOrder(store, requests) {
+                verify(store).closeDatabase()
+                verify(store).replace("0102-1")
+                verifyBlocking(requests) { keepUnfinished() }
+            }
+            verify(store, never()).delete()
+        }
+    }
+
+    @Test
+    fun `ring is asked for the next app also when the store the removed one left can't be read`() = feedTest {
+        stubRingIdentity()
+        installUnreadable(ringEnrollment().removed())
+        var isAside = false
+        whenever(store.replace("0102-1")).thenAnswer { isAside = true }
+        // Bitkit's part is done by then: Bitkit Core asks the relay next.
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+            stubEnrolling(enrollment) { if (!isAside) throw unreadable() }
+
+            val failure = assertFailsWith<AppError> { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) }
+
+            assertEquals("stops here", failure.message)
+        }
+        val state = assertNotNull(savedEnrollment())
+        assertTrue(state.isRemoved && state.isManagedByRing && state.isReplacement)
+        verify(store, times(1)).replace(any())
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `the store a removed app left stays while its trouble can pass, and goes aside once a start`() = feedTest {
+        val busy = WalletException.Storage(StorageException.Unavailable())
+        for ((error, replaced) in listOf(busy to 0, AppError("offline") to 0, unreadable() to 1)) {
+            clearInvocations(store)
+            installUnreadable(
+                PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed(),
+            )
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withHost(onLoad = { error("It never opens again") }) { _, enrollment ->
+                stubEnrolling(enrollment) { throw error }
+                repeat(2) { service.tryStart(DISPATCH_ORIGIN) }
+            }
+
+            assertNull(service.nativeWallet, "$error")
+            verify(store, times(replaced).description("$error")).replace(any())
+            verify(store, never()).delete()
+        }
+    }
+
+    private suspend fun stubEnrolling(enrollment: WalletEnrollment, onBegin: () -> Unit) {
+        whenever(enrollment.beginEnrollment(any(), any())).doSuspendableAnswer {
+            onBegin()
+            NEW_APP
+        }
+    }
+
     @Test
     fun `an unreadable wallet that another phone goes on with is paused until the user goes on here`() = feedTest {
         installUnreadable()
