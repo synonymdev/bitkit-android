@@ -1380,6 +1380,71 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request never goes to its payee's public endpoints, also tried again with nothing else left`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val asked = mutableListOf<PaymentOptions>()
+        val paid = mutableListOf<PaymentOptions>()
+        val failed = PaymentOutcome.Failed("attempt", "message")
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            paid += it.getArgument<PaymentOptions>(1)
+            PaymentResult(PaymentDecision.Outcome(failed), emptyList())
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(1)
+                listOf(shown(reviewed))
+            }
+            val way = sut.destinations(id, held = null).single()
+            assertFalse(way.isPublic)
+            assertEquals(PaykitPayResult.Outcome(failed), sut.pay(id, plan, way) { true }.result)
+
+            whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(1)
+                throw refusal
+            }
+            val thrown = assertFailsWith<WalletException> { sut.destinations(id, held = null) }
+            assertEquals(code, sut.refusalCode(thrown))
+        }
+
+        assertEquals(List(6) { false }, asked.map { it.publicEndpointsConfirmed })
+        assertEquals(List(3) { false }, paid.map { it.publicEndpointsConfirmed })
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a payment under an allowance goes to the request's invoice alone, also with nothing else left`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        val sut = createSut(canPayWithoutRequest = true)
+        val ends = mapOf(
+            "waiting_for_list" to PaykitAutomaticPayResult.WAITING,
+            "no_destination" to PaykitAutomaticPayResult.REFUSED,
+            "unsupported_endpoint" to PaykitAutomaticPayResult.REFUSED,
+        )
+
+        for ((code, end) in ends) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer { throw refusal }
+
+            repeat(2) { assertEquals(end, sut.payUnderAllowance(id, "0303", 5uL) { true }, code) }
+        }
+
+        // It takes no options, so nothing can confirm public endpoints to it.
+        verify(wallet, times(6)).payUnderAllowance(id, "0303".fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
+        verify(wallet, never()).payRequest(any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+    }
+
+    @Test
     fun `a blocked payee offers no way to pay, by request or without one`() = runTest {
         val rate = refusal(mock<RefusalKind.PricedByRate>())
         val blocked = refusal(mock<RefusalKind.Blocked>())

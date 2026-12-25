@@ -1142,6 +1142,41 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period tried again after a failed payment is never paid in public, also with nothing else left`() = runTest {
+        val asked = mutableListOf<PaymentOptions>()
+        val paid = mutableListOf<PaymentOptions>()
+        val failed = PaymentOutcome.Failed("attempt", "message")
+        whenever(wallet.payPeriod(any(), any(), any())).thenAnswer {
+            paid += it.getArgument<PaymentOptions>(2)
+            PaymentResult(PaymentDecision.Outcome(failed), emptyList())
+        }
+        val due = duePeriod()
+
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            val refusal = WalletException.NotSent(failure(code))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(2)
+                listOf(shown())
+            }
+            val way = sut.destinationsOf(due).single()
+            assertFalse(way.isPublic)
+            assertEquals(PaykitPayResult.Outcome(failed), sut.payRequest(due, plan, way) { true }.result)
+
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+                asked += it.getArgument<PaymentOptions>(2)
+                throw refusal
+            }
+            val thrown = assertFailsWith<WalletException> { sut.destinationsOf(due) }
+            assertEquals(code, sut.refusalCode(thrown))
+        }
+
+        assertEquals(List(6) { false }, asked.map { it.publicEndpointsConfirmed })
+        assertEquals(List(3) { false }, paid.map { it.publicEndpointsConfirmed })
+        verify(wallet, never()).contactDestinationPreview(any(), any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
     fun `a period whose payee sent no payment list yet is refused, not looked up in public`() = runTest {
         listOf("waiting_for_list", "waiting_for_list_clock_behind", "no_destination").forEach { code ->
             val confirmed = mutableListOf<Boolean>()

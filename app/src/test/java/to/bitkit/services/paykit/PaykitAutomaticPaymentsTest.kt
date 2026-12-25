@@ -637,6 +637,48 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what an earlier app of this pubky left open is never paid by the next one, by itself or by hand`() = runTest {
+        startPaying()
+        val codes = listOf("being_handled_by_other_wallet", "may_be_paid_reconcile")
+        for ((index, code) in codes.withIndex()) {
+            paid.clear()
+            // The Allowance names the earlier app, so nothing is even tried.
+            entries.value = listOf(allowance().copy(canPayHere = false))
+            sut.afterReceive()
+            val open = receive(2 * index + 1)
+            sut.afterReceive()
+            assertEquals(emptyList(), paid, code)
+            assertLeftToUser(open)
+
+            // One given to this app pays only what comes after it, and Paykit refuses that while the other app's
+            // payment is open at the Dispatch.
+            nowMs += MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "050$index"))
+            val refusal = WalletException.NeedsUser(failure(code))
+            pay = { refused(refusal) }
+            sut.afterReceive()
+            val later = receive(2 * index + 2)
+            sut.afterReceive()
+            changeAllowances()
+            sut.afterReceive()
+            createSut().afterReceive()
+            assertEquals(setOf(later), paid.map { it.first }.toSet(), code)
+            assertLeftToUser(open)
+            assertLeftToUser(later)
+
+            whenever(nativeWallet.payRequest(any(), any())).thenReturn(refused(refusal))
+            for (request in received.takeLast(2)) {
+                val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+                assertEquals(
+                    PaykitPayResult.Refused(code),
+                    requests.pay(request.id, plan, destination) { true }.result,
+                )
+            }
+        }
+        assertEquals(emptySet(), requests.paying.value)
+    }
+
+    @Test
     fun `an allowance this wallet can't pay under holds up no request over the limit of another`() = runTest {
         val events = events()
         startPaying()

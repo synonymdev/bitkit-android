@@ -16517,6 +16517,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed request tried again when nothing is left is never looked up at its payee's public details`() = test {
+        val bolt11 = "lnbcrt1nothingleft"
+        val shown = lightningDestination(bolt11)
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }.thenReturn(listOf(shown))
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, null))
+        for (code in listOf("waiting_for_list", "no_destination", "unsupported_endpoint")) {
+            clearInvocations(toastManager)
+            openRequest(incomingRequest(), shown)
+            sut.sendEffect.test {
+                confirmCurrentPayment()
+                assertIs<SendEffect.NavigateToError>(expectMostRecentItem())
+            }
+
+            stubDestinations { refuse(code) }
+            sut.retryContactPayment()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, code)
+            val toasts = argumentCaptor<Toast>()
+            verify(toastManager, atLeastOnce()).enqueue(toasts.capture())
+            assertEquals("PaymentRequestRefusedToast", toasts.lastValue.testTag, code)
+        }
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), any(), any()) }
+        verifyBlocking(paykitRequests, never()) { payContact(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `a request whose endpoint takes less says why and is paid the next way on a retry`() = test {
         val bolt11 = "lnbcrt1refusedamount"
         stubLightningScan(bolt11, 2_000u)
