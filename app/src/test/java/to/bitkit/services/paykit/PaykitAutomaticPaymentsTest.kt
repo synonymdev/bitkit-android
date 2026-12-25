@@ -518,6 +518,23 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request over the limit isn't decided while its contact is deleted and Paykit keeps a removal`() = runTest {
+        val events = events()
+        startPaying()
+        deleted = setOf(PAYEE)
+        isRemovalKept = true
+        receive(1, sats = PER_PAYMENT + 1uL)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.load().manualRequests)
+
+        // They had been saved again.
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+    }
+
+    @Test
     fun `a payment doesn't go out when its contact is deleted meanwhile and Paykit keeps the removal`() = runTest {
         startPaying()
         val request = receive(1)
