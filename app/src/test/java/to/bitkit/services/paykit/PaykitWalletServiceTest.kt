@@ -4054,9 +4054,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.keepContacts(listOf(ALICE, BOB))
 
-        val order = inOrder(wallet, contactLists)
+        val order = inOrder(wallet, contactLists, automaticPayments)
         // Before the first request, so the lists are ready when the save ends.
         order.verify(contactLists).contactsSaving(wallet, listOf(ALICE, BOB))
+        // While the wallet doesn't admit them yet.
+        order.verify(automaticPayments).noteGone(listOf(ALICE, BOB))
         order.verify(wallet).keepPeer(ALICE_BYTES)
         order.verify(contactLists).contactSaved(wallet, ALICE)
         order.verify(wallet).keepPeer(BOB_BYTES)
@@ -4091,6 +4093,46 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         isOffline = false
         sut.keepContacts(listOf(ALICE))
         assertEquals(listOf(ALICE), sut.contacts())
+    }
+
+    @Test
+    fun `a contact who wasn't gone is saved without their allowances starting anew`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = false, reply = mock<ReplyGrant>())))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.keepContacts(listOf(ALICE))
+
+        verify(wallet).keepPeer(ALICE_BYTES)
+        verify(automaticPayments).noteGone(emptyList())
+    }
+
+    @Test
+    fun `a contact isn't saved again while their allowances can't be stopped`() = test {
+        val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        whenever(automaticPayments.noteGone(any())).thenAnswer { throw IOException("full") }
+
+        assertFailsWith<IOException> { sut.keepContacts(listOf(ALICE)) }
+        assertFailsWith<IOException> { sut.importContacts(listOf(BOB)) }
+
+        verify(wallet, never()).keepPeer(any())
+        verify(wallet, never()).unblock(any())
+    }
+
+    @Test
+    fun `a contact deleted or blocked here is noted as gone, and goes also when that fails`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        whenever(automaticPayments.noteGone(any())).thenAnswer { throw IOException("full") }
+
+        sut.deleteContact(ALICE)
+        sut.importBlocks(listOf(BOB), takenOver = emptySet())
+
+        val order = inOrder(wallet, automaticPayments)
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        order.verify(automaticPayments).noteGone(listOf(ALICE))
+        order.verify(wallet).block(BOB_BYTES)
+        order.verify(automaticPayments).noteGone(listOf(BOB))
     }
 
     @Test
@@ -4246,7 +4288,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, carolUppercase)))
 
-        verify(wallet, times(1)).keepPeer(CAROL_BYTES)
+        // While the wallet doesn't admit them yet.
+        val order = inOrder(wallet, automaticPayments)
+        order.verify(automaticPayments).noteGone(listOf(CAROL))
+        order.verify(wallet, times(1)).keepPeer(CAROL_BYTES)
         verify(wallet, never()).allowConnect(any())
         verify(wallet, never()).keepPeer(ALICE_BYTES)
         verify(wallet, never()).keepPeer(BOB_BYTES)

@@ -18,8 +18,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.R
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -380,5 +382,17 @@ class SendErrorNavigationTest {
 
         assertEquals("hardware-wallet", SendRoute.HardwareSign(1L).walletId(send))
         assertNull(SendRoute.HardwareSign(0L).walletId(send))
+    }
+
+    @Test
+    fun `the error of a usdt payment isn't named after the wallet picked for bitcoin before`() {
+        val bitcoin = SendUiState(payMethod = SendMethod.LIGHTNING)
+        val usdt = bitcoin.copy(paykitUsesUsdt = true)
+        val error = SendRoute.Error()
+
+        assertEquals(R.string.wallet__send_instant_failed, error.failureTitle(bitcoin))
+        assertEquals("lightning", error.supportPaymentMethod(bitcoin))
+        assertEquals(R.string.wallet__send_error_tx_failed, error.failureTitle(usdt))
+        assertEquals("usdt", error.supportPaymentMethod(usdt))
     }
 }

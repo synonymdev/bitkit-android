@@ -1167,12 +1167,13 @@ class PaykitWalletService @Inject constructor(
             val peers = distinctPeers(publicKeys)
             savingContacts {
                 contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
-                val denied = allowList(wallet).deny
+                val list = allowList(wallet)
+                noteReturning(peers, list)
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
                     val contact = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
-                    if (denied.any { it.contentEquals(peer) }) {
+                    if (list.deny.any { it.contentEquals(peer) }) {
                         requireStillOpen(wallet)
                         wallet.unblock(peer)
                         requests.get().notifyChanged()
@@ -1190,7 +1191,9 @@ class PaykitWalletService @Inject constructor(
             savingContacts {
                 val list = allowList(wallet)
                 val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
-                distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
+                val new = distinctPeers(publicKeys).filter { it.toList() !in known }
+                noteReturning(new, list)
+                new.mapNotNull { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
                     PubkyPublicKeyFormat.fromBytes(peer)?.also { contactLists.get().contactSaved(wallet, it) }
@@ -1207,6 +1210,7 @@ class PaykitWalletService @Inject constructor(
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
                     contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
+                    noteRemoved(peer(publicKey))
                     requests.get().notifyChanged()
                 }
             }
@@ -1273,6 +1277,21 @@ class PaykitWalletService @Inject constructor(
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
             if (allowed?.kept == true) wallet.removeKeptPeer(peer)
         }
+        noteRemoved(peer)
+    }
+
+    // Before any of [peers] is admitted again, unless [list] admits them already. When it can't be noted they stay
+    // gone: the Allowances with them would go on, and pay what was asked for meanwhile.
+    private fun noteReturning(peers: List<ByteArray>, list: AllowList) {
+        val admitted = list.peers.map { it.pubky.toList() }.toSet() - list.deny.map { it.toList() }.toSet()
+        automaticPayments.get()
+            .noteGone(peers.filter { it.toList() !in admitted }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
+    }
+
+    // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
+    private fun noteRemoved(peer: ByteArray) {
+        runCatching { automaticPayments.get().noteGone(listOfNotNull(PubkyPublicKeyFormat.fromBytes(peer))) }
+            .onFailure { Logger.warn("Failed to note a removed contact", it, context = TAG) }
     }
 
     private suspend fun allowList(wallet: NativeWallet): AllowList = contactLists.get().allowList(wallet)

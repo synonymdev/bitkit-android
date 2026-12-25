@@ -196,10 +196,11 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
 internal class PaykitPaymentRefusedError(@StringRes val description: Int) : AppError("Paykit refused the payment")
 
 /**
- * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, or as its request may
- * be paid already. Send shows which.
+ * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, or as its request is
+ * over or may be paid already. Send shows which, and [leavesReview] unless the review shows where the payment goes now.
  */
-internal class PaykitPaymentChangedError : AppError("Paykit payment changed since its review")
+internal class PaykitPaymentChangedError(val leavesReview: Boolean) :
+    AppError("Paykit payment changed since its review")
 
 /** What a payment Paykit refused means for the user. */
 internal enum class PaykitRefusal(
@@ -214,6 +215,9 @@ internal enum class PaykitRefusal(
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
     ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
+
+    /** The request was canceled or declined, or Paykit has it no more. */
+    ENDED(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
 
     /** The payee changed where or what it is paid since the review, which shows it now for a new approval. */
     CHANGED(
@@ -234,6 +238,13 @@ internal enum class PaykitRefusal(
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
     private val namesNoRequest: Boolean
         get() = this == WAITING || this == CONTACT_UNCHECKED || this == UNDER_WAY || this == PAUSED
+
+    /** Whether a USDT review is over with it, as for the other ways to pay, or shows where the payment goes now. */
+    fun endsUsdtReview(isRequest: Boolean): Boolean = when (this) {
+        CHANGED, ALREADY_PAID, UNDER_WAY -> true
+        EXPIRED, ENDED -> isRequest
+        else -> false
+    }
 
     @StringRes
     fun title(isRequest: Boolean): Int =
@@ -256,7 +267,8 @@ internal enum class PaykitRefusal(
             "no_destination" if !isRequest -> CHANGED
             "no_private_lists" if !isRequest -> CHANGED
             "already_paid" if isRequest -> ALREADY_PAID
-            "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found",
+            "cancelled", "rejected", "not_found" -> ENDED
+            "no_destination", "unsupported_endpoint", "transfer", "destination",
             "already_paid", "blocked", "counterparty_blocked",
             -> UNAVAILABLE
 

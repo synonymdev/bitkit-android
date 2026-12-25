@@ -363,6 +363,101 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a contact blocked during a payment, and back, starts over however that ended`() = runTest {
+        val events = events()
+        startPaying()
+        val ends = listOf<(RequestId) -> PaymentResult>(
+            ::paidResult,
+            ::failedResult,
+            { refused(WalletException.NotSent(failure("blocked"))) },
+            { refused(WalletException.NotSent(failure("counterparty_blocked"))) },
+            { refused(WalletException.RetryLater(failure("waiting_for_list"))) },
+            { refused(WalletException.RetryLater(failure("allowance_limit"))) },
+        )
+        ends.forEachIndexed { index, end ->
+            nowMs += MINUTE
+            val request = receive(3 * index + 1)
+            val older = receive(3 * index + 2)
+            pay = {
+                setBlocked(true)
+                end(it)
+            }
+            sut.afterReceive()
+            assertEquals(request, paid.last().first, "$index")
+            pay = { paidResult(it) }
+
+            setBlocked(false)
+            sut.afterReceive()
+            assertEquals(request, paid.last().first, "$index")
+            assertLeftToUser(older)
+
+            val later = receive(3 * index + 3)
+            sut.afterReceive()
+            assertEquals(listOf(request, later), paid.takeLast(2).map { it.first }, "$index")
+        }
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a contact saved again before the next review starts over`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `an allowance that can't be read as its contact is saved again starts over`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+
+        restart()
+        var isListed = false
+        whenever { allowances.current() }.doSuspendableAnswer {
+            if (!isListed) throw WalletException.RetryLater(failure("records_not_listed"))
+            entries.value.orEmpty()
+        }
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        isListed = true
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
+    }
+
+    @Test
+    fun `an allowance accepted after its contact was saved pays from its acceptance`() = runTest {
+        entries.value = emptyList()
+        startPaying()
+        sut.noteGone(listOf(PAYEE))
+        nowMs += MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        nowMs += MINUTE
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `an app that leaves the screen while the contact is asked for pays once it is back`() = runTest {
         startPaying()
         val request = receive(1)
@@ -1067,10 +1162,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a failed automatic payment is the user's to pay for good`() = runTest {
         startPaying()
-        pay = {
-            attempt(it, PaykitMethodAttempt.State.FAILED)
-            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")), emptyList())
-        }
+        pay = ::failedResult
         val request = receive(1)
 
         repeat(2) { sut.afterReceive() }
@@ -1651,6 +1743,35 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `no limit is told once allowances are off, and the request stays the user's`() = runTest {
+        val events = events()
+        startPaying()
+        val overMonth = receive(1)
+        pay = {
+            isEnabled.value = false
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        sut.afterReceive()
+
+        isEnabled.value = true
+        sut.afterReceive()
+        val overPayment = receive(2, sats = PER_PAYMENT + 1uL)
+        var reads = 0
+        // As the pass begins, and once more for the request before it is decided.
+        onRequests = { if (++reads == 2) isEnabled.value = false }
+        sut.pay()
+        assertFalse(isEnabled.value)
+
+        onRequests = {}
+        isEnabled.value = true
+        sut.afterReceive()
+
+        assertEquals(listOf(overMonth), paid.map { it.first })
+        listOf(overMonth, overPayment).forEach { assertLeftToUser(it) }
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `a request that comes while the app is off screen is paid once it is back`() = runTest {
         startPaying()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
@@ -1954,6 +2075,20 @@ class PaykitAutomaticPaymentsTest {
         val index = received.indexOfFirst { it.id == id }
         received[index] = received[index].copy(status = OneTimeRequestStatus.PAID, allowance = ALLOWANCE.fromHex())
         return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+    }
+
+    private fun failedResult(id: RequestId): PaymentResult {
+        attempt(id, PaykitMethodAttempt.State.FAILED)
+        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")), emptyList())
+    }
+
+    /** As by another app of the identity, which starts no review here. Open requests read as blocked meanwhile. */
+    private fun setBlocked(isBlocked: Boolean) {
+        isAdmitted = !isBlocked
+        val from = if (isBlocked) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
+        val to = if (isBlocked) OneTimeRequestStatus.BLOCKED else OneTimeRequestStatus.OPEN
+        received.replaceAll { if (it.status == from) it.copy(status = to) else it }
+        requests.notifyChanged()
     }
 
     private fun attempt(id: RequestId, state: PaykitMethodAttempt.State, allowance: String? = ALLOWANCE) {
