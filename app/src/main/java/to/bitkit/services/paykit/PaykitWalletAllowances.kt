@@ -44,7 +44,7 @@ enum class PaykitAllowancePause {
     /** This wallet was restored from a backup that may be older than the end of an Allowance. */
     RESTORED_MAYBE_ENDED,
 
-    /** This wallet was restored from a backup. */
+    /** This wallet was restored from a backup, or its account started again after the server lost it. */
     RESTORED,
 
     /** This wallet's records of what it paid under an Allowance are behind what it already used. */
@@ -147,6 +147,9 @@ class PaykitWalletAllowances internal constructor(
 
     /** The Allowances whose executor doesn't resume, see [isNotResumed]: it isn't asked again. */
     private val notResumed = mutableSetOf<String>()
+
+    /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
+    private val resumedIn = mutableMapOf<String, ULong>()
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -302,14 +305,17 @@ class PaykitWalletAllowances internal constructor(
         paused.resume is AllowanceResume.NotOffered && !paused.resume.isHeldByAllowance(paused.view) ->
             PaykitAllowancePause.UNAVAILABLE
 
-        paused.resume?.confirmsAllowance() == true -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
+        mayHaveEndedSinceBackup(paused) -> PaykitAllowancePause.RESTORED_MAYBE_ENDED
         paused.view.resumeNeeded -> PaykitAllowancePause.RESTORED
         else -> PaykitAllowancePause.LEDGER_BEHIND
     }
 
-    /** Whether resuming could bring back an Allowance that was ended after the backup. */
-    private fun AllowanceResume.confirmsAllowance(): Boolean =
-        this is AllowanceResume.Offered && offer.confirmsAllowance
+    /**
+     * Whether resuming could bring back an Allowance that was ended after the backup. Resuming one from before a loss
+     * of the account can confirm it too, but only after a restore does its view ask for that by itself.
+     */
+    private fun mayHaveEndedSinceBackup(paused: PaykitPausedAllowance): Boolean =
+        paused.view.confirmationNeeded && (paused.resume as? AllowanceResume.Offered)?.offer?.confirmsAllowance == true
 
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
@@ -424,31 +430,39 @@ class PaykitWalletAllowances internal constructor(
 
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {
-        synchronized(lock) { notResumed.clear() }
+        synchronized(lock) {
+            notResumed.clear()
+            resumedIn.clear()
+        }
         reload(isExpected = false, keepsEntries = false)
     }
 
     /**
      * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
-     * [isNotResumed], stops; any other failure goes again after the next `receive`.
+     * [isNotResumed], stops; any other failure goes again after the next `receive`. [generation] is the account's, and
+     * null until the wallet accounted for the payments from before it.
      */
-    suspend fun afterReceive(wallet: NativeWallet) {
+    suspend fun afterReceive(wallet: NativeWallet, generation: ULong? = null) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
         val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet()
-        val waiting = views.filter { needsResume(it) && !it.resumeNeeded && it.record.toHex() in payable }
+        val waiting = views.filter {
+            it.record.toHex() in payable && !it.resumeNeeded && (needsResume(it) || mayHaveStopped(it, generation))
+        }
         var hasAnswered = false
         waiting.forEach { view ->
+            val id = view.record.toHex()
             runSuspendCatching {
                 sending(isRepeated = true) { wallet.resumeAllowanceExecutor(view.record) }
+                if (generation != null) synchronized(lock) { resumedIn[id] = generation }
                 hasAnswered = true
             }.onFailure {
                 if (isNotResumed(it)) {
-                    synchronized(lock) { notResumed.add(view.record.toHex()) }
+                    synchronized(lock) { notResumed.add(id) }
                     hasAnswered = true
                 }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -464,6 +478,15 @@ class PaykitWalletAllowances internal constructor(
         if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
     }
+
+    /**
+     * Whether [view] may pay nothing any more since the account started again. Where the user can resume it the view
+     * says so, but where Paykit offers no resume only its executor's answer does.
+     */
+    private fun mayHaveStopped(view: AllowanceView, generation: ULong?): Boolean =
+        generation != null && generation > PaykitAccountLoss.FIRST_GENERATION &&
+            isPayable(view) && view.consented && !view.confirmationNeeded &&
+            synchronized(lock) { resumedIn[view.record.toHex()] != generation }
 
     /** One that fails stays unanswered and goes again after the next `receive`. */
     private suspend fun acceptOffer(offer: PaykitAllowance, wallet: NativeWallet) {

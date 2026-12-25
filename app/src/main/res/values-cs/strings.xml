@@ -1068,6 +1068,7 @@
     <string name="subscriptions__allowance_limit_title">Limit dosažen</string>
     <string name="subscriptions__allowance_monthly_allowance">Měsíční rozpočet</string>
     <string name="subscriptions__allowance_monthly_limit">Měsíční limit</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit už s tímto rozpočtem nemůže platit. Ukončete ho a nastavte nový. Do té doby se vás u každé žádosti nejprve zeptáme.</string>
     <string name="subscriptions__allowance_no_contacts">Nejprve přidejte kontakt. Rozpočty se vztahují na žádosti o platbu od vašich kontaktů.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} vám nastavil rozpočet</string>
     <string name="subscriptions__allowance_offer_accepted_title">Rozpočet přidán</string>
@@ -1104,7 +1105,7 @@
     <string name="subscriptions__allowances_empty_headline">Nastavte si\n&lt;accent&gt;rozpočty&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Záznamy vašich rozpočtů jsou starší než ty, které tato peněženka už použila. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
     <string name="subscriptions__allowances_paused_ended_description">Některé rozpočty jste mohli po této záloze ukončit. Než platby obnovíte, zkontrolujte seznam.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Tato peněženka byla obnovena ze zálohy. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.</string>
     <string name="subscriptions__allowances_paused_resume">Obnovit</string>
     <string name="subscriptions__allowances_paused_title">Automatické platby pozastaveny</string>
     <string name="subscriptions__cancel">Zrušit</string>
@@ -1145,6 +1146,7 @@
     <string name="subscriptions__name_placeholder">Název předplatného</string>
     <string name="subscriptions__ongoing">Průběžné</string>
     <string name="subscriptions__overview">Přehled</string>
+    <string name="subscriptions__payment_before_loss">Tato platba už mohla být provedena nebo předplatné zrušeno. Také pozdější platby už mohly být provedeny. Pokud zaplatíte, předplatné bude pokračovat jako dříve.</string>
     <string name="subscriptions__payment_methods">Platební metody</string>
     <string name="subscriptions__payments">Platby</string>
     <string name="subscriptions__pending">Čekající</string>
@@ -1424,6 +1426,7 @@
     <string name="wallet__payment_request_accepted_methods">Přijmout platbu v</string>
     <string name="wallet__payment_request_after_expiry">Přijato · Po vypršení</string>
     <string name="wallet__payment_request_amount">Částka</string>
+    <string name="wallet__payment_request_before_loss">Tato žádost už mohla být zaplacena nebo zrušena. Než zaplatíte, ověřte to.</string>
     <string name="wallet__payment_request_before_request">Přijato · Před žádostí</string>
     <string name="wallet__payment_request_choose_recipient">Vybrat příjemce</string>
     <string name="wallet__payment_request_date">Datum</string>
@@ -1804,6 +1807,13 @@
     <string name="onboarding__restore_seedqr_error">Tento QR kód neobsahuje platný 12slovný SeedQR.</string>
     <string name="other__connection_issues_explain">Zdá se, že jste odpojeni. Zkontrolujte prosím připojení. Bitkit se bude každých několik sekund pokoušet znovu připojit.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problémy&lt;/accent&gt;\ns připojením</string>
+    <string name="other__contact_restart__continue">Znovu spustit</string>
+    <string name="other__contact_restart__nav_title">Znovu spustit platby kontaktům</string>
+    <string name="other__contact_restart__open_ring">Otevřít Pubky Ring</string>
+    <string name="other__contact_restart__success">Platby kontaktům opět fungují</string>
+    <string name="other__contact_restart__text">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte.</string>
+    <string name="other__contact_restart__text_ring">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Set up again“.</string>
+    <string name="other__contact_restart__title"><![CDATA[Platby kontaktům\n<accent>zastaveny</accent>]]></string>
     <string name="other__pay_self_invoice_description">Tuto fakturu vytvořila vaše vlastní peněženka. Sdílejte ji s někým jiným, abyste obdrželi platbu.</string>
     <string name="other__pay_self_invoice_title">Nelze zaplatit vlastní fakturu</string>
     <string name="other__shop__categories__apparel">Oblečení</string>

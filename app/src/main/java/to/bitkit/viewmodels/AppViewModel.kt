@@ -229,6 +229,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PubkyService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAutomaticPayments
@@ -268,6 +269,7 @@ import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
@@ -296,6 +298,7 @@ import to.bitkit.utils.jsonLogOf
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.AppUpdateTimedSheet
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import to.bitkit.utils.timedsheets.sheets.HighBalanceTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
@@ -355,6 +358,7 @@ class AppViewModel @Inject constructor(
     private val usdtRepo: UsdtRepo,
     private val samRockRepo: SamRockRepo,
     private val appUpdateSheet: AppUpdateTimedSheet,
+    private val contactRestartSheet: ContactRestartTimedSheet,
     private val backupSheet: BackupTimedSheet,
     private val quickPaySheet: QuickPayTimedSheet,
     private val nfcSheet: NfcTimedSheet,
@@ -739,6 +743,8 @@ class AppViewModel @Inject constructor(
     private val activePaymentSubmissions = mutableSetOf<Any>()
     private val timedSheetManager = timedSheetManagerProvider(viewModelScope).apply {
         registerSheet(appUpdateSheet)
+        // Registered before USDT at the same priority, as what the user already set up comes first.
+        registerSheet(contactRestartSheet)
         registerSheet(usdtSheet)
         registerSheet(backupSheet)
         registerSheet(notificationsSheet)
@@ -971,6 +977,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
             watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
+        }
+        viewModelScope.launch {
+            contactRestartSheet.loss.collect {
+                if (it == PaykitAccountLoss.State.None) hideContactRestart() else timedSheetManager.reevaluate()
+            }
         }
         viewModelScope.launch {
             combine(
@@ -2831,7 +2842,9 @@ class AppViewModel @Inject constructor(
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
-            val payment = ContactPaymentContext(request.payee, request, destinations, isFirstPayment)
+            // The subscription's approval said nothing of a payment that may be made already, so the user reviews that.
+            val isApproved = isFirstPayment && destinations.none { it.isInDoubtSinceLoss }
+            val payment = ContactPaymentContext(request.payee, request, destinations, isApproved)
             if (!resetSendState(payment = payment, selectedTags = tags, walletGeneration = walletGeneration)) {
                 return@launch
             }
@@ -3896,7 +3909,9 @@ class AppViewModel @Inject constructor(
                 return false
             }
             if (session != sendSession || activeContactPayment !== payment) return false
-            activeContactPayment = payment.copy(destinations = destinations)
+            val changed = payment.copy(destinations = destinations)
+            activeContactPayment = changed
+            _sendUiState.update { it.copy(requestWarnings = changed.warnings.toImmutableList()) }
         }
         isContactPaymentUnderWay = false
         _sendUiState.update {
@@ -7611,7 +7626,7 @@ class AppViewModel @Inject constructor(
                 isPaymentRequest = request != null,
                 isMerchantPaymentRequest = request?.isMerchantRequest == true,
                 paymentRequestNote = request?.note?.takeIf { note -> note.isNotEmpty() },
-                isRequestHeldAfterRestore = request?.status == PaykitIncomingRequest.Status.HELD,
+                requestWarnings = payment?.warnings.orEmpty().toImmutableList(),
                 contactPaymentProfile = payment?.let { to -> contactProfile(to.publicKey) },
                 contactPaymentId = payment?.id,
                 isInitialSubscriptionPayment = payment?.isFirstPayment == true,
@@ -8655,6 +8670,12 @@ class AppViewModel @Inject constructor(
         showSheet = { tryShowTimedSheet(it) },
     )
 
+    // Contact payments work again.
+    private fun hideContactRestart() {
+        val shown = listOf(Sheet.ContactRestart, Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART))
+        if (_currentSheet.value in shown) hideSheet()
+    }
+
     private suspend fun retryUsdtIntro() {
         if (!isUsdtIntroPresented && usdtSheet.shouldShow()) timedSheetManager.reevaluate()
     }
@@ -8937,8 +8958,8 @@ data class SendUiState(
     val paykitRateUnavailable: Boolean = false,
     val paykitAmount: String = "",
     val usdtRecipient: String? = null,
-    /** The payee may have canceled the request since the backup this wallet was restored from. */
-    val isRequestHeldAfterRestore: Boolean = false,
+    /** What the user should know before paying the request. */
+    val requestWarnings: ImmutableList<PaymentRequestWarning> = persistentListOf(),
     val hardwareWalletId: String? = null,
     val isRetainedHardwarePayment: Boolean = false,
     val hardwareWalletName: String? = null,

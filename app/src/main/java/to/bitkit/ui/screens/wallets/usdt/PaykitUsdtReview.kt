@@ -169,7 +169,7 @@ fun PaykitUsdtReview(
                         amountEditable = false,
                         isPaymentRequest = uiState.isPaymentRequest,
                         paymentRequestNote = uiState.paymentRequestNote,
-                        isRequestHeldAfterRestore = uiState.isRequestHeldAfterRestore,
+                        requestWarnings = uiState.requestWarnings,
                         isMerchantRequest = uiState.isMerchantPaymentRequest,
                         contact = uiState.contactPaymentProfile,
                         fundingSource = if (uiState.canSwitchConfirmFundingSource) {

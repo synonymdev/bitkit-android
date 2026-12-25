@@ -1053,6 +1053,7 @@
     <string name="subscriptions__allowance_limit_title">تم بلوغ الحد</string>
     <string name="subscriptions__allowance_monthly_allowance">الميزانية الشهرية</string>
     <string name="subscriptions__allowance_monthly_limit">الحد الشهري</string>
+    <string name="subscriptions__allowance_needs_new_one">لم يعد بإمكان Bitkit الدفع ضمن هذه الميزانية. قم بإنهائها وإعداد ميزانية جديدة. حتى ذلك الحين، سيتطلب كل طلب موافقتك أولًا.</string>
     <string name="subscriptions__allowance_no_contacts">أضف جهة اتصال أولًا. تغطي الميزانيات طلبات الدفع من جهات اتصالك.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} أعدّ لك ميزانية</string>
     <string name="subscriptions__allowance_offer_accepted_title">تمت إضافة الميزانية</string>
@@ -1089,7 +1090,7 @@
     <string name="subscriptions__allowances_empty_headline">أعدّ\n&lt;accent&gt;الميزانيات&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">سجلات الميزانيات لديك أقدم من سجلات استخدمتها هذه المحفظة من قبل. ستطلب الطلبات موافقتك حتى تستأنف.</string>
     <string name="subscriptions__allowances_paused_ended_description">ربما أنهيت بعض الميزانيات بعد هذه النسخة الاحتياطية. تحقق من القائمة قبل أن تستأنف.</string>
-    <string name="subscriptions__allowances_paused_restore_description">تمت استعادة هذه المحفظة من نسخة احتياطية. ستطلب الطلبات موافقتك حتى تستأنف.</string>
+    <string name="subscriptions__allowances_paused_restore_description">ستطلب الطلبات موافقتك حتى تستأنف.</string>
     <string name="subscriptions__allowances_paused_resume">استئناف</string>
     <string name="subscriptions__allowances_paused_title">تم إيقاف الدفعات التلقائية مؤقتًا</string>
     <string name="subscriptions__cancel">إلغاء</string>
@@ -1130,6 +1131,7 @@
     <string name="subscriptions__name_placeholder">اسم الاشتراك</string>
     <string name="subscriptions__ongoing">مستمر</string>
     <string name="subscriptions__overview">نظرة عامة</string>
+    <string name="subscriptions__payment_before_loss">ربما تمت هذه الدفعة بالفعل، أو تم إلغاء الاشتراك. وربما تمت دفعات لاحقة أيضًا. إذا دفعت، فسيستمر الاشتراك كما كان.</string>
     <string name="subscriptions__payment_methods">طرق الدفع</string>
     <string name="subscriptions__payments">المدفوعات</string>
     <string name="subscriptions__pending">معلق</string>
@@ -1404,6 +1406,7 @@
     <string name="wallet__payment_request_accepted_methods">قبول الدفع بـ</string>
     <string name="wallet__payment_request_after_expiry">مستلم · بعد انتهاء الصلاحية</string>
     <string name="wallet__payment_request_amount">المبلغ</string>
+    <string name="wallet__payment_request_before_loss">ربما تم دفع هذا الطلب أو إلغاؤه بالفعل. تحقق قبل أن تدفع.</string>
     <string name="wallet__payment_request_before_request">مستلم · قبل الطلب</string>
     <string name="wallet__payment_request_choose_recipient">اختر المستلم</string>
     <string name="wallet__payment_request_date">التاريخ</string>
@@ -1784,6 +1787,13 @@
     <string name="onboarding__restore_seedqr_error">لا يحتوي رمز QR هذا على SeedQR صالح من 12 كلمة.</string>
     <string name="other__connection_issues_explain">يبدو أنك غير متصل. يرجى التحقق من اتصالك. سيحاول Bitkit إعادة الاتصال كل بضع ثوانٍ.</string>
     <string name="other__connection_issues_title">مشاكل\n&lt;accent&gt;الاتصال&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">إعادة التشغيل</string>
+    <string name="other__contact_restart__nav_title">إعادة تشغيل المدفوعات لجهات الاتصال</string>
+    <string name="other__contact_restart__open_ring">فتح Pubky Ring</string>
+    <string name="other__contact_restart__success">عادت المدفوعات لجهات الاتصال إلى العمل</string>
+    <string name="other__contact_restart__text">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.</string>
+    <string name="other__contact_restart__text_ring">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[المدفوعات لجهات الاتصال\n<accent>توقفت</accent>]]></string>
     <string name="other__pay_self_invoice_description">أُنشئت هذه الفاتورة بواسطة محفظتك. شاركها مع شخص آخر لاستلام دفعة.</string>
     <string name="other__pay_self_invoice_title">لا يمكن دفع فاتورتك الخاصة</string>
     <string name="other__shop__categories__apparel">ملابس</string>
