@@ -927,6 +927,36 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel that fails ends a Paykit payment's retry at once if it was approved`() = test {
+        val original = pendingOriginal()
+        var stored = original
+        var saves: () -> Unit = {}
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { stored }
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever { paykitRetry.isOffered(any()) }.thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            saves()
+            Result.failure(OnchainSendAbandonSyncError())
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterFailedSync = sut.uiState.value
+        saves = { stored = original.copy(releaseApproved = true) }
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterApproval = sut.uiState.value
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
+        sut.viewModelScope.cancel()
+
+        assertTrue(afterFailedSync.canRetry)
+        assertFalse(afterApproval.canRetry)
+        assertEquals(stored, afterApproval.abandonableAttempt)
+    }
+
+    @Test
     fun `a Paykit payment stays pending and says why the network refused it, until another answer comes`() = test {
         val refused = pendingOriginal().copy(
             evidence = OnchainSendEvidence.Rejected,
