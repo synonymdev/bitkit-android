@@ -761,7 +761,7 @@ class PaykitWalletService @Inject constructor(
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onEnd(it, isCurrent() && (nativeWallet == null || awaitsSessionCheck))
+                onEnd(it, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
                 return null
             }
         }
@@ -780,14 +780,15 @@ class PaykitWalletService @Inject constructor(
             if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                onEnd(it, isCurrent())
+                val tells = !isReplaced(key) && isCurrent()
+                onEnd(it, tells)
                 val signer = when {
                     it is WalletException.UpdateRequired -> OtherSigner.NEWER
                     !isManagedElsewhere(it) -> null
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
                 }
-                if (signer == OtherSigner.RING && isCurrent()) ringManagedAnswers.incrementAndGet()
+                if (signer == OtherSigner.RING && tells) ringManagedAnswers.incrementAndGet()
                 return@withLock signer
             }
             isAppDropped = wallet == null
@@ -800,6 +801,11 @@ class PaykitWalletService @Inject constructor(
         // run began still wins.
         return startLocked(dispatchOrigin, startedAt, onEnd)
     }
+
+    // Whether another key came since [key] was read: the start for that one tells what it found. One that can't be read
+    // now is no other key.
+    private suspend fun isReplaced(key: IdentityKey): Boolean =
+        identityKey()?.let { it.secretKeyHex != key.secretKeyHex } == true
 
     // At launch the wallet this device enrolled doesn't wait for the identity's session, which takes the homeserver a
     // while and never comes without a connection. Its store is all it opens with, and only the identity's own files

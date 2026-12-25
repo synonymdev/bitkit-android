@@ -1960,11 +1960,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a start whose key another one replaced leaves what the start for that one found out`() = feedTest {
-        val service = createSut(StandardTestDispatcher(testScheduler))
         var key = SECRET_KEY
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
-        val asked = CompletableDeferred<Unit>()
-        val session = CompletableDeferred<Result<Unit>>()
+        var asked = CompletableDeferred<Unit>()
+        var session = CompletableDeferred<Result<Unit>>()
         whenever(pubkyRepo.ensureDispatchSession(any(), any())).doSuspendableAnswer {
             if (it.getArgument<String>(0) != SECRET_KEY) {
                 Result.failure(PubkyException.Transport("offline"))
@@ -1973,15 +1972,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 session.await()
             }
         }
-        val overtaken = launch { service.start(DISPATCH_ORIGIN) }
-        asked.await()
+        for (result in listOf<Result<Unit>>(Result.success(Unit), Result.failure(AppError("refused")))) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            key = SECRET_KEY
+            asked = CompletableDeferred()
+            session = CompletableDeferred()
+            val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+            asked.await()
 
-        key = "bb"
-        service.start(DISPATCH_ORIGIN)
-        session.complete(Result.success(Unit))
-        overtaken.join()
+            key = "bb"
+            service.start(DISPATCH_ORIGIN)
+            session.complete(result)
+            overtaken.join()
 
-        assertTrue(service.mayOpenLater.value)
+            assertTrue(service.mayOpenLater.value, "$result")
+        }
     }
 
     @Test
@@ -2266,6 +2271,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // A later one, as of the user's retry, asks again.
         assertTrue(sut.start(DISPATCH_ORIGIN))
         verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(RING_KEY) }
+    }
+
+    @Test
+    fun `a start doesn't take the answer that ring manages the identity whose key its own replaced`() = feedTest {
+        val sut = createSut(testDispatcher)
+        stubRingIdentity()
+        val answer = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).doSuspendableAnswer {
+            answer.await()
+            throw WalletException.NotSigner()
+        }
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenAnswer { throw AppError("stops here") }
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+
+        val replaced = async { sut.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        val next = async { sut.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        answer.complete(Unit)
+
+        assertEquals(OtherSigner.RING, replaced.await())
+        assertNull(next.await())
+        verifyBlocking(pubkyService) { publicKeyFromSecret(SECRET_KEY) }
     }
 
     @Test
