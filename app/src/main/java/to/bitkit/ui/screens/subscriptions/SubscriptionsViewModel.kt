@@ -23,10 +23,10 @@ import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.isRecordsNotListed
@@ -106,8 +106,8 @@ class SubscriptionsViewModel @Inject constructor(
         _uiState.update { it.copy(subscriptions = persistentListOf(), hasLoaded = hasLoaded) }
     }
 
-    /** Subscribes to [subscription], proposed by a contact, and returns the payment due now, if there is one. */
-    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitFirstPayment?> =
+    /** Subscribes to [subscription], proposed by a contact. */
+    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitSubscriptionAcceptance> =
         finish("subscribe to", subscription) { requests.subscribe(received(subscription)) }
 
     /** Ends a subscription the user pays, or withdraws one they created: no later period is due. */
@@ -131,7 +131,8 @@ class SubscriptionsViewModel @Inject constructor(
                         Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
                         ToastEventBus.sendDescribed(it, context)
                     }
-                    .also { load() }
+                    // What Paykit kept changes no list yet, which a wallet waiting for its server can be long to give.
+                    .also { if (it.getOrNull() != PaykitSubscriptionAcceptance.Kept) load() }
             }
         }.await()
 }

@@ -105,14 +105,10 @@ class PaykitEnrollmentState(
     fun removed() = changed(removedAppId = appId, isReplacement = false)
 
     /**
-     * Ring ended every sign-in of Bitkit, so the app is over with them, if there is one. One whose store went aside is
-     * given up, as only that store knew what it left open.
+     * Ring ended every sign-in of Bitkit, so the app is over with them, if there is one. A store of it that still goes
+     * aside does so before the next app is enrolled.
      */
-    fun revoked() = when {
-        appId == null -> changed(isSignInRevoked = true)
-        refusedStore != null -> removed().replaced()
-        else -> removed()
-    }.withoutRingSession()
+    fun revoked() = (if (appId == null) changed(isSignInRevoked = true) else removed()).withoutRingSession()
 
     fun signedElsewhere() = changed(isSignedElsewhere = true)
 

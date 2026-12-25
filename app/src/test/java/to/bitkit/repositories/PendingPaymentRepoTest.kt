@@ -165,6 +165,20 @@ class PendingPaymentRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whether an attempt was told as paid is looked up without ending it`() = test {
+        assertFalse(sut.isToldPaid("attempt"), "Not followed")
+        sut.track("hash", "attempt")
+        assertFalse(sut.isToldPaid("attempt"), "Still open")
+        assertTrue(sut.isPending("hash"))
+
+        sut.resolve(PendingPaymentResolution.Success("hash"))
+        assertTrue(sut.isToldPaid("attempt"))
+
+        sut.showedEnd("failed", isPaid = false)
+        assertFalse(sut.isToldPaid("failed"))
+    }
+
+    @Test
     fun `a payment is followed before its screen does only while that is open`() = test {
         sut.follow("open") { true }
         assertTrue(sut.tellsEnd("open", isPaid = true))

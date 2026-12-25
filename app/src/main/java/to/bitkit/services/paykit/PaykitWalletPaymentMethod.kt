@@ -536,10 +536,12 @@ class PaykitWalletPaymentMethod(
     }
 
     // A price in bitcoin goes to USDT only if its request [hasRates], so any other still has Paykit ask the payee for
-    // details this wallet can pay. None is paid to a public address, which anyone may have paid.
+    // details this wallet can pay. None is paid in bitcoin to a public address or invoice, which anyone may have paid.
+    // A payment in USDT names its payer.
     private fun isPayable(candidate: EndpointCandidate, amount: Amount?, hasRates: Boolean): Boolean {
-        if (candidate.source == EndpointSource.PUBLIC && candidate.paidFor != PaidFor.UNREQUESTED) return false
         val rail = rail(candidate.identifier)
+        val isPublic = candidate.source == EndpointSource.PUBLIC
+        if (isPublic && candidate.paidFor != PaidFor.UNREQUESTED && rail != PaykitMethodAttempt.Rail.USDT) return false
         val takesAmount = when (amount?.asset) {
             PaykitBitcoin.ASSET ->
                 (rail != PaykitMethodAttempt.Rail.USDT || hasRates) && PaykitBitcoin.msats(amount) != null

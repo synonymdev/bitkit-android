@@ -289,11 +289,27 @@ class PaykitSpendingOnchainTest {
         var begun = 0
         assertTrue(beginSigned(onBegun = { begun++ }))
         assertFailsWith<PaykitRailInDoubt> { beginSigned(txid = CLAIM_TXID, onBegun = { begun++ }) }
-        file.writeText("not json")
-        assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { begun++ }) }
-        assertEquals(3, begun)
-        assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { throw failure }) }
+        assertEquals(2, begun)
     }
+
+    @Test
+    fun `a signed send isn't begun while the sends can't be read, and what they hold decides once they can`() =
+        runTest {
+            beginSigned()
+            sut.notePrepared(ATTEMPT, TXID)
+            val kept = file.readText()
+            file.writeText("not json")
+
+            var begun = 0
+            assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { begun++ }) }
+            assertEquals(0, begun)
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.status(ATTEMPT))
+
+            file.writeText(kept)
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.status(ATTEMPT), "The earlier send may be out")
+            file.delete()
+            assertEquals(PaykitRailOnchainStatus.NoRecord, sut.status(ATTEMPT))
+        }
 
     @Test
     fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {

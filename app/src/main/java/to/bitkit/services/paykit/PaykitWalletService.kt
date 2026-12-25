@@ -2191,6 +2191,7 @@ class PaykitWalletService @Inject constructor(
     ): NativeWallet? {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        finishRemovedAside()
         // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
         // for other scopes needs a new approval.
         val isNew = stateStore.load()?.isFor(identity) != true
@@ -2235,12 +2236,67 @@ class PaykitWalletService @Inject constructor(
         val identitySecret = key.secretKeyHex.fromHex()
         try {
             val flow = enrollmentFlow(host, handle)
-            return flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
-                mayRestoreSigner(isCurrent)
+            return enrolling(setAside = { setRemovedAside(identity) }) {
+                flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
+                    mayRestoreSigner(isCurrent)
+                }
             }.also { keepUnfinishedOfReplaced() }
         } finally {
             identitySecret.fill(0)
         }
+    }
+
+    /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
+    suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? {
+        // Also one of another identity, whose files go where this app's store will be. Without one it waits for no
+        // start under way.
+        if (removedGoingAside() != null) mutex.withLock { finishRemovedAside() }
+        return enrolling(setAside = { mutex.withLock { setRemovedAside(pubky) } }) {
+            ringSignIn.begin(pubky, dispatchOrigin)
+        }
+    }
+
+    /**
+     * Runs a step that enrolls the next app, which Paykit does in the store the last one left. Once that was found
+     * unreadable twice in a row it goes aside, as in [PaykitStoreReplacement], or no app could ever be enrolled.
+     */
+    private suspend fun <T> enrolling(setAside: suspend () -> Boolean, enroll: suspend () -> T): T =
+        runSuspendCatching { enroll() }.getOrElse { first ->
+            if (!PaykitStoreReplacement.isUnreadable(first)) throw first
+            // Only what was read of the file may be damaged, not the file.
+            store.closeDatabase()
+            runSuspendCatching { enroll() }.getOrElse {
+                if (!PaykitStoreReplacement.isUnreadable(it) || !setAside()) throw it
+                enroll()
+            }
+        }
+
+    // False when an app of [identity] is still installed in the store, or one went aside since the app started.
+    private suspend fun setRemovedAside(identity: String): Boolean {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = stateStore.load()?.takeIf { it.isFor(identity) && (it.isRemoved || it.appId == null) }
+        if (state == null || !hasReplacedStore.compareAndSet(false, true)) return false
+        Logger.error("Replacing the Paykit store a removed app left, which can't be read", context = TAG)
+        // Named before it moves, so a start cut short goes on with the same one.
+        stateStore.save(state.refused(store.asideName(state.removedAppId ?: state.reference)))
+        finishRemovedAside()
+        return true
+    }
+
+    // The marker of a removed app, or of the one after it that isn't installed yet, whose store still goes aside.
+    private fun removedGoingAside(): PaykitEnrollmentState? =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.refusedStore != null && (it.isRemoved || it.appId == null) }
+
+    // Before anything is enrolled in the next store, which gets Bitkit's own files here. Only then the marker says that
+    // the next app has to warn of what the store that went knew.
+    private suspend fun finishRemovedAside() {
+        val state = removedGoingAside() ?: return
+        removeStore { store.replace(checkNotNull(state.refusedStore)) }
+        val replaced = state.replaced().let {
+            if (it.isRemoved) it else PaykitEnrollmentState.fresh(checkNotNull(it.identity)).after(it)
+        }
+        KeychainPaykitEnrollmentStateStore(keychain, json).save(replaced)
     }
 
     private fun replacementSteps(host: WalletHost) = object : PaykitStoreReplacementSteps<NativeWallet> {
@@ -2276,8 +2332,6 @@ class PaykitWalletService @Inject constructor(
         // The identity still lists it, so what it sent can be paid.
         state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         if (ringPubky == null) return stateStore.save(state)
-        // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
-        state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.withoutRingSession())
         // Not awaited: it waits for this start.
         scope.launch { disconnectRemoved(state, ringPubky) }
@@ -2376,6 +2430,12 @@ class PaykitWalletService @Inject constructor(
             }
             launch { contactLists.get().follow(wallet) }
             launch { locksReaders.get().run(wallet) }
+            // As the wallet opened they couldn't be read when its server was away, and nothing else reads them again.
+            launch {
+                reads.filterNotNull().filter { it.isAtEnd }.collect {
+                    besideFeed(wallet, "load the contacts") { pubkyRepo.get().loadContactsIfUnread() }
+                }
+            }
             // They go by the last read when several came meanwhile.
             launch {
                 reads.filterNotNull().collect { besideFeed(wallet, "follow a feed read") { followRead(wallet, it) } }
@@ -2883,7 +2943,9 @@ class PaykitWalletService @Inject constructor(
         // Paykit pays nothing before its records are listed, as after an enrollment.
         if (!read.isListed) return
         // Another read can have begun since this one, before an Allowance seen now was there.
-        automaticPayments.get().onReceived(read.isAtEnd, hasBegunSince = read.number > allowancesSeenAt)
+        val hasBegunSince = read.number > allowancesSeenAt
+        val mayStart = read.end == PaykitFeedReadEnd.COMPLETE && hasBegunSince
+        automaticPayments.get().onReceived(read.isAtEnd, mayStart)
         allowancesSeenAt = readsBegun.get()
     }
 

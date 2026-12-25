@@ -12,6 +12,7 @@ import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -356,6 +357,22 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertNotNull(relay.grant)
     }
 
+    // Trying again would fail the same way until the sign-in runs out.
+    @Test
+    fun `an approval that comes to an unreadable store ends the sign-in, and one to a busy store stays`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        steps.acceptError = WalletException.Storage(StorageException.Unavailable())
+        assertFailsWith<WalletException.Storage> { sut.await() }
+        assertTrue(sut.isOpenFor(IDENTITY))
+
+        steps.acceptError = WalletException.Storage(StorageException.Corrupt())
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        assertNull(signInStore.state)
+        assertNotNull(relay.grant)
+    }
+
     @Test
     fun `a grant of another identity is refused and revoked`() = test {
         sut.begin(IDENTITY, ORIGIN)
@@ -609,14 +626,30 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertNull(enrollmentStore.state)
     }
 
+    // The next one gets the app another store.
+    @Test
+    fun `an approved app whose store is unreadable ends its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { throw WalletException.Storage(StorageException.Corrupt()) }
+
+        assertFailsWith<WalletException.Storage> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertFalse(sut.isOpenFor(IDENTITY))
+        assertNull(enrollmentStore.state)
+    }
+
     @Test
     fun `an app that can't be installed now keeps its sign-in`() = test {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
         sut.await()
-        steps.onComplete = { error("disk") }
+        steps.onComplete = { throw WalletException.Storage(StorageException.Unavailable()) }
 
-        assertFailsWith<IllegalStateException> { sut.install(IDENTITY) }
+        assertFailsWith<WalletException.Storage> { sut.install(IDENTITY) }
         runCurrent()
 
         assertTrue(relay.revoked.isEmpty())

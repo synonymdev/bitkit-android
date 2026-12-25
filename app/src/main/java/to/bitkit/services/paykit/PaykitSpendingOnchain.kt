@@ -447,10 +447,11 @@ class PaykitSpendingOnchain(
 
     /**
      * Saves the send of the transaction [txid] a hardware wallet signed, before it goes out, and runs [onBegun] as
-     * [beginSavingsSend] does, also when the attempt has or may have an earlier send. Returns whether that transaction
-     * may have gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with another one,
-     * as it is only ever made with one, and when [onBegun] throws while an earlier send may be out. Throws
-     * [PaykitRailNotSent] when it can't save, as once [isWalletOpen] is false.
+     * [beginSavingsSend] does, also when the attempt has an earlier send. Returns whether that transaction may have
+     * gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with another one, as it is
+     * only ever made with one, and when [onBegun] throws while an earlier send may be out. It throws the same, without
+     * [onBegun], when the sends can't be read: [status] tells once they can. Throws [PaykitRailNotSent] when it can't
+     * save, as once [isWalletOpen] is false.
      */
     fun beginSignedSend(
         attemptId: String,
@@ -460,10 +461,7 @@ class PaykitSpendingOnchain(
         isWalletOpen: () -> Boolean,
         onBegun: () -> Unit,
     ): Boolean {
-        val earlier = runCatching { sends.send(attemptId) }.getOrElse {
-            runCatching(onBegun)
-            throw PaykitRailInDoubt()
-        }
+        val earlier = runCatching { sends.send(attemptId) }.getOrElse { throw PaykitRailInDoubt() }
         if (earlier == null) {
             val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now())
             begin(attemptId, record, isWalletOpen, onBegun)
