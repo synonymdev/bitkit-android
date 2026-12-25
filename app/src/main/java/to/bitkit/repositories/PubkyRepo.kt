@@ -1821,10 +1821,13 @@ class PubkyRepo @Inject constructor(
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
-        // A fresh session ends neither a subscription nor that another phone goes on with the wallet.
+        // A fresh session ends neither a subscription nor that another phone goes on with the wallet, and brings
+        // nothing the wallet still waits for, as reading its feed takes none.
         val error = initialResult.exceptionOrNull()
         val isPaused = error != null && PaykitWalletService.isFromPause(error)
-        if (isPaused || error == PubkyContactError.ActiveSubscription) return@withContext initialResult
+        if (isPaused || error == PubkyContactError.ActiveSubscription || error is PaykitRequestsError.NotUpToDate) {
+            return@withContext initialResult
+        }
 
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (!isStillOn(signIn)) return@withContext Result.failure(PubkyContactError.SignInChanged)
@@ -1919,10 +1922,13 @@ class PubkyRepo @Inject constructor(
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
                 progress.hasWithdrawn = true
-                runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }
-                    .onFailure { Logger.warn("Failed to withdraw public endpoints", it, context = TAG) }
+                runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }.onFailure {
+                    // Another phone took over since the check.
+                    if (PaykitWalletService.isFromPause(it)) throw it
+                    Logger.warn("Failed to withdraw public endpoints", it, context = TAG)
+                }
             }
-            // Another phone can have taken over since the check, and the withdrawal can be what finds it.
+            // The wallet can also hear of the other phone without a refusal.
             requireNotPaused()
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
@@ -1954,13 +1960,14 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Only the open wallet tells whether another phone goes on with it and which subscriptions still run. So one this
-     * phone has must open, whatever keeps it closed: another signer can be the phone that uses the profile.
+     * Only the open wallet tells whether another phone goes on with it and which subscriptions still run. So the
+     * profile goes without one only where this phone can't have any: another phone can be using it, also while this one
+     * never opened its wallet.
      */
     private suspend fun requireDeletableWallet(signIn: PubkySignIn) {
         if (awaitWallet(signIn)) {
             paykitWalletService.requireDeletableProfile()
-        } else if (paykitWalletService.holdsWallet(signIn.publicKey)) {
+        } else if (paykitWalletService.mayHoldWallet(signIn.publicKey)) {
             throw PaykitWalletClosedError()
         }
     }

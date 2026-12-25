@@ -626,8 +626,9 @@ class PaykitWalletSubscriptionsTest {
         val (sent, draft) = sendMonthly()
         whenever(wallet.payeeActivity())
             .thenReturn(activityList(recordOf(draft).copy(status = PayeeStatus.ACCEPTED)))
-        // Asked for here and accepted since, or asked for on the other phone.
-        for (kept in listOf(listOf(sent), emptyList())) {
+        // Asked for here and accepted since, also after a send that ended unclear, or asked for on the other phone.
+        val unclear = sent.copy(requestHash = null, msgId = null)
+        for (kept in listOf(listOf(sent), listOf(unclear), emptyList())) {
             orders.save(kept)
             assertTrue(sut.activeSubscriptions().isEmpty(), "$kept")
 

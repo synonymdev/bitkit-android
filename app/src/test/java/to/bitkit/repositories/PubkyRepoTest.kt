@@ -111,11 +111,11 @@ import to.bitkit.models.UNKNOWN_EDIT_IDENTITY
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitPeers
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitRingSignIn
-import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -201,7 +201,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
         whenever(paykitWalletService.canOpen()).thenReturn(false)
-        whenever(paykitWalletService.holdsWallet(any())).thenReturn(false)
+        whenever(paykitWalletService.mayHoldWallet(any())).thenReturn(false)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
@@ -5827,9 +5827,10 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion skips the contacts of a wallet that can't open, as with Paykit off or a Ring key`() = test {
+    fun `a profile deletion goes on without contacts with Paykit off where no wallet was ever set up`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(false)
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(false)
         whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitWalletClosedError() }
 
         val result = sut.deleteProfile()
@@ -5889,7 +5890,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pause the check of a profile deletion finds refuses it once, before anything of the profile goes`() = test {
+    fun `a check that no fresh session changes refuses a profile deletion once, before anything goes`() = test {
         val secretKey = "local_secret"
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         // A fresh session is there to be had.
@@ -5898,12 +5899,19 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw PaykitRequestsError.WalletPaused() }
+        val refusals = listOf(PaykitRequestsError.WalletPaused(), PaykitRequestsError.NotUpToDate())
+        var refusal: PaykitRequestsError = refusals.first()
+        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw refusal }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for (expected in refusals) {
+            refusal = expected
 
-        assertIs<PaykitRequestsError.WalletPaused>(result.exceptionOrNull())
-        verify(paykitWalletService, times(1)).requireDeletableProfile()
+            val error = assertNotNull(sut.deleteProfileWithSessionRetry().exceptionOrNull())
+
+            assertEquals(expected::class, error::class)
+        }
+
+        verify(paykitWalletService, times(refusals.size)).requireDeletableProfile()
         verifyBlocking(pubkyService, never()) { signIn(any()) }
         verifyNothingDeleted()
     }
@@ -5940,12 +5948,21 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { isWalletPaused.value = true }
+        val failure = mock<WalletFailure> { on { code() } doReturn "paused" }
+        // Paykit refuses it, or the wallet hears of the other phone without that.
+        val findings = listOf<() -> Unit>({ throw WalletException.Recovery(failure) }, { isWalletPaused.value = true })
+        var finding = findings.first()
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { finding() }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for ((index, next) in findings.withIndex()) {
+            finding = next
 
-        assertIs<PaykitRequestsError.WalletPaused>(result.exceptionOrNull())
-        verify(paykitWalletService, times(1)).withdrawPublicEndpoints()
+            val error = assertNotNull(sut.deleteProfileWithSessionRetry().exceptionOrNull(), "$index")
+
+            assertTrue(PaykitWalletService.isFromPause(error), "$index")
+        }
+
+        verify(paykitWalletService, times(findings.size)).withdrawPublicEndpoints()
         verify(paykitWalletService, never()).deleteAllContacts()
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
         verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
@@ -6040,7 +6057,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion goes on where no wallet was ever set up`() = test {
+    fun `a profile deletion goes on where this phone can't have a wallet`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
         whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
@@ -6054,13 +6071,13 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion changes nothing while the wallet of this phone can't open, whatever the reason`() = test {
+    fun `a profile deletion changes nothing while this phone has or may get a wallet that isn't open`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.mayOpenAgain(VALID_SELF_KEY)).thenReturn(false)
-        whenever(paykitWalletService.holdsWallet(VALID_SELF_KEY)).thenReturn(true)
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(true)
         walletStart = { Job().apply { complete() } }
 
-        // Refused for good, as while another phone signs, or without the key that opens it.
+        // Refused for good, never set up here since a restore, without the key that opens it, or with Paykit off.
         for (canOpen in listOf(true, false)) {
             whenever(paykitWalletService.canOpen()).thenReturn(canOpen)
 
@@ -6072,9 +6089,9 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion changes nothing while nobody can tell whether this phone has a wallet`() = test {
+    fun `a profile deletion changes nothing while nobody can tell whether this phone may have a wallet`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(paykitWalletService.holdsWallet(VALID_SELF_KEY)).thenAnswer { throw TestAppError("key store") }
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenAnswer { throw TestAppError("key store") }
 
         assertIs<TestAppError>(sut.deleteProfile().exceptionOrNull())
 
