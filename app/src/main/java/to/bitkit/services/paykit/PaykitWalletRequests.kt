@@ -73,6 +73,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.UUID
 import java.util.WeakHashMap
@@ -237,6 +238,11 @@ class PaykitWalletRequests internal constructor(
         /** Paykit's code for a send it can't tell the end of: the request may still go out. */
         private const val MAYBE_SENT = "maybe_sent"
 
+        private const val MAYBE_CREDITED = "maybe_credited"
+
+        /** Paykit's codes for a credit it can't tell to be safe, which only a shop operator should confirm. */
+        private val UNCONFIRMED_CREDIT_CODES = setOf(MAYBE_CREDITED, "settlement_bucket_full")
+
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status {
             // Paid stays paid: a request paid without a proof is cancelled at the payer, which undoes no payment.
             if (current == PaykitSentRequest.Status.PAID) return current
@@ -400,6 +406,12 @@ class PaykitWalletRequests internal constructor(
 
     // When each receipt was first asked for again, by the record it is in.
     private val receiptsAskedAtMs = ConcurrentHashMap<String, Long>()
+
+    // The records Paykit couldn't say whether to credit, each as it read then, with the wallet that was asked.
+    private val unconfirmedCredits = ConcurrentHashMap<String, UnconfirmedCredit>()
+
+    // Only what was answered since the wallet last reconciled counts.
+    private val reconciliations = AtomicInteger()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -2252,7 +2264,11 @@ class PaykitWalletRequests internal constructor(
         // The orders follow their records first, so a payment credited next finds its own.
         var isChanged = follow(records, wallet, decided)
         var isStale = false
+        // Both from before the asks, as either can change while one is under way.
+        val reconciliation = reconciliations.get()
+        val isReadWhole = lastRead?.wallet === wallet
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
+            .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { record ->
                 runSuspendCatching { wallet.confirmPayment(record.record, null) }.also {
                     keepChecked(it.getOrNull(), record, wallet)
@@ -2261,6 +2277,8 @@ class PaykitWalletRequests internal constructor(
                     onStoreChanged()
                 }.onFailure {
                     onCallFailed(it, readsNow = false)
+                    val asked = UnconfirmedCredit(WeakReference(wallet), record.creditState(), reconciliation)
+                    leaveUnconfirmed(it, record.record, asked, isReadWhole)
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
                         context = TAG
@@ -2270,12 +2288,15 @@ class PaykitWalletRequests internal constructor(
         // A recurring request is credited by Billing Period, each with its own record (host guide, "Selling with a
         // request").
         records.filter { it.recurring }.flatMap { request -> request.periods.filter { it.paid && !it.credited } }
+            .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { period ->
                 runSuspendCatching { wallet.confirmPayment(period.record, null) }.onSuccess {
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
                     onCallFailed(it, readsNow = false)
+                    val asked = UnconfirmedCredit(WeakReference(wallet), period.creditState(), reconciliation)
+                    leaveUnconfirmed(it, period.record, asked, isReadWhole)
                     Logger.warn(
                         "Failed to credit a subscription's period: '${PaykitWalletService.describe(it)}'",
                         context = TAG,
@@ -2290,6 +2311,31 @@ class PaykitWalletRequests internal constructor(
         if (isChanged) notifyChanged()
         keepMissedReceipts(current, wallet)
         closePaidOutside(wallet, current)
+    }
+
+    // What a later read can show otherwise of a record whose payment arrived. Kotlin compares byte arrays by identity,
+    // so two reads of a record never compare equal as a whole.
+    private fun PayeeRequest.creditState() = listOf(status, attemptId, amount, stoppedBy, divergent)
+
+    private fun PeriodView.creditState() = listOf(details.size)
+
+    private fun isLeftUnconfirmed(record: ByteArray, state: List<Any?>, wallet: NativeWallet): Boolean {
+        val left = unconfirmedCredits[record.toHex()] ?: return false
+        return left.wallet.get() === wallet && left.state == state && left.reconciliation == reconciliations.get()
+    }
+
+    // These answers show the payment as received but unconfirmed and ask nothing (host guide, "Crediting a payment
+    // exactly once"), so they aren't asked for again until the record changes or the wallet opens anew. Any other is,
+    // by every read. So is maybe_credited while records are still to be listed, as listing them can lift it.
+    private fun leaveUnconfirmed(error: Throwable, record: ByteArray, asked: UnconfirmedCredit, isReadWhole: Boolean) {
+        val code = error.walletFailure()?.code()
+        if (code !in UNCONFIRMED_CREDIT_CODES || code == MAYBE_CREDITED && !isReadWhole) return
+        unconfirmedCredits[record.toHex()] = asked
+    }
+
+    /** Paykit finished reconciling the wallet, which can lift maybe_credited: each credit is asked about once more. */
+    fun onReconciled() {
+        reconciliations.incrementAndGet()
     }
 
     /**
@@ -2635,6 +2681,12 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
+
+private class UnconfirmedCredit(
+    val wallet: WeakReference<NativeWallet>,
+    val state: List<Any?>,
+    val reconciliation: Int,
+)
 
 /** The ways [request] can be paid now, whether it is a one-time request or a Billing Period of a subscription. */
 suspend fun PaykitWalletRequests.destinationsOf(request: PaykitIncomingRequest): List<PaykitDestination> =
