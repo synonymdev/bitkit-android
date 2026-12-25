@@ -348,6 +348,8 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             isReconciled = { true },
             isAppOnScreen = isAppOnScreen,
         )
+            deletedContacts = { emptySet() },
+            contacts = { emptyList() },
 
     private fun allowances() = PaykitWalletAllowances(
         wallet = { wallet },

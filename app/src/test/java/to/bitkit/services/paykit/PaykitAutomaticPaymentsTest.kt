@@ -109,6 +109,8 @@ class PaykitAutomaticPaymentsTest {
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
+    private var deleted = emptySet<String>()
+    private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private val passing by lazy {
         listOf(
             WalletException.NeedsUser(failure("identity_unconfirmed")),
@@ -2245,3 +2247,5 @@ class PaykitAutomaticPaymentsTest {
 
     private fun file(name: String) = File(folder.root, "$name.json")
 }
+        deletedContacts = { deleted },
+        contacts = { readContacts() },

@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.App
 import to.bitkit.async.appScope
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMs
@@ -83,6 +84,10 @@ class PaykitAutomaticPayments internal constructor(
     /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
     private val isReconciled: (NativeWallet) -> Boolean,
     private val isAppOnScreen: Flow<Boolean>,
+    /** Whom the user deleted from the contacts of the wallet's identity, see `PubkyStoreData.deletedContacts`. */
+    private val deletedContacts: suspend (NativeWallet) -> Set<String>,
+    /** The contacts of the wallet, as its allow list was last read for their payment lists. */
+    private val contacts: suspend (NativeWallet) -> List<String>,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -148,6 +153,8 @@ class PaykitAutomaticPayments internal constructor(
         journal: PaykitAllowanceJournal,
         lightningRepo: Lazy<LightningRepo>,
         settingsStore: SettingsStore,
+        pubkyStore: PubkyStore,
+        contactLists: Lazy<PaykitContactLists>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().payingWallet },
@@ -160,6 +167,10 @@ class PaykitAutomaticPayments internal constructor(
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
+        deletedContacts = { wallet ->
+            pubkyStore.data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()
+        },
+        contacts = { contactLists.get().contacts(it) },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
