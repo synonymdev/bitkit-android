@@ -2520,6 +2520,8 @@ class PaykitWalletService @Inject constructor(
         reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
         accountLoss.onReconciled(wallet, read.generation)
         requests.get().notifyChanged()
+        // What follows the next read asks about the credits that waited for this, so it doesn't wait for news.
+        feedReads.trySend(Unit)
     }
 
     /** A read of the feed, for what follows it. [number] counts the reads in the order they began. */

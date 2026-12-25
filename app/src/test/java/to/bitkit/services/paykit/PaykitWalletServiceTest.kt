@@ -6003,7 +6003,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubStoreFiles()
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
-        stubReads(wallet) { report(generation = 2uL) }
+        var reads = 0
+        stubReads(wallet) {
+            reads++
+            report(generation = 2uL)
+        }
         whenever(wallet.feedWait(any())).doSuspendableAnswer {
             delay(it.getArgument<Int>(0).seconds)
             FeedWake.QUIET
@@ -6017,12 +6021,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(5.seconds)
         assertFalse(service.isReconciledSinceLoss(wallet))
         verify(requests).onReconciled()
+        assertEquals(1, reads)
+
+        advanceTimeBy(1.minutes)
+        assertTrue(service.isReconciledSinceLoss(wallet))
+        // What couldn't be credited before is asked about again, with another read right away.
+        verify(requests, times(2)).onReconciled()
+        assertEquals(3, reads)
 
         advanceTimeBy(10.minutes)
-        assertTrue(service.isReconciledSinceLoss(wallet))
         verifyBlocking(wallet, times(2)) { reconcile() }
-        // What couldn't be credited before is asked about again.
-        verify(requests, times(2)).onReconciled()
     }
 
     @Test
