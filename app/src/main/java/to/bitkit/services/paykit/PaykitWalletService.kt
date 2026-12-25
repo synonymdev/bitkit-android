@@ -2744,8 +2744,11 @@ class PaykitWalletService @Inject constructor(
         requests.get().expireReads()
     }
 
-    /** Lets Paykit ask how its open payments ended and handles what it learned. Null when it couldn't ask. */
-    private suspend fun resumePayments(wallet: NativeWallet): List<PaymentOutcome>? {
+    /**
+     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
+     * of, now or before, as it says so only once for each, to whichever call asks first. Null when it couldn't ask.
+     */
+    private suspend fun resumePayments(wallet: NativeWallet): Set<String>? {
         letListsBeRead(wallet)
         return runSuspendCatching {
             val outcomes = try {
@@ -2758,8 +2761,9 @@ class PaykitWalletService @Inject constructor(
                 // one call at a time.
                 sendQueued()
             }
+            val uncertain = outcomes.filterIsInstance<PaymentOutcome.Uncertain>().map { it.attemptId }
             // The payment method tells nothing once the node stopped under it.
-            outcomes.takeIf { isNodeRunning() }
+            (requests.get().uncertainPayments() + uncertain).takeIf { isNodeRunning() }
         }.onFailure {
             // A wallet shut down under the resume has no feed left to read.
             if (it is WalletException.Closed) throw it

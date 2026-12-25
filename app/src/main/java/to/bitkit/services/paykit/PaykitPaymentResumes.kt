@@ -1,7 +1,6 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.PaymentEntry
-import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -66,15 +65,15 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
     }
 
     /**
-     * Has Paykit ask by [resume], one call at a time, which gives what it learned, null when it couldn't ask. [wallet]
-     * names the wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that
-     * fails. [wholeReads] counts the reads that got to the end of its feed.
+     * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, also before, null
+     * when it couldn't ask. [wallet] names the wallet, also when it is closed and opened again, and [payments] reads
+     * what it keeps, null when that fails. [wholeReads] counts the reads that got to the end of its feed.
      */
     suspend fun run(
         wallet: Any,
         payments: suspend () -> List<PaymentEntry>?,
         wholeReads: StateFlow<Long>,
-        resume: suspend () -> List<PaymentOutcome>?,
+        resume: suspend () -> Set<String>?,
     ) {
         val seen = news.first { !it.isPaying }
         Watch(wallet, payments, wholeReads, resume, seen).run()
@@ -84,17 +83,19 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         private val wallet: Any,
         private val payments: suspend () -> List<PaymentEntry>?,
         private val wholeReads: StateFlow<Long>,
-        private val resume: suspend () -> List<PaymentOutcome>?,
+        private val resume: suspend () -> Set<String>?,
         private var seen: PaykitPaymentNews,
     ) {
         // The payments still open, null while they aren't known, which counts as open.
         private var open: Set<String>? = emptySet()
         private val hasOpen: Boolean get() = open?.isEmpty() != true
 
-        // The whole reads there were when Paykit called a payment uncertain, until it is asked after the next one: it
-        // repeats no payment while a message of the payee waits to be read. It tells that only once, so a later answer
-        // without it changes nothing while a payment is open.
+        // The whole reads there were when Paykit couldn't tell of a payment, until it is asked after the next one: it
+        // repeats no payment while a message of the payee waits to be read.
         private var uncertainSince: Long? = null
+
+        // The open ones it couldn't tell of when it was asked last.
+        private var uncertain: Set<String> = emptySet()
 
         suspend fun run() {
             var pause = FIRST_PAUSE
@@ -120,22 +121,29 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
 
         private fun isReadSince(reads: Long): Boolean = uncertainSince.let { it != null && reads > it }
 
-        // Only with [awaitsRead] the next whole read asks again. A payment can stay uncertain for another reason, and
-        // that must not have Paykit go through all of them after every read.
+        // Only with [awaitsRead], or for one that is new among them, the next whole read asks again. A payment can stay
+        // uncertain for another reason, and that must not have Paykit go through all of them after every read.
         private suspend fun ask(awaitsRead: Boolean) {
             val reads = wholeReads.value
-            val outcomes = resume()
-            val entries = if (outcomes != null) payments() else null
+            val named = resume()
+            val entries = if (named != null) payments() else null
             open = entries?.open()
+            if (entries == null) {
+                // What failed after a read is made up for after the next one.
+                uncertainSince = uncertainSince?.let { reads }
+                return
+            }
+            val before = uncertain
+            uncertain = named.orEmpty() intersect open.orEmpty()
             uncertainSince = when {
-                !hasOpen -> null
-                awaitsRead && outcomes.orEmpty().any { it is PaymentOutcome.Uncertain } -> reads
+                uncertain.isEmpty() -> null
+                awaitsRead || !before.containsAll(uncertain) -> reads
                 else -> uncertainSince?.takeIf { it == reads }
             }
             val now = news.value
             // A payment that began meanwhile may be missing in what was read, and Paykit may lack a result that came
             // after it asked.
-            if (hasOpen || now.begun != seen.begun || entries.orEmpty().any { it.isBehind(now.results) }) return
+            if (hasOpen || now.begun != seen.begun || entries.any { it.isBehind(now.results) }) return
             settled = Settled(wallet, now.payments)
         }
 

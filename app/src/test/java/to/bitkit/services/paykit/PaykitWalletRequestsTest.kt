@@ -4369,6 +4369,16 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a payment paykit can't tell of stays one after a restart, until its end is told`() = runTest {
+        whenever(wallet.payments()).thenReturn(emptyList())
+        sut.handleOutcomes(listOf(PaymentOutcome.Uncertain("first"), PaymentOutcome.Uncertain("second")), wallet)
+        sut.handleOutcomes(listOf(PaymentOutcome.Pending("first"), PaymentOutcome.Paid("second", "message")), wallet)
+
+        assertEquals(setOf("first"), sut.uncertainPayments())
+        assertEquals(setOf("first"), createSut().uncertainPayments())
+    }
+
+    @Test
     fun `no outcomes reads no payments`() = runTest {
         sut.handleOutcomes(emptyList(), wallet)
 
