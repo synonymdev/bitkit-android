@@ -520,6 +520,33 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a step that needs the wallet doesn't wait for a retry nobody answers, and goes on with its request`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.start()).thenReturn(true)
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        assertFalse(retry.isCompleted)
+
+        val step = async { sut.openPaykitWallet() }
+        runCurrent()
+
+        assertTrue(retry.isCompleted)
+        assertEquals(true, retry.await().getOrThrow(), "Nothing went wrong with it")
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+        verify(ringSignIn, never()).cancel()
+        assertTrue(sut.isWaitingForRing.value)
+        assertFalse(step.isCompleted)
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, step.await().getOrThrow())
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
     fun `a step that needs the wallet opens it once the user is back from ring`() = test {
         whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
         whenever(paykitWalletService.start()).thenReturn(true)
