@@ -6173,8 +6173,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val closed = Result.failure<LocalSigner>(WalletException.Closed())
             val started = Result.success(NEW_SIGNER)
             for ((index, end) in ends.withIndex()) {
-                assertEquals(false, startCutShortBy(closed, end).getOrThrow(), "failed $index")
-                assertEquals(false, startCutShortBy(started, end).getOrThrow(), "started $index")
+                assertEquals(false, startCutShortBy(closed, end = end).getOrThrow(), "failed $index")
+                assertEquals(false, startCutShortBy(started, end = end).getOrThrow(), "started $index")
             }
 
             assertIs<WalletException.Closed>(startCutShortBy(closed) { it.shutdown() }.exceptionOrNull())
