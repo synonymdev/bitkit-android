@@ -1876,7 +1876,8 @@ class PaykitWalletRequests internal constructor(
     ): PaykitSentRequest {
         val sent = runSuspendCatching { wallet.sendRequest(peer, draft) }
             .getOrElse { return lookedUp(order, it, wallet, watch) }
-        onStoreChanged()
+        // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
+        if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true) else onStoreChanged()
 
         // A payment to the request's own address may have been found meanwhile, which stays.
         fun PaykitSentRequest.sent() = copy(

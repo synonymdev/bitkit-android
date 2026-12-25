@@ -3251,6 +3251,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request Paykit keeps for later is listed as being sent, and the feed is read at once for it`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenReturn(
+            SentRequest("msg", MessageDelivery.Kept(ByteArray(1)), RequestId(PAYER_BYTES, HASH)),
+            SentRequest("next", MessageDelivery.Queued(1uL, null), RequestId(PAYER_BYTES, OTHER_HASH)),
+        )
+
+        val kept = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+
+        assertEquals(PaykitSentRequest.Status.SENDING, kept.status)
+        assertEquals(listOf(kept), orders.load())
+        assertEquals(listOf(true), messagesLeft, "No pass sends it before the feed was read")
+
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+        assertEquals(listOf(true), messagesLeft, "A queued one goes out with a pass")
+    }
+
+    @Test
     fun `a request that may no longer be kept leaves no order and never reaches Paykit`() = runTest {
         val changes = changesSeen()
 

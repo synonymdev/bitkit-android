@@ -9,6 +9,7 @@ import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.DispatchAlarm
+import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.RecurringRequest
@@ -147,6 +148,17 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.identity()).thenReturn(ByteArray(32) { 6 })
         sut.refresh()
         assertNull(sut.entries.value?.single()?.limits, "They are that identity's")
+    }
+
+    @Test
+    fun `a proposal Paykit keeps for later is no failure, and the feed is read at once to send it`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", MessageDelivery.Kept(ByteArray(1))))
+
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
+
+        assertEquals(listOf(true), messagesLeft, "No pass sends it before the feed was read")
     }
 
     @Test

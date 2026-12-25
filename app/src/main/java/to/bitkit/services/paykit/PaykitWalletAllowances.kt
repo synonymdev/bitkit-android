@@ -6,6 +6,7 @@ import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.LimitPeriod
+import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PerPaymentRange
 import com.synonym.paykit.PeriodLimit
@@ -382,6 +383,8 @@ class PaykitWalletAllowances internal constructor(
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         try {
             val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
+            // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
+            if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
             // The proposal went out, so a failure to keep its limits never fails it.
             runSuspendCatching {
                 limitsMutex.withLock {
