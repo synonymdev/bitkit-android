@@ -53,6 +53,7 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.usdtFormatAmount
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import to.bitkit.R
@@ -94,6 +95,8 @@ import to.bitkit.ui.components.UsdtAmountHeader
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.usdtOverviewAmount
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarnings
 import to.bitkit.ui.screens.scanner.QrScanningScreen
 import to.bitkit.ui.screens.wallets.send.HourglassAnimation
 import to.bitkit.ui.shared.UiConstants
@@ -130,7 +133,7 @@ internal fun UsdtPaymentContent(
     isScannedAmount: Boolean = false,
     isPaymentRequest: Boolean = false,
     paymentRequestNote: String? = null,
-    isRequestHeldAfterRestore: Boolean = false,
+    requestWarnings: ImmutableList<PaymentRequestWarning> = persistentListOf(),
     isMerchantRequest: Boolean = false,
     contact: PubkyProfile? = null,
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
@@ -255,7 +258,7 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
-                isRequestHeldAfterRestore = isRequestHeldAfterRestore,
+                requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
                 completed = completed,
@@ -269,7 +272,7 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
-                isRequestHeldAfterRestore = isRequestHeldAfterRestore,
+                requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
                 completed = completed,
@@ -623,7 +626,7 @@ private fun UsdtConfirmation(
     state: UsdtSendState,
     isPaymentRequest: Boolean,
     paymentRequestNote: String?,
-    isRequestHeldAfterRestore: Boolean,
+    requestWarnings: ImmutableList<PaymentRequestWarning>,
     contact: PubkyProfile?,
     onConfirm: () -> Unit,
     completed: Boolean,
@@ -654,13 +657,7 @@ private fun UsdtConfirmation(
                 ) {
                     if (!state.busy && !completed) onEditAmount()
                 }
-                if (isRequestHeldAfterRestore && !showDetails) {
-                    BodyM(
-                        text = stringResource(R.string.wallet__payment_request_held_after_restore),
-                        color = Colors.White64,
-                        modifier = Modifier.testTag("PaymentRequestHeldAfterRestore")
-                    )
-                }
+                if (requestWarnings.isNotEmpty() && !showDetails) PaymentRequestWarnings(requestWarnings)
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (!showDetails) {
                         PaymentReviewIllustration(

@@ -5,6 +5,8 @@ import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,6 +34,7 @@ import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import kotlin.test.assertEquals
@@ -207,6 +210,26 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         assertEquals<List<Pair<String, List<PaykitDestination>?>>>(listOf(payable(2).key to ways), shown)
         assertNull(stored)
+    }
+
+    @Test
+    fun `a payment that needs a warning waits in the list, and opens only from its reminder`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        whenever(requests.duePayments()).thenReturn(listOf(due(1uL)))
+        val sinceLoss = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
+        val inDoubt = listOf(destination().copy(confirmations = listOf(sinceLoss)))
+        whenever(requests.periodDestinations(any())).thenReturn(inDoubt)
+        val sut = presenter()
+        val shown = mutableListOf<String>()
+
+        sut.presentNext({ true }) { request, _ -> shown += request.key }
+        assertEquals(listOf(payable().key), shown)
+        assertEquals(2, sut.payableCount.first())
+
+        sut.open(due(1uL).key)
+        sut.presentNext({ true }) { request, _ -> shown += request.key }
+        assertEquals(listOf(payable().key, due(1uL).key), shown)
     }
 
     @Test

@@ -18,6 +18,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
@@ -77,7 +78,7 @@ data class PaykitAllowance(
     val isAllower: Boolean get() = role == Role.ALLOWER
 
     /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
-    private val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
+    val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
 
     val canEnd: Boolean
         get() = when (lifecycle) {
@@ -183,19 +184,36 @@ data class PaykitAllowanceState(
     val startedAtMs: Map<String, Long?> = emptyMap(),
     /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
     val manualRequests: Set<String> = emptySet(),
+    /**
+     * When a contact was last known to be deleted or blocked, by public key: each Allowance with them that began by
+     * then starts anew, also one Paykit can't read until later.
+     */
+    val goneAtMs: Map<String, Long> = emptyMap(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts again only now. A new one starts with its
-     * acceptance: what its contact asked for after it can come in the same read.
+     * acceptance: what its contact asked for after it can come in the same read. One the contact accepted counts as
+     * accepted after their removal only once their clock can't have been ahead, also where it was kept as the start.
      */
-    fun startOf(allowance: PaykitAllowance): Long? =
-        if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+    fun startOf(allowance: PaykitAllowance): Long? {
+        val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+        val goneAt = goneAtMs[allowance.counterparty] ?: return start
+        val isByTheirClock = allowance.isProposedByMe && start == allowance.acceptedAtMs
+        val aheadMs = if (isByTheirClock) CLOCK_TOLERANCE.inWholeMilliseconds else 0L
+        return start?.takeIf { it > goneAt + aheadMs }
+    }
 
     /** Whether [allowance] started and goes on, see [startOf]. */
-    fun isPaying(allowance: PaykitAllowance): Boolean = startedAtMs[allowance.id] != null
+    fun isPaying(allowance: PaykitAllowance): Boolean =
+        startedAtMs[allowance.id] != null && startOf(allowance) != null
 
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
+
+    companion object {
+        /** How far ahead of this phone's clock Paykit lets a contact's be. */
+        private val CLOCK_TOLERANCE = 5.minutes
+    }
 }
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */

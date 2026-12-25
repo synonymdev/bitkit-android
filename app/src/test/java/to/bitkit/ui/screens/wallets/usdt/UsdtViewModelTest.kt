@@ -1186,7 +1186,7 @@ class UsdtViewModelTest : BaseUnitTest() {
     fun `a paykit payment that changed since its review drops the quote without a message`() = test {
         settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
         val viewModel = createViewModel()
-        viewModel.sendPayment = { throw PaykitPaymentChangedError() }
+        viewModel.sendPayment = { throw PaykitPaymentChangedError(leavesReview = false) }
         viewModel.quote(quote.recipient, "1", quote.destination).join()
 
         viewModel.confirm().join()
@@ -1194,6 +1194,20 @@ class UsdtViewModelTest : BaseUnitTest() {
         assertNull(viewModel.state.value.quote)
         assertNull(viewModel.state.value.error)
         assertTrue(viewModel.state.value.canQuote)
+    }
+
+    @Test
+    fun `a paykit payment that ended its review asks for no new quote on the way out`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { throw PaykitPaymentChangedError(leavesReview = true) }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+
+        assertNull(viewModel.state.value.quote)
+        assertNull(viewModel.state.value.error)
+        assertFalse(viewModel.state.value.canQuote)
     }
 
     @Test

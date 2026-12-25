@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
@@ -208,6 +209,15 @@ interface PaykitEnrollmentSteps<W> {
 
     /** Signs again as [signerId], and returns the signer this device is from now on. */
     suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner
+
+    /** Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well. */
+    suspend fun startAccountAgain(
+        identitySecret: ByteArray,
+        signerId: ByteArray,
+        dispatchOrigin: String,
+        loss: AccountLoss?,
+    ): LocalSigner
+
     suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
     suspend fun complete(reference: ByteArray): W
 
@@ -283,6 +293,13 @@ class PaykitSdkEnrollmentSteps(
 
     override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray) =
         host.restoreOwnSigner(identitySecret, signerId)
+
+    override suspend fun startAccountAgain(
+        identitySecret: ByteArray,
+        signerId: ByteArray,
+        dispatchOrigin: String,
+        loss: AccountLoss?,
+    ) = host.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss)
 
     override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) =
         enrollment.acceptApproval(reference, identity, claim)
@@ -383,7 +400,11 @@ class PaykitEnrollmentFlow<W>(
             if (it !is WalletException.NotSigner) throw it
             Logger.info("Left the signer of a restored Paykit app to another installation", context = TAG)
         }
-        // Read again: the marker of a wallet closed meanwhile may be gone, or a newer enrollment's.
+        endSignerRestore(state)
+    }
+
+    // Read again: the marker of a wallet closed meanwhile may be gone, or a newer enrollment's.
+    private suspend fun endSignerRestore(state: PaykitEnrollmentState) {
         val current = stateStore.load()?.takeIf { it.reference == state.reference } ?: return
         stateStore.save(current.withSigner())
     }
@@ -425,6 +446,32 @@ class PaykitEnrollmentFlow<W>(
                 is WalletException.Storage -> if (it.failure is StorageException.InUse) giveBackSignerRestore()
             }
         }.getOrThrow()
+        keep(signer, publicKey)
+    }
+
+    /**
+     * Starts the account of [identity] again at the server that lost it, for [loss] as Paykit told it, and saves the ID
+     * it signs by from then on. Until then it signed by the ID a restored app still waits for, or else by the saved
+     * one. Without any, Paykit would take signing over from another installation, so this starts nothing and fails with
+     * [WalletException.SignerRestoreRequired].
+     */
+    suspend fun startAccountAgain(
+        identity: String,
+        identitySecret: ByteArray,
+        dispatchOrigin: String,
+        loss: AccountLoss?,
+    ) {
+        val restored = stateStore.load()?.takeIf { it.isFor(identity) && it.missingSignerId != null }
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        val signerId = restored?.missingSignerId?.fromHex()
+            ?: walletBackup.load().signerId(publicKey)
+            ?: throw WalletException.SignerRestoreRequired()
+        keep(steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss), publicKey)
+        // It signs here now, so nothing is left to bring back for the restored app.
+        if (restored != null) endSignerRestore(restored)
+    }
+
+    private suspend fun keep(signer: LocalSigner, publicKey: ByteArray) {
         saveSignerId(publicKey, signer.signerId)
         // An app that was cut off learns it from its own feed, Bitkit's too, which is then enrolled again.
         if (signer.cutOff.isNotEmpty() || signer.recordsReplaced) {

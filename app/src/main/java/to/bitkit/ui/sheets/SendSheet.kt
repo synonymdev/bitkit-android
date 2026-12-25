@@ -273,12 +273,19 @@ internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
+private fun NavDestination.isOtherReview(): Boolean =
+    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() ||
+        hasRoute<SendRoute.WithdrawConfirm>() || hasRoute<SendRoute.WithdrawError>()
+
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
     send.hardwareWalletId.takeIf { send.session == session }
 
 /** Shows the review, ready for a swipe also when a payment link opens it over the one that was swiped. */
 internal fun NavController.navigateToSendConfirm() {
+    leaveSendApproval()
+    // A contact's USDT payment, QuickPay and a withdrawal have their own screen, whose place this one takes.
+    if (currentDestination?.isOtherReview() == true) return replaceSendConfirmation(SendRoute.Confirm)
     returnToSendConfirm()
     navigateTo(SendRoute.Confirm)
 }
@@ -306,25 +313,66 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-/** Shows [route] in place of the confirmation there is, so Back never returns to its stale terms. */
+/** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 internal fun NavController.replaceSendConfirmation(route: SendRoute) {
-    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+    val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
-internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
+/** Goes back to Amount of the same send, as the user left it, or opens it when the send began at its review. */
+internal fun NavController.returnToSendAmount(startDestination: SendRoute) {
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
-    val coversApproval = currentDestination?.let { it.isPaymentReview() && !it.hasRoute<SendRoute.Confirm>() } == true
-    navigateTo(SendRoute.Amount) {
-        if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
-            // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
-            popUpTo(graph.id)
-        } else if (coversApproval) {
-            // Another send's PIN or signing, which Back never returns to.
-            popUpTo<SendRoute.Confirm> { inclusive = true }
-        }
+    navigateToSendAmount(startDestination)
+}
+
+/** Opens Amount of a new send in place of the one before it, whose amount it never shows. */
+internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
+    leaveSendApproval()
+    if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
+        // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
+        navigateTo(SendRoute.Amount) { popUpTo(graph.id) }
+    } else {
+        replaceSendConfirmation(SendRoute.Amount)
     }
+}
+
+/** Shows [route] in place of the review, PIN or signing of the send before it. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute) {
+    leaveSendApproval()
+    // QuickPay that is shown takes the next payment itself.
+    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    if (route == SendRoute.QuickPay) leavePayableScreens()
+    replaceSendConfirmation(route)
+}
+
+/** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
+private fun NavController.leavePayableScreens() {
+    while (popBackStack(SendRoute.Amount, inclusive = true)) Unit
+    while (popBackStack(SendRoute.Confirm, inclusive = true)) Unit
+    while (popBackStack(SendRoute.UsdtReview, inclusive = true)) Unit
+    while (popBackStack<SendRoute.Error>(inclusive = true)) Unit
+}
+
+private fun NavController.leaveSendApproval() {
+    val shown = currentDestination ?: return
+    when {
+        // Every other Savings payment waits for as long as a pending one asks for an approval.
+        shown.hasRoute<SendRoute.Pending>() ->
+            currentBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+
+        shown.hasRoute<SendRoute.RecoveryPinCheck>() -> cancelRecoveryPinCheck()
+        shown.hasRoute<SendRoute.PinCheck>() || shown.hasRoute<SendRoute.HardwareSign>() -> popBackStack()
+        shown.hasRoute<SendRoute.FeeRate>() || shown.hasRoute<SendRoute.FeeCustom>() ||
+            shown.hasRoute<SendRoute.AddTag>() -> popBackStack(SendRoute.Confirm, inclusive = false)
+    }
+}
+
+/** Leaves the PIN of a pending payment, whose retry waits for an answer and ends with this one. */
+private fun NavController.cancelRecoveryPinCheck() {
+    previousBackStackEntry?.savedStateHandle?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
+    popBackStack()
 }
 
 internal fun NavController.navigateToSendPending(route: SendRoute.Pending) {
@@ -508,9 +556,10 @@ fun SendSheet(
             }
             LaunchedEffect(hwSendViewModel, navController) {
                 hwSendViewModel.results.collect { result ->
-                    if (result.isPending) {
+                    when {
+                        appViewModel.tellReplacedHardwareSend(result) -> Unit
                         // Paykit asks for the transaction by its ID until the network knows it.
-                        navController.navigateToSendPending(
+                        result.isPending -> navController.navigateToSendPending(
                             SendRoute.Pending(
                                 paymentHash = result.txId,
                                 amount = result.amountSats.toLong(),
@@ -519,8 +568,7 @@ fun SendSheet(
                                 isOnchain = true,
                             )
                         )
-                    } else {
-                        showHardwareSuccess(result.txId, result.amountSats, result.walletId)
+                        else -> showHardwareSuccess(result.txId, result.amountSats, result.walletId)
                     }
                     hwSendViewModel.completeBroadcast()
                 }
@@ -529,6 +577,7 @@ fun SendSheet(
                 appViewModel.sendEffect.collect {
                     when (it) {
                         is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(startDestination)
+                        is SendEffect.ReturnToAmount -> navController.returnToSendAmount(startDestination)
                         is SendEffect.NavigateToAddress -> navController.navigateTo(SendRoute.Address)
                         is SendEffect.NavigateToScan -> navController.navigateTo(SendRoute.QrScanner)
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
@@ -554,8 +603,8 @@ fun SendSheet(
                             }
                         }
 
-                        is SendEffect.NavigateToQuickPay -> navController.navigateTo(SendRoute.QuickPay)
-                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateTo(
+                        is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
+                        is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
                             SendRoute.WithdrawConfirm
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
@@ -843,7 +892,7 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     WithdrawConfirmScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { if (!navController.popBackStack()) appViewModel.hideSheet() },
                         onConfirm = { appViewModel.onConfirmWithdraw() },
                     )
                 }
@@ -872,14 +921,9 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.RecoveryPinCheck> {
-                    val cancel = {
-                        navController.previousBackStackEntry?.savedStateHandle
-                            ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, false)
-                        navController.popBackStack()
-                    }
-                    BackHandler(onBack = { cancel() })
+                    BackHandler { navController.cancelRecoveryPinCheck() }
                     SendPinCheckScreen(
-                        onBack = { cancel() },
+                        onBack = { navController.cancelRecoveryPinCheck() },
                         onSuccess = {
                             navController.previousBackStackEntry?.savedStateHandle
                                 ?.set(RECOVERY_PIN_CHECK_RESULT_KEY, true)
@@ -944,9 +988,7 @@ fun SendSheet(
                             },
                             onFallBackToConfirm = {
                                 if (appViewModel.fallBackFromQuickPay()) {
-                                    navController.navigateTo(SendRoute.Confirm) {
-                                        popUpTo<SendRoute.QuickPay> { inclusive = true }
-                                    }
+                                    navController.replaceSendConfirmation(SendRoute.Confirm)
                                 }
                             },
                             onShowError = { failure ->
@@ -1051,7 +1093,7 @@ fun SendSheet(
                             if (sendUiState.isInitialSubscriptionPayment) {
                                 R.string.subscriptions__first_payment_failed
                             } else {
-                                route.failureTitle(sendUiState.payMethod)
+                                route.failureTitle(sendUiState)
                             }
                         ),
                         message = if (sendUiState.isInitialSubscriptionPayment) {
@@ -1099,7 +1141,7 @@ fun SendSheet(
                             }
                             appViewModel.navigateToReportIssue(
                                 route.supportMessage(
-                                    paymentMethod = route.supportPaymentMethod(sendUiState.payMethod),
+                                    paymentMethod = route.supportPaymentMethod(sendUiState),
                                     routingCacheResetAttempted = routingCacheResetAttempted,
                                 )
                             )
@@ -1268,10 +1310,12 @@ enum class SendRetryRoute(val sendRoute: SendRoute) {
     QuickPay(SendRoute.QuickPay),
 }
 
-private fun SendRoute.Error.failureTitle(payMethod: SendMethod): Int {
+// With USDT, the state still has the wallet that was picked for bitcoin before.
+internal fun SendRoute.Error.failureTitle(state: SendUiState): Int {
+    if (state.paykitUsesUsdt) return R.string.wallet__send_error_tx_failed
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> R.string.wallet__send_instant_failed
-        SendRetryRoute.Amount, SendRetryRoute.Confirm -> when (payMethod) {
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> when (state.payMethod) {
             SendMethod.LIGHTNING -> R.string.wallet__send_instant_failed
             SendMethod.ONCHAIN -> R.string.wallet__send_error_tx_failed
         }
@@ -1287,22 +1331,23 @@ private fun SendRoute.Error.shouldResetRoutingCaches(routingCacheResetAttempted:
     ).shouldResetRoutingCaches(routingCacheResetAttempted)
 }
 
-private fun SendRoute.Error.supportPaymentMethod(sendPayMethod: SendMethod): SendMethod {
+internal fun SendRoute.Error.supportPaymentMethod(state: SendUiState): String {
+    if (state.paykitUsesUsdt) return "usdt"
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> SendMethod.LIGHTNING
-        SendRetryRoute.Amount, SendRetryRoute.Confirm -> sendPayMethod
-    }
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> state.payMethod
+    }.supportLabel()
 }
 
 private fun SendRoute.Error.supportMessage(
-    paymentMethod: SendMethod,
+    paymentMethod: String,
     routingCacheResetAttempted: Boolean,
 ): String {
     return buildString {
         appendLine("I need help with a failed send payment.")
         appendLine()
         appendLine("Failure type: $failureType")
-        appendLine("Payment method: ${paymentMethod.supportLabel()}")
+        appendLine("Payment method: $paymentMethod")
         appendLine("Routing cache reset attempted: ${if (routingCacheResetAttempted) "Yes" else "No"}")
         appendLine()
         appendLine("Payment request: ${paymentRequest?.takeIf { it.isNotBlank() } ?: "Unavailable"}")

@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.wallets.send
 
 import androidx.compose.runtime.Stable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.ActivityFilter
@@ -9,10 +10,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,6 +31,7 @@ import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -55,6 +59,8 @@ class SendPendingViewModel @Inject constructor(
 
     private var recoveryApproval: CompletableDeferred<Boolean>? = null
     private var recoveryPinOpened = false
+    private var recoveryPinJob: Job? = null
+    private var isNextApprovalDeclined = false
     private var isInitialized = false
 
     fun init(paymentHash: String, amount: Long) {
@@ -163,6 +169,7 @@ class SendPendingViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false) }
+        isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
                 val result = runSuspendCatching { retry(original, feeRateSatsPerVByte).getOrThrow() }
@@ -249,6 +256,7 @@ class SendPendingViewModel @Inject constructor(
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
+        isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
                 releaseExpired(attempt, requiresPin, useBiometrics)
@@ -260,8 +268,7 @@ class SendPendingViewModel @Inject constructor(
 
     private suspend fun releaseExpired(shown: OnchainSendAttempt, requiresPin: Boolean, useBiometrics: Boolean) {
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
-        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
-            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        val attempt = savedAttempt(shown)
         lightningRepo.releaseEndedOnchainSend(
             attempt = attempt,
             approveRelease = { approveRelease(it, requiresPin, useBiometrics) },
@@ -273,12 +280,17 @@ class SendPendingViewModel @Inject constructor(
             }
         }.onFailure { error ->
             Logger.warn("Could not release on-chain payment '${attempt.txid}'", error, context = TAG)
+            // An approval saved before it failed ends the retry now, not with its next check.
+            val saved = savedAttempt(attempt)
             _uiState.update {
                 it.copy(
                     isAbandoning = false,
+                    abandonableAttempt = saved,
                     abandonError = when (error) {
                         is CancellationException -> null
                         is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
+                        // The node stopped at the fee, before anything was saved or sent.
+                        is OnchainSendReviewInterruptedError -> AbandonError.SyncUnavailable
                         is OnchainSendAbandonPendingError -> AbandonError.ReleasePending
                         else -> AbandonError.MayStillConfirm
                     },
@@ -286,6 +298,10 @@ class SendPendingViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun savedAttempt(shown: OnchainSendAttempt): OnchainSendAttempt =
+        runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
 
     private suspend fun approveRelease(receipt: OnchainPreparedReceipt, requiresPin: Boolean, useBiometrics: Boolean) =
         withContext(Dispatchers.Main.immediate) {
@@ -315,7 +331,8 @@ class SendPendingViewModel @Inject constructor(
         recoveryPinOpened = false
         _uiState.update { it.copy(recoveryApproval = step) }
         try {
-            if (!answer.await()) throw CancellationException("Original payment retry cancelled")
+            val isApproved = !isNextApprovalDeclined && answer.await()
+            if (!isApproved) throw CancellationException("Original payment retry cancelled")
         } finally {
             if (recoveryApproval === answer) {
                 recoveryApproval = null
@@ -328,8 +345,22 @@ class SendPendingViewModel @Inject constructor(
         recoveryApproval?.complete(approved)
     }
 
+    /** Takes the answers of the PIN screen from [results], also while another payment covers this one. */
+    fun followRecoveryPin(results: SavedStateHandle) {
+        if (recoveryPinJob != null) return
+        recoveryPinJob = viewModelScope.launch {
+            results.getStateFlow<Boolean?>(RECOVERY_PIN_CHECK_RESULT_KEY, null).filterNotNull().collect {
+                // Removing the key would end this flow.
+                results[RECOVERY_PIN_CHECK_RESULT_KEY] = null
+                answerRecoveryPin(it)
+            }
+        }
+    }
+
+    /** Takes the PIN's answer. A decline ends the retry or release at any approval, also one it has yet to ask for. */
     fun answerRecoveryPin(approved: Boolean) {
-        if (_uiState.value.recoveryApproval == RecoveryApproval.Pin) answerRecoveryApproval(approved)
+        if (!approved) isNextApprovalDeclined = recoveryApproval == null
+        if (!approved || _uiState.value.recoveryApproval == RecoveryApproval.Pin) answerRecoveryApproval(approved)
     }
 
     fun useRecoveryPin() {
@@ -407,7 +438,7 @@ data class SendPendingUiState(
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
-            if (isPaykitSend) return isPaykitRetryOffered
+            if (isPaykitSend) return isPaykitRetryOffered && abandonableAttempt?.releaseApproved != true
             // A v0.1 request's send cannot be paid again; it resolves or is released instead.
             if (attempt.requestId != null) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))

@@ -1770,14 +1770,36 @@ class LightningServiceTest : BaseUnitTest() {
         assertEquals(listOf(original, large, small).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
     }
 
+    @Test
+    fun `release drops what it prepared at a fee too low to replace the original`() = test {
+        val original = releaseCoin("11", 50_000uL)
+        val prepared = stubRelease(
+            coins = listOf(original),
+            confirmedTxids = setOf(original.outpoint.txid),
+            miningFees = listOf(RELEASE_CANDIDATE_FEE, RELEASE_CANDIDATE_FEE + 1uL),
+            funds = { true },
+        )
+
+        sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
+
+        assertEquals(2, prepared.size)
+        verify(prepared.first()).destroy()
+        verify(prepared.last(), never()).destroy()
+    }
+
     private fun releaseCoin(byte: String, valueSats: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), valueSats)
 
-    /** Prepares a release from the coins it is handed, failing like a short wallet unless [funds] says they pay. */
+    /**
+     * Prepares a release from the coins it is handed, failing like a short wallet unless [funds] says they pay.
+     * Returns the ones it prepared so far, each at the next of the [miningFees].
+     */
     private fun stubRelease(
         coins: List<SpendableUtxo>,
         confirmedTxids: Set<String>,
+        miningFees: List<ULong> = listOf(RELEASE_CANDIDATE_FEE + 1_000uL),
         funds: (List<SpendableUtxo>) -> Boolean,
-    ) {
+    ): List<NativePreparedOnchainSend> {
+        val prepared = mutableListOf<NativePreparedOnchainSend>()
         whenever(node.onchainPayment()).thenReturn(onchainPayment)
         whenever(onchainPayment.listSpendableOutputs()).thenReturn(coins)
         whenever(node.listPayments()).thenReturn(
@@ -1786,13 +1808,15 @@ class LightningServiceTest : BaseUnitTest() {
         whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer { call ->
             val utxos = call.getArgument<List<SpendableUtxo>?>(3).orEmpty()
             if (!funds(utxos)) throw ServiceError.NodeNotSetup()
-            mock<org.lightningdevkit.ldknode.PreparedOnchainSend>().also {
+            mock<NativePreparedOnchainSend>().also {
                 whenever(it.txid()).thenReturn("66".repeat(32))
                 whenever(it.inputs()).thenReturn(utxos.map { utxo -> utxo.outpoint })
                 whenever(it.recipientAmountSats()).thenReturn(1_000uL)
-                whenever(it.miningFeeSats()).thenReturn(RELEASE_CANDIDATE_FEE + 1_000uL)
+                whenever(it.miningFeeSats()).thenReturn(miningFees.getOrElse(prepared.size) { miningFees.last() })
+                prepared += it
             }
         }
+        return prepared
     }
 
     private fun onchainPaymentDetails(coin: SpendableUtxo, confirmed: Boolean) = PaymentDetails(

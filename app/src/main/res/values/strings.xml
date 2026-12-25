@@ -689,6 +689,13 @@
     <string name="other__connection_issue_explain">It appears you’re disconnected, trying to reconnect...</string>
     <string name="other__connection_issues_explain">It appears you\’re disconnected. Please check your connection. Bitkit will try to reconnect every few seconds.</string>
     <string name="other__connection_issues_title"><![CDATA[<accent>Connection</accent>\nIssues]]></string>
+    <string name="other__contact_restart__continue">Restart</string>
+    <string name="other__contact_restart__nav_title">Restart Contact Payments</string>
+    <string name="other__contact_restart__open_ring">Open Pubky Ring</string>
+    <string name="other__contact_restart__success">Contact payments work again</string>
+    <string name="other__contact_restart__text">The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them.</string>
+    <string name="other__contact_restart__text_ring">The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contact payments\n<accent>stopped</accent>]]></string>
     <string name="other__high_balance__cancel">Learn More</string>
     <string name="other__high_balance__continue">Understood</string>
     <string name="other__high_balance__nav_title">High Balance</string>
@@ -1388,6 +1395,7 @@
     <string name="subscriptions__allowance_limit_title">Limit Reached</string>
     <string name="subscriptions__allowance_monthly_allowance">Monthly allowance</string>
     <string name="subscriptions__allowance_monthly_limit">Monthly limit</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit can no longer pay with this allowance. End it and set up a new one. Until then, every request asks you first.</string>
     <string name="subscriptions__allowance_no_contacts">Add a contact first. Allowances cover payment requests from your contacts.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} set up an allowance for you</string>
     <string name="subscriptions__allowance_offer_accepted_title">Allowance Added</string>
@@ -1424,7 +1432,7 @@
     <string name="subscriptions__allowances_empty_headline"><![CDATA[Set up\n<accent>allowances</accent>]]></string>
     <string name="subscriptions__allowances_paused_description">Your allowance records are older than ones this wallet has already used. Requests ask for your approval until you resume.</string>
     <string name="subscriptions__allowances_paused_ended_description">You may have ended some allowances after this backup. Check the list before you resume.</string>
-    <string name="subscriptions__allowances_paused_restore_description">This wallet was restored from a backup. Requests ask for your approval until you resume.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Requests ask for your approval until you resume.</string>
     <string name="subscriptions__allowances_paused_resume">Resume</string>
     <string name="subscriptions__allowances_paused_title">Automatic payments paused</string>
     <string name="subscriptions__cancel">Cancel</string>
@@ -1466,6 +1474,7 @@
     <string name="subscriptions__name_placeholder">Subscription name</string>
     <string name="subscriptions__ongoing">Ongoing</string>
     <string name="subscriptions__overview">Overview</string>
+    <string name="subscriptions__payment_before_loss">This payment may already have been made, or the subscription canceled. Later payments may have been made too. If you pay, the subscription goes on as before.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
     <string name="subscriptions__payment_due_title">Subscription Payment Due</string>
     <string name="subscriptions__payment_methods">Payment methods</string>
@@ -1788,6 +1797,7 @@
     <string name="wallet__payment_request">Payment Request</string>
     <string name="wallet__payment_request_accepted_methods">Accept payment in</string>
     <string name="wallet__payment_request_amount">Amount</string>
+    <string name="wallet__payment_request_before_loss">This may already be paid or canceled. Check before you pay.</string>
     <string name="wallet__payment_request_choose_recipient">Choose Recipient</string>
     <string name="wallet__payment_request_contact">Contact</string>
     <string name="wallet__payment_request_dismiss">Dismiss</string>
@@ -1910,11 +1920,11 @@
     <string name="wallet__send_paykit_no_route__description">This contact has no payment method Bitkit can use right now.</string>
     <string name="wallet__send_paykit_no_route__title">Can\'t pay this contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">An earlier withdrawal from your spending balance is still settling. Try again once it completes.</string>
-    <string name="wallet__send_pending__abandon">Cancel expired payment</string>
+    <string name="wallet__send_pending__abandon">Cancel payment</string>
     <string name="wallet__send_pending__abandon_checking">Checking the network. This can take up to 30 seconds.</string>
     <string name="wallet__send_pending__abandon_done">Payment cancelled. Its coins are back in your wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">This force transfer no longer needs this payment. Bitkit first checks the network, then sends its coins back to your wallet so it can never confirm. This costs a network fee.</string>
-    <string name="wallet__send_pending__abandon_note">This payment\'s request has ended. Bitkit first checks the network, then sends the payment\'s coins back to your wallet so the original payment can never confirm. This costs a network fee.</string>
+    <string name="wallet__send_pending__abandon_note">Bitkit first checks the network, then sends the payment\'s coins back to your wallet so the original payment can never confirm. This costs a network fee.</string>
     <string name="wallet__send_pending__abandon_pending">The cancellation was sent but is not confirmed yet. Open this payment again later to finish it.</string>
     <string name="wallet__send_pending__abandon_refused">This payment may still reach the network, so it cannot be cancelled.</string>
     <string name="wallet__send_pending__abandon_release">Send this payment\'s coins back to your wallet? Network fee: {fee} sats.</string>

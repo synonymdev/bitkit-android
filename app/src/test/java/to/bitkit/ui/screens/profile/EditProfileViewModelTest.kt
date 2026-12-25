@@ -17,6 +17,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -36,8 +37,12 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.utils.AppError
 import java.io.ByteArrayInputStream
 import kotlin.test.assertEquals
@@ -55,6 +60,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val isWalletPaused = MutableStateFlow(false)
+    private val paykitWalletService: PaykitWalletService = mock { on { isPaused } doReturn isWalletPaused }
     private val signIn = MutableStateFlow<PubkySignIn?>(null)
 
     @Test
@@ -714,6 +721,60 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paused phone says so instead of asking to confirm a deletion, and asks once it goes on here`() = test {
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        isWalletPaused.value = true
+
+        sut.showDeleteConfirmation()
+        advanceUntilIdle()
+
+        assertEquals(PAUSED_TOAST, toasts.single().testTag)
+        assertFalse(sut.uiState.value.showDeleteDialog)
+
+        isWalletPaused.value = false
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showDeleteDialog, "Only a tap asks")
+
+        sut.showDeleteConfirmation()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteDialog)
+        assertEquals(1, toasts.size)
+        verify(pubkyRepo, never()).deleteProfileWithSessionRetry(anyOrNull())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a deletion that finds the phone paused says so without the failure dialog, also when tried again`() = test {
+        val paused = pausedWalletError()
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
+            Result.failure(TestAppError("Offline")),
+            Result.failure(PaykitRequestsError.WalletPaused()),
+            Result.failure(paused),
+        )
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.deleteProfile()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+
+        sut.retryDeleteProfile()
+        advanceUntilIdle()
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        assertEquals(listOf<String?>(PAUSED_TOAST, PAUSED_TOAST), toasts.map { it.testTag })
+        assertFalse(sut.uiState.value.showDeleteFailureDialog)
+        assertFalse(sut.uiState.value.isDeleting)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a sign-out from a screen loaded before the deferred restore signs out the identity it restored`() = test {
         val sut = createSut(signIn = null)
         advanceUntilIdle()
@@ -876,6 +937,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         return EditProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            paykitWalletService = paykitWalletService,
         )
     }
 

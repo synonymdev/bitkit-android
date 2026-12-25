@@ -90,6 +90,8 @@ data class PaykitIncomingRequest(
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
+    /** Those of [unclearPeriods] in doubt only since the server lost the account, which the user can pay. */
+    val periodsBeforeLoss: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
     /** The ways to pay a subscription the payee accepts; empty when it takes any. */
@@ -119,7 +121,10 @@ data class PaykitIncomingRequest(
         CANCELLED,
         EXPIRED,
 
-        /** The payee may have canceled it since the backup this wallet was restored from. */
+        /**
+         * The payee may have canceled it since the backup this wallet was restored from, or it may have been paid or
+         * canceled before the server lost the account. The user can pay it, and the review says so.
+         */
         HELD,
         UNAVAILABLE,
     }
@@ -161,15 +166,7 @@ data class PaykitIncomingRequest(
             payee: String,
             nowMs: Long,
             isBeingPaid: Boolean = false,
-        ): PaykitIncomingRequest {
-            val listed = from(request, payee)
-            return when {
-                !listed.isPayable -> listed
-                isBeingPaid -> listed.copy(status = Status.BEING_PAID)
-                listed.expiresAtMs?.let { it <= nowMs } == true -> listed.copy(status = Status.EXPIRED)
-                else -> listed
-            }
-        }
+        ): PaykitIncomingRequest = from(request, payee).shown(nowMs, isBeingPaid)
 
         private fun from(request: OneTimeRequest, payee: String) = PaykitIncomingRequest(
             id = request.id,
@@ -367,6 +364,17 @@ data class PaykitIncomingRequest(
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
 
+    /** A one-time request that only the account's loss leaves in doubt, as it is at [nowMs]: the user can pay it. */
+    fun beforeLoss(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest =
+        copy(status = Status.HELD).shown(nowMs, isBeingPaid)
+
+    private fun shown(nowMs: Long, isBeingPaid: Boolean) = when {
+        !isPayable -> this
+        isBeingPaid -> copy(status = Status.BEING_PAID)
+        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED)
+        else -> this
+    }
+
     /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
     fun declined(): PaykitIncomingRequest =
         if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
@@ -411,6 +419,7 @@ data class PaykitIncomingRequest(
             of = it,
             status = when {
                 it in attemptedPeriods -> Status.BEING_PAID
+                it in periodsBeforeLoss -> Status.HELD
                 it in unclearPeriods -> Status.MAY_BE_PAID
                 status == Status.HELD || status == Status.UNAVAILABLE -> status
                 else -> Status.PAYABLE
@@ -430,6 +439,7 @@ data class PaykitIncomingRequest(
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
         attemptedPeriods = emptySet(),
+        periodsBeforeLoss = emptySet(),
         status = status,
     )
 }

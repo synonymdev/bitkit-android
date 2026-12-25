@@ -1065,6 +1065,7 @@
     <string name="subscriptions__allowance_limit_title">Limiet bereikt</string>
     <string name="subscriptions__allowance_monthly_allowance">Maandelijkse toelage</string>
     <string name="subscriptions__allowance_monthly_limit">Maandlimiet</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit kan niet meer betalen met deze toelage. Beëindig deze en stel een nieuwe in. Tot die tijd wordt u bij elk verzoek eerst om toestemming gevraagd.</string>
     <string name="subscriptions__allowance_no_contacts">Voeg eerst een contact toe. Toelagen gelden voor betaalverzoeken van uw contacten.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} heeft een toelage voor u ingesteld</string>
     <string name="subscriptions__allowance_offer_accepted_title">Toelage toegevoegd</string>
@@ -1099,9 +1100,9 @@
     <string name="subscriptions__allowances">Toelagen</string>
     <string name="subscriptions__allowances_empty_description">U kunt bestedingslimieten instellen om betaalverzoeken van vertrouwde contacten automatisch te voldoen.</string>
     <string name="subscriptions__allowances_empty_headline">Stel\n&lt;accent&gt;toelagen&lt;/accent&gt; in</string>
-    <string name="subscriptions__allowances_paused_description">Je toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om je goedkeuring tot je hervat.</string>
-    <string name="subscriptions__allowances_paused_ended_description">Je hebt na deze back-up mogelijk toelagen beëindigd. Controleer de lijst voordat je hervat.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Deze wallet is hersteld vanuit een back-up. Verzoeken vragen om je goedkeuring tot je hervat.</string>
+    <string name="subscriptions__allowances_paused_description">Uw toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om uw goedkeuring tot u hervat.</string>
+    <string name="subscriptions__allowances_paused_ended_description">U hebt na deze back-up mogelijk toelagen beëindigd. Controleer de lijst voordat u hervat.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Verzoeken vragen om uw goedkeuring tot u hervat.</string>
     <string name="subscriptions__allowances_paused_resume">Hervatten</string>
     <string name="subscriptions__allowances_paused_title">Automatische betalingen gepauzeerd</string>
     <string name="subscriptions__cancel">Annuleren</string>
@@ -1142,6 +1143,7 @@
     <string name="subscriptions__name_placeholder">Naam abonnement</string>
     <string name="subscriptions__ongoing">Doorlopend</string>
     <string name="subscriptions__overview">Overzicht</string>
+    <string name="subscriptions__payment_before_loss">Deze betaling is mogelijk al gedaan, of het abonnement is geannuleerd. Ook latere betalingen zijn mogelijk al gedaan. Als u betaalt, loopt het abonnement door zoals voorheen.</string>
     <string name="subscriptions__payment_methods">Betaalmethoden</string>
     <string name="subscriptions__payments">Betalingen</string>
     <string name="subscriptions__pending">In behandeling</string>
@@ -1421,6 +1423,7 @@
     <string name="wallet__payment_request_accepted_methods">Betaling accepteren in</string>
     <string name="wallet__payment_request_after_expiry">Ontvangen · Na vervaldatum</string>
     <string name="wallet__payment_request_amount">Bedrag</string>
+    <string name="wallet__payment_request_before_loss">Dit is mogelijk al betaald of geannuleerd. Controleer dit voordat u betaalt.</string>
     <string name="wallet__payment_request_before_request">Ontvangen · Vóór het verzoek</string>
     <string name="wallet__payment_request_choose_recipient">Ontvanger kiezen</string>
     <string name="wallet__payment_request_date">Datum</string>
@@ -1550,11 +1553,11 @@
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
-    <string name="wallet__send_pending__abandon">Verlopen betaling annuleren</string>
+    <string name="wallet__send_pending__abandon">Betaling annuleren</string>
     <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.</string>
     <string name="wallet__send_pending__abandon_done">Betaling geannuleerd. De munten staan weer in je wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.</string>
-    <string name="wallet__send_pending__abandon_note">Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
+    <string name="wallet__send_pending__abandon_note">Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
     <string name="wallet__send_pending__abandon_pending">De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.</string>
     <string name="wallet__send_pending__abandon_refused">Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.</string>
     <string name="wallet__send_pending__abandon_release">De munten van deze betaling terugsturen naar je wallet? Netwerkkosten: {fee} sats.</string>
@@ -1798,6 +1801,13 @@
     <string name="onboarding__restore_seedqr_error">Deze QR-code bevat geen geldige SeedQR van 12 woorden.</string>
     <string name="other__connection_issues_explain">Het lijkt erop dat u niet verbonden bent. Controleer uw verbinding. Bitkit probeert om de paar seconden opnieuw verbinding te maken.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Verbindings&lt;/accent&gt;\nproblemen</string>
+    <string name="other__contact_restart__continue">Herstarten</string>
+    <string name="other__contact_restart__nav_title">Contactbetalingen herstarten</string>
+    <string name="other__contact_restart__open_ring">Pubky Ring openen</string>
+    <string name="other__contact_restart__success">Contactbetalingen werken weer</string>
+    <string name="other__contact_restart__text">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat.</string>
+    <string name="other__contact_restart__text_ring">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contactbetalingen\n<accent>gestopt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Deze factuur is aangemaakt door uw eigen wallet. Deel hem met iemand anders om een betaling te ontvangen.</string>
     <string name="other__pay_self_invoice_title">Kan eigen factuur niet betalen</string>
     <string name="other__shop__categories__apparel">Kleding</string>

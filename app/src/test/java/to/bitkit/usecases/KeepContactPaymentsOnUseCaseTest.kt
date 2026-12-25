@@ -1,6 +1,8 @@
 package to.bitkit.usecases
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
@@ -48,9 +50,11 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settings)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
-        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
-        whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
-        whenever(settingsStore.isPubkyProfileUnread).thenReturn(isProfileUnread)
+        whenever(settingsStore.isPubkyProfileMissing).thenReturn(
+            combine(isProfileSetupPending, isProfileUnread, deletedProfile) { isSetupPending, isUnread, deleted ->
+                isSetupPending || isUnread || deleted != null
+            },
+        )
         whenever(walletRepo.walletExists()).thenReturn(true)
         whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
         whenever { publicPaykitRepo.setPublicEnabled(any()) }.thenReturn(Result.success(Unit))
@@ -99,6 +103,18 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     @Test
     fun `waits until it is known whether there is a profile`() = test {
         isProfileUnread.value = true
+
+        sut()
+
+        verify(publicPaykitRepo, never()).setPublicEnabled(any())
+    }
+
+    @Test
+    fun `waits when the profile is found missing between two reads`() = test {
+        isProfileSetupPending.value = true
+        // One edit changes both, so a read before it and one after it see neither.
+        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(flowOf(false))
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(flowOf(false))
 
         sut()
 

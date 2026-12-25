@@ -1053,6 +1053,7 @@
     <string name="subscriptions__allowance_limit_title">Το όριο συμπληρώθηκε</string>
     <string name="subscriptions__allowance_monthly_allowance">Μηνιαίος προϋπολογισμός</string>
     <string name="subscriptions__allowance_monthly_limit">Μηνιαίο όριο</string>
+    <string name="subscriptions__allowance_needs_new_one">Το Bitkit δεν μπορεί πλέον να πληρώνει με αυτόν τον προϋπολογισμό. Τερματίστε τον και ορίστε έναν νέο. Μέχρι τότε, κάθε αίτημα θα ζητά πρώτα την έγκρισή σας.</string>
     <string name="subscriptions__allowance_no_contacts">Πρόσθεσε πρώτα μια επαφή. Οι προϋπολογισμοί καλύπτουν αιτήματα πληρωμής από τις επαφές σου.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} σού όρισε έναν προϋπολογισμό</string>
     <string name="subscriptions__allowance_offer_accepted_title">Ο προϋπολογισμός προστέθηκε</string>
@@ -1089,7 +1090,7 @@
     <string name="subscriptions__allowances_empty_headline">Ρύθμισε\n&lt;accent&gt;προϋπολογισμούς&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Τα αρχεία των προϋπολογισμών σου είναι παλαιότερα από αρχεία που έχει ήδη χρησιμοποιήσει αυτό το πορτοφόλι. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
     <string name="subscriptions__allowances_paused_ended_description">Ίσως τερμάτισες κάποιους προϋπολογισμούς μετά από αυτό το αντίγραφο ασφαλείας. Έλεγξε τη λίστα πριν συνεχίσεις.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Αυτό το πορτοφόλι επαναφέρθηκε από αντίγραφο ασφαλείας. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.</string>
     <string name="subscriptions__allowances_paused_resume">Συνέχεια</string>
     <string name="subscriptions__allowances_paused_title">Οι αυτόματες πληρωμές έχουν παυθεί</string>
     <string name="subscriptions__cancel">Ακύρωση</string>
@@ -1130,6 +1131,7 @@
     <string name="subscriptions__name_placeholder">Όνομα συνδρομής</string>
     <string name="subscriptions__ongoing">Σε εξέλιξη</string>
     <string name="subscriptions__overview">Επισκόπηση</string>
+    <string name="subscriptions__payment_before_loss">Αυτή η πληρωμή μπορεί να έχει ήδη γίνει ή η συνδρομή να έχει ακυρωθεί. Μπορεί να έχουν γίνει και μεταγενέστερες πληρωμές. Αν πληρώσετε, η συνδρομή συνεχίζεται όπως πριν.</string>
     <string name="subscriptions__payment_methods">Τρόποι πληρωμής</string>
     <string name="subscriptions__payments">Πληρωμές</string>
     <string name="subscriptions__pending">Εκκρεμεί</string>
@@ -1408,6 +1410,7 @@
     <string name="wallet__payment_request_accepted_methods">Αποδοχή πληρωμής σε</string>
     <string name="wallet__payment_request_after_expiry">Ελήφθη · Μετά τη λήξη</string>
     <string name="wallet__payment_request_amount">Ποσό</string>
+    <string name="wallet__payment_request_before_loss">Μπορεί να έχει ήδη πληρωθεί ή ακυρωθεί. Ελέγξτε το πριν πληρώσετε.</string>
     <string name="wallet__payment_request_before_request">Ελήφθη · Πριν από το αίτημα</string>
     <string name="wallet__payment_request_choose_recipient">Επιλογή παραλήπτη</string>
     <string name="wallet__payment_request_date">Ημερομηνία</string>
@@ -1537,11 +1540,11 @@
     <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
     <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>
-    <string name="wallet__send_pending__abandon">Ακύρωση πληρωμής που έληξε</string>
+    <string name="wallet__send_pending__abandon">Ακύρωση πληρωμής</string>
     <string name="wallet__send_pending__abandon_checking">Γίνεται έλεγχος του δικτύου. Μπορεί να διαρκέσει έως 30 δευτερόλεπτα.</string>
     <string name="wallet__send_pending__abandon_done">Η πληρωμή ακυρώθηκε. Τα νομίσματά της είναι ξανά στο πορτοφόλι σας.</string>
     <string name="wallet__send_pending__abandon_exit_note">Αυτή η αναγκαστική μεταφορά δεν χρειάζεται πλέον αυτή την πληρωμή. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματά της στο πορτοφόλι σας, ώστε να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
-    <string name="wallet__send_pending__abandon_note">Το αίτημα για αυτή την πληρωμή δεν είναι πλέον ενεργό. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα της πληρωμής στο πορτοφόλι σας, ώστε η αρχική πληρωμή να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
+    <string name="wallet__send_pending__abandon_note">Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα της πληρωμής στο πορτοφόλι σας, ώστε η αρχική πληρωμή να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_pending__abandon_pending">Η ακύρωση στάλθηκε, αλλά δεν έχει επιβεβαιωθεί ακόμα. Ανοίξτε ξανά αυτή την πληρωμή αργότερα για να ολοκληρώσετε την ακύρωση.</string>
     <string name="wallet__send_pending__abandon_refused">Αυτή η πληρωμή μπορεί ακόμα να φτάσει στο δίκτυο, γι’ αυτό δεν μπορεί να ακυρωθεί.</string>
     <string name="wallet__send_pending__abandon_release">Να επιστραφούν τα νομίσματα αυτής της πληρωμής στο πορτοφόλι σας; Χρέωση δικτύου: {fee} sats.</string>
@@ -1781,6 +1784,13 @@
     <string name="onboarding__restore_seedqr_error">Αυτός ο κωδικός QR δεν περιέχει έγκυρο SeedQR 12 λέξεων.</string>
     <string name="other__connection_issues_explain">Φαίνεται ότι είσαι αποσυνδεδεμένος. Έλεγξε τη σύνδεσή σου. Το Bitkit θα προσπαθεί να επανασυνδεθεί κάθε λίγα δευτερόλεπτα.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Προβλήματα&lt;/accent&gt;\nσύνδεσης</string>
+    <string name="other__contact_restart__continue">Επανεκκίνηση</string>
+    <string name="other__contact_restart__nav_title">Επανεκκίνηση πληρωμών σε επαφές</string>
+    <string name="other__contact_restart__open_ring">Άνοιγμα Pubky Ring</string>
+    <string name="other__contact_restart__success">Οι πληρωμές σε επαφές λειτουργούν ξανά</string>
+    <string name="other__contact_restart__text">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.</string>
+    <string name="other__contact_restart__text_ring">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>]]></string>
     <string name="other__pay_self_invoice_description">Αυτό το τιμολόγιο δημιουργήθηκε από το δικό σου πορτοφόλι. Μοιράσου το με κάποιον άλλον για να λάβεις πληρωμή.</string>
     <string name="other__pay_self_invoice_title">Δεν μπορείς να πληρώσεις δικό σου τιμολόγιο</string>
     <string name="other__shop__categories__apparel">Ένδυση</string>

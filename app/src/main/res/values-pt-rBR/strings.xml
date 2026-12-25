@@ -1069,6 +1069,7 @@
     <string name="subscriptions__allowance_limit_title">Limite Atingido</string>
     <string name="subscriptions__allowance_monthly_allowance">Mesada mensal</string>
     <string name="subscriptions__allowance_monthly_limit">Limite mensal</string>
+    <string name="subscriptions__allowance_needs_new_one">A Bitkit não pode mais pagar com esta mesada. Encerre-a e configure uma nova. Até lá, cada solicitação pede sua confirmação antes.</string>
     <string name="subscriptions__allowance_no_contacts">Adicione um contato primeiro. As mesadas cobrem solicitações de pagamento dos seus contatos.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} configurou uma mesada para você</string>
     <string name="subscriptions__allowance_offer_accepted_title">Mesada Adicionada</string>
@@ -1105,7 +1106,7 @@
     <string name="subscriptions__allowances_empty_headline">Configure\n&lt;accent&gt;mesadas&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Os registros das suas mesadas são mais antigos do que outros que esta carteira já usou. As solicitações vão pedir sua aprovação até você retomar.</string>
     <string name="subscriptions__allowances_paused_ended_description">Você pode ter encerrado algumas mesadas depois deste backup. Confira a lista antes de retomar.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Esta carteira foi restaurada a partir de um backup. As solicitações vão pedir sua aprovação até você retomar.</string>
+    <string name="subscriptions__allowances_paused_restore_description">As solicitações vão pedir sua aprovação até você retomar.</string>
     <string name="subscriptions__allowances_paused_resume">Retomar</string>
     <string name="subscriptions__allowances_paused_title">Pagamentos automáticos pausados</string>
     <string name="subscriptions__cancel">Cancelar</string>
@@ -1146,6 +1147,7 @@
     <string name="subscriptions__name_placeholder">Nome da assinatura</string>
     <string name="subscriptions__ongoing">Em andamento</string>
     <string name="subscriptions__overview">Visão Geral</string>
+    <string name="subscriptions__payment_before_loss">Este pagamento pode já ter sido feito, ou a assinatura cancelada. Pagamentos posteriores também podem já ter sido feitos. Se você pagar, a assinatura continua como antes.</string>
     <string name="subscriptions__payment_methods">Formas de pagamento</string>
     <string name="subscriptions__payments">Pagamentos</string>
     <string name="subscriptions__pending">Pendente</string>
@@ -1425,6 +1427,7 @@
     <string name="wallet__payment_request_accepted_methods">Aceitar pagamento em</string>
     <string name="wallet__payment_request_after_expiry">Recebido · Após o vencimento</string>
     <string name="wallet__payment_request_amount">Valor</string>
+    <string name="wallet__payment_request_before_loss">Isto pode já ter sido pago ou cancelado. Verifique antes de pagar.</string>
     <string name="wallet__payment_request_before_request">Recebido · Antes da solicitação</string>
     <string name="wallet__payment_request_choose_recipient">Escolher Destinatário</string>
     <string name="wallet__payment_request_date">Data</string>
@@ -1555,11 +1558,11 @@
     <string name="wallet__send_paykit_no_route__description">Este contato não tem nenhum método de pagamento que o Bitkit possa usar agora.</string>
     <string name="wallet__send_paykit_no_route__title">Não é possível pagar este contato</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Um levantamento anterior do seu saldo de gastos ainda está a ser concluído. Tente novamente quando for concluído.</string>
-    <string name="wallet__send_pending__abandon">Cancelar pagamento expirado</string>
+    <string name="wallet__send_pending__abandon">Cancelar pagamento</string>
     <string name="wallet__send_pending__abandon_checking">Verificando a rede. Isso pode levar até 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pagamento cancelado. As moedas estão de volta à sua carteira.</string>
     <string name="wallet__send_pending__abandon_exit_note">Esta transferência forçada não precisa mais deste pagamento. O Bitkit primeiro verifica a rede e depois devolve as moedas dele para sua carteira, para que nunca seja confirmado. Isso tem uma taxa de rede.</string>
-    <string name="wallet__send_pending__abandon_note">A solicitação deste pagamento não está mais ativa. O Bitkit primeiro verifica a rede e depois devolve as moedas do pagamento para sua carteira, para que o pagamento original nunca seja confirmado. Isso tem uma taxa de rede.</string>
+    <string name="wallet__send_pending__abandon_note">O Bitkit primeiro verifica a rede e depois devolve as moedas do pagamento para sua carteira, para que o pagamento original nunca seja confirmado. Isso tem uma taxa de rede.</string>
     <string name="wallet__send_pending__abandon_pending">O cancelamento foi enviado, mas ainda não foi confirmado. Abra este pagamento novamente mais tarde para concluir o cancelamento.</string>
     <string name="wallet__send_pending__abandon_refused">Este pagamento ainda pode chegar à rede, por isso não pode ser cancelado.</string>
     <string name="wallet__send_pending__abandon_release">Devolver as moedas deste pagamento para sua carteira? Taxa de rede: {fee} sats.</string>
@@ -1803,6 +1806,13 @@
     <string name="onboarding__restore_seedqr_error">Este código QR não contém um SeedQR válido de 12 palavras.</string>
     <string name="other__connection_issues_explain">Parece que você está desconectado. Verifique sua conexão. A Bitkit tentará se reconectar a cada poucos segundos.</string>
     <string name="other__connection_issues_title">Problemas de\n&lt;accent&gt;Conexão&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">Reiniciar</string>
+    <string name="other__contact_restart__nav_title">Reiniciar pagamentos a contatos</string>
+    <string name="other__contact_restart__open_ring">Abrir Pubky Ring</string>
+    <string name="other__contact_restart__success">Os pagamentos a contatos voltaram a funcionar</string>
+    <string name="other__contact_restart__text">O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. Reinicie para voltar a pagar contatos e receber solicitações. Os pagamentos automáticos continuam desativados até você retomá-los.</string>
+    <string name="other__contact_restart__text_ring">O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. O Pubky Ring gerencia sua pubky: abra-a lá e toque em “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagamentos a contatos\n<accent>parados</accent>]]></string>
     <string name="other__pay_self_invoice_description">Este invoice foi criado pela sua própria carteira. Compartilhe-o com outra pessoa para receber um pagamento.</string>
     <string name="other__pay_self_invoice_title">Não É Possível Pagar o Próprio Invoice</string>
     <string name="other__shop__categories__apparel">Vestuário</string>

@@ -3,6 +3,8 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,11 +28,16 @@ internal class PaykitSharedRead<T>(
      * What [wallet] lists since the last news. Who asks during a read waits for it, and reads anew if it fails. It goes
      * on when who began it stops waiting, or the others would lose its turn in the wallet.
      */
-    suspend fun of(wallet: NativeWallet): T = scope.async {
-        mutex.withLock {
-            val current = news()
-            last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.value }
-            read(wallet).also { last = Result(wallet, current, it) }
-        }
-    }.await()
+    suspend fun of(wallet: NativeWallet): T {
+        val caller = currentCoroutineContext()
+        return scope.async {
+            mutex.withLock {
+                val current = news()
+                last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.value }
+                // Given up while it waited for its turn: nobody would get what it reads.
+                caller.ensureActive()
+                read(wallet).also { last = Result(wallet, current, it) }
+            }
+        }.await()
+    }
 }

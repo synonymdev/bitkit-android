@@ -490,6 +490,8 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailOnchainStatus.Failed, status(canceled, null, payment(confirmed, txid = REPLACEMENT)))
         // A try that confirmed after all paid it, whatever was canceled.
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(canceled, null, payment(confirmed, txid = TXID)))
+        val retried = canceled.copy(retriedTxids = listOf(TXID, OTHER))
+        assertEquals(PaykitRailOnchainStatus.Sent(OTHER), status(retried, null, payment(confirmed, txid = OTHER)))
     }
 
     @Test
@@ -530,6 +532,7 @@ class PaykitLivePaymentRailsTest {
                 retry.noteReleased(canceled)
 
                 assertFalse(retry.isOffered(canceled))
+                assertFailsWith<OnchainSendBlockedError> { retry.authorize(canceled) }
                 assertEquals(MethodOutcome.Pending, outcome(canceled))
                 val unconfirmed = payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT)
                 assertEquals(MethodOutcome.Pending, outcome(null, unconfirmed))

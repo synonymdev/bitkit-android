@@ -44,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -133,6 +134,7 @@ class PaykitWalletSubscriptionsTest {
 
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
+    private var onMessageLeft: () -> Unit = {}
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
@@ -169,6 +171,7 @@ class PaykitWalletSubscriptionsTest {
         isPaused: () -> Boolean = { false },
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
     ) = PaykitWalletRequests(
         isPaused = isPaused,
         wallet = openWallet,
@@ -193,7 +196,11 @@ class PaykitWalletSubscriptionsTest {
         clock = clock,
         scheduleReminders = scheduleReminders,
         onStoreChanged = { storeChanges++ },
-        onMessageLeft = { messagesLeft += it },
+        onMessageLeft = {
+            messagesLeft += it
+            onMessageLeft()
+        },
+        isReconciledSinceLoss = isReconciledSinceLoss,
     )
 
     @Test
@@ -506,6 +513,23 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a kept cancel that the read asked for at once finds refused leaves the subscription open`() = runTest {
+        orders.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        read()
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        // Read to its end before the call that asks for it returns.
+        onMessageLeft = { runBlocking { read() } }
+
+        sut.cancelSubscription("id")
+
+        assertEquals(listOf(true), messagesLeft)
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status)
+        assertFalse(orders.load().single().isCancelKept)
+    }
+
+    @Test
     fun `a cancel of a sent subscription that Paykit didn't keep is an error, and it stays as it was`() = runTest {
         orders.save(listOf(created()))
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
@@ -594,6 +618,24 @@ class PaykitWalletSubscriptionsTest {
 
         assertTrue(sut.sentRequests().isEmpty())
         assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a subscription is active once the wallet is up to date, also one only another phone knew`() = runTest {
+        nowMs = DAY
+        val (sent, draft) = sendMonthly()
+        whenever(wallet.payeeActivity())
+            .thenReturn(activityList(recordOf(draft).copy(status = PayeeStatus.ACCEPTED)))
+        // Asked for here and accepted since, also after a send that ended unclear, or asked for on the other phone.
+        val unclear = sent.copy(requestHash = null, msgId = null)
+        for (kept in listOf(listOf(sent), listOf(unclear), emptyList())) {
+            orders.save(kept)
+            assertTrue(sut.activeSubscriptions().isEmpty(), "$kept")
+
+            assertEquals(PaykitFeedReadEnd.COMPLETE, sut.bringUpToDate(wallet))
+
+            assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$kept")
+        }
     }
 
     @Test
@@ -879,6 +921,131 @@ class PaykitWalletSubscriptionsTest {
 
                 assertEquals(status, sut.duePayments().single().status)
             }
+        }
+    }
+
+    // As Paykit does after the server lost the account, refuses each payment of a period until that is confirmed.
+    private suspend fun stubDoubtSinceLoss(): Pair<PaymentRefusal, List<PaymentOptions>> {
+        val since = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
+        val failure = failure("may_be_paid")
+        whenever(failure.refusal()).thenReturn(since)
+        val asked = mutableListOf<PaymentOptions>()
+        whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+            val options = it.getArgument<PaymentOptions>(2)
+            asked += options
+            if (since !in options.confirmedRefusals) throw WalletException.NeedsUser(failure)
+            listOf(shown())
+        }
+        return since to asked
+    }
+
+    @Test
+    fun `the periods of a subscription from before the server lost the account are paid over that doubt`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val (since, _) = stubDoubtSinceLoss()
+            // Paykit says so only of a period with a record, and refuses to pay any other as well.
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription().copy(periods = listOf(unclear))))
+
+            val due = sut.duePayments()
+
+            assertEquals(
+                listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.PAYABLE),
+                due.map { it.status },
+            )
+            assertTrue(due.all { it.isPayable })
+            for (period in due) {
+                assertEquals(listOf(since), sut.destinationsOf(period).single().confirmations)
+            }
+        }
+    }
+
+    @Test
+    fun `no period from before the loss is paid until all records are here and reconciled`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            val (_, asked) = stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription().copy(periods = listOf(unclear))))
+            sut = createSut(isReconciledSinceLoss = { false })
+
+            val due = sut.duePayments()
+
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, due.first().status)
+            for (period in due) assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(period) }
+            assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+        }
+    }
+
+    @Test
+    fun `no period from before the loss is paid once the subscription ended, also while Paykit keeps that`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val running = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
+            val kept = keptError()
+            whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw kept }
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().first().status)
+
+            sut.endSubscription(running.id)
+
+            val ended = sut.recurringRequests().single()
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, ended.status)
+            assertEquals(listOf(PaykitIncomingRequest.Status.MAY_BE_PAID), ended.duePayments().map { it.status })
+        }
+    }
+
+    @Test
+    fun `a period this wallet paid before the loss, or past its deadline, stays in doubt`() = runTest {
+        withDays {
+            nowMs = 1_001
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val subscription = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().single().status)
+
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(subscription.copy(periodDeadlineS = 1uL)))
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.duePayments().single().status)
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                    payload = "lnbcrt1",
+                    amountValue = "0.00000005",
+                    rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                    createdAtMs = 0L,
+                    paysFor = duePeriod().key,
+                )
+            )
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.MAY_BE_PAID, sut.duePayments().single().status)
+            assertFailsWith<WalletException.NeedsUser> { sut.destinationsOf(duePeriod()) }
+        }
+    }
+
+    @Test
+    fun `subscribing to one from before the loss approves no payment that may be made already`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            val (since, asked) = stubDoubtSinceLoss()
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+
+            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+            assertNull(first.destinations)
+            assertTrue(asked.all { it.confirmedRefusals.isEmpty() })
+            assertEquals(listOf(since), sut.destinationsOf(first.request).single().confirmations)
         }
     }
 

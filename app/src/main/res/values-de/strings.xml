@@ -1068,6 +1068,7 @@
     <string name="subscriptions__allowance_limit_title">Limit erreicht</string>
     <string name="subscriptions__allowance_monthly_allowance">Monatliches Budget</string>
     <string name="subscriptions__allowance_monthly_limit">Monatslimit</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit kann mit diesem Budget nicht mehr bezahlen. Beende es und richte ein neues ein. Bis dahin musst du jede Anforderung zuerst bestätigen.</string>
     <string name="subscriptions__allowance_no_contacts">Füge zuerst einen Kontakt hinzu. Budgets gelten für Zahlungsanforderungen deiner Kontakte.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} hat dir ein Budget eingerichtet</string>
     <string name="subscriptions__allowance_offer_accepted_title">Budget hinzugefügt</string>
@@ -1104,7 +1105,7 @@
     <string name="subscriptions__allowances_empty_headline">Richte deine\n&lt;accent&gt;Budgets&lt;/accent&gt; ein</string>
     <string name="subscriptions__allowances_paused_description">Deine Budgetdaten sind älter als Daten, die diese Wallet bereits verwendet hat. Anfragen warten auf deine Bestätigung, bis du fortsetzt.</string>
     <string name="subscriptions__allowances_paused_ended_description">Möglicherweise hast du nach diesem Backup einige Budgets beendet. Prüfe die Liste, bevor du fortsetzt.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Diese Wallet wurde aus einem Backup wiederhergestellt. Anfragen warten auf deine Bestätigung, bis du fortsetzt.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Anfragen warten auf deine Bestätigung, bis du fortsetzt.</string>
     <string name="subscriptions__allowances_paused_resume">Fortsetzen</string>
     <string name="subscriptions__allowances_paused_title">Automatische Zahlungen pausiert</string>
     <string name="subscriptions__cancel">Abbrechen</string>
@@ -1145,6 +1146,7 @@
     <string name="subscriptions__name_placeholder">Name des Abonnements</string>
     <string name="subscriptions__ongoing">Laufend</string>
     <string name="subscriptions__overview">Übersicht</string>
+    <string name="subscriptions__payment_before_loss">Diese Zahlung wurde möglicherweise bereits ausgeführt oder das Abonnement gekündigt. Auch spätere Zahlungen wurden möglicherweise schon ausgeführt. Wenn du bezahlst, läuft das Abonnement wie bisher weiter.</string>
     <string name="subscriptions__payment_methods">Zahlungsmethoden</string>
     <string name="subscriptions__payments">Zahlungen</string>
     <string name="subscriptions__pending">Ausstehend</string>
@@ -1317,6 +1319,7 @@
     <string name="wallet__payment_request_accepted_methods">Zahlung akzeptieren in</string>
     <string name="wallet__payment_request_after_expiry">Empfangen · Nach Ablauf</string>
     <string name="wallet__payment_request_amount">Betrag</string>
+    <string name="wallet__payment_request_before_loss">Diese Anforderung wurde möglicherweise bereits bezahlt oder storniert. Prüfe das, bevor du bezahlst.</string>
     <string name="wallet__payment_request_before_request">Empfangen · Vor der Anforderung</string>
     <string name="wallet__payment_request_choose_recipient">Empfänger wählen</string>
     <string name="wallet__payment_request_date">Datum</string>
@@ -1395,11 +1398,11 @@
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>
     <string name="wallet__send_contact_empty">Du hast noch keine Kontakte.</string>
     <string name="wallet__send_contact_title">Kontakt auswählen</string>
-    <string name="wallet__send_pending__abandon">Abgelaufene Zahlung stornieren</string>
+    <string name="wallet__send_pending__abandon">Zahlung stornieren</string>
     <string name="wallet__send_pending__abandon_checking">Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.</string>
     <string name="wallet__send_pending__abandon_done">Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Diese forcierte Übertragung braucht diese Zahlung nicht mehr. Bitkit prüft zuerst das Netzwerk und schickt ihre Coins dann zurück in deine Wallet, damit sie nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
-    <string name="wallet__send_pending__abandon_note">Die Zahlungsanforderung ist nicht mehr aktiv. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
+    <string name="wallet__send_pending__abandon_note">Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_pending__abandon_pending">Die Stornierung wurde gesendet, aber noch nicht bestätigt. Öffne diese Zahlung später erneut, um die Stornierung abzuschließen.</string>
     <string name="wallet__send_pending__abandon_refused">Diese Zahlung könnte das Netzwerk noch erreichen und kann deshalb nicht storniert werden.</string>
     <string name="wallet__send_pending__abandon_release">Die Coins dieser Zahlung zurück in deine Wallet senden? Netzwerkgebühr: {fee} sats.</string>
@@ -1799,6 +1802,13 @@
     <string name="onboarding__restore_seedqr_error">Dieser QR-Code enthält keinen gültigen 12-Wörter-SeedQR.</string>
     <string name="other__connection_issues_explain">Anscheinend bist du nicht verbunden. Bitte überprüfe deine Verbindung. Bitkit versucht alle paar Sekunden, sich erneut zu verbinden.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Verbindungs-&lt;/accent&gt;\nprobleme</string>
+    <string name="other__contact_restart__continue">Neu starten</string>
+    <string name="other__contact_restart__nav_title">Kontaktzahlungen neu starten</string>
+    <string name="other__contact_restart__open_ring">Pubky Ring öffnen</string>
+    <string name="other__contact_restart__success">Kontaktzahlungen funktionieren wieder</string>
+    <string name="other__contact_restart__text">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte neu, um wieder Kontakte zu bezahlen und Anforderungen zu erhalten. Automatische Zahlungen bleiben aus, bis du sie fortsetzt.</string>
+    <string name="other__contact_restart__text_ring">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Set up again“.</string>
+    <string name="other__contact_restart__title"><![CDATA[Kontaktzahlungen\n<accent>gestoppt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Diese Rechnung wurde von deinem eigenen Wallet erstellt. Teile sie mit jemand anderem, um eine Zahlung zu erhalten.</string>
     <string name="other__pay_self_invoice_title">Eigene Rechnung nicht bezahlbar</string>
     <string name="other__shop__categories__apparel">Bekleidung</string>

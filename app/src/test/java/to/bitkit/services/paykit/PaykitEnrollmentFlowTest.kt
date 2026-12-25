@@ -1,5 +1,7 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
@@ -43,6 +45,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         private val IDENTITY_SECRET = ByteArray(32) { 9 }
         private val SAVED_SIGNER_ID = byteArrayOf(1)
         private val NEW_SIGNER_ID = byteArrayOf(2)
+        private val LOSS = AccountLoss("https://lost.example", 3uL, AccountLossReason.DATA_LOST)
     }
 
     private val stateStore = MemoryStateStore()
@@ -426,6 +429,69 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an account starts again with its loss as it came and the saved id, and keeps the new id`() = test {
+        saveSignerId()
+        stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        val losses = AccountLossReason.entries.map { AccountLoss("https://lost.example", 3uL, it) } + null
+
+        for (loss in losses) {
+            saveSignerId()
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss)
+
+            val start = steps.accountStarts.last()
+            assertSame(loss, start.loss)
+            assertEquals(ORIGIN, start.dispatchOrigin)
+            assertContentEquals(SAVED_SIGNER_ID, start.signerId)
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        }
+        assertEquals(losses.size, steps.accountStarts.size)
+        assertEquals(0, steps.restoreAttempts)
+    }
+
+    @Test
+    fun `an account of a restored app starts again by the id it was restored with, and nothing is left to restore`() =
+        test {
+            walletBackup.update { it.withSignerId(IDENTITY_BYTES, byteArrayOf(5)) }
+            restoreApp()
+
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+            sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
+
+            assertContentEquals(SAVED_SIGNER_ID, steps.accountStarts.single().signerId)
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+            assertNull(stateStore.state?.missingSignerId)
+            assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+        }
+
+    @Test
+    fun `a failed start of the account changes nothing, so the same call goes on with it`() = test {
+        restoreApp()
+        steps.startError = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        assertFailsWith<WalletException.OutcomeUnknown> {
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+        }
+        assertNull(walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(SAVED_SIGNER_ID.toHex(), stateStore.state?.missingSignerId)
+
+        steps.startError = null
+        sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+
+        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId.toHex() })
+        assertEquals(List(2) { LOSS }, steps.accountStarts.map { it.loss })
+    }
+
+    @Test
+    fun `no account starts again without the id it signed by, as that would take signing over`() = test {
+        restoreApp(signerId = null)
+
+        assertFailsWith<WalletException.SignerRestoreRequired> {
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+        }
+
+        assertTrue(steps.accountStarts.isEmpty())
+    }
+
+    @Test
     fun `a wallet whose enrollment can't be saved is closed, not left open`() = test {
         stateStore.failInstalled = true
 
@@ -516,7 +582,11 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
+    private class AccountStart(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss?)
+
     private class FakeSteps : PaykitEnrollmentSteps<String> {
+        var startError: WalletException? = null
+        val accountStarts = mutableListOf<AccountStart>()
         val closed = mutableListOf<String>()
         var failAccept = false
         var signerRestoreRequired = false
@@ -584,6 +654,17 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             onSignerRestore()
             signerRestores += signerId.toHex()
             this.signerId = NEW_SIGNER_ID
+            return answer
+        }
+
+        override suspend fun startAccountAgain(
+            identitySecret: ByteArray,
+            signerId: ByteArray,
+            dispatchOrigin: String,
+            loss: AccountLoss?,
+        ): LocalSigner {
+            accountStarts += AccountStart(signerId, dispatchOrigin, loss)
+            startError?.let { throw it }
             return answer
         }
 

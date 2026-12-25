@@ -86,6 +86,7 @@ class HwSendViewModel @Inject constructor(
 
     private var pendingBroadcast: PendingHwSendBroadcast? = null
     private var signingWalletId: String? = null
+    private var signingSession: Long? = null
     private var signingJob: Job? = null
     private var signingAttempt = 0
     private var passphraseJob: Job? = null
@@ -103,12 +104,14 @@ class HwSendViewModel @Inject constructor(
         request: HwSendRequest,
         payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = { HwRequestPayment.NotSent },
         beginPaymentSubmission: () -> (() -> Unit) = { {} },
+        session: Long? = null,
     ) {
         if (isOperationInFlight) return
         // A different request ends it. Otherwise it lasts until a new transaction is signed and retained.
         val consent = retainedSendConsent?.takeIf { request.paymentRequestId == null && it.matches(request) }
         retainedSendConsent = consent
         signingWalletId = request.walletId
+        signingSession = session
         _uiState.update { it.copy(isSigning = true) }
         val attempt = ++signingAttempt
         signingJob = viewModelScope.launch {
@@ -258,6 +261,7 @@ class HwSendViewModel @Inject constructor(
                 result.txId,
                 request.amountSats,
                 isPending,
+                signingSession,
             )
         }
     }
@@ -750,6 +754,8 @@ data class HwSendResult(
     val amountSats: ULong,
     /** Whether it isn't known yet that the network took it. */
     val isPending: Boolean = false,
+    /** The send it was signed for, see [SendUiState.session]. */
+    val session: Long? = null,
 )
 
 /** How handing the signed transaction to a contact's request went. */

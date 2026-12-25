@@ -1327,8 +1327,10 @@ class LightningService internal constructor(
                     null
                 } ?: break
                 // Every spendable original coin must go, so no candidate can still confirm.
-                check(prepared.receipt.inputs.containsAll(originalCoins))
-                if (releaseOutbids(prepared.receipt, attempt)) return prepared
+                val spendsOriginal = prepared.receipt.inputs.containsAll(originalCoins)
+                if (spendsOriginal && releaseOutbids(prepared.receipt, attempt)) return prepared
+                prepared.release()
+                check(spendsOriginal)
                 feeRate *= 2uL
             }
         }
