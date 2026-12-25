@@ -7650,6 +7650,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a ring contact deleted while the wallet takes the kept ones stays deleted`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        val lookupStarted = CompletableDeferred<Unit>()
+        val finishLookup = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).doSuspendableAnswer {
+            lookupStarted.complete(Unit)
+            finishLookup.await()
+            null
+        }
+
+        openWallet()
+        lookupStarted.await()
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+        finishLookup.complete(Unit)
+        advanceUntilIdle()
+
+        // An imported one would get a private payment list again.
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
+        assertTrue(store().ringContacts.isEmpty())
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
+        assertEquals(setOf(VALID_CONTACT_KEY_B), store().deletedContacts[VALID_SELF_KEY])
+    }
+
+    @Test
     fun `restored ring contacts merge per identity and skip those already kept`() = test {
         var stored = PubkyStoreData(
             ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Kept"))),
