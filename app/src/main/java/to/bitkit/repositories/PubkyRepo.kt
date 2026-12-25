@@ -78,6 +78,7 @@ import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.isPubkyConcurrentUpdate
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkyIdentityError
+import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
@@ -116,6 +117,7 @@ import to.bitkit.services.paykit.leavesMessage
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -162,6 +164,9 @@ private fun Throwable.hasCause(error: AppError): Boolean =
 data object PubkyAlreadySignedInError : AppError("Already signed in")
 
 data object PubkyIdentityUnavailableError : AppError("Pubky identity is not available yet")
+
+/** Pubky Ring manages the identity and Bitkit has no session of it left, so only Ring can sign it in again. */
+data object PubkySignInEndedError : AppError("Pubky Ring has to approve Bitkit again")
 
 /**
  * The profile an edit starts from and the pubky.app revision it was read at; null when none exists yet. [tagsUnread] is
@@ -322,6 +327,9 @@ class PubkyRepo @Inject constructor(
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
     private var completedRestoreSignInGeneration = -1L
+
+    // Once per start of the app and tap on "Reconnect", see [PubkyService.isGrantOver].
+    private val hasAskedForRevocation = AtomicBoolean()
     private val loadProfileMutex = Mutex()
     private val completedProfileLoadVersion = AtomicLong()
     private var completedProfileSignInGeneration = -1L
@@ -505,6 +513,9 @@ class PubkyRepo @Inject constructor(
         data object NoSession : InitResult
         data class Restored(val publicKey: String) : InitResult
         data object RestorationFailed : InitResult
+
+        /** Pubky Ring ended Bitkit's sign-in, which this restore found. */
+        data object Revoked : InitResult
         data object RestorationDeferred : InitResult
     }
 
@@ -686,6 +697,7 @@ class PubkyRepo @Inject constructor(
         withContext(ioDispatcher) {
             withInitializedLock {
                 if (!isCurrent()) return@withInitializedLock
+                if (pubkyService.lacksDispatchAccess()) requireStandingSignIn()
                 // The session is in the backup, so a replaced one is backed up again.
                 if (pubkyService.ensureDispatchSession(secretKeyHex)) notifyBackupStateChanged()
             }
@@ -966,15 +978,17 @@ class PubkyRepo @Inject constructor(
                     continueSignIn(result.publicKey)
                     Logger.info("Restored Pubky session for '${redacted(result.publicKey)}'", context = TAG)
                 }
-                InitResult.RestorationFailed, InitResult.RestorationDeferred -> {
+                InitResult.RestorationFailed, InitResult.RestorationDeferred, InitResult.Revoked -> {
                     clearAuthenticatedState(
                         clearCachedProfile = false,
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
                         awaitsSession = result == InitResult.RestorationDeferred,
                     )
-                    // The user was told of a removal when Bitkit found it.
-                    if (notifyFailure) {
+                    // The user is told of a removal once, when Bitkit finds it.
+                    if (result == InitResult.Revoked) {
+                        _sessionRestorationFailed.update { true }
+                    } else if (notifyFailure) {
                         _sessionRestorationFailed.update { result == InitResult.RestorationFailed && !isRemoved }
                     }
                 }
@@ -990,6 +1004,41 @@ class PubkyRepo @Inject constructor(
     private fun isRemovedByRing(): Boolean = runCatching { paykitWalletService.isRemovedByRing() }
         .onFailure { Logger.warn("Failed to check whether Pubky Ring removed Bitkit", it, context = TAG) }
         .getOrDefault(false)
+
+    // The pubky of the signed-in identity when Ring manages it: Bitkit doesn't use the key Ring shares for that by
+    // itself. Fails when it can't be read, so nothing signs in then either.
+    private fun managedRingPubky(): String? =
+        paykitWalletService.ringPubky()?.takeIf { paykitWalletService.isManagedByRing(it) }
+
+    /**
+     * Before Bitkit signs the identity in again by itself. When Pubky Ring manages it, the session Bitkit has must
+     * still stand, so that a sign-in the user ended in Ring stays ended. Fails with what refused it, and signs out when
+     * Ring ended it.
+     */
+    private suspend fun requireStandingSignIn() {
+        val pubky = managedRingPubky() ?: return
+        val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name).takeUnless { isRemovedByRing() }
+        if (sessionSecret.isNullOrEmpty()) throw PubkySignInEndedError
+        runSuspendCatching { pubkyService.importSession(sessionSecret) }.onFailure {
+            endIfRevoked(pubky, sessionSecret, it)
+            throw it
+        }
+    }
+
+    /** Has the next restore that is refused ask again whether Ring ended Bitkit's sign-in, as on the user's tap. */
+    fun askAgainForRevocation() = hasAskedForRevocation.set(false)
+
+    /**
+     * Whether Pubky Ring ended Bitkit's sign-in with [pubky], which it manages, as the homeserver just answered with
+     * [refusal] when [sessionSecret] was restored. If so, Bitkit stays out until Ring approves it again. Without that
+     * proof the session stays, and the next start of the app or [askAgainForRevocation] asks again.
+     */
+    private suspend fun endIfRevoked(pubky: String, sessionSecret: String, refusal: Throwable): Boolean {
+        if (!refusal.isPubkySessionUnauthorized() || hasAskedForRevocation.getAndSet(true)) return false
+        if (!pubkyService.isGrantOver(sessionSecret)) return false
+        paykitWalletService.onSignInRevoked(pubky)
+        return true
+    }
 
     /**
      * Pubky Ring removed Bitkit from [pubky]: its profile is disconnected as after a session that can't be restored,
@@ -1049,6 +1098,11 @@ class PubkyRepo @Inject constructor(
                 if (it.isPubkyTemporarilyUnavailable()) {
                     Logger.warn("Deferred session restoration, keeping saved session", it, context = TAG)
                     return@getOrElse InitResult.RestorationDeferred
+                }
+                managedRingPubky()?.let { pubky ->
+                    Logger.warn("Failed to restore the session of a pubky Ring manages", it, context = TAG)
+                    val isRevoked = endIfRevoked(pubky, savedSessionSecret, it)
+                    return@getOrElse if (isRevoked) InitResult.Revoked else InitResult.RestorationFailed
                 }
                 Logger.warn("Failed to restore Pubky session, attempting re-sign-in", it, context = TAG)
                 resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex())
@@ -3689,6 +3743,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun refreshSession(continuesSignIn: Boolean): Boolean {
         val storedSecretKeyHex = activeSecretKeyHex() ?: return false
 
+        requireStandingSignIn()
         pubkyService.signIn(storedSecretKeyHex)
         val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
 

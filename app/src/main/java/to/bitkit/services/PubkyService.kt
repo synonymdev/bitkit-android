@@ -149,7 +149,7 @@ class PubkyService @Inject constructor(
         if (!PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
             throw PubkySessionIdentityError()
         }
-        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@pubkyCall false
+        if (!lacksDispatchAccess()) return@pubkyCall false
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
@@ -158,6 +158,10 @@ class PubkyService @Inject constructor(
         replaceSession(signedIn, secretKeyHex)
         true
     }
+
+    /** Whether [ensureDispatchSession] would have to replace the session. */
+    fun lacksDispatchAccess(): Boolean =
+        session?.let { !it.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) } == true
 
     suspend fun initialize() = configureMutex.withLock {
         if (isConfigured) return@withLock
@@ -199,6 +203,14 @@ class PubkyService @Inject constructor(
         session = null
         pubkyRevokeGrantSession(ended.sessionSecret, clientId)
     }
+
+    /**
+     * Whether the homeserver says that the grant of [sessionSecret] is over. Only asked right after it refused that
+     * session: one that it takes again by then would end with this.
+     */
+    suspend fun isGrantOver(sessionSecret: String): Boolean = runSuspendCatching {
+        pubkyCall { pubkyRevokeGrantSession(sessionSecret, clientId) }
+    }.onFailure { Logger.warn("Failed to learn why a session was refused", it, context = TAG) }.isSuccess
 
     /**
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
