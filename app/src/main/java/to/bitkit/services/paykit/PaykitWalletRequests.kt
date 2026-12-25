@@ -162,6 +162,9 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
         private const val SUBSCRIBED = "subscribed"
+
+        /** Refusals to accept a proposal that its payee canceled, or the user declined on another device. */
+        private val PROPOSAL_ENDED = setOf("cancelled", "rejected")
         private const val LIMIT_REACHED = "allowance_limit"
 
         /**
@@ -1413,8 +1416,10 @@ class PaykitWalletRequests internal constructor(
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             onCallFailed(it)
+            val code = (it as? WalletException)?.let(::failure)?.code()
+            if (code in PROPOSAL_ENDED) throw PaykitRequestsError.Unavailable()
             // One accepted earlier, as on another device, is subscribed to all the same.
-            if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
+            if (code != SUBSCRIBED) throw it
         }
         notifyChanged()
         onStoreChanged()
