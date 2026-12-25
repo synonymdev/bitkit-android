@@ -3177,10 +3177,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         installUnreadable(ringEnrollment())
+        // Kept until the relay deleted its copy.
+        stubRingSignIn(sessionSecret = "ring_session", appId = "0102")
         val service = createSut(StandardTestDispatcher(testScheduler))
 
         withHost(onLoad = { throw unreadable() }) { host, enrollment ->
             assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+            assertFalse(service.ringSignIn.isOpenFor(RING_PUBKY), "The next try asks Ring")
             runCurrent()
             assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
 

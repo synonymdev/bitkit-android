@@ -730,7 +730,7 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved } ?: return@withContext
         // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
-        state.appId?.let { ringSignIn.cancelInstalled(it) }
+        state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.revoked())
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
@@ -2223,6 +2223,8 @@ class PaykitWalletService @Inject constructor(
         // The identity still lists it, so what it sent can be paid.
         state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         if (ringPubky == null) return stateStore.save(state)
+        // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
+        state.appId?.let { ringSignIn.cancelApp(it) }
         stateStore.save(state.withoutRingSession())
         // Not awaited: it waits for this start.
         scope.launch { disconnectRemoved(state, ringPubky) }

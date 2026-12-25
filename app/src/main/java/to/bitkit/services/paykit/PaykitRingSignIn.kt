@@ -240,8 +240,8 @@ class PaykitRingSignIn<W>(
         endSaved()
     }
 
-    /** Ends the approval of the installed app [appId], if [finish] hasn't yet. A sign-in for a later app goes on. */
-    suspend fun cancelInstalled(appId: String) {
+    /** Ends the sign-in that asked Ring for the app [appId], if it is still saved. One for another app goes on. */
+    suspend fun cancelApp(appId: String) {
         val ended = mutex.withLock {
             signInStore.load()?.takeIf { it.appId == appId }?.let { forget(it, PaykitRingSignInResult.Cancelled) }
         }
