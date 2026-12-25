@@ -1672,7 +1672,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a removal without an answer counts as soon as it arrives, also with no read of the feed`() = test {
+    fun `a removal that arrives late shows on the server at once, and in what was read with the next read`() = test {
         val wallet = wallet()
         open(wallet = wallet)
         assertFailsWith<WalletException.OutcomeUnknown> {
@@ -1684,7 +1684,16 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         // As with the next message to anybody.
         peers.clear()
+        sut.onRead(sut.onReading(), hasSentAll = true)
+        assertEquals(emptyList(), sut.contacts(wallet))
 
+        // One removed on another phone, of which nothing tells here.
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        assertEquals(listOf(BOB), sut.contacts(wallet))
+        peers.clear()
+        assertEquals(listOf(BOB), sut.contacts(wallet))
+        assertEquals(emptyList(), sut.allowList(wallet).contacts())
         assertEquals(emptyList(), sut.contacts(wallet))
     }
 

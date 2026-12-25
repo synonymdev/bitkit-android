@@ -253,8 +253,8 @@ class PaykitContactLists internal constructor(
     fun onReading(): Long = keptRemovals.get()
 
     /**
-     * That read returned. Once one [hasSentAll] that Paykit kept, a copy of the allow list serves for a while again,
-     * but none from before that read: it can still have a contact whose removal only arrived with it.
+     * That read returned. Until one [hasSentAll] that Paykit kept, each ends the use of the allow list read before it:
+     * that can still have a contact whose removal only arrived with this read.
      */
     fun onRead(removals: Long, hasSentAll: Boolean) {
         if (hasKeptRemoval()) contactsVersion.incrementAndGet()
@@ -262,7 +262,7 @@ class PaykitContactLists internal constructor(
         if (hasSentAll) sentRemovals.updateAndGet { maxOf(it, removals) }
     }
 
-    /** The keys of the contacts of [wallet], as last read for the lists, or as they are now while a removal is kept. */
+    /** The keys of the contacts of [wallet], as last read for the lists. */
     suspend fun contacts(wallet: NativeWallet): List<String> = currentAllowList(wallet).list.contacts()
 
     /**
@@ -459,10 +459,9 @@ class PaykitContactLists internal constructor(
 
     private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
 
-    // While Paykit keeps a removal no copy serves: any call can bring it to the server, and nobody tells of that here.
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {
-            !hasKeptRemoval() && it.wallet === wallet && it.version == contactsVersion.get() &&
+            it.wallet === wallet && it.version == contactsVersion.get() &&
                 clock.nowMs() - it.atMs < CONTACTS_MAX_AGE.inWholeMilliseconds
         } ?: readAllowList(wallet)
 

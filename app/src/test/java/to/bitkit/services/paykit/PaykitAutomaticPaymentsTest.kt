@@ -1,9 +1,11 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
+import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
@@ -40,6 +42,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -55,10 +58,15 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.App
+import to.bitkit.CurrentActivity
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
@@ -150,6 +158,11 @@ class PaykitAutomaticPaymentsTest {
         override val becameReady = MutableSharedFlow<Unit>()
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = sats <= funds
+    }
+
+    @After
+    fun tearDown() {
+        App.currentActivity = null
     }
 
     @Before
@@ -609,6 +622,74 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(first, second), paid.map { it.first })
     }
+
+    @Test
+    fun `right before a payment the server is asked whether a deleted contact is one, and at no other time`() =
+        runTest {
+            whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+            val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
+            var stored = PubkyStoreData()
+            var kept = emptyList<ByteArray>()
+            var asked = 0
+            val contactLists = mock<PaykitContactLists> {
+                // As last read, before another phone removed them.
+                onBlocking { contacts(any()) } doReturn listOf(PAYEE)
+                onBlocking { allowList(any()) } doAnswer {
+                    asked++
+                    AllowList(
+                        peers = kept.map { peer -> AllowedPeer(peer, kept = true, reply = null) },
+                        deny = emptyList(),
+                        flagged = emptyList(),
+                        inviteCodes = emptyList(),
+                    )
+                }
+            }
+            val lightning = mock<LightningRepo> {
+                on { lightningState } doReturn
+                    MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+                on { canSend(any()) } doReturn true
+            }
+            val sut = PaykitAutomaticPayments(
+                walletService = Lazy {
+                    mock {
+                        on { payingWallet } doReturn nativeWallet
+                        on { isReconciled(any()) } doReturn true
+                    }
+                },
+                requests = Lazy { requests },
+                allowances = allowances,
+                journal = journal,
+                lightningRepo = Lazy { lightning },
+                settingsStore = mock {
+                    on { areAllowancesEnabled } doReturn isEnabled
+                    on { allowancesEnabledAtMs } doReturn enabledAtMs
+                },
+                pubkyStore = mock { on { data } doAnswer { flowOf(stored) } },
+                contactLists = Lazy { contactLists },
+                ioDispatcher = ioDispatcher,
+            )
+            App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+            requests.onSynced()
+            sut.afterReceive()
+            nowMs += MINUTE
+            val first = receive(1)
+            sut.afterReceive()
+            assertEquals(listOf(first), paid.map { it.first })
+
+            stored = PubkyStoreData(deletedContacts = mapOf(identity to setOf(PAYEE)))
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+            assertEquals(0, asked)
+
+            val second = receive(2)
+            sut.afterReceive()
+            assertEquals(listOf(first), paid.map { it.first })
+            assertTrue(asked > 0)
+
+            kept = listOf(PAYEE_BYTES)
+            sut.afterReceive()
+            assertEquals(listOf(first, second), paid.map { it.first })
+        }
 
     @Test
     fun `a contact deleted before a restore isn't paid by itself, also once the user resumed`() = runTest {

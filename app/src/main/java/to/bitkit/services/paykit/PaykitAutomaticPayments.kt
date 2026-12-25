@@ -90,6 +90,8 @@ class PaykitAutomaticPayments internal constructor(
     private val contacts: suspend (NativeWallet) -> List<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes out with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
+    /** The contacts of the wallet as the server has them now. */
+    private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -174,6 +176,7 @@ class PaykitAutomaticPayments internal constructor(
         },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
+        contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -364,14 +367,24 @@ class PaykitAutomaticPayments internal constructor(
      * Whether this wallet may pay [publicKey] by itself: it admits them, and they are no contact the user deleted.
      * Admitting alone doesn't tell, as a message to a deleted contact, such as the proof of a payment by hand, makes
      * the wallet admit them again. Nor do the [deletedContacts]: with those of other phones added they can name one
-     * saved again since, whom the allow list shows as a contact. It is asked about such a one only, and read from the
-     * server rarely. This fails when it can't be read: nothing is paid then, and no Allowance counts as stopped.
+     * saved again since, whom the allow list shows as a contact. It is asked about such a one only, and as last read,
+     * see [mayPayNow]. This fails when it can't be read: nothing is paid then, and no Allowance counts as stopped.
      */
-    private suspend fun NativeWallet.mayPay(publicKey: String): Boolean {
+    private suspend fun NativeWallet.mayPay(
+        publicKey: String,
+        readContacts: suspend (NativeWallet) -> List<String> = contacts,
+    ): Boolean {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return false
         // The deleted ones after it, as the user can delete them while the wallet answers.
-        return admits(peer) && (publicKey !in deletedContacts(this) || publicKey in contacts(this))
+        return admits(peer) && (publicKey !in deletedContacts(this) || publicKey in readContacts(this))
     }
+
+    /**
+     * [mayPay] right before a payment or a decision for good, once no removal is awaited. The server is asked about a
+     * deleted contact then, as another phone or app of the user can have removed them since the allow list was read.
+     */
+    private suspend fun NativeWallet.mayPayNow(publicKey: String): Boolean =
+        mayPay(publicKey, contactsNow) && !awaitsRemoval(publicKey)
 
     /**
      * Whether [publicKey] was deleted and the removal is under way, or Paykit may still keep it. The allow list has them
@@ -573,14 +586,13 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet()?.run { mayPay(allowance.counterparty) && !awaitsRemoval(allowance.counterparty) } == true &&
-            isAppOnScreen.first()
+            wallet()?.mayPayNow(allowance.counterparty) == true && isAppOnScreen.first()
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
     private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         // Its contact can be removed while the request is looked at again, or was deleted and the removal is to come.
-        if (wallet()?.run { mayPay(request.payee) && !awaitsRemoval(request.payee) } != true) return
+        if (wallet()?.mayPayNow(request.payee) != true) return
         // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
         val isTold = isEnabled.first()
         settle(request)
