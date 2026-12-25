@@ -417,16 +417,19 @@ class PaykitWalletAllowances internal constructor(
     /**
      * The Allowance for the contact with [publicKey] that this wallet proposed before and that only shows as the feed
      * is read now: Paykit can have kept it when the app ended, and lists it once a read sent it. The user hasn't seen
-     * it, and a second one would let the contact take up to twice the limits. Fails while the feed can't be read whole,
-     * as one can still go out then.
+     * it, and a second one would let the contact take up to twice the limits. Fails without one while the feed can't be
+     * read whole, as one can still go out then.
      */
     private suspend fun findEarlierProposal(publicKey: String, wallet: NativeWallet): PaykitAllowance? {
         val shown = _entries.value.orEmpty().map { it.id }.toSet()
-        receive(wallet)
-        if (!wasReadWhole(wallet)) throw PaykitAllowanceError.Unavailable
-        return read(wallet).firstOrNull {
+        val failure = runSuspendCatching { receive(wallet) }.exceptionOrNull()
+        val isWhole = wasReadWhole(wallet)
+        // Also after a read that failed, which can have brought it: the next try would take it for one the user saw.
+        val earlier = read(wallet).firstOrNull {
             it.isAllower && it.canEnd && it.id !in shown && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }
+        if (earlier == null && !isWhole) throw failure ?: PaykitAllowanceError.Unavailable
+        return earlier
     }
 
     private suspend fun <T> proposing(propose: suspend () -> T): T {

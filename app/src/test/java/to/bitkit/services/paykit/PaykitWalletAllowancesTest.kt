@@ -244,6 +244,23 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an earlier proposal is the one also when the read that brings it fails before its end`() = runTest {
+        val earlier = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        for (failure in listOf(WalletException.RetryLater(mock()), null)) {
+            wasReadWhole = false
+            whenever(wallet.allowances()).thenReturn(allowanceList())
+            sut.refresh()
+            onReceive = {
+                whenever(wallet.allowances()).thenReturn(allowanceList(earlier))
+                failure?.let { throw it }
+            }
+
+            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "$failure")
+        }
+        verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
     fun `an allowance goes out when the first read brings no proposal of this wallet for the contact`() = runTest {
         val sent = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
         val others = listOf(
