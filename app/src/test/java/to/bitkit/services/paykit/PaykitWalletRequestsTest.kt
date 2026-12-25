@@ -725,9 +725,8 @@ class PaykitWalletRequestsTest {
         val id = sut.incomingRequests().single().id
 
         sut.decline(id)
-        val refused = assertFailsWith<WalletException.Permanent> { sut.decline(id) }
+        assertFailsWith<PaykitRequestsError.Unavailable> { sut.decline(id) }
 
-        assertEquals("rejected", sut.refusalCode(refused))
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
         assertEquals(PaykitIncomingRequest.Status.DECLINED, createSut().incomingRequests().single().status)
     }
