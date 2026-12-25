@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Bolt11Invoice
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.nowMs
@@ -67,6 +68,8 @@ class PaykitContactLists internal constructor(
     private val isOpen: (NativeWallet) -> Boolean,
     /** The app enrolled here, as hex, also while its wallet is closed or busy. Null without one. */
     private val enrolledAppId: () -> String?,
+    /** Whom the user deleted from the contacts of the wallet's identity. */
+    private val deletedContacts: suspend (NativeWallet) -> Set<String> = { emptySet() },
     private val parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
     private val onQueued: () -> Unit = {},
     private val clock: Clock = Clock.System,
@@ -134,6 +137,7 @@ class PaykitContactLists internal constructor(
         activityRepo: Lazy<ActivityRepo>,
         backupRepo: Lazy<BackupRepo>,
         requests: Lazy<PaykitWalletRequests>,
+        pubkyStore: PubkyStore,
         keychain: Keychain,
         json: Json,
     ) : this(
@@ -151,6 +155,7 @@ class PaykitContactLists internal constructor(
         requests = requests,
         isOpen = { walletService.get().nativeWallet === it },
         enrolledAppId = { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.appId },
+        deletedContacts = { pubkyStore.deletedContacts(it) },
         onQueued = { walletService.get().sendQueued() },
     )
 
@@ -364,7 +369,7 @@ class PaykitContactLists internal constructor(
         // The end of the save starts the next pass, which sends the list just made.
         if (isAdding(open)) return
         val allowed = currentAllowList(open.native)
-        val contacts = allowed.list.contacts()
+        val contacts = allowed.list.contacts() - awaitingRemoval(open.native)
         val activities = activityRepo.get().activitiesChanged.value
         val renewal = renewLists(
             open,
@@ -458,6 +463,14 @@ class PaykitContactLists internal constructor(
     fun hasPendingRemoval(): Boolean = deletions.get() > 0 || hasKeptRemoval()
 
     private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
+
+    /**
+     * Whom the user deleted, while a removal may still have to arrive. The allow list as read can have them until then,
+     * and a list for them would go out right after the removal, as Paykit sends what it kept first. That would also
+     * let them write to this identity again.
+     */
+    private suspend fun awaitingRemoval(wallet: NativeWallet): Set<String> =
+        if (hasPendingRemoval()) deletedContacts(wallet) else emptySet()
 
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {
@@ -895,6 +908,10 @@ data class PaykitListInvoice(
     /** The ready channels when it was made, and Spark if it was ready. */
     val rails: List<String> = emptyList(),
 )
+
+/** Whom the user deleted from the contacts of [wallet]'s identity, see `PubkyStoreData.deletedContacts`. */
+internal suspend fun PubkyStore.deletedContacts(wallet: NativeWallet): Set<String> =
+    data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()
 
 /** Whom this identity keeps as a contact and hasn't blocked, by public key. */
 internal fun AllowList.contacts(): List<String> = peers
