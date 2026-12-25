@@ -85,6 +85,7 @@ import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
@@ -840,12 +841,20 @@ fun SubscriptionSheet(
                     requestNotifications()
                     isAccepting = true
                     try {
-                        viewModel.subscribe(subscription).onSuccess { due ->
-                            if (due != null) {
-                                isLeaving = true
-                                onPay(due)
-                            } else {
-                                route = SubscriptionRoute.Success(subscription.id)
+                        viewModel.subscribe(subscription).onSuccess { acceptance ->
+                            when (acceptance) {
+                                // Nothing says yet that the subscription runs, so its proposal stays in the list.
+                                PaykitSubscriptionAcceptance.Kept -> {
+                                    isLeaving = true
+                                    onClose()
+                                }
+
+                                is PaykitSubscriptionAcceptance.Sent -> if (acceptance.due != null) {
+                                    isLeaving = true
+                                    onPay(acceptance.due)
+                                } else {
+                                    route = SubscriptionRoute.Success(subscription.id)
+                                }
                             }
                         }.onFailure {
                             if (it is PaykitRequestsError.Unavailable || it is PaykitRequestsError.Expired) {

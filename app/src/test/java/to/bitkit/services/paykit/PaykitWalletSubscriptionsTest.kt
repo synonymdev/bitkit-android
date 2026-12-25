@@ -28,6 +28,7 @@ import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.SentMessage
 import com.synonym.paykit.SentRequest
 import com.synonym.paykit.ShownDestination
 import com.synonym.paykit.StorageException
@@ -88,6 +89,7 @@ import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -735,7 +737,7 @@ class PaykitWalletSubscriptionsTest {
             nowMs = 2 * DAY + 1
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
 
-            val due = sut.subscribe(proposal(day(2)))
+            val due = sut.subscribed(proposal(day(2)))
 
             verify(wallet).acceptSubscription(any(), isNull())
             assertEquals(day(2), due?.request?.period)
@@ -753,7 +755,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
             whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
 
-            val first = sut.subscribe(proposal(day(2)))
+            val first = sut.subscribed(proposal(day(2)))
 
             assertEquals(listOf(reviewed), first?.destinations)
             inOrder(wallet) {
@@ -770,7 +772,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
             whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
 
-            val first = sut.subscribe(proposal(day(1)))
+            val first = sut.subscribed(proposal(day(1)))
 
             assertEquals(day(2), first?.request?.period)
             assertNull(first?.destinations)
@@ -784,7 +786,7 @@ class PaykitWalletSubscriptionsTest {
             nowMs = 2 * DAY + 1
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
             whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
-            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+            val first = checkNotNull(sut.subscribed(proposal(day(2))))
             assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
             val canceled = subscription(acceptedAtMs = nowMs).copy(status = RecurringRequestStatus.CANCELLED)
             whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
@@ -808,7 +810,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.periodDestinationPreview(any(), any(), any()))
                 .thenAnswer { throw WalletException.NeedsUser(failure("not_subscribed")) }
 
-            val first = sut.subscribe(proposal(day(2)))
+            val first = sut.subscribed(proposal(day(2)))
 
             verify(wallet).acceptSubscription(any(), isNull())
             assertEquals(day(2), first?.request?.period)
@@ -824,7 +826,7 @@ class PaykitWalletSubscriptionsTest {
                 .copy(recurrence = SubscriptionFrequency.DAILY.recurrence(4 * DAY))
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(upcoming))
 
-            assertNull(sut.subscribe(proposal(day(4))))
+            assertNull(sut.subscribed(proposal(day(4))))
         }
     }
 
@@ -1112,7 +1114,7 @@ class PaykitWalletSubscriptionsTest {
             val (since, asked) = stubDoubtSinceLoss()
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
 
-            val first = checkNotNull(sut.subscribe(proposal(day(2))))
+            val first = checkNotNull(sut.subscribed(proposal(day(2))))
 
             verify(wallet).acceptSubscription(any(), isNull())
             assertNull(first.destinations)
@@ -1175,7 +1177,7 @@ class PaykitWalletSubscriptionsTest {
                 .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
 
-            assertEquals(day(0), sut.subscribe(proposal(day(0)))?.request?.period)
+            assertEquals(day(0), sut.subscribed(proposal(day(0)))?.request?.period)
         }
     }
 
@@ -1199,7 +1201,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a subscription Paykit accepted is no failure when its first payment can't be read`() = runTest {
         whenever(wallet.recurringRequests()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
 
-        assertNull(sut.subscribe(proposal(day(0))))
+        assertNull(sut.subscribed(proposal(day(0))))
 
         verify(wallet).acceptSubscription(any(), isNull())
     }
@@ -1212,9 +1214,30 @@ class PaykitWalletSubscriptionsTest {
             assertFalse(sut.recurringRequests().single().isSubscribed)
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
 
-            assertNull(sut.subscribe(proposal(day(0))))
+            assertNull(sut.subscribed(proposal(day(0))))
 
             verify(wallet).acceptSubscription(any(), isNull())
+        }
+    }
+
+    @Test
+    fun `an acceptance Paykit keeps for later is no failure, and its proposal runs once the feed was read`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            val open = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            whenever(wallet.acceptSubscription(any(), anyOrNull()))
+                .thenReturn(SentMessage("message", MessageDelivery.Kept(ByteArray(1))))
+
+            assertEquals(PaykitSubscriptionAcceptance.Kept, sut.subscribe(proposal(day(2))))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+            assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringRequests().single().toSubscription()?.state)
+            assertEquals(listOf(true), messagesLeft, "The next read sends it, which doesn't wait for news")
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            read()
+            assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
         }
     }
 
@@ -2106,6 +2129,10 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(emptyList(), orders.load(), "$record")
         }
     }
+
+    /** The payment due once [request] is subscribed to. */
+    private suspend fun PaykitWalletRequests.subscribed(request: PaykitIncomingRequest): PaykitFirstPayment? =
+        assertIs<PaykitSubscriptionAcceptance.Sent>(subscribe(request)).due
 
     private fun failure(code: String) = mock<WalletFailure> { on { code() } doReturn code }
 

@@ -8,6 +8,8 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
@@ -213,12 +216,56 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     @Test
     fun `subscribing returns the payment due now`() = test {
         stubLoaded()
-        val first = PaykitFirstPayment(running)
-        whenever(requests.subscribe(proposal)).thenReturn(first)
+        val accepted = PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+        whenever(requests.subscribe(proposal)).thenReturn(accepted)
         val sut = createSut()
         advanceUntilIdle()
 
-        assertEquals(first, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
+        assertEquals(accepted, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
+    }
+
+    @Test
+    fun `an acceptance kept for later waits for no list and says nothing`() = test {
+        stubLoaded()
+        whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Kept)
+        val sut = createSut()
+        advanceUntilIdle()
+        val shown = sut.uiState.value
+        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+
+        ToastEventBus.events.test {
+            val subscribing = backgroundScope.async { sut.subscribe(sut.subscription(proposal.key)) }
+            advanceUntilIdle()
+
+            assertTrue(subscribing.isCompleted)
+            assertEquals(PaykitSubscriptionAcceptance.Kept, subscribing.await().getOrThrow())
+            expectNoEvents()
+        }
+        assertEquals(shown, sut.uiState.value)
+    }
+
+    @Test
+    fun `subscribing finishes after its sheet closed`() = test {
+        stubLoaded()
+        val gate = CompletableDeferred<Unit>()
+        var isAccepted = false
+        whenever(requests.subscribe(proposal)).doSuspendableAnswer {
+            gate.await()
+            isAccepted = true
+            PaykitSubscriptionAcceptance.Sent(null)
+        }
+        val sut = createSut()
+        advanceUntilIdle()
+        val subscribing = backgroundScope.launch { sut.subscribe(sut.subscription(proposal.key)) }
+        advanceUntilIdle()
+
+        subscribing.cancel()
+        sut.viewModelScope.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(isAccepted)
+        verify(requests, times(2)).recurringRequests()
     }
 
     @Test

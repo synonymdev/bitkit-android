@@ -87,6 +87,15 @@ val PaymentRefusal.isOnlyBeforeLoss: Boolean
         return doubt.beforeLoss != null && attempts.isEmpty() && !hasOther
     }
 
+/** How accepting a subscription went. */
+sealed interface PaykitSubscriptionAcceptance {
+    /** The user is subscribed, and pays [due] now, null while the first period hasn't started. */
+    data class Sent(val due: PaykitFirstPayment?) : PaykitSubscriptionAcceptance
+
+    /** Paykit sends it once its server answers. Until then it lists the proposal as before, and nothing is due. */
+    data object Kept : PaykitSubscriptionAcceptance
+}
+
 /** The payment a subscription starts with, due once the user accepted it. */
 data class PaykitFirstPayment(
     val request: PaykitIncomingRequest,
