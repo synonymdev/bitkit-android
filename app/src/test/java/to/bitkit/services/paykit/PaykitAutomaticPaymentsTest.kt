@@ -121,7 +121,6 @@ class PaykitAutomaticPaymentsTest {
             WalletException.NeedsUser(failure("identity_unconfirmed")),
             WalletException.NotSent(failure("no_destination")),
             WalletException.NotSent(failure("unsupported_endpoint")),
-            WalletException.RetryLater(failure("identity_unavailable")),
             WalletException.RetryLater(failure("being_handled_by_other_wallet")),
             WalletException.RetryLater(failure("transport")),
             WalletException.OutcomeUnknown(failure("transport_no_answer")),
@@ -1577,6 +1576,54 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(1, changes)
         assertAwaited(request)
         assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a request refused while a server didn't answer is paid once with the next read`() = runTest {
+        startPaying()
+
+        listOf("identity_unavailable", "dispatch_unavailable").forEachIndexed { index, code ->
+            pay = { refused(WalletException.RetryLater(failure(code))) }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            assertPaidByAllowance(request)
+
+            pay = { paidResult(it) }
+            repeat(2) { sut.afterReceive() }
+            assertEquals(2, paid.count { it.first == request }, code)
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request), code)
+        }
+
+        // Whether to pay an identity nobody confirms only the user decides.
+        pay = { refused(WalletException.NeedsUser(failure("identity_unconfirmed"))) }
+        val unconfirmed = receive(3)
+        sut.afterReceive()
+        pay = { paidResult(it) }
+        repeat(2) { sut.afterReceive() }
+        assertEquals(1, paid.count { it.first == unconfirmed })
+        assertLeftToUser(unconfirmed)
+    }
+
+    @Test
+    fun `a request the user pays while it waits for a server isn't paid again`() = runTest {
+        startPaying()
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer { paidResult(it.getArgument(0)) }
+
+        listOf("identity_unavailable", "dispatch_unavailable").forEachIndexed { index, code ->
+            pay = { refused(WalletException.RetryLater(failure(code))) }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            nowMs += MINUTE
+            assertAwaited(request)
+
+            payByHand().join()
+            pay = { paidResult(it) }
+            repeat(2) { sut.afterReceive() }
+
+            assertEquals(1, paid.count { it.first == request }, code)
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request), code)
+        }
+        verify(nativeWallet, times(2)).payRequest(any(), any())
     }
 
     @Test

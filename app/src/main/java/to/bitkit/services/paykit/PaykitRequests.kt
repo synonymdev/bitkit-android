@@ -513,8 +513,8 @@ enum class PaykitAutomaticPayResult {
     STARTED,
 
     /**
-     * Nothing was paid: the payee's payment details, a record or more of the feed haven't arrived yet, or the payee was
-     * deleted and Paykit still keeps a contact's removal.
+     * Nothing was paid: the payee's payment details, a record or more of the feed haven't arrived yet, a server didn't
+     * answer, or the payee was deleted and Paykit still keeps a contact's removal.
      */
     WAITING,
 

@@ -173,6 +173,9 @@ class PaykitWalletRequests internal constructor(
         /** Refusals of the payee's details: they were replaced or withdrawn since they were looked up. */
         private val CHANGED_DETAILS = setOf("destination", DESTINATION_CHANGED)
 
+        /** Refusals while a server doesn't answer, or didn't until just now. The next read that works lifts them. */
+        private val UNREACHABLE = setOf("identity_unavailable", "dispatch_unavailable")
+
         /** The most an automatic payment pays in routing fees: 1 % of its amount. */
         private const val AUTOMATIC_FEE_MSATS_PER_SAT = 10uL
 
@@ -1034,7 +1037,7 @@ class PaykitWalletRequests internal constructor(
         is PaykitPayResult.MayBePaid -> PaykitAutomaticPayResult.LEFT_TO_USER
         is PaykitPayResult.Refused -> when (result.code) {
             LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
-            in WAITING -> PaykitAutomaticPayResult.WAITING
+            in WAITING, in UNREACHABLE -> PaykitAutomaticPayResult.WAITING
             in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
             else -> PaykitAutomaticPayResult.REFUSED
         }
