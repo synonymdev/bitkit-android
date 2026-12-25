@@ -249,15 +249,15 @@ class PaykitContactLists internal constructor(
     fun onReading(): Long = keptRemovals.get()
 
     /**
-     * That read returned. An allow list read before it can still have a contact whose removal only arrived with it, so
-     * the next look at the contacts reads the list again, until a read [hasSentAll] that Paykit kept.
+     * That read returned. Once one [hasSentAll] that Paykit kept, a copy of the allow list serves for a while again, but
+     * none from before that read: it can still have a contact whose removal only arrived with it.
      */
     fun onRead(removals: Long, hasSentAll: Boolean) {
-        if (sentRemovals.get() < keptRemovals.get()) contactsVersion.incrementAndGet()
+        if (hasKeptRemoval()) contactsVersion.incrementAndGet()
         if (hasSentAll) sentRemovals.set(removals)
     }
 
-    /** The keys of the contacts of [wallet], as last read for the lists. */
+    /** The keys of the contacts of [wallet], as last read for the lists, or as they are now while a removal is kept. */
     suspend fun contacts(wallet: NativeWallet): List<String> = currentAllowList(wallet).list.contacts()
 
     /**
@@ -434,9 +434,13 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
+    // Whether one can still arrive.
+    private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
+
+    // While Paykit keeps a removal no copy serves: any call can bring it to the server, and nobody tells of that here.
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {
-            it.wallet === wallet && it.version == contactsVersion.get() &&
+            !hasKeptRemoval() && it.wallet === wallet && it.version == contactsVersion.get() &&
                 clock.nowMs() - it.atMs < CONTACTS_MAX_AGE.inWholeMilliseconds
         } ?: readAllowList(wallet)
 

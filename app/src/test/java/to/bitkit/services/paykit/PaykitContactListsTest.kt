@@ -314,8 +314,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         return backgroundScope.launch { lists.follow(native) }.also { read(lists) }
     }
 
-    /** The feed of the open wallet is read whole. */
+    /** The feed of the open wallet is read whole, which sends all that Paykit kept. */
     private fun TestScope.read(lists: PaykitContactLists = sut) {
+        lists.onRead(lists.onReading(), hasSentAll = true)
         lists.afterReceive()
         runCurrent()
     }
@@ -1661,9 +1662,25 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `feed reads leave the list of contacts as read once everything kept was sent`() = test {
+    fun `a removal without an answer counts as soon as it arrives, also with no read of the feed`() = test {
         val wallet = wallet()
         open(wallet = wallet)
+        assertFailsWith<WalletException.OutcomeUnknown> {
+            sut.removing<Unit>(wallet, ALICE) {
+                throw WalletException.OutcomeUnknown(mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) })
+            }
+        }
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+
+        // As with the next message to anybody.
+        peers.clear()
+
+        assertEquals(emptyList(), sut.contacts(wallet))
+    }
+
+    @Test
+    fun `feed reads leave the list of contacts as read once everything kept was sent`() = test {
+        val wallet = wallet()
         // A removal from before the start can still arrive with the first one.
         assertEquals(listOf(ALICE), sut.contacts(wallet))
         peers.clear()
