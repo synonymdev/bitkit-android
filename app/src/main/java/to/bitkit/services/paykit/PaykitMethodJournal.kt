@@ -39,7 +39,7 @@ data class PaykitMethodAttempt(
     val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
     val txid: String? = null,
-    /** The rail wasn't asked to send this on-chain payment yet. One saved by an older version doesn't say so. */
+    /** Nothing of this on-chain payment was handed over yet. One saved by an older version doesn't say so. */
     val isUnsent: Boolean = false,
     val paidAtMs: Long? = null,
     /** The fee rate the user chose for an on-chain payment. */

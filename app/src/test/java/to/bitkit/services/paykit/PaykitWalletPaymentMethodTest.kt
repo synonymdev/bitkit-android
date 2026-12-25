@@ -762,7 +762,25 @@ class PaykitWalletPaymentMethodTest {
             assertEquals(MethodOutcome.Failed, method(usdt).payment(payment.attemptId), payment.attemptId)
         }
         assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
-        assertEquals(listOf(false, false), rails.onchainStarts, "from savings and a hardware wallet")
+    }
+
+    @Test
+    fun `an on-chain payment that ended or whose wallet closed before it is on record never goes out`() = runTest {
+        for (plan in listOf(savingsPlan(), signedPlan(signedTransaction(SCRIPT to 1_000uL)))) {
+            rails.plan = plan
+            var isWalletOpen = true
+            rails.beforeRecord = { isWalletOpen = false }
+            val closed = payment(onchain, ADDRESS, attemptId = "closed $plan")
+            assertEquals(MethodOutcome.Failed, method(isWalletOpen = { isWalletOpen }).pay(closed))
+            assertEquals(true, journal.attempt(closed.attemptId)?.isUnsent)
+
+            val ended = payment(onchain, ADDRESS, attemptId = "ended $plan")
+            rails.beforeRecord = {
+                journal.update(ended.attemptId) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+            }
+            assertEquals(MethodOutcome.Failed, sut.pay(ended))
+        }
+        assertEquals(0, rails.onchainSends + rails.signedSends.size)
     }
 
     @Test
@@ -1441,17 +1459,25 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `an on-chain payment the app died in before its rail was asked ends unpaid at the next start`() = runTest {
-        rails.onHasPaid = { awaitCancellation() }
-        dieSendingOnchain()
+    fun `an on-chain payment the app died in before its rail had it on record ends unpaid at the next start`() =
+        runTest {
+            val stops = listOf(
+                { rails.onHasPaid = { awaitCancellation() } },
+                { rails.beforeRecord = { awaitCancellation() } },
+            )
+            for (stop in stops) {
+                file.delete()
+                stop()
+                dieSendingOnchain()
 
-        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
-        assertEquals(0, rails.onchainSends)
-        assertEquals(emptySet(), journal.open.value)
-    }
+                assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+                assertEquals(0, rails.onchainSends)
+                assertEquals(emptySet(), journal.open.value)
+            }
+        }
 
     @Test
-    fun `an on-chain payment the app died in once its rail was asked stays open until the rail knows`() = runTest {
+    fun `an on-chain payment the app died in once its rail had it on record stays open until it knows`() = runTest {
         rails.beforeCheck = { awaitCancellation() }
         dieSendingOnchain()
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
@@ -1527,6 +1553,7 @@ class PaykitWalletPaymentMethodTest {
         rails.plan = savingsPlan(paysFor = "request")
         launch(start = CoroutineStart.UNDISPATCHED) { sut.pay(payment(onchain, ADDRESS)) }.cancelAndJoin()
         rails.onHasPaid = {}
+        rails.beforeRecord = {}
         rails.beforeCheck = {}
         journal = journal()
         sut = method()
@@ -2545,8 +2572,6 @@ class PaykitWalletPaymentMethodTest {
         val lightningFeeCaps = mutableListOf<ULong?>()
         var onchainSends = 0
 
-        /** Whether the wallet of each on-chain payment was still open as it started. */
-        val onchainStarts = mutableListOf<Boolean>()
         var onchainSent: Triple<String, ULong, UInt>? = null
         var onchainTxidBeforeError = true
         var onchainSpending: Pair<Boolean, ULong?>? = null
@@ -2561,6 +2586,9 @@ class PaykitWalletPaymentMethodTest {
         var receivedMsats = ULong.MAX_VALUE
         var onLightning: suspend () -> Unit = {}
         var beforeCheck: suspend () -> Unit = {}
+
+        /** Runs before an on-chain payment is on the rail's record. */
+        var beforeRecord: suspend () -> Unit = {}
         var onOnchainSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
@@ -2630,11 +2658,12 @@ class PaykitWalletPaymentMethodTest {
             payee: String?,
             swapProvider: String?,
             isWalletOpen: () -> Boolean,
+            onBegun: () -> Unit,
             beforeSubmit: () -> Unit,
             onTxid: suspend (String) -> Unit,
         ): String {
+            beginOnchain(isWalletOpen, onBegun)
             beforeCheck()
-            onchainStarts += isWalletOpen()
             beforeSubmit()
             onOnchainSend()
             onchainSends++
@@ -2654,14 +2683,21 @@ class PaykitWalletPaymentMethodTest {
             transaction: PaykitSignedTransaction,
             attemptId: String,
             isWalletOpen: () -> Boolean,
+            onBegun: () -> Unit,
             beforeSubmit: () -> Unit,
         ): String {
+            beginOnchain(isWalletOpen, onBegun)
             beforeCheck()
-            onchainStarts += isWalletOpen()
             beforeSubmit()
             signedSends += transaction
             signedError?.let { throw it }
             return transaction.txid
+        }
+
+        private suspend fun beginOnchain(isWalletOpen: () -> Boolean, onBegun: () -> Unit) {
+            beforeRecord()
+            if (!isWalletOpen()) throw PaykitRailNotSent("not on record")
+            onBegun()
         }
 
         override suspend fun hasPaid(address: String): Boolean {

@@ -6,9 +6,14 @@ import com.synonym.bitkitcore.DecodingException
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
+import com.synonym.bitkitcore.PaykitEndpoint
+import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.Scanner
+import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +75,7 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
+import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
@@ -90,6 +96,8 @@ import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.SparkWithdrawalOutcome
 import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.ActivityService
@@ -129,12 +137,16 @@ class PaykitLivePaymentRailsTest {
 
         /** The position of `onBeforeSend` among `LightningRepo.payInvoiceRecheckedAtSubmission`'s arguments. */
         private const val ON_BEFORE_SEND = 4
+
+        /** The position of `recheckBeforeSend` among `SparkRepo.withdraw`'s arguments. */
+        private const val RECHECK_BEFORE_SEND = 6
         private val SAVINGS_SEND =
             PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, startedAtMs = 0L)
 
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
         private val SIGNED = signedTransaction(SCRIPT to 1_000uL, "0014" + "ff".repeat(20) to 5_000uL)
         private val COIN = OnchainSendInput(HASH, 1u)
+        private const val NO_SENDS = "{}"
     }
 
     private fun lnurl(minSendable: ULong, maxSendable: ULong, commentAllowed: UInt? = null) = LnurlPayData(
@@ -1725,6 +1737,55 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an on-chain payment whose wallet closes on the way ends unpaid once that wallet opens again`() = runTest {
+        val outcomes = mutableMapOf<String, MethodOutcome?>()
+        for (step in OnchainStep.entries) {
+            for ((route, plan) in onchainPlans()) {
+                val payment = OnchainPayment(plan)
+                payment.onStep = { if (it == step) payment.closeWallet() }
+
+                assertFailsWith<MethodException>("$route $step") { payment.pay() }
+                assertEquals(0, payment.sends, "$route $step")
+                payment.reopenWallet()
+                outcomes["$route $step"] = payment.outcome()
+            }
+        }
+
+        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
+    }
+
+    @Test
+    fun `an on-chain payment the app dies in before it goes out ends unpaid at the next start`() = runTest {
+        val outcomes = mutableMapOf<String, MethodOutcome?>()
+        for (step in OnchainStep.entries) {
+            for ((route, plan) in onchainPlans()) {
+                val payment = OnchainPayment(plan)
+                var left: Pair<String, String>? = null
+                payment.onStep = { if (it == step) left = payment.files() }
+
+                payment.pay()
+                payment.restart(checkNotNull(left))
+                outcomes["$route $step"] = payment.outcome()
+            }
+        }
+
+        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
+    }
+
+    @Test
+    fun `an on-chain payment counts as sent before anything of it is handed over`() = runTest {
+        for ((route, plan) in onchainPlans()) {
+            val payment = OnchainPayment(plan)
+            var isUnsent: Boolean? = null
+            payment.onStep = { if (it == OnchainStep.HANDED_OVER) isUnsent = payment.isUnsent() }
+
+            payment.pay()
+
+            assertEquals(false, isUnsent, "$route")
+        }
+    }
+
+    @Test
     fun `a savings send in doubt that outlasts its wallet leaves nothing in the next one's file`() = runTest {
         val store = sendsStore()
         val sends = store.file("")
@@ -1838,6 +1899,189 @@ class PaykitLivePaymentRailsTest {
         }
     }
 
+    /** A payment for each way an on-chain send goes out. */
+    private fun onchainPlans(): Map<PaykitRailOnchainSend.Route, PaykitPaymentPlan> {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL)
+        val spending = plan.copy(viaSpending = true, spendingFeeCapSats = 10_000uL)
+        return mapOf(
+            PaykitRailOnchainSend.Route.SAVINGS to plan.copy(satsPerVbyte = 1u),
+            PaykitRailOnchainSend.Route.SPARK to spending,
+            PaykitRailOnchainSend.Route.SWAP to spending.copy(swapProvider = "provider"),
+            PaykitRailOnchainSend.Route.SIGNED to plan.copy(signedTransaction = SIGNED),
+        )
+    }
+
+    /** What an on-chain send goes through, up to the wallet, Spark, a swap provider or the hardware wallet's server. */
+    private enum class OnchainStep { BEFORE_RECORD, ON_RECORD, HANDED_OVER }
+
+    /**
+     * An on-chain payment as [plan] says, over the real rails and journal. The wallet's files stay as it closes, and
+     * its journal can't be written until it opens again.
+     */
+    private inner class OnchainPayment(private val plan: PaykitPaymentPlan) {
+        /** Runs the first time the send gets to a step. */
+        var onStep: (OnchainStep) -> Unit = {}
+
+        /** How often money left. */
+        var sends = 0
+            private set
+
+        private val steps = mutableSetOf<OnchainStep>()
+        private var isOpen = true
+        private var closes = 0
+        private val journalFile = File.createTempFile("method-journal", ".json").apply {
+            writeText("[]")
+            deleteOnExit()
+        }
+        private val sendsFile = File.createTempFile("onchain-sends", ".json").apply {
+            writeText(NO_SENDS)
+            deleteOnExit()
+        }
+        private val store = mock<PaykitWalletStore> {
+            on { file(any()) } doReturn sendsFile
+            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+            on { withFiles<Any?>(any()) } doAnswer { call ->
+                if (!isOnRecord()) reach(OnchainStep.BEFORE_RECORD)
+                call.getArgument<() -> Any?>(0)().also { if (isOnRecord()) reach(OnchainStep.ON_RECORD) }
+            }
+        }
+        private val repo = runningNode()
+        private val spark = mock<SparkRepo> { on { state } doReturn MutableStateFlow(SparkState()) }
+        private val swaps = mock<PubkySwapsRouteRepo>()
+        private val trezor = mock<TrezorRepo>()
+        private val stage = PaykitPaymentPlanStage()
+        private val rails: PaykitLivePaymentRails = rails(
+            repo = repo,
+            spark = spark,
+            store = store,
+            wallet = mock { on { balanceState } doReturn MutableStateFlow(BalanceState()) },
+            trezor = trezor,
+            swaps = swaps,
+            stage = stage,
+        )
+        private var journal: PaykitMethodJournal = journal()
+
+        suspend fun pay(): MethodOutcome {
+            stubRails()
+            val payment = MethodPayment(
+                ByteArray(32),
+                ByteArray(32),
+                checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)),
+                ADDRESS,
+                PaykitBitcoin.amount(1_000uL),
+                ATTEMPT,
+                "",
+                userStarted = true,
+            )
+            return stage.plans.during(plan) { method().pay(payment) }
+        }
+
+        suspend fun outcome(): MethodOutcome? = method().payment(ATTEMPT)
+
+        fun isUnsent(): Boolean? = journal.attempt(ATTEMPT)?.isUnsent
+
+        fun closeWallet() {
+            closes++
+            isOpen = false
+        }
+
+        fun reopenWallet() {
+            isOpen = true
+        }
+
+        fun files(): Pair<String, String> = journalFile.readText() to sendsFile.readText()
+
+        fun restart(files: Pair<String, String>) {
+            journalFile.writeText(files.first)
+            sendsFile.writeText(files.second)
+            journal = journal()
+        }
+
+        private fun isOnRecord() = sendsFile.readText() != NO_SENDS
+
+        private fun reach(step: OnchainStep) {
+            if (steps.add(step)) onStep(step)
+        }
+
+        private fun journal() = PaykitMethodJournal(
+            PaykitJsonFile(
+                journalFile,
+                ListSerializer(PaykitMethodAttempt.serializer()),
+                canWrite = { isOpen },
+            ) { emptyList() },
+        )
+
+        private fun method(): PaykitWalletPaymentMethod {
+            val closesBefore = closes
+            return PaykitWalletPaymentMethod(
+                rails = rails,
+                usdt = null,
+                journal = journal,
+                scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest"),
+                isWalletOpen = { closes == closesBefore },
+            )
+        }
+
+        // Money leaves once [check], the payment's last one, passed.
+        private suspend fun <T> handOver(sent: T, check: suspend () -> Unit): Result<T> = runCatching {
+            reach(OnchainStep.HANDED_OVER)
+            check()
+            sends++
+            sent
+        }
+
+        private suspend fun stubRails() {
+            stubPreparedSend(repo) {
+                handOver<OnchainSendOutcome>(OnchainSendOutcome.Accepted(TXID)) {
+                    it.getArgument<suspend () -> Unit>(ON_PREPARED - 1)()
+                }.recoverCatching { refusal -> throw OnchainSendNotDispatchedError(refusal) }
+            }
+            whenever(spark.canWithdraw(any())).thenReturn(true)
+            whenever(spark.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+            whenever(spark.withdrawalOutcome(ADDRESS, 1_000uL, emptySet())).thenReturn(SparkWithdrawalOutcome.Unsent)
+            whenever(spark.isWithdrawalSettling(any(), anyOrNull())).thenReturn(false)
+            whenever(
+                spark.withdraw(
+                    eq(ADDRESS), eq(1_000uL), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(),
+                ),
+            ).doSuspendableAnswer {
+                handOver(TXID) {
+                    val mayLeave = it.getArgument<suspend () -> Boolean>(RECHECK_BEFORE_SEND)()
+                    if (!mayLeave) throw ServiceError.PaymentStoppedAtSubmission()
+                }
+            }
+            whenever(swaps.isEnabled).thenReturn(true)
+            whenever(swaps.route(eq(1_000uL), any(), any(), eq(0uL), anyOrNull()))
+                .thenReturn(Result.success(swapRoute()))
+            // The commit itself moves no money, and none follows it here.
+            whenever(swaps.commit("quote")).doSuspendableAnswer {
+                reach(OnchainStep.HANDED_OVER)
+                Result.failure(AppError("no swap"))
+            }
+            whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+                handOver(SIGNED.txid) { it.getArgument<suspend () -> Unit>(2)() }
+            }
+        }
+
+        private fun swapRoute() = PaykitRoute.Swap(
+            PubkySwapRouteQuote(
+                providerPubky = "provider",
+                quoteId = "quote",
+                endpoint = PaykitEndpoint(checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)), ADDRESS),
+                deliveredSat = 1_000uL,
+                lockSat = 1_000uL,
+                debitSat = 1_100uL,
+                serviceFeeSat = 50uL,
+                providerOnchainFeeSat = 25uL,
+                claimFeeSat = 25uL,
+                totalFeeSat = 100uL,
+                atomicity = "hold",
+                validUntilUnix = 0uL,
+                providersQuoted = 1u,
+            ),
+        )
+    }
+
     private fun output(script: String, sats: Long) = TxOutput(script, null, null, sats, 0u)
 
     private fun confirmed(height: UInt, timestamp: ULong) =
@@ -1865,6 +2109,8 @@ class PaykitLivePaymentRailsTest {
         metadata: PreActivityMetadataRepo = mock(),
         comments: Map<String, String> = emptyMap(),
         events: Flow<Event> = emptyFlow(),
+        swaps: PubkySwapsRouteRepo = mock(),
+        stage: PaykitPaymentPlanStage = PaykitPaymentPlanStage(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
         whenever(core.onchain).thenReturn(onchain)
@@ -1875,13 +2121,13 @@ class PaykitLivePaymentRailsTest {
             sparkRepo = { spark },
             walletRepo = { wallet },
             coreService = { core },
-            swaps = { mock<PubkySwapsRouteRepo>() },
+            swaps = { swaps },
             trezorRepo = { trezor },
             currencyRepo = { mock<CurrencyRepo>() },
             chain = chain,
             settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) },
             store = store,
-            stage = PaykitPaymentPlanStage(),
+            stage = stage,
             cacheStore = mock<CacheStore> {
                 on { data } doReturn flowOf(AppCacheData(pendingLightningMessages = comments))
             },
