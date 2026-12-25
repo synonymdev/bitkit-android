@@ -83,9 +83,10 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
     private val changes = MutableSharedFlow<Unit>()
     private val requests = mock<PaykitWalletRequests> { on { changes } doReturn changes }
+    private val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn MutableStateFlow(emptyList())
-        on { signIn } doReturn MutableStateFlow(null)
+        on { signIn } doReturn signIn
     }
     private val eligible = PaykitPaymentRequestTargets(
         targets = listOf(PaykitPaymentRequestTarget(PAYER)),
@@ -327,6 +328,29 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out or another sign-in is told nothing of a proposal sent before it`() = test {
+        val signOut = CompletableDeferred<PaykitSentRequest>()
+        val another = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(signOut, another)
+        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
+            signIn.value = PubkySignIn("alice", generation = 1L)
+            val store = ViewModelStore()
+            store.sut().create(draft, PAYER)
+
+            ToastEventBus.events.test {
+                store.clear()
+                signIn.value = next
+                // Past the notice that it is queued.
+                advanceTimeBy(6.seconds)
+                refused.completeExceptionally(WalletException.NotJoined())
+                advanceUntilIdle()
+
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
     fun `a proposal isn't begun without a network, and says so at once`() = test {
         whenever(context.getString(R.string.hardware__send_broadcast_failed_text)).thenReturn("offline")
         online.value = ConnectivityState.DISCONNECTED
@@ -429,8 +453,6 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a proposal goes out only in the sign-in it was begun in, and ends quietly after it`() = test {
-        val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
-        whenever(pubkyRepo.signIn).thenReturn(signIn)
         val answers = mutableListOf<Boolean>()
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer {
             val isCurrent = it.getArgument<() -> Boolean>(3)

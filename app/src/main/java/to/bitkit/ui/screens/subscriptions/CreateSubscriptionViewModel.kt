@@ -123,19 +123,19 @@ class CreateSubscriptionViewModel @Inject constructor(
      */
     fun create(draft: PaykitSubscriptionDraft, payer: String) {
         if (_uiState.value.isCreating) return
+        // The user proposes it as the identity signed in now, never as one that signs in meanwhile.
+        val signIn = pubkyRepo.signIn.value
         if (sender.isOffline) {
-            viewModelScope.launch { showError(PaykitRequestsError.Offline()) }
+            viewModelScope.launch { showError(PaykitRequestsError.Offline(), signIn) }
             return
         }
         _uiState.update { it.copy(isCreating = true) }
-        // The user proposes it as the identity signed in now, never as one that signs in meanwhile.
-        val signIn = pubkyRepo.signIn.value
         sending = sender.start(
             send = { watch -> propose(draft, payer, signIn, watch) },
-            onQueued = ::show,
+            onQueued = { show(it, signIn) },
             onEnd = { result ->
-                result.onSuccess { show(it) }.onFailure {
-                    showError(it)
+                result.onSuccess { show(it, signIn) }.onFailure {
+                    showError(it, signIn)
                     _uiState.update { state -> state.copy(isCreating = false) }
                 }
                 // Paykit can refuse it just before it is shown as queued.
@@ -145,11 +145,11 @@ class CreateSubscriptionViewModel @Inject constructor(
     }
 
     // The sheet shows how the proposal stands; once it is gone, a notice does, and says only once that it is queued.
-    private suspend fun show(sent: PaykitSentRequest) {
+    private suspend fun show(sent: PaykitSentRequest, signIn: PubkySignIn?) {
         val proposal = checkNotNull(sent.toSubscription())
         val before = _uiState.getAndUpdate { it.copy(isCreating = false, created = proposal) }.created
         when {
-            viewModelScope.isActive -> Unit
+            viewModelScope.isActive || !isCurrent(signIn) -> Unit
             proposal.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
             before == null -> toastQueued()
         }
@@ -170,12 +170,16 @@ class CreateSubscriptionViewModel @Inject constructor(
         sending?.leave()
     }
 
-    private suspend fun showError(error: Throwable) {
+    // Whoever signs in while a proposal is sent has nothing to do with it, so they aren't told how it ended.
+    private fun isCurrent(signIn: PubkySignIn?): Boolean = pubkyRepo.signIn.value == signIn
+
+    private suspend fun showError(error: Throwable, signIn: PubkySignIn?) {
         if (error == PubkyContactError.SignInChanged) {
             Logger.info("Stopped proposing a subscription after a sign-out", context = TAG)
             return
         }
         Logger.error("Failed to propose a subscription", error, context = TAG)
+        if (!isCurrent(signIn)) return
         when (error) {
             is PaykitRequestsError.RecipientUnavailable ->
                 toastError(R.string.wallet__payment_request_recipient_unavailable)
@@ -204,7 +208,7 @@ class CreateSubscriptionViewModel @Inject constructor(
                 iconUri = iconUri,
             ),
             watch = watch,
-            isCurrent = { pubkyRepo.signIn.value == signIn },
+            isCurrent = { isCurrent(signIn) },
         )
     }
 

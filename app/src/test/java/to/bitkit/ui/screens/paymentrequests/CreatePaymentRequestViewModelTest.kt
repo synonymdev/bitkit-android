@@ -52,6 +52,7 @@ import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRequestSender
@@ -96,7 +97,11 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
     private val currencyState = MutableStateFlow(CurrencyState())
     private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn currencyState }
-    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val signIn = MutableStateFlow<PubkySignIn?>(PubkySignIn("alice", generation = 1L))
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { contacts } doReturn MutableStateFlow(emptyList())
+        on { signIn } doReturn signIn
+    }
     private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
     private val receivingMethods = MutableStateFlow(listOf(LIGHTNING, ONCHAIN))
     private val lightningInboundSats = MutableStateFlow<ULong?>(null)
@@ -571,6 +576,28 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertEquals(TRY_AGAIN, awaitItem().description)
+        }
+    }
+
+    @Test
+    fun `a sign-out or another sign-in is told nothing of a request sent before it`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val signOut = CompletableDeferred<PaykitSentRequest>()
+        val another = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(signOut, another)
+        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
+            signIn.value = PubkySignIn("alice", generation = 1L)
+            val store = ViewModelStore()
+
+            ToastEventBus.events.test {
+                store.filledIn().send()
+                store.clear()
+                signIn.value = next
+                refused.completeExceptionally(WalletException.NotJoined())
+                advanceUntilIdle()
+
+                expectNoEvents()
+            }
         }
     }
 

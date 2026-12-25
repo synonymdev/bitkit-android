@@ -79,7 +79,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val targetsRepo: PaykitRequestTargetsRepo,
     private val clock: Clock,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
     receivingMethods: PaykitReceivingMethodsRepo,
 ) : ViewModel() {
     companion object {
@@ -201,13 +201,15 @@ class CreatePaymentRequestViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(isSending = true) }
+        // Whoever signs in meanwhile has nothing to do with it, so they aren't told how it ended.
+        val signIn = pubkyRepo.signIn.value
         sending = sender.start(
             send = { watch -> sendRequest(state, payer, watch) },
             onQueued = ::show,
             onEnd = { result ->
                 result.onSuccess { show(it) }.onFailure {
                     Logger.error("Failed to send payment request", it, context = TAG)
-                    showSendError(it)
+                    if (pubkyRepo.signIn.value == signIn) showSendError(it)
                     _uiState.update { state -> state.copy(isSending = false) }
                 }
                 // Paykit can refuse it just before it is shown as queued.
