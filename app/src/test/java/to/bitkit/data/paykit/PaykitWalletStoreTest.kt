@@ -476,6 +476,74 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a store that can't be opened makes way for the next one, which gets the files beside it`() {
+        val directory = tempFolder.newFolder()
+        fun aside(name: String) = File("${directory.path}-removed/$name")
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(directory, cipher)
+        fun write(value: String, owner: ByteArray) {
+            assertTrue(sut.acquire(NAMESPACE, owner))
+            assertTrue(sut.commitIf(NAMESPACE, owner, listOf(put("a", value))))
+        }
+        write("x", owner)
+        sut.file("journal.json").writeText("payments")
+        assertEquals("app-1", sut.asideName("app"))
+
+        sut.replace("app-1")
+
+        assertFalse(sut.exists)
+        assertEquals(listOf("journal.json"), directory.list()?.toList())
+        assertEquals("payments", sut.file("journal.json").readText())
+        assertEquals("payments", File(aside("app-1"), "journal.json").readText())
+        assertEquals("x", PaykitWalletStore(aside("app-1"), cipher).get(NAMESPACE, key("a"))?.decodeToString())
+
+        // Killed before the files were copied: the next start brings them. Later ones change nothing any more.
+        directory.deleteRecursively()
+        sut.replace("app-1")
+        assertEquals("payments", sut.file("journal.json").readText())
+        write("y", otherOwner)
+        sut.file("journal.json").writeText("more payments")
+        sut.replace("app-1")
+        assertEquals("more payments", sut.file("journal.json").readText())
+        assertEquals("y", sut.get(NAMESPACE, key("a"))?.decodeToString())
+
+        assertEquals("app-2", sut.asideName("app"))
+        sut.replace("app-2")
+        assertEquals("y", PaykitWalletStore(aside("app-2"), cipher).get(NAMESPACE, key("a"))?.decodeToString())
+        sut.delete()
+        assertTrue(aside("app-1").exists() && aside("app-2").exists())
+        assertFalse(cipher.forgotten)
+        sut.wipe()
+        assertFalse(aside("app-1").exists() || aside("app-2").exists())
+    }
+
+    @Test
+    fun `a closed database is opened anew from its file, and its writer stays`() {
+        val directory = tempFolder.newFolder()
+        val another = tempFolder.newFolder()
+        for ((folder, value) in listOf(directory to "x", another to "y")) {
+            newStore(folder).run {
+                acquire(NAMESPACE, owner)
+                commitIf(NAMESPACE, owner, listOf(put("a", value)))
+                closeDatabase()
+                release(NAMESPACE, owner)
+            }
+        }
+        val sut = newStore(directory)
+        assertTrue(sut.acquire(NAMESPACE, otherOwner))
+        assertEquals("x", sut.get(NAMESPACE, key("a"))?.decodeToString())
+        assertTrue(File(another, "paykit.sqlite").renameTo(File(directory, "paykit.sqlite")))
+        assertEquals("x", sut.get(NAMESPACE, key("a"))?.decodeToString())
+
+        sut.closeDatabase()
+
+        assertEquals("y", sut.get(NAMESPACE, key("a"))?.decodeToString())
+        assertTrue(sut.commitIf(NAMESPACE, otherOwner, listOf(put("a", "z"))))
+        assertEquals("z", sut.get(NAMESPACE, key("a"))?.decodeToString())
+    }
+
+    // As SQLite hands a value out that it lacks the memory for. None is ever written empty.
+    @Test
     fun `a value that comes out empty reads as unavailable, not corrupt`() {
         for (table in listOf("entries SET value", "data_key SET sealed")) {
             val directory = tempFolder.newFolder()
