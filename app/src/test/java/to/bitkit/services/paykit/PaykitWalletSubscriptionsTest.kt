@@ -531,6 +531,23 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a sent subscription its payer canceled before can't be canceled any more, and reads canceled`() = runTest {
+        var changes = 0
+        val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes++ } }
+        orders.save(listOf(created(), created().copy(id = "other")).map { it.copy(record = RECORD.toHex()) })
+        whenever(wallet.cancelSentRequest(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.Permanent(failure("cancelled")) }
+
+        assertFailsWith<PaykitRequestsError.Unavailable> { sut.cancelSubscription("id") }
+
+        val statuses = orders.load().associate { it.id to it.status }
+        assertEquals(PaykitSentRequest.Status.CANCELLED, statuses["id"])
+        assertEquals(created().status, statuses["other"])
+        assertEquals(1, changes)
+        collector.cancel()
+    }
+
+    @Test
     fun `a cancel of a sent subscription that Paykit didn't keep is an error, and it stays as it was`() = runTest {
         orders.save(listOf(created()))
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
@@ -538,6 +555,8 @@ class PaykitWalletSubscriptionsTest {
         for ((error, isLeft) in mapOf(
             WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
             WalletException.NotSent(failure("transport")) to false,
+            // The payer can still have one whose record isn't found here.
+            WalletException.Permanent(failure("not_found")) to false,
         )) {
             messagesLeft.clear()
             whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw error }
@@ -1129,7 +1148,7 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `a proposal that its payee canceled, or the user declined elsewhere, can't be subscribed to any more`() =
+    fun `a proposal that ended, as at its payee or on another device, can't be subscribed to any more`() =
         runTest {
             var changes = 0
             val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes++ } }
@@ -1137,9 +1156,12 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.acceptSubscription(any(), anyOrNull()))
                 .thenAnswer { throw WalletException.Permanent(failure(code)) }
 
-            for ((index, refusal) in listOf("cancelled", "rejected").withIndex()) {
+            val refusals = listOf("cancelled", "rejected", "deadline_passed", "not_found")
+            for ((index, refusal) in refusals.withIndex()) {
                 code = refusal
-                assertFailsWith<PaykitRequestsError.Unavailable>(code) { sut.subscribe(proposal(day(0))) }
+                val error = assertFailsWith<PaykitRequestsError>(code) { sut.subscribe(proposal(day(0))) }
+                assertEquals(code == "deadline_passed", error is PaykitRequestsError.Expired, code)
+                assertEquals(code != "deadline_passed", error is PaykitRequestsError.Unavailable, code)
                 // The screens read their lists again, so none shows it open any more.
                 assertEquals(index + 1, changes, code)
             }
@@ -1231,6 +1253,31 @@ class PaykitWalletSubscriptionsTest {
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
         assertNull(other.refusal)
+    }
+
+    @Test
+    fun `a request or subscription that ended before can't be ended any more, and the lists show it`() = runTest {
+        var changes = 0
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = { reschedules++ })
+        val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes++ } }
+        var code = ""
+        whenever(wallet.rejectRequest(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.Permanent(failure(code)) }
+        whenever(wallet.cancelRequest(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.Permanent(failure(code)) }
+        val id = duePeriod().id
+        val refusals = listOf("cancelled", "rejected", "already_paid", "deadline_passed", "not_found")
+            .map { it to suspend { sut.decline(id) } } +
+            listOf("cancelled", "rejected", "not_found").map { it to suspend { sut.endSubscription(id) } }
+
+        for ((index, refusal) in refusals.withIndex()) {
+            code = refusal.first
+            assertFailsWith<PaykitRequestsError.Unavailable>(code) { refusal.second() }
+            assertEquals(index + 1, changes, code)
+            assertEquals(index + 1, reschedules, code)
+        }
+        collector.cancel()
     }
 
     @Test
