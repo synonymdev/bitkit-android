@@ -165,6 +165,29 @@ class SubscriptionSheetTest {
     }
 
     @Test
+    fun `a swipe that failed goes back, so a touch of it answers nothing`() {
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer { throw IOException() }
+            onBlocking { endSubscription(any()) } doSuspendableAnswer { throw IOException() }
+        }
+        var shown by mutableStateOf<SubscriptionRoute>(SubscriptionRoute.Review(proposal.key))
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { Sheet(shown, viewModel) } }
+        composeRule.waitForIdle()
+
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests, times(1)) { subscribe(any()) }
+
+        shown = SubscriptionRoute.Cancel(proposal.key)
+        composeRule.waitForIdle()
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests, times(1)) { endSubscription(any()) }
+        assertEquals(0, closed)
+    }
+
+    @Test
     fun `its sheet closes when the subscription to cancel had ended, and stays when the cancel failed`() {
         received = running
         var error: Exception = IOException()
@@ -274,10 +297,10 @@ class SubscriptionSheetTest {
         }
     }
 
-    private fun swipe() {
+    private fun swipe(moves: Int = 20, step: Float = 0.25f) {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
-            repeat(20) { moveBy(Offset(x = width * 0.25f, y = 0f)) }
+            repeat(moves) { moveBy(Offset(x = width * step, y = 0f)) }
             up()
         }
         composeRule.waitForIdle()
