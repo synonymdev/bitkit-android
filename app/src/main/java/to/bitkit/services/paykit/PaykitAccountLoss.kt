@@ -61,6 +61,10 @@ class PaykitAccountLoss @Inject constructor(
     var version = 0
         private set
 
+    // The loss the user was asked about last since the app started, as [askedMark] names it.
+    @Volatile
+    private var lastAsked: String? = null
+
     /** What a read of the feed that began at [version] found. Nothing it finds ends a start that runs. */
     fun found(state: State, version: Int) = synchronized(lock) {
         val current = _state.value
@@ -88,6 +92,7 @@ class PaykitAccountLoss @Inject constructor(
     /** The sign-in ended, or another phone goes on with the wallet. */
     fun reset() = synchronized(lock) {
         version++
+        lastAsked = null
         _state.update { State.None }
     }
 
@@ -95,9 +100,23 @@ class PaykitAccountLoss @Inject constructor(
      * Whether to ask the user without being asked, once for each loss. A server that was set up from nothing can answer
      * as one that lost the account, so without a loss from Paykit only the settings offer the start.
      */
-    suspend fun asksUser(): Boolean = withContext(ioDispatcher) { askedMark()?.let { it != asked.load() } == true }
+    suspend fun asksUser(): Boolean {
+        val mark = askedMark()?.takeIf { it != lastAsked } ?: return false
+        return withContext(ioDispatcher) {
+            runSuspendCatching { asked.load() != mark }
+                .onFailure { Logger.warn("Failed to read which loss the user was asked about", it, context = TAG) }
+                // Asked once more rather than never: the file is then written anew.
+                .getOrDefault(true)
+        }
+    }
 
-    suspend fun onUserAsked() = withContext(ioDispatcher) { askedMark()?.let { asked.save(it) } ?: Unit }
+    suspend fun onUserAsked() {
+        val mark = askedMark() ?: return
+        // Where it can't be kept, as while a wipe deletes the store, the user is asked again only by the next launch.
+        lastAsked = mark
+        withContext(ioDispatcher) { runSuspendCatching { asked.save(mark) } }
+            .onFailure { Logger.warn("Failed to keep that the user was asked about a loss", it, context = TAG) }
+    }
 
     private fun askedMark(): String? = _state.value.takeUnless { it is State.Running }?.loss
         ?.let { "${it.dispatchOrigin} ${it.generation}" }

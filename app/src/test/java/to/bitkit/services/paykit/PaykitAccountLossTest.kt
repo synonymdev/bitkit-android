@@ -23,6 +23,7 @@ class PaykitAccountLossTest : BaseUnitTest() {
     val folder = TemporaryFolder()
 
     private val loss = loss()
+    private var writeFailure: Exception? = null
     private val sut by lazy { create() }
 
     @Test
@@ -100,6 +101,29 @@ class PaykitAccountLossTest : BaseUnitTest() {
     }
 
     @Test
+    fun `where the file can't be read or written the user is still asked, once until the next launch`() = test {
+        val file = File(folder.root, "account-loss-asked.json").apply { writeText("") }
+        writeFailure = IllegalStateException("deleted store")
+        sut.found(State.Lost(loss), sut.version)
+        assertTrue(sut.asksUser())
+
+        sut.onUserAsked()
+        assertFalse(sut.asksUser())
+        sut.found(State.Lost(loss(generation = 2uL)), sut.version)
+        assertTrue(sut.asksUser(), "Another loss")
+
+        writeFailure = null
+        val restarted = create()
+        restarted.found(State.Lost(loss), restarted.version)
+        assertTrue(restarted.asksUser())
+        restarted.onUserAsked()
+        assertTrue(file.length() > 0, "The file is written anew")
+        val later = create()
+        later.found(State.Lost(loss), later.version)
+        assertFalse(later.asksUser())
+    }
+
+    @Test
     fun `nobody is asked for an account its server just doesn't know, nor while the start runs`() = test {
         sut.found(State.Lost(null), sut.version)
         assertFalse(sut.asksUser())
@@ -127,7 +151,10 @@ class PaykitAccountLossTest : BaseUnitTest() {
     private fun create(): PaykitAccountLoss {
         val store = mock<PaykitWalletStore> {
             on { file(any()) } doAnswer { File(folder.root, it.getArgument<String>(0)) }
-            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+            on { writeFile(any()) } doAnswer { call ->
+                writeFailure?.let { throw it }
+                call.getArgument<() -> Unit>(0)()
+            }
         }
         return PaykitAccountLoss(store, testDispatcher)
     }
