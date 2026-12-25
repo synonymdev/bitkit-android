@@ -17734,8 +17734,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
         val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN).copy(failure = PaykitPaymentFailure.FEE_CHANGED)
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(coin, other)))
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+            .doSuspendableAnswer {
+                val coins = it.getArgument<List<SpendableUtxo>?>(3)
+                Result.success(if (coins == listOf(other)) 300uL else 100uL)
+            }
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
-        for ((isAuto, reviewed) in listOf(true to other, false to coin)) {
+        for ((isAuto, reviewed, feeSats) in listOf(Triple(true, other, 300L), Triple(false, coin, 100L))) {
             settingsData.value = settingsData.value.copy(coinSelectAuto = isAuto)
             whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(coin))
             openRequest(incomingRequest(), onchainDestination(2_000u))
@@ -17748,6 +17753,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             verifyBlocking(paykitRequests) { payReviewedRequest() }
             assertEquals<List<SpendableUtxo>?>(listOf(reviewed), sut.sendUiState.value.selectedUtxos)
+            assertEquals(feeSats, sut.sendUiState.value.onchainFeeUi.sats)
             assertTrue(sut.sendUiState.value.canSwipeToPay())
             sut.hideSheet()
             clearInvocations(paykitRequests)
