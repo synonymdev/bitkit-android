@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.serialization.builtins.serializer
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -124,20 +126,24 @@ class PaykitAccountLoss @Inject constructor(
     private fun askedMark(): String? = _state.value.takeUnless { it is State.Running }?.loss
         ?.let { "${it.dispatchOrigin} ${it.generation}" }
 
-    /** Whether the account started again before, and [onReconciled] was called for its [generation]. */
-    suspend fun isReconciled(generation: ULong): Boolean {
+    /** Whether the account started again before, and [onReconciled] was called for [wallet] at its [generation]. */
+    suspend fun isReconciled(wallet: NativeWallet, generation: ULong): Boolean {
         if (generation == FIRST_GENERATION) return false
         return withContext(ioDispatcher) {
-            runSuspendCatching { reconciled.load() == generation.toString() }.getOrDefault(false)
+            runSuspendCatching { reconciled.load() == reconciledMark(wallet, generation) }.getOrDefault(false)
         }
     }
 
-    /** All records of the account at this [generation] were listed here and reconciled after that. */
-    suspend fun onReconciled(generation: ULong) {
+    /** All records of the account at this [generation] were listed for [wallet] and reconciled after that. */
+    suspend fun onReconciled(wallet: NativeWallet, generation: ULong) {
         if (generation == FIRST_GENERATION) return
-        withContext(ioDispatcher) { runSuspendCatching { reconciled.save(generation.toString()) } }
+        withContext(ioDispatcher) { runSuspendCatching { reconciled.save(reconciledMark(wallet, generation)) } }
             .onFailure { Logger.warn("Failed to keep that a started account was reconciled", it, context = TAG) }
     }
+
+    // An app set up after this one was removed takes over its store, and has reconciled nothing yet.
+    private suspend fun reconciledMark(wallet: NativeWallet, generation: ULong) =
+        "$generation ${wallet.appId().toHex()}"
 
     // Next to the store, so they go with the identity.
     private val reconciled by lazy {

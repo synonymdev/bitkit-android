@@ -2409,9 +2409,9 @@ class PaykitWalletService @Inject constructor(
                         // It changed the store also when it resolved nothing.
                         storeBackups.onChanged()
                         // Paykit reports one only once it listed the records.
-                        accountLoss.onReconciled(generation)
+                        accountLoss.onReconciled(wallet, generation)
                     }
-                    val isSinceLoss = finish.report != null || accountLoss.isReconciled(generation)
+                    val isSinceLoss = finish.report != null || accountLoss.isReconciled(wallet, generation)
                     reconciled = Reconciled(wallet, generation, isSinceLoss)
                     // The user may pay the requests from before the loss from now on.
                     if (isSinceLoss && generation > FIRST_GENERATION) requests.get().notifyChanged()
@@ -2456,7 +2456,7 @@ class PaykitWalletService @Inject constructor(
         requests.get().handleOutcomes(report.resolved, wallet)
         // The account can have started again meanwhile, which takes another one.
         if (reconciled !== current) return
-        accountLoss.onReconciled(read.generation)
+        accountLoss.onReconciled(wallet, read.generation)
         reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
         requests.get().notifyChanged()
     }

@@ -5759,6 +5759,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `an app that takes over the store of a removed one is reconciled anew`() = feedTest {
+        stubStoreFiles()
+        // As it was kept before it named the app.
+        File(folder.root, "account-loss-reconciled.json").writeText("\"2\"")
+        val removed = byteArrayOf(1, 2)
+        val reconciles = listOf(removed, removed, byteArrayOf(3, 4)).map { appId ->
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report(generation = 2uL))))
+            whenever(wallet.appId()).thenReturn(appId)
+            var count = 0
+            whenever(wallet.reconcile()).thenAnswer {
+                count++
+                reconciliation()
+            }
+
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+
+            assertTrue(service.isReconciledSinceLoss(wallet))
+            service.shutdown()
+            count
+        }
+
+        assertEquals(listOf(1, 0, 1), reconciles)
+    }
+
+    @Test
     fun `a reconciliation since the loss that failed is made again after the next read`() = feedTest {
         stubStoreFiles()
         val service = createSut(StandardTestDispatcher(testScheduler))
