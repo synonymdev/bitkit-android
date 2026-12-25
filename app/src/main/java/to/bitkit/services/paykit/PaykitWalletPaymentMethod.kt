@@ -62,7 +62,7 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
-    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    /** Keeps the saved attempt that pays the staged plan, which Paykit's answer doesn't always name. */
     fun began(attemptId: String)
 
     /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
@@ -647,8 +647,7 @@ class PaykitWalletPaymentMethod(
             isUnsent = rail == PaykitMethodAttempt.Rail.ONCHAIN,
             allowance = payment.allowanceRecordKey?.toHex(),
         )
-        if (plan != null) rails.began(payment.attemptId)
-        return payOnce(fresh, plan?.request) { attempt ->
+        return payOnce(fresh, plan) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
                 plan == null -> markFailed(attempt, UNREVIEWED)
@@ -684,16 +683,18 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun payOnce(
         fresh: PaykitMethodAttempt,
-        request: PaykitReviewedRequest?,
+        plan: PaykitPaymentPlan?,
         send: suspend (PaykitMethodAttempt) -> MethodOutcome,
     ): MethodOutcome {
         // Marked before the journal is read, so no lookup finds a live send unsent. A retry answers from what was saved
         // and drops its own mark first, so only a call still sending keeps the attempt pending, and a duplicate call
         // never ends the mark of one still sending.
-        running.start(fresh.attemptId, request)
+        running.start(fresh.attemptId, plan?.request)
         var isMarked = true
         try {
             val (attempt, isNew) = begin(fresh)
+            // Not before it is saved: one that couldn't be, as once its wallet closed, never began and isn't pending.
+            if (plan != null) rails.began(attempt.attemptId)
             if (isNew) return send(attempt)
             running.end(fresh.attemptId)
             isMarked = false
@@ -828,8 +829,7 @@ class PaykitWalletPaymentMethod(
             usdtPayer = payer,
             usdtPayee = payee,
         )
-        if (plan != null) rails.began(payment.attemptId)
-        return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
+        return payOnce(fresh, plan) { sendUsdt(usdt, it, units, plan?.request) }
     }
 
     private suspend fun sendUsdt(

@@ -781,6 +781,7 @@ class PaykitWalletPaymentMethodTest {
 
         // The next wallet's journal is open by then.
         assertEquals(emptyList(), journal().attempts())
+        assertTrue(rails.begun.isEmpty(), "Nothing began, so none of them reads as pending")
         assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
     }
 
