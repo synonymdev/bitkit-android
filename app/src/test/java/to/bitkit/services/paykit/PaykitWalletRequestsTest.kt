@@ -1877,6 +1877,8 @@ class PaykitWalletRequestsTest {
             doubtSinceLoss.copy(afterDistrust = true),
             doubtSinceLoss.copy(earlyPin = true),
             doubtSinceLoss.copy(unverifiedHistory = true),
+            doubtSinceLoss.copy(mayBeMoved = true),
+            doubtSinceLoss.copy(claimDeletedByAge = true),
         ).map { refusal(RefusalKind.MayBePaid(it)) }
         var doubt = doubts.first()
         val asked = stubDoubt { doubt }
