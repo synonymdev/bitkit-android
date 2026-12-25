@@ -274,7 +274,8 @@ internal fun NavDestination.isPaymentReview(): Boolean =
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
 
 private fun NavDestination.isOtherReview(): Boolean =
-    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() || hasRoute<SendRoute.WithdrawConfirm>()
+    hasRoute<SendRoute.UsdtReview>() || hasRoute<SendRoute.QuickPay>() ||
+        hasRoute<SendRoute.WithdrawConfirm>() || hasRoute<SendRoute.WithdrawError>()
 
 /** The hardware wallet that signs [send], or null once that is another send than this screen was opened for. */
 internal fun SendRoute.HardwareSign.walletId(send: SendUiState): String? =
