@@ -5982,6 +5982,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertIs<WalletException.Closed>(startCutShortBy { it.shutdown() }.exceptionOrNull())
         }
 
+    @Test
+    fun `no start fails while another phone takes over or the wallet is being closed`() = feedTest {
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.onPaused(checkNotNull(it.nativeWallet)) },
+            { it.close() },
+            { it.signOut() },
+            { service -> service.tearingDown { service.wipe() } },
+        )
+        for ((index, end) in ends.withIndex()) {
+            accountLoss.reset()
+            val reading = CompletableDeferred<Unit>()
+            var reads = 0
+            val (service, _) = losingWallet(mock()) {
+                // What ends the feed waits for the read under way.
+                if (++reads > 1) withContext(NonCancellable) { reading.await() }
+                report(stopped = true)
+            }
+            runCurrent()
+            assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+            service.onReturn()
+            runCurrent()
+            assertEquals(2, reads, "$index")
+
+            val ending = launch(StandardTestDispatcher(testScheduler)) { end(service) }
+            runCurrent()
+            assertFalse(service.startAccountAgain(), "$index")
+
+            reading.complete(Unit)
+            ending.join()
+            service.shutdown()
+        }
+    }
+
     /** What a start that fails after [end] began answers. */
     private suspend fun TestScope.startCutShortBy(end: suspend (PaykitWalletService) -> Unit): Result<Boolean> {
         accountLoss.reset()

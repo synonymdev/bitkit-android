@@ -1135,8 +1135,10 @@ class PaykitWalletService @Inject constructor(
                 val isElsewhere = isManagedElsewhere(it)
                 accountLoss.ended(begun, if (isElsewhere) State.InRing(begun.loss) else State.Lost(begun.loss))
             }
-            // What ends the identity's use of Paykit forgets the loss only once the wallet is closed.
-            val isCutShort = identityEnds.get() != endsBefore || accountLoss.state.value == State.None
+            // A read can find the loss again until the wallet that is being closed is. One that another phone goes on
+            // with forgets it only once it stands still.
+            val isCutShort = identityEnds.get() != endsBefore || isPaused.value ||
+                accountLoss.state.value == State.None
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)
             if (start.isFailure && isCutShort) return@async false
@@ -1540,7 +1542,7 @@ class PaykitWalletService @Inject constructor(
      * ends, so the next identity never counts as paused.
      */
     suspend fun close() {
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         // As this begins: the next identity can sign in before the wallet is closed.
         val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
         stop {
@@ -1804,7 +1806,7 @@ class PaykitWalletService @Inject constructor(
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
     suspend fun <T> tearingDown(block: suspend () -> T): T {
         isTearingDown = true
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
@@ -1815,9 +1817,15 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // Forgets a lost account at once, so none is started again while its wallet is being closed.
+    private fun beginIdentityEnd() {
+        identityEnds.incrementAndGet()
+        accountLoss.reset()
+    }
+
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
-        identityEnds.incrementAndGet()
+        beginIdentityEnd()
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.
