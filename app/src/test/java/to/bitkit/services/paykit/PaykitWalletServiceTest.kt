@@ -5586,6 +5586,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             service.runWallet(wallet)
             advanceTimeBy(5.seconds)
             assertTrue(service.isReconciledSinceLoss(wallet))
+            // The end of a send tells the lists too.
+            whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
             // Whether a request from before the loss can be paid as the lists are told to read it anew.
             val told = mutableListOf<Boolean>()
             doAnswer { told += service.isReconciledSinceLoss(wallet) }.whenever(requests).notifyChanged()
