@@ -168,10 +168,13 @@ class PaykitWalletRequests internal constructor(
         private const val SUBSCRIBED = "subscribed"
 
         private const val CANCELLED = "cancelled"
+        private const val REJECTED = "rejected"
+        private const val ALREADY_PAID = "already_paid"
         private const val DEADLINE_PASSED = "deadline_passed"
+        private const val NOT_FOUND = "not_found"
 
         /** Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more. */
-        private val REQUEST_ENDED = setOf(CANCELLED, "rejected", "already_paid", DEADLINE_PASSED, "not_found")
+        private val REQUEST_ENDED = setOf(CANCELLED, REJECTED, ALREADY_PAID, DEADLINE_PASSED, NOT_FOUND)
         private const val LIMIT_REACHED = "allowance_limit"
 
         /**
@@ -972,10 +975,23 @@ class PaykitWalletRequests internal constructor(
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
         // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
         if (attempted?.kind() is RefusalKind.Destination) return PaykitPayResult.Refused(DESTINATION_CHANGED)
+        // Or that the request had ended by then, so Paykit closed the attempt and nothing went out.
+        attempted?.kind()?.endedCode?.let { return PaykitPayResult.Refused(it) }
         return refusalCode(error)?.let { PaykitPayResult.Refused(it, isPassing = attempted?.kind()?.isPassing == true) }
     }
 
-    // As the codes in [WAITING]: what an attempt failed for comes without its own.
+    // As the codes in [REQUEST_ENDED]: what an attempt failed for comes without its own.
+    private val RefusalKind.endedCode: String?
+        get() = when (this) {
+            is RefusalKind.Cancelled -> CANCELLED
+            is RefusalKind.Rejected -> REJECTED
+            is RefusalKind.AlreadyPaid -> ALREADY_PAID
+            is RefusalKind.DeadlinePassed -> DEADLINE_PASSED
+            is RefusalKind.NotFound -> NOT_FOUND
+            else -> null
+        }
+
+    // As the codes in [WAITING].
     private val RefusalKind.isPassing: Boolean
         get() = when (this) {
             is RefusalKind.DispatchUnavailable, is RefusalKind.IdentityUnavailable -> true

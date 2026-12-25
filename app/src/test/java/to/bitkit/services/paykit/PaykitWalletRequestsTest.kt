@@ -1599,10 +1599,16 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `details replaced at the last check are reviewed again and any other failed attempt is not`() = runTest {
+    fun `what the last check found says how a failed attempt ends, and any other cause is only refused`() = runTest {
         for ((kind, code) in listOf(
             RefusalKind.Destination to "destination_changed",
-            RefusalKind.NotFound to "attempt_failed",
+            RefusalKind.Cancelled to "cancelled",
+            RefusalKind.Rejected to "rejected",
+            RefusalKind.AlreadyPaid to "already_paid",
+            RefusalKind.DeadlinePassed to "deadline_passed",
+            RefusalKind.NotFound to "not_found",
+            RefusalKind.PaymentInProgress to "attempt_failed",
+            RefusalKind.IdentityUnconfirmed to "attempt_failed",
         )) {
             val inner = mock<PaymentRefusal> { on { kind() } doReturn kind }
             val outer = mock<PaymentRefusal> {
@@ -1614,7 +1620,7 @@ class PaykitWalletRequestsTest {
 
             val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-            assertEquals(PaykitPayResult.Refused(code), result)
+            assertEquals(PaykitPayResult.Refused(code), result, "$kind")
         }
     }
 
