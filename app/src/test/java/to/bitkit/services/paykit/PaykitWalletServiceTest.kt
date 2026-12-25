@@ -3811,6 +3811,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment from before a restart is settled though the first reads stop and only a later one ends`() =
+        feedTest {
+            val wallet = mock<NativeWallet>()
+            var reads = 0
+            stubReads(wallet) {
+                if (reads == 3) awaitCancellation()
+                report(stopped = ++reads < 3)
+            }
+            var stage = PaymentStage.PAYING
+            val payment = paymentEntry { stage }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val paid = PaymentOutcome.Paid("first", "message")
+            val resumedAt = mutableListOf<Long>()
+            // Paykit repeats no payment before it read the whole feed.
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                resumedAt += testScheduler.currentTime / 1_000
+                if (reads < 3) return@doSuspendableAnswer listOf(PaymentOutcome.Uncertain("first"))
+                stage = PaymentStage.FINISHED
+                listOf(paid)
+            }
+
+            createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+            advanceTimeBy(1.hours)
+
+            assertEquals(listOf(60L), resumedAt)
+            verify(requests).handleOutcomes(listOf(paid), wallet)
+        }
+
+    @Test
     fun `a feed stopped at an event waits before it reads again`() = test {
         val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> {

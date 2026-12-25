@@ -2384,8 +2384,8 @@ class PaykitWalletService @Inject constructor(
                 }
             }
             launch {
-                // Paykit resumes no payment before the records are listed.
-                reads.first { it?.isRead == true }
+                // Paykit repeats no payment before it read the whole feed.
+                reads.first { it?.isAtEnd == true }
                 besideFeed(wallet, "resume payments") { followPayments(wallet) }
             }
             // A Ring sign-in shares nothing before it knows whether its pubky has a profile.
