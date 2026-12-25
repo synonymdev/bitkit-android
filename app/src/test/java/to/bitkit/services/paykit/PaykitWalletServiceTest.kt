@@ -3126,6 +3126,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(leftRecords, never()).bringBack(any())
     }
 
+    // Restoring the identity's session asks about the approval too, just as the wallet opens with it.
+    @Test
+    fun `an approval found ended while the wallet opens with it files nothing it brings back under another pubky`() =
+        feedTest {
+            stubRingIdentity()
+            whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+            whenever(pubkyRepo.disconnectRemovedIdentity(ALICE)).thenReturn(Result.success(Unit))
+            whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+            whenever(store.exists).thenReturn(true)
+            whenever(store.hasFiles).thenReturn(true)
+            whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false, true)
+            keepEnrollment(ringEnrollment(BOB).revoked())
+            stubRingSignIn(sessionSecret = "new_session")
+            var isBroughtBack = false
+            doAnswer { isBroughtBack = true }.whenever(leftRecords).bringBack(any())
+            val putAwayAfter = mutableListOf<Boolean>()
+            doAnswer { putAwayAfter += isBroughtBack }.whenever(leftRecords).putAway(any())
+            val kept = CompletableDeferred<Unit>()
+            var keeps = 0
+            whenever(backedUpRecords.keep()).doSuspendableAnswer { if (keeps++ == 0) kept.await() }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+
+            withHost(onLoad = { error("Nothing is installed") }, enrolled = openWallet()) { _, _ ->
+                val check = async { service.checkApproval(RING_PUBKY) }
+                runCurrent()
+                val start = launch { service.tryStart(DISPATCH_ORIGIN) }
+                runCurrent()
+                kept.complete(Unit)
+
+                assertEquals(RingApproval.ENDED, check.await())
+                start.join()
+            }
+            runCurrent()
+
+            assertEquals(listOf(false), putAwayAfter)
+            assertNull(service.nativeWallet)
+            assertTrue(service.isRemovedByRing(RING_PUBKY) && service.needsApproval(RING_PUBKY))
+        }
+
     @Test
     fun `an approval that came while the wallet opened with one that ended waits for the next start`() = feedTest {
         stubRingIdentity()

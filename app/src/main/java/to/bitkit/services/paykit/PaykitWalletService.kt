@@ -730,20 +730,24 @@ class PaykitWalletService @Inject constructor(
      * in front or Bitkit closed, and the user have ended Bitkit's sign-in in Ring meanwhile. Then it ends here, and
      * Bitkit is out as after [onSignInRevoked]. Without an answer it stays, and nothing may sign in with it.
      */
-    suspend fun checkApproval(pubky: String): RingApproval? {
+    suspend fun checkApproval(pubky: String): RingApproval? =
+        checkApproval(pubky) { appId -> mutex.withLock { endApproval(pubky, appId) } }
+
+    private suspend fun checkApproval(pubky: String, end: suspend (appId: String) -> Unit): RingApproval? {
         val grant = ringSignIn.grant(pubky) ?: return null
         val isStanding = pubkyService.isAppGrantStanding(grant.sessionSecret, grant.appId)
         // Bitkit revokes the session itself when the approval is cancelled.
         if (ringSignIn.grant(pubky)?.appId != grant.appId) return null
         return when (isStanding) {
             true -> RingApproval.STANDING
-            false -> RingApproval.ENDED.also { endApproval(pubky, grant.appId) }
+            false -> RingApproval.ENDED.also { end(grant.appId) }
             null -> RingApproval.UNKNOWN
         }
     }
 
     // The approval goes after the marker is saved: without one of the end, the next start would sign in with the key
     // Ring shares. It goes before the identity is disconnected, which with an approval counts as approved again.
+    // Under the lock: a start that opens with it brings the identity's records back, and has its own marker saved.
     private suspend fun endApproval(pubky: String, appId: String) = withContext(NonCancellable) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val saved = stateStore.load()
@@ -767,13 +771,14 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Asked right before, also when the sign-in just did: the wallet can open long after that.
-    private suspend fun installApproved(identity: String): NativeWallet? = when (checkApproval(identity)) {
-        RingApproval.STANDING -> ringSignIn.install(identity)
-        RingApproval.ENDED -> throw WalletException.NotSigner()
-        RingApproval.UNKNOWN -> throw RingApprovalUnanswered
-        // One that came while the one before it was asked about waits for the next start.
-        null -> if (ringSignIn.grant(identity) != null) throw RingApprovalUnanswered else null
-    }
+    private suspend fun installApproved(identity: String): NativeWallet? =
+        when (checkApproval(identity) { endApproval(identity, appId = it) }) {
+            RingApproval.STANDING -> ringSignIn.install(identity)
+            RingApproval.ENDED -> throw WalletException.NotSigner()
+            RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+            // One that came while the one before it was asked about waits for the next start.
+            null -> if (ringSignIn.grant(identity) != null) throw RingApprovalUnanswered else null
+        }
 
     /**
      * Pubky Ring ended every sign-in of Bitkit for [pubky], which it manages, though its Dispatch may not know yet. So

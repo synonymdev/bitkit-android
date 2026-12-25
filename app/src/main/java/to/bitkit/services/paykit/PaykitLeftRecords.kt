@@ -36,7 +36,8 @@ data class PaykitLeft(
 /**
  * The requests an identity sent and its payments that may have gone out, once another identity signs in on this phone.
  * That one goes on with the files beside the Paykit store, or they go with the store. So they are put away by identity,
- * where nothing shows them, until their own identity's wallet opens again or the wallet is wiped.
+ * where nothing shows them, until their own identity's wallet opens again or the wallet is wiped. [PaykitWalletService]
+ * holds its lock for both, so nothing brought back for one identity is put away under another.
  */
 @Singleton
 class PaykitLeftRecords internal constructor(
