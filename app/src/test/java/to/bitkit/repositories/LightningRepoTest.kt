@@ -49,6 +49,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Before
@@ -133,6 +134,11 @@ import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
+import to.bitkit.services.paykit.PaykitJsonFile
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitMethodJournal
+import to.bitkit.services.paykit.PaykitSavingsRetry
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.GivenAddressFixture
 import to.bitkit.test.InMemoryDataStore
@@ -6088,6 +6094,67 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(attempt, store.current(), "It can still be sent again")
         assertEquals(1, releasesPrepared)
         assertEquals(0, releasesBroadcast)
+    }
+
+    @Test
+    fun `backing out of a cancel keeps the retry, and an approved one ends it also after a restart`() = test {
+        val (repo, store) = feeReviewRepo()
+        val attempt = unconfirmedSend()
+            .copy(requestId = null, payerIdentity = null, address = "address", paykitAttemptId = "payment")
+        val requests = undecidedPaykitPayment("payment")
+        var retries = 0
+        suspend fun sendAgain(from: LightningRepo, txid: String): Result<OnchainSendOutcome> {
+            val refused = preparedOutcome(OnchainSendOutcome.Rejected(txid, "refused")).receipt
+            whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+                .thenReturn(
+                    PreparedOnchainSend(refused) { beforeDispatch ->
+                        beforeDispatch()
+                        retries++
+                        OnchainSendOutcome.Rejected(txid, "refused")
+                    },
+                )
+            val retry = PaykitSavingsRetry(requests, mock(), from, Clock.System)
+            return from.retryOriginalOnchainSend(attempt.attemptId, attempt.walletId, 2uL) { retry.authorize(it) }
+        }
+        saveSend(attempt)
+        stubReleaseWallet(outcome = { OnchainSendOutcome.Unknown(it) })
+
+        val backedOut =
+            repo.releaseEndedOnchainSend(attempt, approveRelease = { error("declined") }, notePaykitRelease = {})
+        assertTrue(backedOut.isFailure)
+        assertEquals(attempt, store.current())
+        assertTrue(sendAgain(repo, "cd".repeat(32)).isSuccess)
+        assertEquals(1, retries)
+
+        val refused = assertNotNull(store.current())
+        assertTrue(repo.releaseEndedOnchainSend(refused, approveRelease = {}, notePaykitRelease = {}).isFailure)
+        val approved = assertNotNull(store.current())
+        assertEquals(RELEASE_TXID, approved.releaseTxid)
+
+        val (restarted, reopened) = feeReviewRepo()
+        saveSend(approved)
+        assertIs<OnchainSendBlockedError>(sendAgain(restarted, "de".repeat(32)).exceptionOrNull())
+        assertEquals(1, retries)
+        assertEquals(approved, reopened.current(), "The cancel can still be finished")
+        assertEquals(1, releasesBroadcast)
+    }
+
+    private fun undecidedPaykitPayment(attemptId: String): PaykitWalletRequests {
+        val file = File(exitStorage.root, "method-journal.json")
+        val journal = PaykitMethodJournal(
+            PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
+        )
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = attemptId,
+                endpoint = "endpoint",
+                payload = "address",
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                createdAtMs = 0L,
+            ),
+        )
+        return mock { on { this.journal } doReturn journal }
     }
 
     @Test

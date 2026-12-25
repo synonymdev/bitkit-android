@@ -215,7 +215,7 @@ class SendPendingViewModel @Inject constructor(
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
         if (!attempt.canBeAbandoned) return
-        // Only a Spark exit's funding is released among ordinary sends.
+        // Only a Spark exit's funding is released among ordinary sends; a Paykit payment may be canceled at any time.
         val isPaykitSend = _uiState.value.isPaykitSend
         if (attempt.mayFundSparkExit && !isPaykitSend && !_uiState.value.isSparkExitFunding) return
         viewModelScope.launch {
@@ -226,29 +226,27 @@ class SendPendingViewModel @Inject constructor(
                 return@launch
             }
             var current = attempt
-            while (_uiState.value.recoveryAttempt?.attemptId == attempt.attemptId) {
+            while (_uiState.value.recoveryAttempt?.attemptId == attempt.attemptId &&
+                _uiState.value.abandonableAttempt == null
+            ) {
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
-                val hasEnded = when {
-                    !current.canBeAbandoned -> false
-                    isPaykitSend -> paykitRetry.isCancelOffered(current)
-                    else -> runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
+                val hasEnded = current.canBeAbandoned && (
+                    isPaykitSend ||
+                        runSuspendCatching { lightningRepo.onchainSendHasEnded(current) }.getOrDefault(false)
+                    )
+                if (hasEnded) {
+                    _uiState.update { it.copy(abandonableAttempt = current) }
+                    return@launch
                 }
-                _uiState.update {
-                    if (it.isAbandoning || it.recoveryAttempt == null) return@update it
-                    it.copy(abandonableAttempt = current.takeIf { hasEnded })
-                }
-                // The request of a Paykit payment can still be listed after a cancel was offered without it.
-                if (hasEnded && !isPaykitSend) return@launch
                 delay(ABANDON_CHECK_INTERVAL)
             }
         }
     }
 
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
-        // A check can take the button away while the user confirms.
-        val attempt = _uiState.value.run { abandonableAttempt ?: recoveryAttempt } ?: return
+        val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
         viewModelScope.launch {

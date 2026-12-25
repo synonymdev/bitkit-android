@@ -234,61 +234,18 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment to a contact without a request may go out again`() = test {
+    fun `a payment to a contact without a request may go out again, also after a sign-out`() = test {
         journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
         val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
-        whenever { requests.incomingRequests() }.thenReturn(emptyList())
+        var read = { emptyList<PaykitIncomingRequest>() }
+        whenever { requests.incomingRequests() }.thenAnswer { read() }
 
         assertTrue(sut.isOffered(send))
         sut.submissionCheck(send).invoke()
-    }
 
-    /** As on Bitkit 3.2, where it could only be sent again. Nothing of it needs the identity that signed out. */
-    @Test
-    fun `a payment without a request can be sent again or canceled also after a sign-out`() = test {
-        journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
-        val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
-        assertTrue(sut.isCancelOffered(send))
-
-        whenever { requests.incomingRequests() }.thenAnswer { throw PaykitWalletClosedError() }
-
-        assertTrue(sut.isOffered(send))
-        assertTrue(sut.isCancelOffered(send))
-    }
-
-    @Test
-    fun `a cancel is offered unless the payment's request is open until a deadline`() = test {
-        val sent = send(OnchainSendEvidence.Rejected)
-        var read = { listOf(request()) }
-        whenever { requests.incomingRequests() }.thenAnswer { read() }
-        var listed: Set<String>? = emptySet()
-        whenever { requests.listedKeys() }.thenAnswer { listed }
-        assertFalse(sut.isCancelOffered(sent), "it expires")
-        assertTrue(sut.isCancelOffered(sent.copy(releaseApproved = true)), "an approved cancel can be finished")
-        assertTrue(sut.isCancelOffered(sent.copy(paykitAttemptId = "restored")), "a restore brings no payment to send")
-
-        read = { listOf(request(expiresAtMs = null)) }
-        assertTrue(sut.isCancelOffered(sent), "it never expires")
-        read = { listOf(request(expiresAtMs = NOW_MS)) }
-        assertTrue(sut.isCancelOffered(sent), "it expired")
-        read = { listOf(request(PaykitIncomingRequest.Status.CANCELLED)) }
-        assertTrue(sut.isCancelOffered(sent), "it was canceled")
-
-        read = { emptyList() }
-        assertTrue(sut.isCancelOffered(sent), "the wallet has no such request")
-        listed = null
-        assertTrue(sut.isCancelOffered(sent), "its key never comes")
         read = { throw PaykitWalletClosedError() }
-        assertTrue(sut.isCancelOffered(sent), "the wallet stays closed, as after a sign-out")
-    }
-
-    @Test
-    fun `a cancel waits a while for the request to be listed`() = test {
-        val reads = mutableListOf(emptyList(), listOf(request()))
-        whenever { requests.incomingRequests() }.thenAnswer { reads.removeAt(0) }
-        whenever { requests.listedKeys() }.thenReturn(null)
-
-        assertFalse(sut.isCancelOffered(send(OnchainSendEvidence.Rejected)), "its key came right after the first read")
+        assertTrue(sut.isOffered(send))
+        sut.submissionCheck(send).invoke()
     }
 
     @Test
