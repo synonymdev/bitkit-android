@@ -826,19 +826,24 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a contact who was gone isn't forgotten by a read that began while a proposal was under way`() = runTest {
+    fun `a contact who was gone isn't forgotten by a read a proposal ran beside`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList())
         val answer = CompletableDeferred<SentAllowance>()
         whenever(wallet.proposeExecutableAllowance(any(), any(), any())).doSuspendableAnswer { answer.await() }
+        val noted = mapOf(CONTACT to 1L)
+        journal.update { it.copy(goneAtMs = noted) }
+
+        val before = sut.onReading()
         val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
         runCurrent()
-        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L)) }
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(noted, journal.load().goneAtMs)
 
         val meanwhile = sut.onReading()
         answer.completeExceptionally(WalletException.OutcomeUnknown(mock()))
         assertTrue(proposal.await().isSuccess)
         sut.afterReceive(wallet, gone = meanwhile)
-        assertEquals(mapOf(CONTACT to 1L), journal.load().goneAtMs)
+        assertEquals(noted, journal.load().goneAtMs)
 
         // The next one brings the proposal if it went out.
         sut.afterReceive(wallet, gone = sut.onReading())

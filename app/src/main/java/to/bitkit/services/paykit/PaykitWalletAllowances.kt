@@ -36,7 +36,6 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.Logger
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -161,8 +160,10 @@ class PaykitWalletAllowances internal constructor(
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
     private val resumedIn = mutableMapOf<String, ULong>()
 
-    // The proposals under way, which Paykit may not list yet.
-    private val proposals = AtomicInteger(0)
+    // The proposals under way, and whether one was since the last read of the feed began: Paykit may not list it yet.
+    // Under [lock].
+    private var proposals = 0
+    private var hasProposed = false
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -298,15 +299,18 @@ class PaykitWalletAllowances internal constructor(
         allowances
     }
 
-    /**
-     * A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. None while a
-     * proposal is under way, as Paykit may not list that one after this read yet.
-     */
-    fun onReading(): Map<String, Long> = if (proposals.get() > 0) emptyMap() else journal.load().goneAtMs
+    /** A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. */
+    fun onReading(): Map<String, Long> = synchronized(lock) {
+        hasProposed = proposals > 0
+        journal.load().goneAtMs
+    }
 
-    /** Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays. */
+    /**
+     * Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays, and
+     * so do all while one proposed since the read began may be missing in the list.
+     */
     private fun forgetGone(gone: Map<String, Long>, except: List<AllowanceView>) {
-        if (gone.isEmpty()) return
+        if (gone.isEmpty() || hasProposed) return
         val contacts = except.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.counterparty) }.toSet()
         runCatching {
             journal.update { kept ->
@@ -376,11 +380,14 @@ class PaykitWalletAllowances internal constructor(
     }
 
     private suspend fun <T> proposing(propose: suspend () -> T): T {
-        proposals.incrementAndGet()
+        synchronized(lock) {
+            proposals++
+            hasProposed = true
+        }
         return try {
             propose()
         } finally {
-            proposals.decrementAndGet()
+            synchronized(lock) { proposals-- }
         }
     }
 
