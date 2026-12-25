@@ -245,7 +245,8 @@ class PaykitSdkEnrollmentSteps(
     private val enrollment: WalletEnrollment,
     private val host: WalletHost,
 ) : PaykitEnrollmentSteps<NativeWallet> {
-    override suspend fun begin(reference: ByteArray) = enrollment.beginEnrollment(reference)
+    override suspend fun begin(reference: ByteArray) =
+        enrollment.beginEnrollment(reference, bitkitWalletScopes)
 
     override suspend fun prepare(
         reference: ByteArray,
@@ -324,9 +325,8 @@ class PaykitEnrollmentFlow<W>(
         val authSecret = state.authSecret.fromHex()
 
         val info = steps.begin(reference)
-        val capabilities = "${info.appRecordPath}:rw"
         val request = try {
-            steps.prepare(reference, clientId, clientKey, capabilities, authSecret)
+            steps.prepare(reference, clientId, clientKey, info.capabilities, authSecret)
         } catch (_: WalletException.EnrollmentUnavailable) {
             // The app joined, but its start ended before the marker said so. Completing it again opens the same app.
             return steps.install(state, info.appId, stateStore)
@@ -338,7 +338,7 @@ class PaykitEnrollmentFlow<W>(
                 signedRequest = request.signedRequest,
                 clientId = clientId,
                 clientKey = clientKey,
-                capabilities = capabilities,
+                capabilities = info.capabilities,
                 authSecret = authSecret,
             )
         }

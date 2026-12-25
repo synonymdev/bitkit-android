@@ -162,6 +162,7 @@ import kotlin.time.Duration.Companion.seconds
 class PaykitWalletServiceTest : BaseUnitTest() {
     companion object {
         private const val DISPATCH_ORIGIN = "https://dispatch.example"
+        private val NEW_APP = EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record:rw")
         private const val SECRET_KEY = "aa"
         private const val RING_KEY = "bb"
 
@@ -2041,7 +2042,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         val enrollments = mockConstruction(WalletEnrollment::class.java) { enrollment, _ ->
             enrollment.stub {
-                onBlocking { beginEnrollment(any()) } doReturn EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record")
+                onBlocking { beginEnrollment(any(), any()) } doReturn NEW_APP
                 // Has the app of this reference opened, without an approval.
                 onBlocking { prepareEnrollment(any(), any(), any(), any(), any(), any()) } doSuspendableAnswer {
                     throw WalletException.EnrollmentUnavailable()
@@ -2394,7 +2395,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
                 verifyBlocking(host, times(3).description("$error")) { load(any()) }
                 verifyBlocking(host, never().description("$error")) { restore(any(), any()) }
-                verifyBlocking(enrollment, never().description("$error")) { beginEnrollment(any()) }
+                verifyBlocking(enrollment, never().description("$error")) { beginEnrollment(any(), any()) }
             }
             assertNull(service.nativeWallet, "$error")
             assertFalse(service.isPaused.value, "$error")
@@ -2450,7 +2451,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
 
             verifyBlocking(host, times(2)) { load(any()) }
-            verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+            verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
         }
 
         assertTrue(service.isRemovedByRing())
@@ -2490,7 +2491,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(service.isPaused.value)
             assertTrue(isExpected())
             verifyBlocking(host, times(2)) { load(any()) }
-            verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+            verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
         }
     }
 
@@ -2511,7 +2512,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
                 verifyBlocking(host, times(2)) { load(any()) }
                 verifyBlocking(host, never()) { restore(any(), any()) }
-                verifyBlocking(enrollment, never()) { beginEnrollment(any()) }
+                verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
             }
 
             val state = assertNotNull(savedEnrollment())
@@ -2563,7 +2564,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         val enrollment = mock<WalletEnrollment>()
         enrollment.stub {
-            onBlocking { beginEnrollment(any()) } doReturn EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record")
+            onBlocking { beginEnrollment(any(), any()) } doReturn NEW_APP
             // Has the app of this reference opened, without an approval.
             onBlocking { prepareEnrollment(any(), any(), any(), any(), any(), any()) } doSuspendableAnswer {
                 throw WalletException.EnrollmentUnavailable()

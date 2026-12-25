@@ -34,6 +34,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     companion object {
         private const val CLIENT_ID = "staging.bitkit.to"
         private const val ORIGIN = "https://dispatch.example"
+        private const val CAPABILITIES = "/pub/app/record:rw,/priv/app/payer/:rw"
         private val APP_ID = ByteArray(16) { 7 }
         private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val OTHER_IDENTITY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
@@ -69,7 +70,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(setOf(saved.reference), steps.references.toSet())
         assertEquals(setOf(saved.clientKey), steps.clientKeys.toSet())
         assertEquals(setOf(saved.authSecret), steps.authSecrets.toSet())
-        assertEquals(setOf("/pub/app/record:rw"), steps.capabilities.toSet())
+        assertEquals(setOf(CAPABILITIES), steps.capabilities.toSet())
         assertEquals(APP_ID.toHex(), stateStore.state?.appId)
         assertEquals(PaykitEnrollmentState.SCOPES, stateStore.state?.scopes)
     }
@@ -539,7 +540,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
             references += reference.toHex()
-            return EnrollmentInfo(APP_ID, "/pub/app/record")
+            return EnrollmentInfo(APP_ID, CAPABILITIES)
         }
 
         override suspend fun prepare(
