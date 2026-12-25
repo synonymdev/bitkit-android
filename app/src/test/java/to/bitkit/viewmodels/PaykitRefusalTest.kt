@@ -38,6 +38,32 @@ class PaykitRefusalTest {
     }
 
     @Test
+    fun `an open request with nowhere to pay it can't be paid right now, and only one that ended is gone`() {
+        for (code in listOf("no_destination", "unsupported_endpoint")) {
+            val refusal = PaykitRefusal.of(code)
+
+            assertEquals(R.string.wallet__payment_request_refused, refusal.description(isRequest = true), code)
+        }
+        val ended = mapOf(
+            "deadline_passed" to R.string.wallet__payment_request_expired,
+            "cancelled" to R.string.wallet__payment_request_unavailable,
+            "rejected" to R.string.wallet__payment_request_unavailable,
+            "not_found" to R.string.wallet__payment_request_unavailable,
+            "already_paid" to R.string.subscriptions__allowance_request_already_paid,
+        )
+        for ((code, description) in ended) {
+            assertEquals(description, PaykitRefusal.of(code).description(isRequest = true), code)
+        }
+    }
+
+    @Test
+    fun `a request paid otherwise than its record says can't be paid right now`() {
+        val refusal = PaykitRefusal.of("divergent")
+
+        assertEquals(R.string.wallet__payment_request_refused, refusal.description(isRequest = true))
+    }
+
+    @Test
     fun `a request paid meanwhile says that it is paid, and a contact paid without one names no request`() {
         val request = PaykitRefusal.of("already_paid")
         val contact = PaykitRefusal.of("already_paid", isRequest = false)

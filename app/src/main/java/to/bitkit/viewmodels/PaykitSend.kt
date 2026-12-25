@@ -253,8 +253,8 @@ internal enum class PaykitRefusal(
             "no_destination" if !isRequest -> CHANGED
             "no_private_lists" if !isRequest -> CHANGED
             "already_paid" if isRequest -> ALREADY_PAID
-            "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found",
-            "already_paid", "blocked", "counterparty_blocked",
+            "transfer", "destination", "cancelled", "rejected", "not_found", "already_paid", "blocked",
+            "counterparty_blocked",
             -> UNAVAILABLE
 
             // After a conflict too: Paykit paid nothing, as its record of the payment kept changing.
