@@ -1148,8 +1148,8 @@ class PaykitWalletService @Inject constructor(
             val end = start.fold({ State.None }) {
                 if (isManagedElsewhere(it)) State.InRing(begun.loss) else State.Lost(begun.loss)
             }
-            // What ends the identity's use of Paykit, or another phone that goes on with the wallet, forgets the loss
-            // only once the wallet stands still.
+            // What ends the identity's use of Paykit forgets the loss as it begins. Another phone that goes on with the
+            // wallet makes this one forget it only once the wallet stands still.
             val isCurrent = accountLoss.ended(begun, end) && identityEnds.get() == endsBefore && !isPaused.value
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)

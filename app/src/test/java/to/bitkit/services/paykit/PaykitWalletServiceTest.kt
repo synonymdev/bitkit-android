@@ -6219,6 +6219,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that succeeds as another phone takes over tells of no end`() = feedTest {
+        val host = mock<WalletHost>()
+        val answer = CompletableDeferred<LocalSigner>()
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer { answer.await() }
+        val reading = CompletableDeferred<Unit>()
+        var reads = 0
+        val (service, _) = losingWallet(host) {
+            // The wallet stands still only after the read under way.
+            if (++reads > 1) withContext(NonCancellable) { reading.await() }
+            report(stopped = true)
+        }
+        runCurrent()
+        enrolling {
+            val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
+            runCurrent()
+            service.onReturn()
+            runCurrent()
+            assertEquals(2, reads)
+            service.onPaused(checkNotNull(service.nativeWallet))
+            runCurrent()
+            assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value)
+
+            answer.complete(NEW_SIGNER)
+            assertFalse(start.await())
+        }
+        reading.complete(Unit)
+        service.shutdown()
+    }
+
+    @Test
     fun `a start tells of no end once another pubky signed in`() = feedTest {
         val outcomes = listOf(Result.failure<LocalSigner>(WalletException.Closed()), Result.success(NEW_SIGNER))
         whenever(pubkyRepo.ensureDispatchSession(eq("cc"), any())).thenReturn(Result.failure(AppError("offline")))
