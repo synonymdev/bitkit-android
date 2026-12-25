@@ -406,7 +406,7 @@ class PubkyService @Inject constructor(
     // region File operations
 
     suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellableCall {
-        fetchPubkyFileBounded(uri, maxBytes) ?: throw PubkyFileNotFoundError()
+        fetchPubkyFileBounded(uri, maxBytes, timeoutMs = null) ?: throw PubkyFileNotFoundError()
     }
 
     suspend fun listPublicDirectoryPage(uri: String, cursor: String?, limit: UShort): List<String> =
@@ -438,8 +438,8 @@ class PubkyService @Inject constructor(
     /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
     suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellableCall {
         val bytes = when (val secret = ownSessionSecret(publicKey)) {
-            null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES)
-            else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES)
+            null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES, timeoutMs = null)
+            else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES, timeoutMs = null)
         }
         bytes?.let { PubkyProfileData.fromBitkitProfileCopy(it) }
     }
@@ -453,7 +453,8 @@ class PubkyService @Inject constructor(
     /** Deletes Bitkit's profile copy, if any, only while [expectedIdentity] is signed in. */
     suspend fun deleteBitkitProfileCopy(expectedIdentity: String) = pubkyCall {
         val secret = requireSessionFor(expectedIdentity)
-        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES) ?: return@pubkyCall
+        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES, timeoutMs = null)
+            ?: return@pubkyCall
         // Another device may delete it between the two calls; gone is what the delete asked for.
         runSuspendCatching { pubkySessionDelete(secret, BITKIT_PROFILE_COPY_PATH) }.onFailure {
             if (!PaykitHomeserver.isMissingFile(it)) throw it
