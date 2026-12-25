@@ -2226,6 +2226,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(mayHold(), "Another app signs")
         backup = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
         assertTrue(mayHold(), "Another phone with this wallet has an app")
+        backup = null
+        service.signOut()
+        assertTrue(mayHold(), "Not started yet since the sign-out")
 
         error = WalletException.RetryLater(failure("transport"))
         assertFalse(service.start(DISPATCH_ORIGIN))
@@ -4576,7 +4579,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
         runningWallet()
 
-        assertFailsWith<WalletException.RetryLater> { sut.requireDeletableProfile() }
+        val error = assertFailsWith<PaykitRequestsError.NotUpToDate> { sut.requireDeletableProfile() }
+        assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is WalletException.RetryLater })
         for (end in PaykitFeedReadEnd.entries - PaykitFeedReadEnd.COMPLETE) {
             read = { end }
             assertFailsWith<PaykitRequestsError.NotUpToDate>("$end") { sut.requireDeletableProfile() }
@@ -4647,7 +4651,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runWallet(wallet)
         advanceTimeBy(1.seconds)
 
-        assertFailsWith<WalletException.NeedsUser> { service.requireDeletableProfile() }
+        assertFailsWith<PaykitRequestsError.NotUpToDate> { service.requireDeletableProfile() }
         advanceTimeBy(1.seconds)
 
         verify(requests, never()).activeSubscriptions()
