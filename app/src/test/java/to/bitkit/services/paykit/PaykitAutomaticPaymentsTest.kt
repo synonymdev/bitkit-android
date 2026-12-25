@@ -3443,7 +3443,9 @@ class PaykitAutomaticPaymentsTest {
                 mock {
                     on { payingWallet } doReturn nativeWallet
                     on { isReconciled(any()) } doReturn true
-                    onBlocking { warnedPayments() } doAnswer { leftRecords.paymentChecks(nativeWallet.identity()) }
+                    onBlocking { warnedPayments() } doSuspendableAnswer {
+                        leftRecords.paymentChecks(nativeWallet.identity())
+                    }
                 }
             },
             requests = Lazy { requests },
