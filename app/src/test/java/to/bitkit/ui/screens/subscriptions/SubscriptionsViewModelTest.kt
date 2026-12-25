@@ -305,6 +305,30 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen shows the subscriptions read last until the wallet gives its lists`() = test {
+        stubLoaded()
+        whenever(requests.lastSubscriptions()).thenReturn(listOf(proposal) to listOf(sentSubscription, sentOnce))
+        val listed = CompletableDeferred<Unit>()
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            listed.await()
+            listOf(running)
+        }
+        whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Kept)
+
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(listOf(proposal.key, sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
+        assertFalse(sut.uiState.value.hasLoaded, "One that isn't listed isn't gone yet")
+        assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isSuccess == true)
+
+        listed.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(running.key, sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
+        assertTrue(sut.uiState.value.hasLoaded)
+    }
+
+    @Test
     fun `subscribing finishes after its sheet closed`() = test {
         stubLoaded()
         val gate = CompletableDeferred<Unit>()

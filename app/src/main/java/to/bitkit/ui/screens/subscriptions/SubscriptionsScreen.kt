@@ -228,9 +228,14 @@ internal fun SubscriptionsContent(
                 paymentsContent(headerHeight)
             } else if (selectedTab == SubscriptionTab.Allowances) {
                 allowancesContent(headerHeight)
-            } else if (!uiState.hasLoaded) {
+            } else if (!uiState.hasLoaded && !hasVisibleSubscriptions) {
                 // Whether there are subscriptions isn't known yet.
-                WalletPausedOnly(card = walletPausedCard, topPadding = headerHeight)
+                ListLoading(
+                    testTag = "SubscriptionsLoading",
+                    topPadding = headerHeight + 32.dp,
+                    walletPausedCard = walletPausedCard,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
                     walletPausedCard = walletPausedCard,

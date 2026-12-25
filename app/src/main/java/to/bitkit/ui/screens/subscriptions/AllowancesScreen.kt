@@ -128,7 +128,12 @@ private fun AllowancesContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
-            !uiState.isLoaded -> WalletPausedOnly(card = walletPausedCard, topPadding = topPadding)
+            !uiState.isLoaded -> ListLoading(
+                testTag = "AllowancesLoading",
+                topPadding = topPadding + 32.dp,
+                walletPausedCard = walletPausedCard,
+                modifier = Modifier.fillMaxSize()
+            )
             uiState.allowances.isEmpty() -> AllowancesEmptyState(
                 pausedCard = pausedCard,
                 modifier = Modifier

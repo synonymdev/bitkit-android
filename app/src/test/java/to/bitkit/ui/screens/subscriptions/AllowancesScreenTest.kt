@@ -232,6 +232,7 @@ class AllowancesScreenTest {
         entries.value = null
         composeRule.onNodeWithTag("WalletPaused").assertExists()
         composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowancesLoading").assertExists()
     }
 
     @Test

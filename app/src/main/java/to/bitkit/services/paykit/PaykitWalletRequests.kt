@@ -468,6 +468,22 @@ class PaykitWalletRequests internal constructor(
     /** Moves on once the store or its identity is another one, so no list read before counts any more. */
     val storeVersion: StateFlow<Long> = _storeVersion.asStateFlow()
 
+    private val lastRecurring = LastRead<List<PaykitIncomingRequest>>()
+    private val lastBlocked = LastRead<Set<String>>()
+
+    /** What a read gave last, however old, null once the store is another one. */
+    private inner class LastRead<T : Any> {
+        @Volatile
+        private var last: Pair<Long, T>? = null
+
+        val value: T? get() = last?.takeIf { (store, _) -> store == _storeVersion.value }?.second
+
+        suspend fun keep(read: suspend () -> T): T {
+            val store = _storeVersion.value
+            return read().also { last = store to it }
+        }
+    }
+
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -595,14 +611,17 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
      * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
      */
-    suspend fun recurringRequests(): List<PaykitIncomingRequest> = dueChange.reading {
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> =
+        lastRecurring.keep { dueChange.reading(::readRecurringRequests) }
+
+    private suspend fun readRecurringRequests(): List<PaykitIncomingRequest> {
         val wallet = openWallet()
         val list = recurringRead.of(wallet)
         val listed = listedRecurring.complete(list.entries, list.leftOut, wallet)
         val nowMs = clock.nowMs()
         if (listed.entries.isEmpty()) {
             dueChange.schedule(emptyList(), nowMs)
-            return@reading emptyList()
+            return emptyList()
         }
         val blocked = blockedRead.of(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
@@ -631,8 +650,19 @@ class PaykitWalletRequests internal constructor(
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
-        requests
+        return requests
     }
+
+    /**
+     * The recurring requests and the sent ones as last read, null before that. It is for a screen that opens while the
+     * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call.
+     */
+    suspend fun lastSubscriptions(): Pair<List<PaykitIncomingRequest>, List<PaykitSentRequest>>? =
+        withContext(ioDispatcher) {
+            val recurring = lastRecurring.value ?: return@withContext null
+            val blocked = lastBlocked.value ?: return@withContext null
+            recurring to sentRequests(blocked)
+        }
 
     // One past its deadline is paid by nobody any more, so it stays as it is.
     private suspend fun withPeriodsBeforeLoss(
@@ -1696,7 +1726,7 @@ class PaykitWalletRequests internal constructor(
 
     // Whom the user blocked, from the wallet's own copy: nothing asks the server.
     private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
-        wallet.blockedCounterparties().map { it.toHex() }.toSet()
+        lastBlocked.keep { wallet.blockedCounterparties().map { it.toHex() }.toSet() }
 
     // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
     private suspend fun isBlockListChanged(wallet: NativeWallet): Boolean {
@@ -2014,14 +2044,15 @@ class PaykitWalletRequests internal constructor(
 
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
     suspend fun sentRequests(): List<PaykitSentRequest> = sentExpiry.reading {
-        val blocked = wallet()?.let { blockedRead.of(it) }.orEmpty()
+        sentRequests(wallet()?.let { blockedRead.of(it) }.orEmpty()).also { sent ->
+            sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
+        }
+    }
+
+    private fun sentRequests(blocked: Set<String>): List<PaykitSentRequest> =
         synchronized(ordersLock) { orders.load() }
             .filterNot { PubkyPublicKeyFormat.toBytes(it.payer)?.toHex() in blocked }
             .sortedByDescending { it.createdAtMs }
-            .also { sent ->
-                sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
-            }
-    }
 
     /**
      * The sent requests for the wallet's backup, by ID, each with its receipt when that is in [receipts]; throws when

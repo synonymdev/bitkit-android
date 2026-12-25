@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -1264,6 +1265,29 @@ class PaykitWalletSubscriptionsTest {
         accept()
         sut.forgetActions()
         assertTrue(underWay.actions.value.isEmpty())
+    }
+
+    @Test
+    fun `the subscriptions read last are there while the wallet doesn't answer, but none of another store`() = runTest {
+        val blocked = ByteArray(32) { 6 }
+        val theirs = created().copy(id = "blocked", payer = checkNotNull(PubkyPublicKeyFormat.fromBytes(blocked)))
+        orders.save(listOf(created(), theirs))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(blocked))
+        val open = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+        assertNull(sut.lastSubscriptions(), "Nothing was read yet")
+        val recurring = sut.recurringRequests()
+        val sent = sut.sentRequests()
+        assertEquals(listOf(REQUEST_KEY), recurring.map { it.key })
+        assertEquals(listOf("id"), sent.map { it.id })
+
+        sut.notifyChanged()
+        whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer { awaitCancellation() }
+        assertEquals(recurring to sent, sut.lastSubscriptions())
+
+        sut.onStoreReplaced()
+        assertNull(sut.lastSubscriptions())
     }
 
     @Test

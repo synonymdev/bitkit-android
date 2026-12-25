@@ -28,6 +28,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -80,9 +81,30 @@ class SubscriptionsViewModel @Inject constructor(
             requests.storeVersion.drop(1).collect { clear(hasLoaded = false) }
         }
         viewModelScope.launch {
+            showLast()
             // Subscribed before the first load, so a change while it runs loads again.
             merge(flowOf(Unit), requests.changes).collect { load() }
         }
+    }
+
+    // Until the wallet gives its lists, which can take as long as its server lets another call wait.
+    private suspend fun showLast() {
+        val store = requests.storeVersion.value
+        // One that can't be read now is read again by the load.
+        val (recurring, sent) = runSuspendCatching { requests.lastSubscriptions() }.getOrNull() ?: return
+        if (store == requests.storeVersion.value) show(recurring, subscriptionsOf(recurring, sent), hasLoaded = false)
+    }
+
+    private fun subscriptionsOf(recurring: List<PaykitIncomingRequest>, sent: List<PaykitSentRequest>) =
+        recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
+
+    private fun show(
+        recurring: List<PaykitIncomingRequest>,
+        subscriptions: List<PaykitSubscription>,
+        hasLoaded: Boolean,
+    ) {
+        received = recurring.associateBy { it.key }
+        _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = hasLoaded) }
     }
 
     /** Reads the subscriptions, which show unless a newer read began. Null when they couldn't be read. */
@@ -92,12 +114,10 @@ class SubscriptionsViewModel @Inject constructor(
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         return runSuspendCatching {
             val recurring = requests.recurringRequests()
-            val sent = requests.sentRequests()
-            val subscriptions = recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
+            val subscriptions = subscriptionsOf(recurring, requests.sentRequests())
             if (isCurrent()) {
                 listedStore = store
-                received = recurring.associateBy { it.key }
-                _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = true) }
+                show(recurring, subscriptions, hasLoaded = true)
             }
             subscriptions
         }.onFailure {
@@ -168,5 +188,6 @@ class SubscriptionsViewModel @Inject constructor(
 data class SubscriptionsUiState(
     /** The subscriptions contacts proposed, those the user pays or paid, and those the user created. */
     val subscriptions: ImmutableList<PaykitSubscription> = persistentListOf(),
+    /** Whether the wallet gave them to this screen. Before that they are as last read, if they were. */
     val hasLoaded: Boolean = false,
 )

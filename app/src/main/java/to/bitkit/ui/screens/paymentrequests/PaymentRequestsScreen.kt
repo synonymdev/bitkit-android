@@ -63,7 +63,6 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
-import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
@@ -73,6 +72,7 @@ import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.subscriptions.ListLoading
 import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -237,11 +237,11 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                uiState.isLoadingScreen -> LoadingState(
+                uiState.isLoadingScreen -> ListLoading(
+                    testTag = "PaymentRequestsLoading",
+                    topPadding = topPadding + 24.dp,
                     walletPausedCard = walletPausedCard,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = topPadding)
+                    modifier = Modifier.weight(1f)
                 )
 
                 items.isEmpty() -> EmptyState(
@@ -314,29 +314,6 @@ private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) 
             onClick = onRequestPayment,
             modifier = Modifier.testTag("PaymentRequestCreate")
         )
-    }
-}
-
-@Composable
-private fun LoadingState(
-    modifier: Modifier = Modifier,
-    walletPausedCard: (@Composable () -> Unit)? = null,
-) {
-    Column(modifier = modifier.padding(horizontal = 16.dp)) {
-        walletPausedCard?.let {
-            VerticalSpacer(24.dp)
-            it()
-        }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
-                .testTag("PaymentRequestsLoading")
-        ) {
-            GradientCircularProgressIndicator()
-        }
     }
 }
 
