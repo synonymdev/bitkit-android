@@ -2,6 +2,8 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AccountEvent
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -4171,6 +4173,91 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         allowed = emptySet()
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
+    }
+
+    @Test
+    fun `a profile can go only while no subscription or allowance runs by what a new read brought`() = test {
+        var subscribed = emptySet<String>()
+        var allowed = emptySet<String>()
+        var brought: () -> Unit = {}
+        whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
+        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
+        whenever(requests.bringUpToDate(any())).thenAnswer {
+            brought()
+            PaykitFeedReadEnd.COMPLETE
+        }
+        runningWallet()
+
+        sut.requireDeletableProfile()
+
+        // The other phone accepted it, which the list kept here doesn't know before the read.
+        brought = { subscribed = setOf(ALICE) }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+        brought = {
+            subscribed = emptySet()
+            allowed = setOf(BOB)
+        }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+        brought = { allowed = emptySet() }
+        sut.requireDeletableProfile()
+    }
+
+    @Test
+    fun `a profile stays while the feed can't be read to its end, whatever the list kept here says`() = test {
+        var read: () -> PaykitFeedReadEnd = { throw WalletException.RetryLater(failure("transport")) }
+        whenever(requests.bringUpToDate(any())).thenAnswer { read() }
+        runningWallet()
+
+        assertFailsWith<WalletException.RetryLater> { sut.requireDeletableProfile() }
+        for (end in PaykitFeedReadEnd.entries - PaykitFeedReadEnd.COMPLETE) {
+            read = { end }
+            assertFailsWith<PaykitRequestsError.NotUpToDate>("$end") { sut.requireDeletableProfile() }
+        }
+
+        verify(requests, never()).activeSubscriptions()
+        assertFalse(sut.isPaused.value)
+    }
+
+    @Test
+    fun `a profile stays while another phone goes on with the wallet, whatever its read says`() = feedTest {
+        val reads = listOf<Pair<WalletPause?, () -> PaykitFeedReadEnd>>(
+            WalletPause(1uL, 2uL) to { PaykitFeedReadEnd.INCOMPLETE },
+            WalletPause(1uL, 2uL) to { PaykitFeedReadEnd.COMPLETE },
+            null to { throw refusal("paused") },
+        )
+        for ((pause, read) in reads) {
+            val service = createSut(testDispatcher)
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.paused()).thenReturn(pause)
+            whenever(requests.bringUpToDate(wallet)).thenAnswer { read() }
+            service.runWallet(wallet)
+            assertFalse(service.isPaused.value)
+
+            assertFailsWith<PaykitRequestsError.WalletPaused> { service.requireDeletableProfile() }
+
+            assertTrue(service.isPaused.value)
+        }
+        verify(requests, never()).activeSubscriptions()
+    }
+
+    @Test
+    fun `where no read can end any more what the wallet holds decides whether a profile can go`() = test {
+        var subscribed = emptySet<String>()
+        var loss: AccountLoss? = null
+        var read: () -> PaykitFeedReadEnd = { throw removal() }
+        whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
+        whenever(requests.bringUpToDate(any())).thenAnswer { read() }
+        runningWallet { whenever(it.accountLoss()).thenAnswer { loss } }
+
+        sut.requireDeletableProfile()
+
+        loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST)
+        read = { throw WalletException.RetryLater(failure("transport")) }
+        sut.requireDeletableProfile()
+        read = { PaykitFeedReadEnd.INCOMPLETE }
+        sut.requireDeletableProfile()
+        subscribed = setOf(ALICE)
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
     }
 
     @Test

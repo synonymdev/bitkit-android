@@ -619,6 +619,23 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription is active once the wallet is up to date, also one only another phone knew`() = runTest {
+        nowMs = DAY
+        val (sent, draft) = sendMonthly()
+        whenever(wallet.payeeActivity())
+            .thenReturn(activityList(recordOf(draft).copy(status = PayeeStatus.ACCEPTED)))
+        // Asked for here and accepted since, or asked for on the other phone.
+        for (kept in listOf(listOf(sent), emptyList())) {
+            orders.save(kept)
+            assertTrue(sut.activeSubscriptions().isEmpty(), "$kept")
+
+            assertEquals(PaykitFeedReadEnd.COMPLETE, sut.bringUpToDate(wallet))
+
+            assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$kept")
+        }
+    }
+
+    @Test
     fun `a subscription canceled here isn't active while the payer's app hasn't answered`() = runTest {
         orders.save(listOf(created().copy(status = PaykitSentRequest.Status.CANCELLED)))
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))

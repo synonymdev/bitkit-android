@@ -207,6 +207,10 @@ class PaykitWalletService @Inject constructor(
         fun isPaused(error: Throwable): Boolean =
             error is WalletException.Recovery && error.failure.code() == PAUSED_CODE
 
+        /** Whether [error] comes from a refusal of Paykit or this app because another phone goes on with the wallet. */
+        fun isFromPause(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.any { it is PaykitRequestsError.WalletPaused || isPaused(it) }
+
         /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater ||
             error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE ||
@@ -1239,6 +1243,31 @@ class PaykitWalletService @Inject constructor(
                 counterparties.any { PubkyPublicKeyFormat.matches(it, publicKey) }
             }
             if (isActive) throw PubkyContactError.ActiveSubscription
+        }
+    }
+
+    /**
+     * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
+     * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
+     * that can't be read to its end refuses too. Only where no read can end any more does what the wallet holds decide.
+     */
+    suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
+            requireStillOpen(wallet)
+            val error = read.exceptionOrNull()
+            if (checkPause(wallet) || error != null && isPaused(error)) {
+                onPaused(wallet)
+                throw PaykitRequestsError.WalletPaused()
+            }
+            val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
+            val isAppGone = error != null && isRemoved(error)
+            // Neither a removed app nor an account its Dispatch lost can read the feed any more.
+            if (!isUpToDate && !isAppGone && wallet.accountLoss() == null) {
+                throw error ?: PaykitRequestsError.NotUpToDate()
+            }
+            requireNoActiveSubscription()
         }
     }
 

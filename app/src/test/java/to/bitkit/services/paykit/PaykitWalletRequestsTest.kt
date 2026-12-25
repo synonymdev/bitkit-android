@@ -424,6 +424,32 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a wallet is brought up to date by a new read, within the limits of one before a payment`() = runTest {
+        val more = receiveReport(more = true)
+        val end = receiveReport()
+        var nowMs = 1_000L
+        val clock = mock<Clock> { on { now() } doAnswer { Instant.fromEpochMilliseconds(nowMs) } }
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        val sut = createSut(clock = clock)
+        suspend fun reads(vararg reports: WalletReceiveReport, takeMs: Long): Pair<PaykitFeedReadEnd, Int> {
+            clearInvocations(wallet)
+            val left = ArrayDeque(reports.toList())
+            whenever(wallet.receive()).thenAnswer {
+                nowMs += takeMs
+                left.removeFirstOrNull() ?: more
+            }
+            val readEnd = sut.bringUpToDate(wallet)
+            return readEnd to mockingDetails(wallet).invocations.count { it.method.name == "receive" }
+        }
+
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 2, reads(more, end, takeMs = 100L))
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 1, reads(end, takeMs = 100L), "However fresh the last one is")
+        assertEquals(PaykitFeedReadEnd.INCOMPLETE to 1, reads(receiveReport(stopped = true), takeMs = 100L))
+        assertEquals(PaykitFeedReadEnd.MORE to 20, reads(takeMs = 100L))
+        assertEquals(PaykitFeedReadEnd.MORE to 2, reads(takeMs = 15_000L), "The user waits")
+    }
+
+    @Test
     fun `the feed is read before a payment under an allowance, unless it was just read to its end`() = runTest {
         val clock = mock<Clock>()
         fun at(ms: Long) = whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(ms))
