@@ -7802,7 +7802,7 @@ class AppViewModel @Inject constructor(
             return
         }
         if (proofPreparation.isFailure) {
-            if (showEarlierOnchainSend(incomingPaymentRequest)) return
+            if (showEarlierOnchainSend(incomingPaymentRequest, session)) return
             handlePaymentPreparationFailure(
                 requireNotNull(proofPreparation.exceptionOrNull()),
                 contactPaymentContext,
@@ -7930,12 +7930,13 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Shows the on-chain payment already made for [request], and returns whether there is one. */
-    private suspend fun showEarlierOnchainSend(request: PaykitPaymentRequest?): Boolean {
+    /** Whether [request] has an on-chain payment already, shown while Send still has [session]. */
+    private suspend fun showEarlierOnchainSend(request: PaykitPaymentRequest?, session: Long): Boolean {
         if (request == null || _sendUiState.value.payMethod != SendMethod.ONCHAIN) return false
         val previous = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.requestId == request.id }
             ?: return false
+        if (session != sendSession) return true
         val txid = previous.txid
         if (previous.hasPositiveEvidence && txid != null) {
             onSendSuccess(

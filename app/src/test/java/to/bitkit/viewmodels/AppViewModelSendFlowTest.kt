@@ -27849,6 +27849,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the earlier payment of a request is not shown over a link opened meanwhile`() = test {
+        val request = paymentRequest()
+        for (evidence in listOf(OnchainSendEvidence.Observed, OnchainSendEvidence.Unknown)) {
+            val reached = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink(amountSats = request.amount.atomic)
+            whenever(paykitPaymentProofRepo.prepare(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+                .thenReturn(Result.failure(AppError("Proof")))
+            whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer {
+                reached.await()
+                OnchainSendAttempt(
+                    walletId = WalletScope.default, attemptId = "earlier-payment", requestId = request.id,
+                    orderId = null, address = "bcrt1qearlier", amountSats = request.amount.atomic,
+                    isMaxAmount = false, feeRateSatsPerVByte = 1uL, isTransfer = false,
+                    channelId = null, tags = emptyList(), evidence = evidence, txid = "ab".repeat(32),
+                )
+            }
+            setActiveContactPaymentContext(testPublicKey, privatePaymentContext(7uL), request)
+            setSendState(sut.sendUiState.value.copy(isPaymentRequest = true))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            openLink(link)
+
+            sut.sendEffect.test {
+                reached.complete(Unit)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, "$evidence")
+        }
+    }
+
+    @Test
     fun `a swiped request is paid while a link opened meanwhile is still read`() = test {
         val request = paymentRequest()
         val privateContext = privatePaymentContext(7uL)
