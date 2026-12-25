@@ -401,10 +401,11 @@ class PaykitWalletRequests internal constructor(
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
-    private val reads = AtomicReference(PaykitFeedReads())
 
-    /** The reads of the feed so far. One counts from what is looked at before it until it is over. */
-    val feedReads: PaykitFeedReads get() = reads.get()
+    // The reads of the feed. One is under way from what is looked at before it until it is over.
+    private data class FeedReads(val begun: Long = 0, val underWay: Int = 0)
+
+    private val reads = AtomicReference(FeedReads())
 
     @Volatile
     private var blockedAtRead: BlockList? = null
@@ -1107,7 +1108,7 @@ class PaykitWalletRequests internal constructor(
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
-    private fun mayBringMore(wallet: NativeWallet) = feedReads.underWay > 0 || behind === wallet
+    private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || behind === wallet
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")

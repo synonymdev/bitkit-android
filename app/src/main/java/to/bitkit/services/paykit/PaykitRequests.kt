@@ -588,9 +588,6 @@ enum class PaykitFeedReadEnd {
     }
 }
 
-/** How many reads of the feed began so far, and how many of them are under way. */
-data class PaykitFeedReads(val begun: Long = 0, val underWay: Int = 0)
-
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
 data class PaykitSentRequest(

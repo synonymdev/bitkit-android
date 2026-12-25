@@ -237,18 +237,12 @@ class PaykitAutomaticPayments internal constructor(
     // there. Only used under [reviewMutex].
     private var unstarted = emptySet<String>()
 
-    // The wallet that [onReading] last looked at the new Allowances of.
-    private val seenWallet = AtomicReference<NativeWallet?>()
-
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
     /**
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
-     * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance. So
-     * does one the user accepted before the first look at [wallet], as a push wake can have read the feed since, and
-     * this phone's clock made that acceptance. One the contact accepted keeps it: their requests have the time of the
-     * same clock, and can have come while the app was closed.
+     * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance.
      *
      * A look is complete when it saw every Allowance and its read is the only one, as [isAlone] tells when it begins.
      * After any other, also one skipped while the wallet is paused, a message can have been judged that no look saw
@@ -258,7 +252,6 @@ class PaykitAutomaticPayments internal constructor(
      */
     suspend fun onReading(wallet: NativeWallet, isAlone: Boolean) = withContext(ioDispatcher) {
         if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext missedLook.set(Any())
-        val isFirst = seenWallet.getAndSet(wallet) !== wallet
         val missed = missedLook.get()
         var isComplete = false
         try {
@@ -266,7 +259,7 @@ class PaykitAutomaticPayments internal constructor(
                 val kept = journal.read()
                 val (listed, isWhole) = allowances.listed(wallet)
                 val new = listed.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
-                startAnew(new.filter { missed != null || isFirst && !it.isProposedByMe || it.awaitsMessage(wallet) })
+                startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
                 isComplete = isAlone && isWhole
             }
         } finally {

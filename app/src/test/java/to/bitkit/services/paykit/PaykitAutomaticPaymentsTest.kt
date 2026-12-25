@@ -2329,30 +2329,6 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first })
     }
 
-    @Test
-    fun `an allowance the user accepts in the open wallet pays what came since, unless a look failed meanwhile`() =
-        runTest {
-            for (hasFailed in listOf(false, true)) {
-                paid.clear()
-                received.clear()
-                entries.value = emptyList()
-                restart()
-                requests.receive(nativeWallet)
-                nowMs += 60 * MINUTE
-                val id = if (hasFailed) "05" else "04"
-                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = id, isProposedByMe = false))
-                if (hasFailed) onListed = { throw WalletException.Storage(StorageException.Unavailable()) }
-                requests.receive(nativeWallet)
-                onListed = {}
-                nowMs += MINUTE
-                val request = receive(if (hasFailed) 2 else 1)
-                requests.receive(nativeWallet)
-                sut.afterReceive()
-
-                assertEquals(listOf(request).filterNot { hasFailed }, paid.map { it.first }, "failed: $hasFailed")
-            }
-        }
-
     // Its contact's request waited unseen before the read that judged it.
     @Test
     fun `an allowance the contact accepted starts anew after a look that missed something`() = runTest {
@@ -2428,16 +2404,16 @@ class PaykitAutomaticPaymentsTest {
             assertPaysOnlyLater(earlier, later = 2)
         }
 
+    // By a clock ahead of this phone's, which made the acceptance.
     @Test
-    fun `an allowance the user accepts during a read of the feed starts anew, any other with that`() = runTest {
+    fun `what a contact asked for before the user accepted stays the user's, also when it comes later`() = runTest {
         var listed = allowanceList()
         whenever(nativeWallet.allowances()).doSuspendableAnswer { listed }
-        for (isReading in listOf(false, true)) {
+        for ((index, isReading) in listOf(false, true).withIndex()) {
             paid.clear()
             received.clear()
-            val id = if (isReading) "05" else "04"
             val offer = view().copy(
-                record = id.fromHex(),
+                record = "0$index".fromHex(),
                 proposedHere = false,
                 acceptanceCreatedAtMs = null,
                 status = AllowanceStatus.PROPOSED,
@@ -2454,22 +2430,21 @@ class PaykitAutomaticPaymentsTest {
                 "message"
             }
             val answer = CompletableDeferred<Unit>()
+            var earlier: String? = null
             onReceive = {
                 answer.await()
+                if (earlier == null) earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
                 report()
             }
             val read = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler), CoroutineStart.LAZY) {
                 requests.receive(nativeWallet)
             }
             if (isReading) read.start()
-            assertTrue(allowances.accept(id).isSuccess)
+            assertTrue(allowances.accept("0$index").isSuccess)
             answer.complete(Unit)
             read.join()
-            nowMs += MINUTE
-            val request = receive(if (isReading) 2 else 1)
-            sut.afterReceive()
 
-            assertEquals(listOf(request).filterNot { isReading }, paid.map { it.first }, "reading: $isReading")
+            assertPaysOnlyLater(checkNotNull(earlier), later = 2 * index + 2)
         }
     }
 
@@ -3255,7 +3230,6 @@ class PaykitAutomaticPaymentsTest {
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = Dispatchers.Unconfined,
         isEnabled = isEnabled,
-        feedReads = { requests.feedReads },
     )
 
     private fun createSut(

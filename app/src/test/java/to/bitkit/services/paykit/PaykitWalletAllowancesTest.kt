@@ -93,7 +93,6 @@ class PaykitWalletAllowancesTest {
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
     private var requestsOf: (String) -> Set<String> = { emptySet() }
-    private var feedReads = PaykitFeedReads()
     private val sut by lazy {
         PaykitWalletAllowances(
             wallet = { openWallet },
@@ -103,7 +102,6 @@ class PaykitWalletAllowancesTest {
             isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
             receive = { onReceive() },
             requestsOf = { requestsOf(it) },
-            feedReads = { feedReads },
             onStoreChanged = { storeChanges++ },
             onMessageLeft = { messagesLeft += it },
             isWalletExpected = { isWalletExpected },
@@ -287,35 +285,6 @@ class PaykitWalletAllowancesTest {
         assertTrue(sut.accept(RECORD.toHex()).isSuccess)
 
         assertEquals(setOf("open"), journal.load().manualRequests)
-    }
-
-    @Test
-    fun `an allowance starts with the user's yes, or anew when a read ran beside that or it failed`() = runTest {
-        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED)))
-        sut.refresh()
-        val stopped = mapOf<String, Long?>(RECORD.toHex() to null)
-        suspend fun startsOnceAccepted(
-            before: PaykitFeedReads,
-            after: PaykitFeedReads = before,
-            error: WalletException? = null,
-        ): Map<String, Long?> {
-            journal.update { PaykitAllowanceState() }
-            feedReads = before
-            whenever(wallet.acceptExecutableAllowance(any(), any())).doSuspendableAnswer {
-                assertEquals(stopped, journal.load().startedAtMs, "A restart meanwhile leaves it to start anew")
-                feedReads = after
-                error?.let { throw it }
-                "message"
-            }
-            assertEquals(error == null, sut.accept(RECORD.toHex()).isSuccess)
-            return journal.load().startedAtMs
-        }
-        val idle = PaykitFeedReads(begun = 3)
-
-        assertEquals(emptyMap<String, Long?>(), startsOnceAccepted(before = idle))
-        assertEquals(stopped, startsOnceAccepted(before = PaykitFeedReads(begun = 3, underWay = 1)))
-        assertEquals(stopped, startsOnceAccepted(before = idle, after = PaykitFeedReads(begun = 4)))
-        assertEquals(stopped, startsOnceAccepted(before = idle, error = WalletException.OutcomeUnknown(mock())))
     }
 
     @Test
