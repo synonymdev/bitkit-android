@@ -12,6 +12,7 @@ import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -587,14 +588,30 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertNull(enrollmentStore.state)
     }
 
+    // The next one gets the app another store.
+    @Test
+    fun `an approved app whose store is unreadable ends its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { throw WalletException.Storage(StorageException.Corrupt()) }
+
+        assertFailsWith<WalletException.Storage> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertFalse(sut.isOpenFor(IDENTITY))
+        assertNull(enrollmentStore.state)
+    }
+
     @Test
     fun `an app that can't be installed now keeps its sign-in`() = test {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
         sut.await()
-        steps.onComplete = { error("disk") }
+        steps.onComplete = { throw WalletException.Storage(StorageException.Unavailable()) }
 
-        assertFailsWith<IllegalStateException> { sut.install(IDENTITY) }
+        assertFailsWith<WalletException.Storage> { sut.install(IDENTITY) }
         runCurrent()
 
         assertTrue(relay.revoked.isEmpty())
