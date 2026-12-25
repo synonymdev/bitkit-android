@@ -65,6 +65,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -839,21 +840,12 @@ fun SubscriptionSheet(
             subscription?.isProposalVisible(now) != true
         if (uiState.hasLoaded && !isAnswering && proposalIsUnavailable) leave()
     }
-    // What the sheet was opened for. Another action on the same subscription can still end late, and leaves it open.
-    val action = when (initialRoute) {
-        is SubscriptionRoute.Review -> Action.ACCEPT
-        is SubscriptionRoute.Cancel -> Action.END
-        else -> null
-    }
-    if (action != null) {
-        LaunchedEffect(viewModel, initialRoute) {
+    LaunchedEffect(viewModel, initialRoute) {
+        viewModel.awaitDone(initialRoute) {
             // An acceptance made in this sheet says itself what comes next.
-            viewModel.wentThrough.first {
-                val isAnswered = !isAnswering && route !is SubscriptionRoute.Success
-                it == Done(action, subject) && (isAnswered || route is SubscriptionRoute.Cancel)
-            }
-            leave()
+            route is SubscriptionRoute.Cancel || !isAnswering && route !is SubscriptionRoute.Success
         }
+        leave()
     }
 
     Box(
@@ -944,6 +936,19 @@ fun SubscriptionSheet(
             }
         }
     }
+}
+
+/**
+ * Waits until the action a sheet at [route] was opened for went through, and that [closes] the sheet. Another action on
+ * the same subscription can still end late, and leaves it open.
+ */
+private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, closes: () -> Boolean) {
+    val action = when (route) {
+        is SubscriptionRoute.Review -> Action.ACCEPT
+        is SubscriptionRoute.Cancel -> Action.END
+        else -> awaitCancellation()
+    }
+    wentThrough.first { it == Done(action, Subject.Subscription(route.id)) && closes() }
 }
 
 @Composable
