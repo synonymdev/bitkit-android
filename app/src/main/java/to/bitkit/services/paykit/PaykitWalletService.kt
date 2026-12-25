@@ -1779,6 +1779,7 @@ class PaykitWalletService @Inject constructor(
         isSignedElsewhere = false
         _isPaused.update { false }
         _mayOpenLater.update { false }
+        requests.get().forgetActions()
         allowances.get().reset()
         automaticPayments.get().reset()
     }

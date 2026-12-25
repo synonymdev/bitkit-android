@@ -615,8 +615,6 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A subscription or Allowance change under way locks its sheet, as Send does.
-        var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
         LaunchedEffect(currentSheet) { presentationStores.retain { keepsPresentationStore(currentSheet, it) } }
@@ -628,8 +626,7 @@ fun ContentView(
             is Sheet.PubkyAuth -> true
             else -> false
         }
-        val canDismissSheet = !receiveBlocking && !isPaymentSheetLocked &&
-            (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
+        val canDismissSheet = !receiveBlocking && (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
         var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
@@ -728,7 +725,6 @@ fun ContentView(
                             initialRoute = sheet.route,
                             onClose = { appViewModel.hideSheet() },
                             onPay = { appViewModel.openFirstPayment(it, from = sheet) },
-                            onLockChange = { isPaymentSheetLocked = it },
                         )
 
                         is Sheet.Allowance -> AllowanceSheet(
@@ -737,7 +733,6 @@ fun ContentView(
                             viewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
                             ),
-                            onLockChange = { isPaymentSheetLocked = it },
                         )
 
                         Sheet.PaymentRequests -> PaymentRequestsSheet(

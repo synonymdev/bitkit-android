@@ -20,11 +20,15 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitActionsUnderWay
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -38,8 +42,10 @@ import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -52,6 +58,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
     }
+    private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
         on { namedContacts } doReturn MutableStateFlow(emptyList())
     }
@@ -85,6 +92,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     private fun createSut() = SubscriptionsViewModel(
         context = context,
         requests = requests,
+        actions = actions,
         pubkyRepo = pubkyRepo,
     )
 
@@ -208,7 +216,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         ToastEventBus.events.test {
-            assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isFailure)
+            assertTrue(sut.cancel(sut.subscription(sentSubscription.id))?.isFailure == true)
             assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
         }
     }
@@ -221,7 +229,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         val sut = createSut()
         advanceUntilIdle()
 
-        assertEquals(accepted, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
+        assertEquals(accepted, sut.subscribe(sut.subscription(proposal.key))?.getOrThrow())
     }
 
     @Test
@@ -238,10 +246,62 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertTrue(subscribing.isCompleted)
-            assertEquals(PaykitSubscriptionAcceptance.Kept, subscribing.await().getOrThrow())
+            assertEquals(PaykitSubscriptionAcceptance.Kept, subscribing.await()?.getOrThrow())
             expectNoEvents()
         }
         assertEquals(shown, sut.uiState.value)
+    }
+
+    @Test
+    fun `a sheet opened again answers nothing while the first answer is under way, and can once it failed`() = test {
+        stubLoaded()
+        var answer = CompletableDeferred<PaykitSubscriptionAcceptance>()
+        whenever(requests.subscribe(proposal)).doSuspendableAnswer { answer.await() }
+        val first = createSut()
+        advanceUntilIdle()
+        val subscribing = backgroundScope.async { first.subscribe(first.subscription(proposal.key)) }
+        advanceUntilIdle()
+
+        val again = createSut()
+        advanceUntilIdle()
+        val shown = again.subscription(proposal.key)
+        assertEquals(mapOf<Subject, Action>(Subject.Subscription(proposal.key) to Action.ACCEPT), again.underWay.value)
+        assertNull(again.subscribe(shown))
+        assertNull(again.cancel(shown))
+        assertTrue(again.cancel(again.subscription(running.key))?.isSuccess == true, "Another one can go on")
+
+        answer.completeExceptionally(AppError("Refused"))
+        advanceUntilIdle()
+        assertTrue(subscribing.await()?.isFailure == true)
+        answer = CompletableDeferred(PaykitSubscriptionAcceptance.Sent(null))
+        assertTrue(again.subscribe(shown)?.isSuccess == true)
+        verify(requests, times(2)).subscribe(proposal)
+        verify(requests, never()).endSubscription(proposal.id)
+    }
+
+    @Test
+    fun `a kept acceptance is made once until the feed was read, and a listed one is over at once`() = test {
+        stubLoaded()
+        var acceptance: PaykitSubscriptionAcceptance = PaykitSubscriptionAcceptance.Kept
+        whenever(requests.subscribe(proposal)).doSuspendableAnswer { acceptance }
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            listOf(running, proposal.copy(isSubscribed = acceptance != PaykitSubscriptionAcceptance.Kept))
+        }
+        val sut = createSut()
+        advanceUntilIdle()
+        val shown = sut.subscription(proposal.key)
+
+        sut.subscribe(shown)
+        advanceUntilIdle()
+        assertNull(sut.subscribe(shown))
+        verify(requests).subscribe(proposal)
+
+        actions.feedWasRead(actions.feedReadBegins())
+        assertTrue(sut.underWay.value.isEmpty())
+
+        acceptance = PaykitSubscriptionAcceptance.Sent(null)
+        assertTrue(sut.subscribe(shown)?.isSuccess == true)
+        assertTrue(sut.underWay.value.isEmpty())
     }
 
     @Test
@@ -274,7 +334,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         val sut = createSut()
         advanceUntilIdle()
 
-        assertTrue(sut.cancel(sut.subscription(running.key)).isSuccess)
+        assertTrue(sut.cancel(sut.subscription(running.key))?.isSuccess == true)
 
         verify(requests).endSubscription(running.id)
     }
@@ -285,7 +345,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         val sut = createSut()
         advanceUntilIdle()
 
-        assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isSuccess)
+        assertTrue(sut.cancel(sut.subscription(sentSubscription.id))?.isSuccess == true)
 
         verify(requests).cancelSubscription(sentSubscription.id)
     }
@@ -324,7 +384,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         ToastEventBus.events.test {
-            assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isFailure)
+            assertTrue(sut.cancel(sut.subscription(sentSubscription.id))?.isFailure == true)
             assertEquals("Oops" to "Please try again.", awaitItem().let { it.title to it.description })
         }
     }

@@ -39,9 +39,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.first
 import to.bitkit.R
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyProfile
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
@@ -77,12 +80,27 @@ fun AllowanceSheet(
     route: AllowanceRoute,
     onClose: () -> Unit,
     viewModel: AllowancesViewModel = hiltViewModel(),
-    onLockChange: (Boolean) -> Unit = {},
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
-    LaunchedEffect(uiState.isWorking) { onLockChange(uiState.isWorking) }
+
+    // What the sheet is about, for a new Allowance once its contact is chosen.
+    var contactKey by rememberSaveable(route) { mutableStateOf<String?>(null) }
+    val subject = when (route) {
+        AllowanceRoute.Set -> contactKey?.let { Subject.Contact(it) }
+        is AllowanceRoute.Review -> Subject.Allowance(route.entryId)
+        is AllowanceRoute.Details -> Subject.Allowance(route.entryId)
+    }
+    var isLeaving by remember(route) { mutableStateOf(false) }
+    LaunchedEffect(viewModel, subject) {
+        viewModel.wentThrough.first { it == subject }
+        isLeaving = true
+        onClose()
+    }
+    // Also one from a sheet closed before this one.
+    val action = subject?.let { uiState.underWay[it] }
+    val isWorking = action != null || isLeaving
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
     if (!uiState.isLoaded && route != AllowanceRoute.Set) {
@@ -112,26 +130,28 @@ fun AllowanceSheet(
             AllowanceRoute.Set -> {
                 LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
                 AllowanceSetFlow(
-                    uiState = uiState,
-                    onSave = { contact, perPaymentUsd, monthlyUsd ->
-                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, onSuccess = onClose)
-                    },
+                    contacts = uiState.contacts,
+                    contactKey = contactKey,
+                    isWorking = isWorking,
+                    onContactChange = { contactKey = it },
+                    onSave = viewModel::propose,
                 )
             }
 
             is AllowanceRoute.Review -> {
                 val allowance = uiState.allowances.firstOrNull { it.id == route.entryId }
                 // One withdrawn or answered elsewhere leaves nothing to answer; the user's own answer closes the sheet.
-                if (allowance == null || !allowance.isAnswerable && !uiState.isWorking) {
+                if (allowance == null || !allowance.isAnswerable && !isWorking) {
                     AllowanceUnavailableContent(onClose = onClose, modifier = Modifier.sheetHeight())
                 } else {
                     AllowanceReviewContent(
                         allowance = allowance,
-                        isWorking = uiState.isWorking,
-                        onClickDecline = { viewModel.decline(allowance.id, onSuccess = onClose) },
+                        answer = action,
+                        isWorking = isWorking,
+                        onClickDecline = { viewModel.decline(allowance.id) },
                         onClickAccept = {
                             requestNotifications()
-                            viewModel.accept(allowance.id, onSuccess = onClose)
+                            viewModel.accept(allowance.id)
                         },
                         modifier = Modifier.sheetHeight()
                     )
@@ -146,8 +166,8 @@ fun AllowanceSheet(
                     key(authorizationCancels, uiState.failures) {
                         AllowanceDetailContent(
                             allowance = allowance,
-                            isWorking = uiState.isWorking,
-                            onEnd = { viewModel.end(allowance.id, onSuccess = onClose) },
+                            isWorking = isWorking,
+                            onEnd = { viewModel.end(allowance.id) },
                             modifier = Modifier.sheetHeight()
                         )
                     }
@@ -159,25 +179,28 @@ fun AllowanceSheet(
 
 @Composable
 private fun AllowanceSetFlow(
-    uiState: AllowancesUiState,
+    contacts: ImmutableList<PubkyProfile>,
+    contactKey: String?,
+    isWorking: Boolean,
+    onContactChange: (String?) -> Unit,
     onSave: (contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int) -> Unit,
 ) {
-    var contactKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val contact = uiState.contacts.firstOrNull { it.publicKey == contactKey }
+    val contact = contacts.firstOrNull { it.publicKey == contactKey }
 
     if (contact == null) {
         AllowanceContactContent(
-            contacts = uiState.contacts,
-            onClickContact = { contactKey = it.publicKey },
+            contacts = contacts,
+            onClickContact = { onContactChange(it.publicKey) },
             modifier = Modifier.sheetHeight()
         )
     } else {
-        // System Back returns to the contact choice, as the top bar's back does, and does nothing while saving.
-        BackHandler { if (!uiState.isWorking) contactKey = null }
+        // System Back returns to the contact choice, as the top bar's back does. What is being saved goes on.
+        val onBack = { onContactChange(null) }
+        BackHandler(onBack = onBack)
         SetAllowanceContent(
             contact = contact,
-            isWorking = uiState.isWorking,
-            onBack = { contactKey = null },
+            isWorking = isWorking,
+            onBack = onBack,
             onClickSave = { perPaymentUsd, monthlyUsd -> onSave(contact, perPaymentUsd, monthlyUsd) },
             modifier = Modifier.sheetHeight()
         )
@@ -230,7 +253,7 @@ private fun SetAllowanceContent(
     AllowanceSheetColumn(modifier = modifier.testTag("SetAllowance")) {
         SheetTopBar(
             titleText = stringResource(R.string.subscriptions__allowance_set_title),
-            onBack = onBack.takeUnless { isWorking },
+            onBack = onBack,
         )
         Column(
             modifier = Modifier
@@ -311,6 +334,7 @@ private fun AllowanceLimitSlider(
 @Composable
 private fun AllowanceReviewContent(
     allowance: AllowanceUi,
+    answer: Action?,
     isWorking: Boolean,
     onClickDecline: () -> Unit,
     onClickAccept: () -> Unit,
@@ -337,6 +361,7 @@ private fun AllowanceReviewContent(
             SecondaryButton(
                 text = stringResource(R.string.subscriptions__allowance_decline),
                 onClick = onClickDecline,
+                isLoading = answer == Action.DECLINE,
                 enabled = !isWorking,
                 modifier = Modifier
                     .weight(1f)
@@ -345,7 +370,8 @@ private fun AllowanceReviewContent(
             PrimaryButton(
                 text = stringResource(R.string.subscriptions__allowance_accept),
                 onClick = onClickAccept,
-                isLoading = isWorking,
+                isLoading = answer == Action.ACCEPT,
+                enabled = !isWorking,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("AllowanceAccept")
@@ -572,6 +598,7 @@ private fun Preview4() {
                     isAnswerable = true,
                     isProposal = true,
                 ),
+                answer = null,
                 isWorking = false,
                 onClickDecline = {},
                 onClickAccept = {},

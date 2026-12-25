@@ -137,7 +137,7 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances())
             .thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)))
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
 
         verify(wallet).proposeExecutableAllowance(any(), eq(TERMS), eq(true))
         assertEquals(LIMITS, sut.entries.value?.single()?.limits)
@@ -197,7 +197,7 @@ class PaykitWalletAllowancesTest {
             .thenThrow(WalletException.OutcomeUnknown(mock()))
         onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(proposed)) }
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+        assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes")
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })

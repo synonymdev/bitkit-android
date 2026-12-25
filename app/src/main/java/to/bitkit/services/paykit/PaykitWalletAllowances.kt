@@ -370,12 +370,15 @@ class PaykitWalletAllowances internal constructor(
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
 
-    /** The user confirmed the counterparty, the limits and that this wallet pays under them. */
+    /**
+     * The user confirmed the counterparty, the limits and that this wallet pays under them. Returns the ID of the new
+     * Allowance, or null while nothing says whether it went out.
+     */
     suspend fun propose(
         publicKey: String,
         terms: AllowanceTerms,
         limits: PaykitAllowanceLimits,
-    ): Result<Unit> = act { wallet ->
+    ): Result<String?> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         try {
             val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
@@ -390,6 +393,7 @@ class PaykitWalletAllowances internal constructor(
                 val description = PaykitWalletService.describe(it)
                 Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
             }
+            sent.record.toHex()
         } catch (error: WalletException.OutcomeUnknown) {
             // It may have gone out, or goes out with this read. Asking for it again could make a second one, so this
             // ends as a sent one does, and the list shows whether it is there.
@@ -398,6 +402,7 @@ class PaykitWalletAllowances internal constructor(
             runSuspendCatching { receive(wallet) }.onFailure {
                 Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
+            null
         }
     }
 
@@ -618,7 +623,7 @@ class PaykitWalletAllowances internal constructor(
             .getOrThrow()
 
     // Whatever the call did, the screens show the Allowances as they are after it.
-    private suspend fun act(call: suspend (NativeWallet) -> Unit): Result<Unit> = withContext(ioDispatcher) {
+    private suspend fun <T> act(call: suspend (NativeWallet) -> T): Result<T> = withContext(ioDispatcher) {
         runSuspendCatching { call(openWallet()) }
             .recoverCatching {
                 val isRecipientRefused = it.walletFailure()?.code() in RECIPIENT_REFUSALS

@@ -84,6 +84,8 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
@@ -141,6 +143,7 @@ class PaykitWalletSubscriptionsTest {
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
+    private val underWay = PaykitActionsUnderWay()
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -204,6 +207,7 @@ class PaykitWalletSubscriptionsTest {
             onMessageLeft()
         },
         isReconciledSinceLoss = isReconciledSinceLoss,
+        underWay = underWay,
     )
 
     @Test
@@ -1239,6 +1243,27 @@ class PaykitWalletSubscriptionsTest {
             read()
             assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
         }
+    }
+
+    @Test
+    fun `only a read to the end of the feed that began after a kept acceptance ends it`() = runTest {
+        val subject: Subject = Subject.Subscription(REQUEST_KEY)
+        suspend fun accept() = underWay.run(Action.ACCEPT, subject, isListed = { false }) {}
+        read { accept() }
+        assertTrue(subject in underWay.actions.value, "It began before")
+
+        for (report in listOf(report(more = true), report(stopped = true), report(keptBatches()))) read(report)
+        assertTrue(subject in underWay.actions.value)
+
+        for (report in listOf(report(), report(deferred()))) {
+            accept()
+            read(report)
+            assertTrue(underWay.actions.value.isEmpty())
+        }
+
+        accept()
+        sut.forgetActions()
+        assertTrue(underWay.actions.value.isEmpty())
     }
 
     @Test

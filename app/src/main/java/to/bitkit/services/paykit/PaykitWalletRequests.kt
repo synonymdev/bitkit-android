@@ -152,6 +152,7 @@ class PaykitWalletRequests internal constructor(
     private val isOpen: (NativeWallet?) -> Boolean = { it === wallet() },
     /** Whether all records of the wallet's account were listed and reconciled since the server lost it. */
     private val isReconciledSinceLoss: (NativeWallet) -> Boolean = { false },
+    private val underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -316,6 +317,7 @@ class PaykitWalletRequests internal constructor(
         automaticPayments: Lazy<PaykitAutomaticPayments>,
         storeBackups: PaykitStoreBackups,
         contactLists: Lazy<PaykitContactLists>,
+        underWay: PaykitActionsUnderWay,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -368,6 +370,7 @@ class PaykitWalletRequests internal constructor(
         listedWallet = { walletService.get().listedWallet },
         isOpen = { walletService.get().isOpen(it) },
         isReconciledSinceLoss = { walletService.get().isReconciledSinceLoss(it) },
+        underWay = underWay,
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -2175,9 +2178,12 @@ class PaykitWalletRequests internal constructor(
         return try {
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
+            val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
+                val end = PaykitFeedReadEnd.of(report)
+                onKeptSent(ends, cancels, end)
+                if (end.hasSentAll) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
@@ -2766,6 +2772,9 @@ class PaykitWalletRequests internal constructor(
 
     /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
     fun onStoreReplaced() = _storeVersion.update { it + 1 }
+
+    /** The identity signed out: what it had under way is nothing to the next one. */
+    fun forgetActions() = underWay.reset()
 
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {

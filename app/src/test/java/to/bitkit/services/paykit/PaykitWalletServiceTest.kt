@@ -333,6 +333,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.wipe()
 
         verify(reminders, times(2)).removeAll()
+        verify(requests, times(2)).forgetActions()
         verify(allowances, times(2)).reset()
         verify(automaticPayments, times(2)).reset()
     }
@@ -342,6 +343,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.close()
 
         verify(reminders).removeAll()
+        verify(requests, never()).forgetActions()
         verify(allowances, never()).reset()
         verify(automaticPayments, never()).reset()
     }

@@ -45,6 +45,7 @@ import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitWalletAllowances
@@ -110,6 +111,7 @@ class AllowancesScreenTest {
             targetsRepo = targetsRepo,
             currencyRepo = currencyRepo,
             settingsStore = settingsStore,
+            actions = PaykitActionsUnderWay(),
             clock = object : Clock {
                 override fun now() = Instant.parse("2027-01-15T08:00:00Z")
             },
