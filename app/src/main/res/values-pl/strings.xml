@@ -1069,6 +1069,7 @@
     <string name="subscriptions__allowance_limit_title">Osiągnięto limit</string>
     <string name="subscriptions__allowance_monthly_allowance">Budżet miesięczny</string>
     <string name="subscriptions__allowance_monthly_limit">Limit miesięczny</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit nie może już płacić w ramach tego budżetu. Zakończ go i ustaw nowy. Do tego czasu o każde żądanie zapytamy Cię najpierw.</string>
     <string name="subscriptions__allowance_no_contacts">Najpierw dodaj kontakt. Budżety obejmują żądania płatności od Twoich kontaktów.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} ustawił(a) dla Ciebie budżet</string>
     <string name="subscriptions__allowance_offer_accepted_title">Budżet dodany</string>
@@ -1105,7 +1106,7 @@
     <string name="subscriptions__allowances_empty_headline">Skonfiguruj\n&lt;accent&gt;budżety&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Dane Twoich budżetów są starsze niż te, których ten portfel już użył. Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.</string>
     <string name="subscriptions__allowances_paused_ended_description">Po utworzeniu tej kopii zapasowej część budżetów mogła zostać zakończona. Sprawdź listę, zanim wznowisz.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Ten portfel został przywrócony z kopii zapasowej. Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.</string>
     <string name="subscriptions__allowances_paused_resume">Wznów</string>
     <string name="subscriptions__allowances_paused_title">Płatności automatyczne wstrzymane</string>
     <string name="subscriptions__cancel">Anuluj</string>
@@ -1146,6 +1147,7 @@
     <string name="subscriptions__name_placeholder">Nazwa subskrypcji</string>
     <string name="subscriptions__ongoing">W toku</string>
     <string name="subscriptions__overview">Przegląd</string>
+    <string name="subscriptions__payment_before_loss">Ta płatność mogła już zostać wykonana lub subskrypcja mogła zostać anulowana. Późniejsze płatności też mogły już zostać wykonane. Jeśli zapłacisz, subskrypcja będzie trwać tak jak wcześniej.</string>
     <string name="subscriptions__payment_methods">Metody płatności</string>
     <string name="subscriptions__payments">Płatności</string>
     <string name="subscriptions__pending">Oczekujące</string>
@@ -1318,6 +1320,7 @@
     <string name="wallet__payment_request_accepted_methods">Akceptuj płatność w</string>
     <string name="wallet__payment_request_after_expiry">Otrzymano · Po terminie</string>
     <string name="wallet__payment_request_amount">Kwota</string>
+    <string name="wallet__payment_request_before_loss">To żądanie mogło już zostać opłacone lub anulowane. Sprawdź, zanim zapłacisz.</string>
     <string name="wallet__payment_request_before_request">Otrzymano · Przed żądaniem</string>
     <string name="wallet__payment_request_choose_recipient">Wybierz odbiorcę</string>
     <string name="wallet__payment_request_date">Data</string>
@@ -1804,6 +1807,13 @@
     <string name="onboarding__restore_seedqr_error">Ten kod QR nie zawiera prawidłowego 12-wyrazowego SeedQR.</string>
     <string name="other__connection_issues_explain">Wygląda na to, że nie masz połączenia. Sprawdź połączenie. Bitkit będzie próbował połączyć się ponownie co kilka sekund.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problemy&lt;/accent&gt;\nz połączeniem</string>
+    <string name="other__contact_restart__continue">Uruchom ponownie</string>
+    <string name="other__contact_restart__nav_title">Uruchom ponownie płatności do kontaktów</string>
+    <string name="other__contact_restart__open_ring">Otwórz Pubky Ring</string>
+    <string name="other__contact_restart__success">Płatności do kontaktów znów działają</string>
+    <string name="other__contact_restart__text">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz.</string>
+    <string name="other__contact_restart__text_ring">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Pubky Ring zarządza Twoim pubky: otwórz go tam i dotknij „Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Płatności do kontaktów\n<accent>zatrzymane</accent>]]></string>
     <string name="other__pay_self_invoice_description">Ta faktura została utworzona przez Twój własny portfel. Udostępnij ją komuś innemu, aby otrzymać płatność.</string>
     <string name="other__pay_self_invoice_title">Nie można opłacić własnej faktury</string>
     <string name="other__shop__categories__apparel">Odzież</string>

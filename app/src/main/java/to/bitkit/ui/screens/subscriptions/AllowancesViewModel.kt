@@ -310,6 +310,9 @@ class AllowancesViewModel @Inject constructor(
             }
         )
         PaykitAllowance.Status.ENDED -> context.getString(R.string.subscriptions__allowance_detail_ended)
+        PaykitAllowance.Status.CONFLICTED if needsNewOne && canEnd ->
+            context.getString(R.string.subscriptions__allowance_needs_new_one)
+
         else -> statusText(status)
     }
 

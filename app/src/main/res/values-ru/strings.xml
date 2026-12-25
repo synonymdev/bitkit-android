@@ -1081,6 +1081,7 @@
     <string name="subscriptions__allowance_limit_title">Лимит Достигнут</string>
     <string name="subscriptions__allowance_monthly_allowance">Ежемесячный бюджет</string>
     <string name="subscriptions__allowance_monthly_limit">Месячный лимит</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit больше не может платить в рамках этого бюджета. Завершите его и настройте новый. До тех пор каждый запрос сначала потребует вашего подтверждения.</string>
     <string name="subscriptions__allowance_no_contacts">Сначала добавьте контакт. Бюджеты распространяются на запросы на оплату от ваших контактов.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} настроил(а) для вас бюджет</string>
     <string name="subscriptions__allowance_offer_accepted_title">Бюджет Добавлен</string>
@@ -1117,7 +1118,7 @@
     <string name="subscriptions__allowances_empty_headline">Настройте\n&lt;accent&gt;бюджеты&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Данные ваших бюджетов старше тех, что этот кошелёк уже использовал. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.</string>
     <string name="subscriptions__allowances_paused_ended_description">Возможно, вы завершили некоторые бюджеты после создания этой резервной копии. Проверьте список, прежде чем возобновить платежи.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Этот кошелёк был восстановлен из резервной копии. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.</string>
     <string name="subscriptions__allowances_paused_resume">Возобновить</string>
     <string name="subscriptions__allowances_paused_title">Автоматические платежи приостановлены</string>
     <string name="subscriptions__cancel">Отмена</string>
@@ -1158,6 +1159,7 @@
     <string name="subscriptions__name_placeholder">Название подписки</string>
     <string name="subscriptions__ongoing">Бессрочно</string>
     <string name="subscriptions__overview">Обзор</string>
+    <string name="subscriptions__payment_before_loss">Возможно, этот платёж уже был сделан или подписка отменена. Более поздние платежи тоже могли быть уже сделаны. Если вы заплатите, подписка продолжится как прежде.</string>
     <string name="subscriptions__payment_methods">Способы оплаты</string>
     <string name="subscriptions__payments">Платежи</string>
     <string name="subscriptions__pending">В ожидании</string>
@@ -1437,6 +1439,7 @@
     <string name="wallet__payment_request_accepted_methods">Принимать оплату в</string>
     <string name="wallet__payment_request_after_expiry">Получено · После истечения</string>
     <string name="wallet__payment_request_amount">Сумма</string>
+    <string name="wallet__payment_request_before_loss">Возможно, этот запрос уже оплачен или отменён. Проверьте это перед оплатой.</string>
     <string name="wallet__payment_request_before_request">Получено · До запроса</string>
     <string name="wallet__payment_request_choose_recipient">Выберите Получателя</string>
     <string name="wallet__payment_request_date">Дата</string>
@@ -1818,6 +1821,13 @@
     <string name="onboarding__restore_seedqr_error">Этот QR-код не содержит действительный SeedQR из 12 слов.</string>
     <string name="other__connection_issues_explain">Похоже, вы отключены. Проверьте подключение. Bitkit будет пытаться переподключиться каждые несколько секунд.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Проблемы&lt;/accent&gt;\nс подключением</string>
+    <string name="other__contact_restart__continue">Перезапустить</string>
+    <string name="other__contact_restart__nav_title">Перезапустить платежи контактам</string>
+    <string name="other__contact_restart__open_ring">Открыть Pubky Ring</string>
+    <string name="other__contact_restart__success">Платежи контактам снова работают</string>
+    <string name="other__contact_restart__text">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Перезапустите платежи, чтобы снова платить контактам и получать запросы. Автоматические платежи останутся выключенными, пока вы их не возобновите.</string>
+    <string name="other__contact_restart__text_ring">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Платежи контактам\n<accent>остановлены</accent>]]></string>
     <string name="other__pay_self_invoice_description">Этот счёт создан вашим собственным кошельком. Поделитесь им с кем-нибудь, чтобы получить платёж.</string>
     <string name="other__pay_self_invoice_title">Нельзя Оплатить Свой Счёт</string>
     <string name="other__shop__categories__apparel">Одежда</string>

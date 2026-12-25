@@ -15,6 +15,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt.Rail
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.utils.AppError
@@ -30,6 +31,16 @@ data class ContactPaymentContext(
 ) {
     /** What Paykit pays: the key of the request, or the contact without one. */
     val id: String get() = request?.key ?: publicKey
+
+    /** What the review says before the user pays [request]. */
+    val warnings: List<PaymentRequestWarning>
+        get() = buildList {
+            if (request?.held != null) add(PaymentRequestWarning.HELD_AFTER_RESTORE)
+            if (destinations.any { it.isInDoubtSinceLoss }) {
+                val isPeriod = request?.period != null
+                add(if (isPeriod) PaymentRequestWarning.PERIOD_BEFORE_LOSS else PaymentRequestWarning.BEFORE_LOSS)
+            }
+        }
 
     /** Whether it goes to the contact's public details, which anyone can see and pay. */
     val isPublic: Boolean get() = destinations.any { it.isPublic }

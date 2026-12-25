@@ -239,6 +239,7 @@ import to.bitkit.ui.sheets.BackupSheet
 import to.bitkit.ui.sheets.CancelContactPaymentOnLeave
 import to.bitkit.ui.sheets.ChangePinSheet
 import to.bitkit.ui.sheets.ConnectionClosedSheet
+import to.bitkit.ui.sheets.ContactRestartSheet
 import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.ForceTransferSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
@@ -790,6 +791,7 @@ fun ContentView(
                             },
                         )
 
+                        Sheet.ContactRestart -> ContactRestartSheet(onLater = { appViewModel.hideSheet() })
                         is Sheet.BTCPayConnection -> BTCPayConnectionSheet(sheet, appViewModel)
                         is Sheet.QrScanner -> QrScanningSheet(sheet, appViewModel)
                         is Sheet.PubkyAuth -> PubkyAuthApprovalSheet(
@@ -813,6 +815,10 @@ fun ContentView(
                                 )
                                 TimedSheetType.APP_UPDATE -> {
                                     UpdateSheet(onCancel = { appViewModel.dismissTimedSheet() })
+                                }
+
+                                TimedSheetType.CONTACT_RESTART -> {
+                                    ContactRestartSheet(onLater = { appViewModel.dismissTimedSheet() })
                                 }
 
                                 TimedSheetType.BACKUP -> {

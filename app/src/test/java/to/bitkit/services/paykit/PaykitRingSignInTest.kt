@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantAuthRequest
 import com.synonym.bitkitcore.PubkyGrantSession
+import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.DispatchAcknowledgment
 import com.synonym.paykit.DispatchApproval
 import com.synonym.paykit.DispatchApprovalException
@@ -1073,6 +1074,13 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner =
             error("Bitkit took over a Ring identity")
+
+        override suspend fun startAccountAgain(
+            identitySecret: ByteArray,
+            signerId: ByteArray,
+            dispatchOrigin: String,
+            loss: AccountLoss?,
+        ): LocalSigner = error("Bitkit started the account of a Ring identity again")
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {
             acceptError?.let { throw it }

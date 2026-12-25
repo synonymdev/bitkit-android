@@ -327,6 +327,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         storeBackups = mock(),
         storeBackupStore = mock(),
         settingsStore = settingsStore,
+        accountLoss = PaykitAccountLoss(mock(), testDispatcher),
         ioDispatcher = testDispatcher,
     )
 

@@ -1064,6 +1064,7 @@
     <string name="subscriptions__allowance_limit_title">Límit assolit</string>
     <string name="subscriptions__allowance_monthly_allowance">Assignació mensual</string>
     <string name="subscriptions__allowance_monthly_limit">Límit mensual</string>
+    <string name="subscriptions__allowance_needs_new_one">Bitkit ja no pot pagar amb aquesta assignació. Finalitza-la i configura\'n una de nova. Fins llavors, cada sol·licitud et demanarà confirmació abans.</string>
     <string name="subscriptions__allowance_no_contacts">Primer afegeix un contacte. Les assignacions cobreixen les sol·licituds de pagament dels teus contactes.</string>
     <string name="subscriptions__allowance_offer_accepted_description">{name} t\'ha configurat una assignació</string>
     <string name="subscriptions__allowance_offer_accepted_title">Assignació afegida</string>
@@ -1100,7 +1101,7 @@
     <string name="subscriptions__allowances_empty_headline">Configura\n&lt;accent&gt;assignacions&lt;/accent&gt;</string>
     <string name="subscriptions__allowances_paused_description">Els teus registres d\'assignacions són més antics que altres que aquest moneder ja ha fet servir. Les sol·licituds demanaran la teva aprovació fins que reprenguis.</string>
     <string name="subscriptions__allowances_paused_ended_description">És possible que hagis finalitzat algunes assignacions després d\'aquesta còpia de seguretat. Revisa la llista abans de reprendre.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Aquest moneder s\'ha restaurat des d\'una còpia de seguretat. Les sol·licituds demanaran la teva aprovació fins que reprenguis.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Les sol·licituds demanaran la teva aprovació fins que reprenguis.</string>
     <string name="subscriptions__allowances_paused_resume">Reprèn</string>
     <string name="subscriptions__allowances_paused_title">Pagaments automàtics en pausa</string>
     <string name="subscriptions__cancel">Cancel·lar</string>
@@ -1141,6 +1142,7 @@
     <string name="subscriptions__name_placeholder">Nom de la subscripció</string>
     <string name="subscriptions__ongoing">En curs</string>
     <string name="subscriptions__overview">Resum</string>
+    <string name="subscriptions__payment_before_loss">Pot ser que aquest pagament ja s\'hagi fet o que la subscripció s\'hagi cancel·lat. Pot ser que també s\'hagin fet pagaments posteriors. Si pagues, la subscripció continua com abans.</string>
     <string name="subscriptions__payment_methods">Mètodes de pagament</string>
     <string name="subscriptions__payments">Pagaments</string>
     <string name="subscriptions__pending">Pendent</string>
@@ -1420,6 +1422,7 @@
     <string name="wallet__payment_request_accepted_methods">Acceptar pagament en</string>
     <string name="wallet__payment_request_after_expiry">Rebut · Després del venciment</string>
     <string name="wallet__payment_request_amount">Import</string>
+    <string name="wallet__payment_request_before_loss">Pot ser que ja s\'hagi pagat o cancel·lat. Comprova-ho abans de pagar.</string>
     <string name="wallet__payment_request_before_request">Rebut · Abans de la sol·licitud</string>
     <string name="wallet__payment_request_choose_recipient">Triar destinatari</string>
     <string name="wallet__payment_request_date">Data</string>
@@ -1797,6 +1800,13 @@
     <string name="onboarding__restore_seedqr_error">Aquest codi QR no conté un SeedQR de 12 paraules vàlid.</string>
     <string name="other__connection_issues_explain">Sembla que estàs desconnectat. Comprova la connexió. Bitkit intentarà tornar a connectar-se cada pocs segons.</string>
     <string name="other__connection_issues_title">Problemes de\n&lt;accent&gt;connexió&lt;/accent&gt;</string>
+    <string name="other__contact_restart__continue">Reinicia</string>
+    <string name="other__contact_restart__nav_title">Reinicia els pagaments a contactes</string>
+    <string name="other__contact_restart__open_ring">Obre Pubky Ring</string>
+    <string name="other__contact_restart__success">Els pagaments a contactes tornen a funcionar</string>
+    <string name="other__contact_restart__text">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.</string>
+    <string name="other__contact_restart__text_ring">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagaments a contactes\n<accent>aturats</accent>]]></string>
     <string name="other__pay_self_invoice_description">Aquesta factura l\'ha creat la teva pròpia cartera. Comparteix-la amb una altra persona per rebre un pagament.</string>
     <string name="other__pay_self_invoice_title">No pots pagar la teva pròpia factura</string>
     <string name="other__shop__categories__apparel">Roba</string>

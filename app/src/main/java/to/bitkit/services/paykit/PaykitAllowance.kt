@@ -77,7 +77,7 @@ data class PaykitAllowance(
     val isAllower: Boolean get() = role == Role.ALLOWER
 
     /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
-    private val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
+    val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
 
     val canEnd: Boolean
         get() = when (lifecycle) {

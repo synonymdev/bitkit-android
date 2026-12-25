@@ -39,6 +39,8 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
@@ -226,6 +228,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
@@ -252,6 +255,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
@@ -260,6 +264,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.screens.wallets.send.HwSendResult
@@ -279,6 +284,7 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
@@ -409,6 +415,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val accountLoss = MutableStateFlow<PaykitAccountLoss.State>(PaykitAccountLoss.State.None)
+    private val contactRestartSheet = mock<ContactRestartTimedSheet> {
+        on { type } doReturn TimedSheetType.CONTACT_RESTART
+        on { priority } doReturn TimedSheetType.CONTACT_RESTART.priority
+        on { loss } doReturn accountLoss
+        onBlocking { shouldShow() } doReturn false
+    }
     private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val watchPairSheet = mock<WatchPairTimedSheet> {
         on { type } doReturn TimedSheetType.WATCH_PAIR
@@ -908,6 +921,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         usdtRepo = usdtRepo,
         samRockRepo = samRockRepo,
         appUpdateSheet = mock { on { type } doReturn TimedSheetType.APP_UPDATE },
+        contactRestartSheet = contactRestartSheet,
         backupSheet = backupSheet,
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
         nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
@@ -10183,6 +10197,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a lost account asks on Home before the USDT intro, and the sheet closes once it started again`() = test {
+        val loss = AccountLoss("https://dispatch.example", 1uL, AccountLossReason.DATA_LOST)
+        whenever(contactRestartSheet.shouldShow()).doSuspendableAnswer {
+            accountLoss.value is PaykitAccountLoss.State.Lost
+        }
+        useRealTimedSheets()
+        accountLoss.value = PaykitAccountLoss.State.Lost(loss)
+        sut.checkTimedSheets()
+        advanceTimeBy(2100)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+        verify(contactRestartSheet).onShown()
+
+        accountLoss.value = PaykitAccountLoss.State.Running(loss)
+        runCurrent()
+        assertEquals(Sheet.TimedSheet(TimedSheetType.CONTACT_RESTART), sut.currentSheet.value)
+
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a loss found while Home shows is asked about then, and its sheet from the settings closes as well`() = test {
+        clearInvocations(timedSheetManager)
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        runCurrent()
+        verify(timedSheetManager).reevaluate()
+
+        sut.showSheet(Sheet.ContactRestart)
+        advanceUntilIdle()
+        assertEquals(Sheet.ContactRestart, sut.currentSheet.value)
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        // Another sheet stays.
+        accountLoss.value = PaykitAccountLoss.State.Lost(null)
+        sut.showSheet(Sheet.ConnectionClosed)
+        advanceUntilIdle()
+        accountLoss.value = PaykitAccountLoss.State.None
+        runCurrent()
+        assertEquals(Sheet.ConnectionClosed, sut.currentSheet.value)
+    }
+
+    @Test
     fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
         clearInvocations(timedSheetManager)
 
@@ -15587,7 +15647,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openRequest(incomingRequest().copy(note = "Lunch last week"), lightningDestination(bolt11))
 
         assertEquals("Lunch last week", sut.sendUiState.value.paymentRequestNote)
-        assertFalse(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertTrue(sut.sendUiState.value.requestWarnings.isEmpty())
     }
 
     @Test
@@ -15597,13 +15657,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
 
         openRequest(
-            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD),
+            incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>()),
             lightningDestination(bolt11),
         )
 
-        assertTrue(sut.sendUiState.value.isRequestHeldAfterRestore)
+        assertEquals(listOf(PaymentRequestWarning.HELD_AFTER_RESTORE), sut.sendUiState.value.requestWarnings)
         assertTrue(sut.sendUiState.value.canSwipeToPay())
     }
+
+    @Test
+    fun `a request from before the server lost the account says so on its confirmation`() = test {
+        val shown = lightningDestination("lnbcrt1beforeloss").copy(confirmations = listOf(sinceLoss()))
+        stubLightningScan(bolt11 = shown.payload, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val request = incomingRequest().copy(status = PaykitIncomingRequest.Status.HELD)
+
+        openRequest(request, shown)
+        assertEquals(listOf(PaymentRequestWarning.BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        openRequest(request.copy(held = mock<PaymentRefusal>()), shown)
+        assertEquals(
+            listOf(PaymentRequestWarning.HELD_AFTER_RESTORE, PaymentRequestWarning.BEFORE_LOSS),
+            sut.sendUiState.value.requestWarnings,
+        )
+    }
+
+    private fun sinceLoss() = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
 
     @Test
     fun `payment request keeps its preparing sheet through backoff until ready`() = test {
@@ -15909,6 +15990,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isFirstPayment)
         assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
         startFirstPayment()
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a first payment that may be made already waits for a swipe over that warning`() = test {
+        val shown = lightningDestination("lnbcrt1firstbeforeloss").copy(confirmations = listOf(sinceLoss()))
+
+        openFirstPayment(firstPeriod(), shown)
+        startFirstPayment()
+
+        assertEquals(listOf(PaymentRequestWarning.PERIOD_BEFORE_LOSS), sut.sendUiState.value.requestWarnings)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
         verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
     }

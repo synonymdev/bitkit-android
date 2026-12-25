@@ -1,0 +1,164 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.mock
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.services.paykit.PaykitAccountLoss.State
+import to.bitkit.test.BaseUnitTest
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PaykitAccountLossTest : BaseUnitTest() {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val loss = loss()
+    private var writeFailure: Exception? = null
+    private val sut by lazy { create() }
+
+    @Test
+    fun `a read tells how the account stands, but one from before a start ended doesn't count`() {
+        sut.found(State.Lost(loss), sut.version)
+        assertEquals(State.Lost(loss), sut.state.value)
+
+        val before = sut.version
+        val begun = assertNotNull(sut.begin())
+        sut.found(State.None, sut.version)
+        assertEquals<State>(State.Running(loss), sut.state.value)
+
+        sut.ended(begun, State.None)
+        sut.found(State.Lost(loss), before)
+        assertEquals(State.None, sut.state.value)
+
+        sut.found(State.Lost(loss), sut.version)
+        sut.found(State.None, sut.version)
+        assertEquals(State.None, sut.state.value)
+    }
+
+    @Test
+    fun `one start runs at a time, and only for an account lost here`() {
+        assertNull(sut.begin())
+
+        sut.found(State.Lost(loss), sut.version)
+        val begun = assertNotNull(sut.begin())
+        assertNull(sut.begin())
+
+        sut.ended(begun, State.Lost(loss))
+        assertEquals(State.Running(loss), sut.begin())
+    }
+
+    @Test
+    fun `a loss Paykit refused to end here stays with ring until a read finds another state`() {
+        sut.found(State.Lost(loss), sut.version)
+        sut.ended(assertNotNull(sut.begin()), State.InRing(loss))
+
+        sut.found(State.Lost(loss), sut.version)
+        assertEquals<State>(State.InRing(loss), sut.state.value)
+        assertNull(sut.begin())
+
+        val newer = loss(generation = 2uL)
+        sut.found(State.Lost(newer), sut.version)
+        assertEquals<State>(State.Lost(newer), sut.state.value)
+    }
+
+    @Test
+    fun `a sign-in that ends takes the loss with it, also while a start runs`() {
+        sut.found(State.Lost(loss), sut.version)
+        val begun = assertNotNull(sut.begin())
+
+        sut.reset()
+        assertEquals(State.None, sut.state.value)
+        sut.ended(begun, State.Lost(loss))
+        assertEquals(State.None, sut.state.value)
+    }
+
+    @Test
+    fun `the user is asked once for each loss, also after a restart, whoever has to start it again`() = test {
+        assertFalse(sut.asksUser())
+
+        sut.found(State.Lost(loss), sut.version)
+        assertTrue(sut.asksUser())
+        sut.onUserAsked()
+        assertFalse(sut.asksUser())
+
+        val restarted = create()
+        restarted.found(State.InRing(loss.copy(reason = AccountLossReason.DATA_CONTRADICTS)), restarted.version)
+        assertFalse(restarted.asksUser())
+        restarted.found(State.InRing(loss(generation = 2uL)), restarted.version)
+        assertTrue(restarted.asksUser())
+        restarted.found(State.Lost(loss(origin = "https://other.example")), restarted.version)
+        assertTrue(restarted.asksUser())
+    }
+
+    @Test
+    fun `where the file can't be read or written the user is still asked, once until the next launch`() = test {
+        val file = File(folder.root, "account-loss-asked.json").apply { writeText("") }
+        writeFailure = IllegalStateException("deleted store")
+        sut.found(State.Lost(loss), sut.version)
+        assertTrue(sut.asksUser())
+
+        sut.onUserAsked()
+        assertFalse(sut.asksUser())
+        sut.found(State.Lost(loss(generation = 2uL)), sut.version)
+        assertTrue(sut.asksUser(), "Another loss")
+
+        writeFailure = null
+        val restarted = create()
+        restarted.found(State.Lost(loss), restarted.version)
+        assertTrue(restarted.asksUser())
+        restarted.onUserAsked()
+        assertTrue(file.length() > 0, "The file is written anew")
+        val later = create()
+        later.found(State.Lost(loss), later.version)
+        assertFalse(later.asksUser())
+    }
+
+    @Test
+    fun `nobody is asked for an account its server just doesn't know, nor while the start runs`() = test {
+        sut.found(State.Lost(null), sut.version)
+        assertFalse(sut.asksUser())
+        sut.onUserAsked()
+
+        sut.found(State.Lost(loss), sut.version)
+        assertTrue(sut.asksUser())
+        sut.begin()
+        assertFalse(sut.asksUser())
+    }
+
+    @Test
+    fun `the records count as reconciled for the account's present generation only, also after a restart`() = test {
+        assertFalse(sut.isReconciled(2uL))
+        sut.onReconciled(2uL)
+
+        val restarted = create()
+        assertTrue(restarted.isReconciled(2uL))
+        assertFalse(restarted.isReconciled(3uL))
+        restarted.onReconciled(PaykitAccountLoss.FIRST_GENERATION)
+        assertFalse(restarted.isReconciled(PaykitAccountLoss.FIRST_GENERATION))
+        assertTrue(restarted.isReconciled(2uL))
+    }
+
+    private fun create(): PaykitAccountLoss {
+        val store = mock<PaykitWalletStore> {
+            on { file(any()) } doAnswer { File(folder.root, it.getArgument<String>(0)) }
+            on { writeFile(any()) } doAnswer { call ->
+                writeFailure?.let { throw it }
+                call.getArgument<() -> Unit>(0)()
+            }
+        }
+        return PaykitAccountLoss(store, testDispatcher)
+    }
+
+    private fun loss(origin: String = "https://dispatch.example", generation: ULong = 1uL) =
+        AccountLoss(origin, generation, AccountLossReason.DATA_LOST)
+}
