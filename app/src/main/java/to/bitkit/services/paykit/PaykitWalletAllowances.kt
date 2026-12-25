@@ -62,6 +62,14 @@ class PaykitPausedAllowance internal constructor(
     internal val resume: AllowanceResume?,
 )
 
+/** The contacts noted as gone as a read of the feed began, see [PaykitWalletAllowances.onReading]. */
+data class PaykitGoneContacts(
+    /** Since when, by public key. */
+    val atMs: Map<String, Long> = emptyMap(),
+    /** How many Allowances this wallet had begun to propose by then. */
+    val proposals: Long = 0L,
+)
+
 /** Allowances on the open Paykit wallet, and what this wallet keeps of them. */
 @Suppress("TooManyFunctions")
 @Singleton
@@ -164,6 +172,10 @@ class PaykitWalletAllowances internal constructor(
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
     private val resumedIn = mutableMapOf<String, ULong>()
 
+    // How many proposals began so far, and how many are under way, which Paykit may not list yet. Under [lock].
+    private var proposalsBegun = 0L
+    private var proposalsUnderWay = 0
+
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private val _reloads = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -242,7 +254,7 @@ class PaykitWalletAllowances internal constructor(
 
     private suspend fun read(
         wallet: NativeWallet,
-        gone: Map<String, Long> = emptyMap(),
+        gone: PaykitGoneContacts = PaykitGoneContacts(),
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
         val list = wallet.allowances().also { onViews(it.entries) }
@@ -268,7 +280,7 @@ class PaykitWalletAllowances internal constructor(
         paused: List<PaykitPausedAllowance>,
         appId: ByteArray?,
         limits: Map<String, PaykitAllowanceLimits>,
-        gone: Map<String, Long>,
+        gone: PaykitGoneContacts,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
@@ -278,7 +290,7 @@ class PaykitWalletAllowances internal constructor(
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
-        if (list.leftOut == 0uL) forgetGone(gone, except = list.entries)
+        if (list.leftOut == 0uL) forgetGone(from, gone, except = list.entries)
         // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
         val ids = list.entries.map { it.record.toHex() }.toSet()
         val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
@@ -298,16 +310,24 @@ class PaykitWalletAllowances internal constructor(
         allowances
     }
 
-    /** A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. */
-    fun onReading(): Map<String, Long> = journal.load().goneAtMs
+    /**
+     * A read of the feed begins: the contacts noted as gone by now, for [afterReceive]. None while a proposal is under
+     * way, as this read may not bring it.
+     */
+    fun onReading(): PaykitGoneContacts = synchronized(lock) {
+        PaykitGoneContacts(if (proposalsUnderWay > 0) emptyMap() else journal.load().goneAtMs, proposalsBegun)
+    }
 
-    /** Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays. */
-    private fun forgetGone(gone: Map<String, Long>, except: List<AllowanceView>) {
-        if (gone.isEmpty()) return
+    /**
+     * Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays, and
+     * so do all once one was proposed since the read began: the list may lack it, also after a later read began.
+     */
+    private fun forgetGone(from: NativeWallet, gone: PaykitGoneContacts, except: List<AllowanceView>) {
+        if (gone.atMs.isEmpty() || gone.proposals != proposalsBegun) return
         val contacts = except.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.counterparty) }.toSet()
         runCatching {
-            journal.update { kept ->
-                kept.copy(goneAtMs = kept.goneAtMs.filter { (key, atMs) -> key in contacts || gone[key] != atMs })
+            journal.update({ wallet() === from }) { kept ->
+                kept.copy(goneAtMs = kept.goneAtMs.filter { (key, atMs) -> key in contacts || gone.atMs[key] != atMs })
             }
         }.onFailure { Logger.warn("Failed to forget contacts who were gone", it, context = TAG) }
     }
@@ -349,7 +369,7 @@ class PaykitWalletAllowances internal constructor(
     ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         try {
-            val sent = sending { wallet.proposeExecutableAllowance(peer, terms, true) }
+            val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
             // The proposal went out, so a failure to keep its limits never fails it.
             runSuspendCatching {
                 limitsMutex.withLock {
@@ -369,6 +389,18 @@ class PaykitWalletAllowances internal constructor(
             runSuspendCatching { receive(wallet) }.onFailure {
                 Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
+        }
+    }
+
+    private suspend fun <T> proposing(propose: suspend () -> T): T {
+        synchronized(lock) {
+            proposalsBegun++
+            proposalsUnderWay++
+        }
+        return try {
+            propose()
+        } finally {
+            synchronized(lock) { proposalsUnderWay-- }
         }
     }
 
@@ -467,7 +499,7 @@ class PaykitWalletAllowances internal constructor(
         wallet: NativeWallet,
         generation: ULong? = null,
         isAtEnd: Boolean = true,
-        gone: Map<String, Long> = emptyMap(),
+        gone: PaykitGoneContacts = PaykitGoneContacts(),
     ) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet, gone) { views = it } }.getOrElse {
@@ -542,8 +574,12 @@ class PaykitWalletAllowances internal constructor(
         val ids = offers.map { it.id }.toSet()
         announcedOffers += ids
         _offersToAnnounce.update { pending -> pending.filterNot { it.id in ids } }
-        runCatching { journal.update { it.copy(unannouncedOffers = it.unannouncedOffers - ids) } }
-            .onFailure { Logger.warn("Failed to keep that an allowance offer was announced", it, context = TAG) }
+        val from = readFrom
+        runCatching {
+            journal.update({ from != null && wallet() === from }) {
+                it.copy(unannouncedOffers = it.unannouncedOffers - ids)
+            }
+        }.onFailure { Logger.warn("Failed to keep that an allowance offer was announced", it, context = TAG) }
         Unit
     }
 

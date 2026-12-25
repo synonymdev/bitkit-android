@@ -114,6 +114,18 @@ class PaykitJsonFile<T>(
         store?.writeFile(guarded) ?: guarded()
     }
 
+    /**
+     * Saves what [change] makes of the file, unless that is the same, and returns it. The file can't become the next
+     * identity's in between.
+     */
+    fun update(canWrite: () -> Boolean = this.canWrite, change: (T) -> T): T = withFile {
+        val current = load()
+        change(current).also { if (it != current) save(it, canWrite) }
+    }
+
+    /** Runs [block], in which the file can't become the next identity's: for a write that goes by what was read. */
+    fun <R> withFile(block: () -> R): R = if (store == null) block() else store.withFiles(block)
+
     private fun write(value: T) {
         file.parentFile?.mkdirs()
         val temporary = File(file.parentFile, "${file.name}.tmp")
@@ -149,6 +161,8 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
 
     fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { load() }
 
+    private fun <T> writing(block: () -> T): T = synchronized(lock) { file.withFile(block) }
+
     private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
 
     private fun save(attempts: List<PaykitMethodAttempt>) {
@@ -161,9 +175,9 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     }
 
     /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
-    fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = synchronized(lock) {
+    fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = writing {
         val attempts = load()
-        attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return it to false }
+        attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return@writing it to false }
         save(attempts + attempt)
         attempt to true
     }
@@ -178,7 +192,7 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         bolt11: String,
         paymentHash: String,
         submission: PaykitLightningSubmission,
-    ): PaykitMethodAttempt? = synchronized(lock) {
+    ): PaykitMethodAttempt? = writing {
         val others = load().filter {
             it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
                 it.paymentHash.equals(paymentHash, ignoreCase = true)
@@ -213,11 +227,12 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         }
     }
 
+    /** Writes an attempt that stays the same too: what is sent next needs to know that it can still be kept. */
     fun update(attemptId: String, change: (PaykitMethodAttempt) -> PaykitMethodAttempt): PaykitMethodAttempt? =
-        synchronized(lock) {
+        writing {
             val attempts = load()
             val index = attempts.indexOfFirst { it.attemptId == attemptId }
-            if (index < 0) return null
+            if (index < 0) return@writing null
             val changed = change(attempts[index])
             save(attempts.toMutableList().also { it[index] = changed })
             if (changed.state != attempts[index].state) {

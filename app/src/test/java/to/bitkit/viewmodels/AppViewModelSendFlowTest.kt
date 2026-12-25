@@ -9495,6 +9495,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a scan that waits is dropped once the identity is gone, and holds nothing up`() = test {
+        val bolt11 = "lnbcrt1sourcelost"
+        enablePaykitUi()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        pubkyPublicKey.value = testPublicKey
+        whenever(pubkyRepo.hasSecretKey()).thenReturn(true)
+        val authUrl = "pubkyauth://signin_grant"
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, authUrl.toUri()))
+        advanceUntilIdle()
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+        advanceUntilIdle()
+        assertEquals(Sheet.PubkyAuth(authUrl), sut.currentSheet.value)
+
+        adoptedSourceLost.value = true
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        // Nor does it open later, such as after an unlock.
+        sut.setIsAuthenticated(false)
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+        assertTrue(presentTimedSheet(TimedSheetType.BACKUP))
+    }
+
+    @Test
     fun `backgrounding a blocked app does not reread an unavailable keychain`() = test {
         settingsData.value = SettingsData(isPinEnabled = true)
         advanceUntilIdle()
@@ -15623,7 +15649,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val request = firstPeriod().copy(expiresAtMs = 1)
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        openRequest(request, lightningDestination(bolt11))
+        whenever { paykitRequests.periodDestinations(any()) }.thenReturn(listOf(lightningDestination(bolt11)))
+        openRequest(request)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
         // Its subscription lists it as due no more, after its deadline.
         val subscription = request.copy(period = null, expiresAtMs = null)
         whenever { paykitRequests.recurringRequests() }.thenReturn(listOf(subscription))
@@ -15636,6 +15664,41 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    @Test
+    fun `an expiry the review told is told again only after a wipe`() = test {
+        val bolt11 = "lnbcrt1toldexpiry"
+        val request = incomingRequest()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        openRequest(request, lightningDestination(bolt11))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("deadline_passed"), null))
+        confirmCurrentPayment()
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        // A payment without a request that ends the same way is no reason to tell of the request again.
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        whenever { payReviewedContact() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("payment_time_outside"), null))
+        confirmCurrentPayment()
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests) { payReviewedContact() }
+        clearInvocations(toastManager)
+        expiredRequests.emit(listOf(request))
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(any())
+
+        // Nobody is signed in, so the wipe changes no sign-in.
+        wipeState.value = WipeState.Running
+        advanceUntilIdle()
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+        expiredRequests.emit(listOf(request))
+        advanceUntilIdle()
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }
 

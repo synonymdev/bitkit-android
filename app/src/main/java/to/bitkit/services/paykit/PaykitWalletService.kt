@@ -432,8 +432,12 @@ class PaykitWalletService @Inject constructor(
     private val closes = AtomicLong(0L)
 
     // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
-    // profile, and the user who turns Paykit off. A shutdown keeps it.
+    // profile, the user who turns Paykit off, and another pubky that signed in. A shutdown keeps it.
     private val identityEnds = AtomicLong(0L)
+
+    // The wallet that one of those closes. It reads on until then, and no loss it still finds is told.
+    @Volatile
+    private var endingWallet: NativeWallet? = null
 
     private val _signInId = MutableStateFlow(0L)
 
@@ -852,6 +856,7 @@ class PaykitWalletService @Inject constructor(
         if (key.secretKeyHex == open.secretKeyHex) return
         stop {
             if (nativeWallet !== open.wallet) return@stop
+            beginIdentityEnd()
             _signInId.update { it + 1 }
             shutdownLocked()
             reminders.get().removeAll()
@@ -1148,16 +1153,17 @@ class PaykitWalletService @Inject constructor(
         return scope.async {
             val start = runSuspendCatching { startAccountAgain(begun.loss) }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
-                // Nothing is paid by itself before a read of the account that started accounted for what was paid.
-                reconciled = null
+                // Nothing is paid by itself before a read of the account that started accounted for what was paid. What
+                // the next identity's wallet reconciled stays.
+                if (identityEnds.get() == endsBefore) reconciled = null
             }.onFailure {
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
             }
             val end = start.fold({ State.None }) {
                 if (isManagedElsewhere(it)) State.InRing(begun.loss) else State.Lost(begun.loss)
             }
-            // What ends the identity's use of Paykit, or another phone that goes on with the wallet, forgets the loss
-            // only once the wallet stands still.
+            // What ends the identity's use of Paykit forgets the loss as it begins. Another phone that goes on with the
+            // wallet makes this one forget it only once the wallet stands still.
             val isCurrent = accountLoss.ended(begun, end) && identityEnds.get() == endsBefore && !isPaused.value
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)
@@ -1454,6 +1460,15 @@ class PaykitWalletService @Inject constructor(
             removePeers(wallet, listOf(peer(publicKey)))
         }
     }
+
+    /**
+     * To be called before contacts are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance
+     * pays a deleted contact the wallet still has.
+     */
+    fun onDeletionBegins() = contactLists.get().onDeletionBegins()
+
+    /** The deletion of contacts ended, however it did. */
+    fun onDeletionEnded() = contactLists.get().onDeletionEnded()
 
     /** Deletes every contact, as deleting the profile does. */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
@@ -1838,12 +1853,15 @@ class PaykitWalletService @Inject constructor(
             block()
         } finally {
             isTearingDown = false
+            // One that failed before it closed the wallet leaves it to go on.
+            endingWallet = null
         }
     }
 
     // Forgets a lost account at once, so none is started again while its wallet is being closed.
     private fun beginIdentityEnd() {
         identityEnds.incrementAndGet()
+        endingWallet = nativeWallet
         accountLoss.reset()
     }
 
@@ -1903,6 +1921,7 @@ class PaykitWalletService @Inject constructor(
         // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
         allowances.get().awaitLimits()
         feed?.join()
+        endingWallet = null
         return hasLeft
     }
 
@@ -2336,14 +2355,18 @@ class PaykitWalletService @Inject constructor(
         val current = reconciled?.takeIf { it.wallet === wallet && it.generation == read.generation }
         try {
             val reconciliation = settling { wallet.reconcile() }
+            requests.get().onReconciled()
             requests.get().handleOutcomes(reconciliation.resolved, wallet)
             unreconciledEnrollment(wallet)
                 ?.let { KeychainPaykitEnrollmentStateStore(keychain, json).save(it.reconciled()) }
             // The account can have started again meanwhile, which takes another one.
             if (current != null && reconciled === current) {
-                accountLoss.onReconciled(wallet, read.generation)
+                // At once, as it can also start again while that is kept, for the generation it names alone.
                 reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
+                accountLoss.onReconciled(wallet, read.generation)
             }
+            // What follows the next read asks about the credits that waited for this, so it doesn't wait for news.
+            feedReads.trySend(Unit)
         } finally {
             onStoreChanged()
             requests.get().notifyChanged()
@@ -2449,6 +2472,7 @@ class PaykitWalletService @Inject constructor(
     // Notes whether a read of the feed that stopped, or failed with [error], did so as the server lost the account. The
     // wallet tells that from what it keeps, without asking anybody.
     private suspend fun lookForLoss(wallet: NativeWallet, version: Int, error: Throwable? = null) {
+        if (wallet === endingWallet) return
         val loss = runSuspendCatching { wallet.accountLoss() }.getOrElse {
             Logger.warn("Failed to read whether the Paykit account is lost: '${describe(it)}'", context = TAG)
             return
@@ -2624,8 +2648,8 @@ class PaykitWalletService @Inject constructor(
         val isAtEnd: Boolean,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
-        /** Since when contacts were noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
-        val gone: Map<String, Long>,
+        /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
+        val gone: PaykitGoneContacts,
     )
 
     /**
@@ -2647,13 +2671,14 @@ class PaykitWalletService @Inject constructor(
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
+        val end = requests.get().onRead(wallet, report)
+        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
+        // After that, as the lists read anew once they hear of it.
         if (report.stopped) {
             lookForLoss(wallet, lossVersion)
         } else {
             noteFound(State.None, lossVersion)
         }
-        val end = requests.get().onRead(wallet, report)
-        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
@@ -2719,7 +2744,7 @@ class PaykitWalletService @Inject constructor(
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
         // A message that waits for another record can still bring an Allowance.
-        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else emptyMap()
+        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else PaykitGoneContacts()
         val generation = reconciled?.takeIf { isReconciled(wallet) }?.generation
         allowances.get().afterReceive(wallet, generation, read.isAtEnd, gone)
         allowances.get().refreshLedgerAlarm(wallet)

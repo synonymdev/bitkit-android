@@ -160,6 +160,30 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
+    fun `a savings send in doubt keeps every transaction it was sent again with`() = runTest {
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        sut.noteRetried(ATTEMPT, listOf(TXID, CLAIM_TXID))
+
+        sut.noteSavingsInDoubt(ATTEMPT, TXID)
+
+        assertEquals(TXID, sends().send(ATTEMPT)?.candidateTxid)
+        assertEquals(listOf(TXID, CLAIM_TXID), sends().send(ATTEMPT)?.retriedTxids)
+    }
+
+    @Test
+    fun `a send whose record went with its wallet stops, and leaves nothing in the next one's file`() = runTest {
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        file.writeText("{}")
+
+        assertFailsWith<PaykitRailNotSent> { sut.notePrepared(ATTEMPT, TXID) }
+        assertFailsWith<PaykitRailNotSent> { sut.noteRetried(ATTEMPT, listOf(TXID)) }
+        assertFailsWith<PaykitRailInDoubt> { sut.noteSignedNotSent(ATTEMPT) }
+        sut.noteReleased(ATTEMPT, releaseTxid = TXID, inputs = emptyList())
+
+        assertEquals("{}", file.readText())
+    }
+
+    @Test
     fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
@@ -314,6 +338,18 @@ class PaykitSpendingOnchainTest {
         verify(swaps).commit("quote")
         verify(swaps).dropFailedSwap(SWAP_ID)
         assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a swap whose record went with its wallet pays no hold invoice`() = runTest {
+        var checks = 0
+        stubSwap()
+
+        assertFailsWith<PaykitRailNotSent> { sendSwap { if (++checks == 2) file.writeText("{}") } }
+
+        verify(swaps).dropFailedSwap(SWAP_ID)
+        verify(swaps, never()).claimInBackground(any(), any())
+        assertEquals("{}", file.readText())
     }
 
     @Test

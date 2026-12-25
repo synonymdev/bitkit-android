@@ -521,6 +521,20 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an attempt that stays the same can't be saved either once the wallet closed`() {
+        keepAttempt(paysFor = null, state = PaykitMethodAttempt.State.SUBMITTING)
+        var isOpen = true
+        val serializer = ListSerializer(PaykitMethodAttempt.serializer())
+        val journal = PaykitMethodJournal(PaykitJsonFile(file, serializer, canWrite = { isOpen }) { emptyList() })
+        val kept = journal.attempt("attempt")
+        assertEquals(kept, journal.update("attempt") { it })
+
+        // The payment goes out only after an attempt was saved.
+        isOpen = false
+        assertFailsWith<PaykitWalletClosedError> { journal.update("attempt") { it } }
+    }
+
+    @Test
     fun `a journal saved before attempts named their Allowance still loads`() {
         file.writeText(
             """

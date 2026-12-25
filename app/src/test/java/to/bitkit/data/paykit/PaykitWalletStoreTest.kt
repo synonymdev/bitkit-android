@@ -3,6 +3,7 @@ package to.bitkit.data.paykit
 import android.database.sqlite.SQLiteDatabase
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.StoreWrite
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
@@ -11,7 +12,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ext.toHex
+import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitJsonFile
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitMethodJournal
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.ProviderException
@@ -29,6 +33,9 @@ import kotlin.test.assertTrue
 class PaykitWalletStoreTest {
     companion object {
         private const val NAMESPACE = "paykit-test"
+
+        /** Long enough for a deletion that waits for nothing to end. */
+        private const val DELETION_MS = 200L
     }
 
     @get:Rule
@@ -607,6 +614,67 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a file next to the store is updated before the store is deleted, or not at all`() {
+        val directory = tempFolder.newFolder()
+        val sut = PaykitWalletStore(directory, FakeCipher())
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        val file = PaykitJsonFile(sut.file("sends.json"), String.serializer(), store = sut) { "" }
+        file.save("before")
+        val deletion = Thread { sut.delete() }
+
+        val updated = file.update {
+            deletion.start()
+            deletion.join(DELETION_MS)
+            assertTrue(deletion.isAlive)
+            "$it, after"
+        }
+        deletion.join()
+
+        assertEquals("before, after", updated)
+        assertFalse(directory.exists())
+        assertEquals("", file.update { it })
+        assertFailsWith<IllegalStateException> { file.update { "late" } }
+        assertFalse(directory.exists())
+    }
+
+    @Test
+    fun `an attempt is changed before the store is deleted, and never brought back into the next one`() {
+        val directory = tempFolder.newFolder()
+        val sut = PaykitWalletStore(directory, FakeCipher())
+        fun open() {
+            sut.acquire(NAMESPACE, owner)
+            sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        }
+        open()
+        val file = PaykitJsonFile(
+            sut.file("attempts.json"),
+            ListSerializer(PaykitMethodAttempt.serializer()),
+            store = sut,
+        ) { emptyList() }
+        val journal = PaykitMethodJournal(file)
+        journal.begin(attempt("first"))
+        val next = Thread {
+            sut.delete()
+            open()
+        }
+
+        val changed = journal.update("first") {
+            next.start()
+            next.join(DELETION_MS)
+            assertTrue(next.isAlive)
+            it.copy(state = PaykitMethodAttempt.State.PAID)
+        }
+        next.join()
+
+        assertEquals(PaykitMethodAttempt.State.PAID, changed?.state)
+        assertEquals(emptyList(), journal.attempts())
+        assertNull(journal.update("first") { it })
+        assertEquals(attempt("second") to true, journal.begin(attempt("second")))
+        assertEquals(listOf(attempt("second")), journal.attempts())
+    }
+
+    @Test
     fun `a revoked handle leaves the store to the next one and changes nothing in it`() {
         val store = newStore(tempFolder.newFolder())
         val closed = PaykitWalletStoreHandle(store)
@@ -667,6 +735,15 @@ class PaykitWalletStoreTest {
     private fun String.hex() = raw().toHex()
 
     private fun put(key: String, value: String) = StoreWrite.Put(key(key), value.encodeToByteArray())
+
+    private fun attempt(attemptId: String) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "lnbcrt1",
+        amountValue = "0.00001",
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        createdAtMs = 1L,
+    )
 
     private class FakeCipher(private val mask: Int = 0x33) : PaykitStoreCipher {
         var forgotten = false
