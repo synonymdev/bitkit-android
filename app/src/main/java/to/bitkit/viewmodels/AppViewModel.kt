@@ -3016,12 +3016,17 @@ class AppViewModel @Inject constructor(
     /** Asks where the payment goes until Paykit knows it, or closes [sheet] with the reason. */
     private suspend fun awaitDestinations(sheet: Sheet.Send, request: PaykitIncomingRequest): List<PaykitDestination>? {
         var attempt = 0
+        var logged: String? = null
         while (currentSheet.value === sheet) {
             val refusal = runSuspendCatching { paykitRequests.destinationsOf(request) }.fold(
                 onSuccess = { return it },
                 onFailure = {
                     val description = PaykitWalletService.describe(it)
-                    Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
+                    // The next tries mostly get the same answer.
+                    if (description != logged) {
+                        Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
+                        logged = description
+                    }
                     PaykitRefusal.of(paykitRequests.refusalCode(it))
                 },
             )
@@ -3907,7 +3912,8 @@ class AppViewModel @Inject constructor(
         } else {
             _sendUiState.update { it.copy(isLoading = true) }
             val destinations = runSuspendCatching { paykitRequests.destinationsOf(request) }.getOrElse {
-                Logger.warn("Failed to read where a payment request is paid now", it, context = TAG)
+                val description = PaykitWalletService.describe(it)
+                Logger.warn("Failed to read where a payment request is paid now: '$description'", it, context = TAG)
                 if (session == sendSession) {
                     hideSheet()
                     toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)))
