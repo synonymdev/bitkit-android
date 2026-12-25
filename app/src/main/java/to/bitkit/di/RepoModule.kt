@@ -6,8 +6,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import org.lightningdevkit.ldknode.Bolt11Invoice
-import to.bitkit.onchain.LdkOnchainBackend
-import to.bitkit.onchain.OnchainBackend
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
@@ -25,10 +23,6 @@ abstract class RepoModule {
     @Suppress("unused")
     @Binds
     abstract fun bindAmountInputHandler(currencyRepo: CurrencyRepo): AmountInputHandler
-
-    @Suppress("unused")
-    @Binds
-    abstract fun bindOnchainBackend(backend: LdkOnchainBackend): OnchainBackend
 
     companion object {
         @Suppress("FunctionOnlyReturningConstant")
