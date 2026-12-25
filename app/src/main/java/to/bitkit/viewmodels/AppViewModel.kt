@@ -639,6 +639,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isContactPaymentUnderWay = false
 
+    // The key of the request whose review closed by saying that it expired.
+    private var keyToldExpired: String? = null
+
     // Sheets still sliding out after they closed, timed by the coroutine clock: no payment request opens into one.
     private val sheetsSlidingOut = AtomicInteger(0)
     private var isUsdtIntroPresented = false
@@ -2782,7 +2785,8 @@ class AppViewModel @Inject constructor(
     private fun toastExpiredPaymentRequests(expired: List<PaykitIncomingRequest>) {
         // The opened request gives its own feedback.
         val opened = (currentSheet.value as? Sheet.Send)?.request?.key
-        if (expired.all { it.key == opened }) return
+        // Its review may have closed and said so before this.
+        if (expired.all { it.key == opened || it.key == keyToldExpired }) return
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__payment_request),
@@ -3006,7 +3010,9 @@ class AppViewModel @Inject constructor(
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
-        toastPaykitRefusal(endOf(request, current))
+        val end = endOf(request, current)
+        if (end == PaykitRefusal.EXPIRED) keyToldExpired = request.key
+        toastPaykitRefusal(end)
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -6441,7 +6447,16 @@ class AppViewModel @Inject constructor(
             )
         }
         if (previous != null && session == sendSession) {
-            _sendUiState.update { it.copy(address = previous.address, amount = previous.amountSats) }
+            // "Subscribed" is shown only for the first payment itself, not for another one that blocked it.
+            val requestKey = activeContactPayment?.request?.key
+            val paysRequest = requestKey != null && paykitSavingsRetry.paysFor(previous) == requestKey
+            _sendUiState.update {
+                it.copy(
+                    address = previous.address,
+                    amount = previous.amountSats,
+                    isInitialSubscriptionPayment = it.isInitialSubscriptionPayment && paysRequest,
+                )
+            }
         }
         showUnresolvedOnchainSend(
             session = session,

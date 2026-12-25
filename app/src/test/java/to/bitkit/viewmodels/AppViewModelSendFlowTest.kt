@@ -15615,6 +15615,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         requestChanges.emit(Unit)
         advanceUntilIdle()
+        // The presenter reports the same expiry, here after the review closed.
+        expiredRequests.emit(listOf(request))
+        advanceUntilIdle()
 
         assertNull(sut.currentSheet.value)
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
@@ -17709,6 +17712,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
         confirmCurrentPayment()
         verifyBlocking(paykitRequests) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `only the first payment itself may end as subscribed once an earlier savings payment is shown`() = test {
+        val period = firstPeriod()
+        val earlier = OnchainSendAttempt(
+            walletId = WalletScope.default,
+            attemptId = "earlier",
+            requestId = null,
+            orderId = null,
+            address = REGTEST_ADDRESS,
+            amountSats = 7_000u,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1u,
+            isTransfer = false,
+            channelId = null,
+            tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+            txid = "ab".repeat(32),
+            candidateTxids = listOf("ab".repeat(32)),
+        )
+        for ((paysFor, isSubscribedShown) in listOf(null to false, period.key to true)) {
+            whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(null)
+            whenever { paykitSavingsRetry.paysFor(earlier) }.thenReturn(paysFor)
+            openFirstPayment(period, onchainDestination(2_000u))
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+            assertTrue(sut.sendUiState.value.isInitialSubscriptionPayment)
+            whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(earlier)
+
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            assertEquals(isSubscribedShown, sut.sendUiState.value.isInitialSubscriptionPayment, "$paysFor")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
     }
 
     @Test
