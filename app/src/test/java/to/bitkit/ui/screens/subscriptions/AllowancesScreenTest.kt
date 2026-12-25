@@ -163,6 +163,8 @@ class AllowancesScreenTest {
         }
         repeat(Env.PIN_LENGTH) { click("N1") }
 
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
         verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(shown)) }
         verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(listOf(shown, later)) }
         composeRule.onNodeWithTag("AllowancesResume").assertExists()
@@ -178,6 +180,8 @@ class AllowancesScreenTest {
         pauseFor(shown, later)
         repeat(Env.PIN_LENGTH) { click("N1") }
 
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
         verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(shown)) }
         verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(listOf(shown, later)) }
         composeRule.onNodeWithTag("AllowancesResume").assertExists()
