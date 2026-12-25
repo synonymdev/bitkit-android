@@ -851,6 +851,7 @@ class PaykitWalletRequestsTest {
                 }
             }
             refusing(wallet)
+            sut.onRead(wallet, receiveReport())
             val both = listOf(RECORD.toHex(), periodRecord.toHex())
 
             repeat(3) { sut.followOrders(wallet) }
@@ -864,9 +865,36 @@ class PaykitWalletRequestsTest {
             asked.clear()
             val opened = mock<NativeWallet>()
             refusing(opened)
+            sut.onRead(opened, receiveReport())
             sut.followOrders(opened)
             assertEquals(both, asked, "$code, by the wallet opened anew")
         }
+    }
+
+    @Test
+    fun `a credit Paykit can't tell yet is asked for until it can`() = runTest {
+        val refusal = WalletException.RetryLater(failure("maybe_credited"))
+        var asked = 0
+        var isReconciled = false
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.PROOF_RECEIVED)))
+        whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer {
+            asked++
+            if (!isReconciled) throw refusal
+            "receipt"
+        }
+
+        // With records still to be listed, the answer can change by itself.
+        sut.onRead(wallet, receiveReport(recordsUnlisted = "listing"))
+        repeat(2) { sut.followOrders(wallet) }
+        sut.onRead(wallet, receiveReport())
+        repeat(2) { sut.followOrders(wallet) }
+        assertEquals(3, asked)
+
+        // Once reconciled, the wallet may tell, of the same record.
+        sut.onReconciled()
+        isReconciled = true
+        sut.followOrders(wallet)
+        assertEquals(4, asked)
     }
 
     @Test
