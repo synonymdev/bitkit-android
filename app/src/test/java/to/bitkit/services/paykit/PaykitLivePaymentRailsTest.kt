@@ -111,6 +111,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
@@ -1151,6 +1152,20 @@ class PaykitLivePaymentRailsTest {
 
         whenever(spark.mayLackPayments()).thenReturn(false)
         assertFalse(sut.hasPaid(ADDRESS))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quote from spending that never comes ends as no route`() = runTest {
+        val spark = mock<SparkRepo> {
+            onBlocking { withdrawalRouteLeg(any(), any()) } doSuspendableAnswer { awaitCancellation() }
+        }
+        val sut = rails(mock(), spark, store = sendsStore())
+
+        val quote = sut.spendingOnchainQuote(ADDRESS, 2_000uL, contact = null, isRequest = true)
+
+        assertEquals(PaykitSpendingQuote.NoRoute, quote)
+        assertEquals(3.minutes.inWholeMilliseconds, testScheduler.currentTime)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

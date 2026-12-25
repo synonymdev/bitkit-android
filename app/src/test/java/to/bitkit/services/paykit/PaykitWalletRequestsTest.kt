@@ -811,6 +811,93 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a credit Paykit can't tell is asked for once`() = runTest {
+        val periodRecord = ByteArray(8) { 8 }
+        for ((code, isAskedAgain) in listOf(
+            "maybe_credited" to false,
+            "settlement_bucket_full" to false,
+            "dispatch_unavailable" to true,
+        )) {
+            var isChanged = false
+
+            // The feed gives new byte arrays at each read.
+            fun records() = activityList(
+                payee(PayeeStatus.PROOF_RECEIVED).copy(record = RECORD.copyOf(), divergent = isChanged),
+                payee(PayeeStatus.ACCEPTED).copy(
+                    record = ByteArray(8) { 6 },
+                    recurring = true,
+                    periods = listOf(
+                        PeriodView(
+                            record = periodRecord.copyOf(),
+                            billingPeriod = BillingPeriod(0uL, 10uL),
+                            details = if (isChanged) listOf(mock()) else emptyList(),
+                            paid = true,
+                            mayBePaid = false,
+                            beingPaidHere = false,
+                            credited = false,
+                            receipt = null,
+                            allowance = null,
+                        ),
+                    ),
+                ),
+            )
+            val asked = mutableListOf<String>()
+            val refusal = WalletException.RetryLater(failure(code))
+            suspend fun refusing(wallet: NativeWallet) {
+                whenever(wallet.payeeActivity()).thenAnswer { records() }
+                whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer {
+                    asked += it.getArgument<ByteArray>(0).toHex()
+                    throw refusal
+                }
+            }
+            refusing(wallet)
+            sut.onRead(wallet, receiveReport())
+            val both = listOf(RECORD.toHex(), periodRecord.toHex())
+
+            repeat(3) { sut.followOrders(wallet) }
+            assertEquals(if (isAskedAgain) both + both + both else both, asked, code)
+
+            asked.clear()
+            isChanged = true
+            repeat(2) { sut.followOrders(wallet) }
+            assertEquals(if (isAskedAgain) both + both else both, asked, "$code, once the records changed")
+
+            asked.clear()
+            val opened = mock<NativeWallet>()
+            refusing(opened)
+            sut.onRead(opened, receiveReport())
+            sut.followOrders(opened)
+            assertEquals(both, asked, "$code, by the wallet opened anew")
+        }
+    }
+
+    @Test
+    fun `a credit Paykit can't tell yet is asked for until it can`() = runTest {
+        val refusal = WalletException.RetryLater(failure("maybe_credited"))
+        var asked = 0
+        var isReconciled = false
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.PROOF_RECEIVED)))
+        whenever(wallet.confirmPayment(any(), anyOrNull())).thenAnswer {
+            asked++
+            if (!isReconciled) throw refusal
+            "receipt"
+        }
+
+        // With records still to be listed, the answer can change by itself.
+        sut.onRead(wallet, receiveReport(recordsUnlisted = "listing"))
+        repeat(2) { sut.followOrders(wallet) }
+        sut.onRead(wallet, receiveReport())
+        repeat(2) { sut.followOrders(wallet) }
+        assertEquals(3, asked)
+
+        // Once reconciled, the wallet may tell, of the same record.
+        sut.onReconciled()
+        isReconciled = true
+        sut.followOrders(wallet)
+        assertEquals(4, asked)
+    }
+
+    @Test
     fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         val period = PeriodView(
