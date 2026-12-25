@@ -392,7 +392,7 @@ class PaykitAutomaticPayments internal constructor(
             wallet != null && it.isReadyToPay && (kept.isPaying(it) || !it.awaitsMessage(wallet))
         }
         val (beingPaid, waiting) = covered.partition { request ->
-            !request.isUnread && request.sats?.let(::canPay) == true && ready.anyCovers(request) &&
+            !request.isUnread && ready.anyCovers(request) && request.sats?.let(::canPay) == true &&
                 !hasWaitedLong(request) && request.key != openRequest.value
         }
         return PaykitCoveredRequests(
