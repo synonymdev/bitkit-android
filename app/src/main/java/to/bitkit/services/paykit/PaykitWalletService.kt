@@ -2267,28 +2267,42 @@ class PaykitWalletService @Inject constructor(
      * while nobody waits for the wallet. One that fails follows the next of them, also at a later open.
      */
     private suspend fun reconcileEnrolled(wallet: NativeWallet, reads: Flow<FeedRead>) {
-        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val unreconciled = suspend {
-            stateStore.load()?.takeIf { it.isUnreconciled && it.appId == wallet.appId().toHex() }
-        }
         var isOwed = true
         reads.takeWhile { isOwed }.collect { read ->
             besideFeed(wallet, "reconcile a new Paykit app") {
-                isOwed = unreconciled() != null
+                isOwed = unreconciledEnrollment(wallet) != null
                 if (!isOwed) return@besideFeed
                 followedRead.first { it >= read.number }
                 letListsBeRead(wallet)
                 storeBackups.awaitPayScreenClosed()
                 requests.get().paymentNews.first { !it.isPaying }
-                try {
-                    val reconciliation = settling { wallet.reconcile() }
-                    requests.get().handleOutcomes(reconciliation.resolved, wallet)
-                    unreconciled()?.let { stateStore.save(it.reconciled()) }
-                } finally {
-                    onStoreChanged()
-                    requests.get().notifyChanged()
-                }
+                reconciling.withLock { if (unreconciledEnrollment(wallet) != null) reconcile(wallet, read) }
             }
+        }
+    }
+
+    private suspend fun unreconciledEnrollment(wallet: NativeWallet): PaykitEnrollmentState? =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.isUnreconciled && it.appId == wallet.appId().toHex() }
+
+    // A new app and an account that started again each need one reconciliation, and the same one serves both.
+    private val reconciling = Mutex()
+
+    private suspend fun reconcile(wallet: NativeWallet, read: FeedRead) {
+        val current = reconciled?.takeIf { it.wallet === wallet && it.generation == read.generation }
+        try {
+            val reconciliation = settling { wallet.reconcile() }
+            requests.get().handleOutcomes(reconciliation.resolved, wallet)
+            unreconciledEnrollment(wallet)
+                ?.let { KeychainPaykitEnrollmentStateStore(keychain, json).save(it.reconciled()) }
+            // The account can have started again meanwhile, which takes another one.
+            if (current != null && reconciled === current) {
+                accountLoss.onReconciled(read.generation)
+                reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
+            }
+        } finally {
+            onStoreChanged()
+            requests.get().notifyChanged()
         }
     }
 
@@ -2543,20 +2557,10 @@ class PaykitWalletService @Inject constructor(
      * reconciliation of its own there, once [read] shows that all records are here. It asks the server for every
      * payment there was, so it is made once for each time the account started again.
      */
-    private suspend fun reconcileSinceLoss(wallet: NativeWallet, read: FeedRead) {
-        val current = reconciled?.takeIf { it.generation == read.generation && !it.isSinceLoss }
-        if (current == null || current.generation == FIRST_GENERATION || !isReconciled(wallet) || !read.isAtEnd) return
-        val report = try {
-            wallet.reconcile()
-        } finally {
-            onStoreChanged()
-        }
-        requests.get().handleOutcomes(report.resolved, wallet)
-        // The account can have started again meanwhile, which takes another one.
-        if (reconciled !== current) return
-        accountLoss.onReconciled(read.generation)
-        reconciled = Reconciled(wallet, read.generation, isSinceLoss = true)
-        requests.get().notifyChanged()
+    private suspend fun reconcileSinceLoss(wallet: NativeWallet, read: FeedRead) = reconciling.withLock {
+        val isOwed = reconciled?.let { it.generation == read.generation && !it.isSinceLoss } == true
+        if (!isOwed || read.generation == FIRST_GENERATION || !isReconciled(wallet) || !read.isAtEnd) return@withLock
+        reconcile(wallet, read)
     }
 
     /** A read of the feed, for what follows it. [number] counts the reads in the order they began. */

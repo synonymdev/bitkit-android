@@ -4423,6 +4423,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new app of an account that started again is reconciled once for both`() = feedTest {
+        stubStoreFiles()
+        // Whichever comes first, also where that one failed.
+        for (failures in 0..1) {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(List(3) { report(generation = 2uL + failures.toULong()) }))
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            var asked = 0
+            whenever(wallet.reconcile()).thenAnswer {
+                if (asked++ < failures) throw WalletException.RetryLater(failure("transport"))
+                reconciliation()
+            }
+
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+
+            assertEquals(failures + 1, asked)
+            assertTrue(service.isReconciledSinceLoss(wallet))
+            val kept = checkNotNull(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            assertFalse(Json.decodeFromString<PaykitEnrollmentState>(kept).isUnreconciled)
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `a new enrollment's reconciliation that failed follows the next whole read, also after a restart`() = feedTest {
         keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
         val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
