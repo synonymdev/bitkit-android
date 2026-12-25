@@ -5523,6 +5523,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the allowances hear whether a read brought all there is`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report(more = true), report(stopped = true), report())))
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
+
+        repeat(3) { readOnce(wallet) }
+
+        inOrder(allowances) {
+            verifyBlocking(allowances, times(2)) { afterReceive(wallet, null, isAtEnd = false) }
+            verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true) }
+        }
+    }
+
+    @Test
     fun `a start whose end isn't known is made again only by the user, and then the same`() = feedTest {
         val host = mock<WalletHost>()
         val unknown = WalletException.OutcomeUnknown(failure("transport_no_answer"))
