@@ -4382,15 +4382,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var subscribed = emptySet<String>()
         var loss: AccountLoss? = null
         var read: () -> PaykitFeedReadEnd = { throw removal() }
+        var ringPubky: String? = "to.pubky.ring:$RING_PUBKY"
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
-        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer { ringPubky }
         runningWallet { whenever(it.accountLoss()).thenAnswer { loss } }
 
         // Pubky Ring removed the app.
         sut.requireDeletableProfile()
 
-        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+        ringPubky = null
         loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST)
         read = { throw WalletException.RetryLater(failure("transport")) }
         sut.requireDeletableProfile()
