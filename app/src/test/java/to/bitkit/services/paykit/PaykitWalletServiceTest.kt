@@ -2082,6 +2082,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
             val installed = asked.installed(byteArrayOf(1, 2))
             val next = asked.after(installed.removed())
+            whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not shared")))
 
             for (ringPubky in listOf(null, "to.pubky.ring:$RING_PUBKY")) {
                 whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(ringPubky)
@@ -2197,6 +2198,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the key ring shares may bring a wallet until another app signs and no backup is left`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        suspend fun mayHold() = service.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        stubRingIdentity()
+        var error: Exception = WalletException.RetryLater(failure("transport"))
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw error }
+        var backup: PaykitStoreCopy? = null
+        whenever(storeBackupStore.load(any())).thenAnswer { backup }
+        val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+
+        for (state in listOf(null, asked)) {
+            stubEnrollment(state)
+            assertTrue(mayHold(), "Not started yet")
+        }
+        assertFalse(service.start(DISPATCH_ORIGIN))
+        assertTrue(mayHold(), "The start can work the next time")
+
+        error = WalletException.NotSigner()
+        assertTrue(service.start(DISPATCH_ORIGIN))
+        assertFalse(mayHold(), "Another app signs")
+        backup = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
+        assertTrue(mayHold(), "Another phone with this wallet has an app")
+
+        error = WalletException.RetryLater(failure("transport"))
+        assertFalse(service.start(DISPATCH_ORIGIN))
+        stubEnrollment(asked.installed(byteArrayOf(1, 2)).removed())
+        assertFalse(mayHold(), "Ring removed the app, and the key brings no other one")
+    }
+
+    @Test
     fun `a wallet a newer version signed for asks for an update, whoever holds the key`() = test {
         whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
         whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.UpdateRequired() }
@@ -2229,6 +2260,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(listOf(true, true), starts.awaitAll())
         verifyBlocking(pubkyService, times(1)) { publicKeyFromSecret(RING_KEY) }
+        val mayHold = sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        assertFalse(mayHold, "Both know that another app signs")
 
         // A later one, as of the user's retry, asks again.
         assertTrue(sut.start(DISPATCH_ORIGIN))
