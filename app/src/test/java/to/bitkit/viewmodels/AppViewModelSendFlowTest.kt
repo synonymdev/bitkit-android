@@ -17559,6 +17559,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
         }
 
+    @Test
+    fun `a contact's payment that needs another amount returns to the one entered`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        whenever { payReviewedContact() }.doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 1_000u)
+            PaykitPayment(PaykitPayResult.Refused("destination_changed"), null)
+        }
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReturnToAmount, expectMostRecentItem())
+        }
+
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+    }
+
     private suspend fun TestScope.askAgainOnSavings(): CompletableDeferred<List<PaykitDestination>> {
         val asked = CompletableDeferred<List<PaykitDestination>>()
         balanceState.value = BalanceState(

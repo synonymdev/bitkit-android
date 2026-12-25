@@ -3430,7 +3430,7 @@ class AppViewModel @Inject constructor(
         if (!isContactPaymentReviewed || current.paykitUsesUsdt == previous.paykitUsesUsdt) return
         if (!current.isAmountInputValid) {
             isContactPaymentReviewed = false
-            setSendEffect(SendEffect.NavigateToAmount)
+            setSendEffect(SendEffect.ReturnToAmount)
             return
         }
         val route = if (current.paykitUsesUsdt) SendRoute.UsdtReview else SendRoute.Confirm
@@ -3908,7 +3908,7 @@ class AppViewModel @Inject constructor(
         when {
             step == SendRoute.Amount -> {
                 isContactPaymentReviewed = false
-                setSendEffect(SendEffect.NavigateToAmount)
+                setSendEffect(SendEffect.ReturnToAmount)
             }
 
             isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
@@ -9112,6 +9112,7 @@ sealed class SendEffect {
     data class PopBack(val route: SendRoute) : SendEffect()
     data object NavigateToAddress : SendEffect()
     data object NavigateToAmount : SendEffect()
+    data object ReturnToAmount : SendEffect()
     data object NavigateToScan : SendEffect()
     data object NavigateToConfirm : SendEffect()
 
