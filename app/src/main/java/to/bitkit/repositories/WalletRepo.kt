@@ -60,8 +60,9 @@ import to.bitkit.models.safe
 import to.bitkit.models.toAccountDerivationPath
 import to.bitkit.models.toBalance
 import to.bitkit.models.toDerivationPath
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.security.WipeCoordinator
-import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.WipeWalletUseCase
@@ -1058,8 +1059,8 @@ class WalletRepo @Inject constructor(
             val addresses = result.map { address ->
                 AddressModel(
                     address = address.address,
-                    index = address.index,
-                    path = addressType.toDerivationPath(index = address.index, isChange = isChange),
+                    index = address.index.toInt(),
+                    path = addressType.toDerivationPath(index = address.index.toInt(), isChange = isChange),
                 )
             }
 
@@ -1074,7 +1075,7 @@ class WalletRepo @Inject constructor(
         isChange: Boolean,
         startIndex: Int,
         count: Int,
-    ): List<AddressDerivationInfo> {
+    ): List<OnchainAddress> {
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
             ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
@@ -1089,9 +1090,10 @@ class WalletRepo @Inject constructor(
             startIndex = startIndex.toUInt(),
             count = count.toUInt(),
         ).addresses.mapIndexed { offset, address ->
-            AddressDerivationInfo(
+            OnchainAddress(
                 address = address.address,
-                index = startIndex + offset,
+                index = (startIndex + offset).toUInt(),
+                keychain = if (isChange) OnchainKeychain.CHANGE else OnchainKeychain.RECEIVE,
             )
         }
     }

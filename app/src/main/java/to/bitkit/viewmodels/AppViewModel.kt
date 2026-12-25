@@ -102,7 +102,6 @@ import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentId
-import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.Txid
 import to.bitkit.App
@@ -188,6 +187,9 @@ import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -205,12 +207,10 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
-import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendNotDispatchedError
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.OnchainSendReviewEndedError
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
@@ -5950,7 +5950,7 @@ class AppViewModel @Inject constructor(
         return false
     }
 
-    private suspend fun onCoinSelectionContinue(utxos: List<SpendableUtxo>) {
+    private suspend fun onCoinSelectionContinue(utxos: List<OnchainUtxo>) {
         val generation = sendStateGeneration
         val walletGeneration = connectionRecovery.currentGeneration()
         _sendUiState.update {
@@ -11962,7 +11962,7 @@ data class SendUiState(
     val shouldConfirmPay: Boolean = false,
     /** The confirmation shows a prepared send's actual mining fee, above the one first reviewed, for approval. */
     val isPreparedFeeReview: Boolean = false,
-    val selectedUtxos: ImmutableList<SpendableUtxo>? = null,
+    val selectedUtxos: ImmutableList<OnchainUtxo>? = null,
     val lnurl: LnurlParams? = null,
     val isLoading: Boolean = false,
     val speed: TransactionSpeed = TransactionSpeed.default(),
@@ -12332,7 +12332,7 @@ sealed interface SendEvent {
     data class AmountChange(val amount: ULong) : SendEvent
     data class AmountMax(val amount: ULong) : SendEvent
 
-    data class CoinSelectionContinue(val utxos: List<SpendableUtxo>) : SendEvent
+    data class CoinSelectionContinue(val utxos: List<OnchainUtxo>) : SendEvent
 
     data class CommentChange(val value: String) : SendEvent
 

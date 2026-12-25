@@ -58,6 +58,9 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.onchain.LdkOnchainBackend
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PaykitPaymentRequestRepo
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
@@ -106,7 +109,14 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         )
     }
     private val sut by lazy {
-        ActivityService(coreService, cacheStore, lightningService, settingsStore, Provider { resolver })
+        ActivityService(
+            coreService,
+            cacheStore,
+            lightningService,
+            LdkOnchainBackend(lightningService),
+            settingsStore,
+            Provider { resolver },
+        )
     }
     private var rows = listOf<Activity>()
     private var details: TransactionDetails? = null
@@ -502,7 +512,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
         whenever(lightning.addressInfoForType(any(), any()))
-            .thenReturn(Result.success(AddressDerivationInfo(address, 9000)))
+            .thenReturn(Result.success(OnchainAddress(address, 9000u, OnchainKeychain.RECEIVE)))
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
         assertEquals(2, activityReads)
@@ -519,7 +529,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         )
         val derivation = mock<LightningRepo>()
         whenever(derivation.addressInfoForType(addressType = AddressType.P2WPKH, receiveIndex = 9000)).thenReturn(
-            Result.success(AddressDerivationInfo(address, 9000)),
+            Result.success(OnchainAddress(address, 9000u, OnchainKeychain.RECEIVE)),
         )
         receiptReservations = PrivatePaykitAddressReservationRepo(
             testDispatcher, store, settingsStore, coreService, derivation, cacheStore, mock(),

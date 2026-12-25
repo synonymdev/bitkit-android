@@ -131,8 +131,9 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.tagRowIds
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.services.ActivityBackupSnapshot
-import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -2277,8 +2278,8 @@ class BackupRepoTest : BaseUnitTest() {
         )
         whenever { lightningRepo.revealReceiveAddresses(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { lightningRepo.newAddressInfoForType(any()) }.thenReturn(
-            Result.success(AddressDerivationInfo("address12", 12)),
-            Result.success(AddressDerivationInfo("address13", 13)),
+            Result.success(OnchainAddress("address12", 12u, OnchainKeychain.RECEIVE)),
+            Result.success(OnchainAddress("address13", 13u, OnchainKeychain.RECEIVE)),
         )
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         // Receive shows index 12 here, then a contact takes index 13.
@@ -7776,7 +7777,7 @@ class BackupRepoTest : BaseUnitTest() {
         assertNull(keychain.loadString(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name))
         assertTrue(reservationStore.data.first().quarantinedPublicAddresses.isEmpty())
         whenever(lightningRepo.newAddressInfoForType(any()))
-            .thenReturn(Result.success(AddressDerivationInfo("bcrt1qreceive", 0)))
+            .thenReturn(Result.success(OnchainAddress("bcrt1qreceive", 0u, OnchainKeychain.RECEIVE)))
         assertEquals("bcrt1qreceive", restartedReservations.nextReusableReceiveAddress().getOrThrow())
         sut.triggerBackup(BackupCategory.METADATA).getOrThrow()
         verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())

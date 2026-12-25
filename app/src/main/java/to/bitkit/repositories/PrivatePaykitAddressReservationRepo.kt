@@ -29,7 +29,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
-import to.bitkit.services.AddressDerivationInfo
+import to.bitkit.onchain.OnchainAddress
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -302,7 +302,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         val next = current.copy(
                             lastReusableReceive = PrivatePaykitStoredAssignmentData(
                                 addressType = addressType.toSettingsString(),
-                                receiveIndex = issued.index,
+                                receiveIndex = issued.index.toInt(),
                                 address = issued.address,
                             ),
                         )
@@ -502,13 +502,14 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
             val ordinaryAddress = if (isPublic) cacheStore.data.first().onchainAddress else null
             val addressInfo = nextAvailableAddress(addressType, ordinaryAddress)
+            val receiveIndex = addressInfo.index.toInt()
             val assignment = PrivatePaykitStoredAssignmentData(
                 addressType = addressTypeKey,
-                receiveIndex = addressInfo.index,
+                receiveIndex = receiveIndex,
                 address = addressInfo.address,
             )
             locked { current ->
-                val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + addressInfo.index
+                val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + receiveIndex
                 val history = current.contactAssignmentHistory[assignmentKey].orEmpty()
                     .let { if (assignment in it) it else it + assignment }
                 val next = current.copy(
@@ -596,23 +597,24 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun nextAvailableAddress(
         addressType: AddressType,
         ordinaryAddress: String? = null,
-    ): AddressDerivationInfo {
+    ): OnchainAddress {
         requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
         val addressTypeKey = addressType.toSettingsString()
         var previousIndex = -1
         while (true) {
             val candidate = lightningRepo.newAddressInfoForType(addressType).getOrThrow()
-            if (candidate.index <= previousIndex || isUnavailableForReusableReceive(candidate.index, addressTypeKey)) {
+            val candidateIndex = candidate.index.toInt()
+            if (candidateIndex <= previousIndex || isUnavailableForReusableReceive(candidateIndex, addressTypeKey)) {
                 throw PrivatePaykitAddressReservationError.AddressReservationFailed
             }
-            previousIndex = candidate.index
+            previousIndex = candidateIndex
             val quarantined = isQuarantinedPublicAddress(candidate.address)
             if (!quarantined && candidate.address != ordinaryAddress) return candidate
             if (quarantined) {
                 locked { current ->
                     val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() +
-                        candidate.index
+                        candidateIndex
                     val next = current.copy(
                         reservedReceiveIndexesByAddressType = current.reservedReceiveIndexesByAddressType +
                             (addressTypeKey to reserved),
@@ -622,7 +624,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 }
                 notifyBackupStateChanged()
             }
-            lightningRepo.revealReceiveAddresses(candidate.index, addressType).getOrThrow()
+            lightningRepo.revealReceiveAddresses(candidateIndex, addressType).getOrThrow()
         }
     }
 

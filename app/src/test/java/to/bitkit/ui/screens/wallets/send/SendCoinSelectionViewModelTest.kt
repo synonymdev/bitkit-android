@@ -6,8 +6,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.SpendableUtxo
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
@@ -17,6 +15,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeNotRunningError
@@ -38,8 +38,8 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
         const val REQUIRED_AMOUNT = 10_000uL
         const val FEE = 500uL
 
-        fun utxo(txid: String, valueSats: ULong, vout: UInt = 0u) = SpendableUtxo(
-            outpoint = OutPoint(txid = txid, vout = vout),
+        fun utxo(txid: String, valueSats: ULong, vout: UInt = 0u) = OnchainUtxo(
+            outpoint = OnchainOutpoint(txid = txid, vout = vout),
             valueSats = valueSats,
         )
 
@@ -275,7 +275,7 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
     }
 
     private suspend fun TestScope.loadUtxos(
-        utxos: List<SpendableUtxo>,
+        utxos: List<OnchainUtxo>,
         requiredAmount: ULong = REQUIRED_AMOUNT,
         fee: ULong = FEE,
     ) {

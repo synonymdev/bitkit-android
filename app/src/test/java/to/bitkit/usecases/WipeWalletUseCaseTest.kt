@@ -69,6 +69,8 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -85,7 +87,6 @@ import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
-import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.PaykitSdkService
@@ -413,7 +414,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
-            Result.success(AddressDerivationInfo("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1)),
+            Result.success(OnchainAddress("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1u, OnchainKeychain.RECEIVE)),
         )
         assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)
         assertFalse(storage.data.first().receiptSourceReadable)

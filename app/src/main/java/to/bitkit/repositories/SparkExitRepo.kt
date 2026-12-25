@@ -39,6 +39,7 @@ import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransferType
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.services.CoreService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
@@ -627,7 +628,7 @@ class SparkExitRepo @Inject constructor(
 
     /** What savings can spend now, for the fee bump's rows. */
     suspend fun spendableSavingsSats(): Result<ULong> = withContext(bgDispatcher) {
-        runSuspendCatching { lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats }
+        runSuspendCatching { lightningRepo.getOnchainBalance().getOrThrow().spendableSats }
     }
 
     /**
@@ -765,7 +766,7 @@ class SparkExitRepo @Inject constructor(
                 _state.update {
                     it.copy(pending = it.pending?.copy(savingsFeeRates = feeRates, savingsFeeSats = feeSats))
                 }
-                val spendable = lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+                val spendable = lightningRepo.getOnchainBalance().getOrThrow().spendableSats
                 SparkExitSavingsFunding(
                     feeSats = feeSats,
                     canPay = SparkExitMath.canFundFromSavings(
@@ -1096,7 +1097,7 @@ class SparkExitRepo @Inject constructor(
                 allowFallback = false,
             ).getOrThrow()
             val feeSats = maxOf(estimateSats, refusal.feeSats)
-            val spendable = lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+            val spendable = lightningRepo.getOnchainBalance().getOrThrow().spendableSats
             SparkExitSavingsRetry(
                 sats = refusal.sats,
                 feeSats = feeSats,
