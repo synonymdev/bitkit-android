@@ -12952,6 +12952,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         for ((answer, event, toast) in endings) {
             val sent = CompletableDeferred<Unit>()
+            whenever(pendingPaymentRepo.isPending("010203")).thenReturn(toast == "SendPendingToast")
             val link = reviewAndGetLink()
             whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
                 sent.await()
@@ -12972,6 +12973,43 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.successSendUiState.value.paymentHashOrTxId, "$answer $event")
         }
         verify(pendingPaymentRepo).track("010203")
+    }
+
+    @Test
+    fun `a lightning payment that settled before it was tracked is told once over the review of a link`() = test {
+        stubSentActivity()
+        val paid = Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
+        val failed = Event.PaymentFailed("010203", "010203", reason = null)
+        // The payment's own event tells it, or never comes.
+        val endings = listOf(
+            Triple(paid, true, "PendingPaymentSucceededToast"),
+            Triple(paid, false, "PendingPaymentSucceededToast"),
+            Triple(failed, true, "PaymentFailedToast"),
+            Triple(failed, false, "PendingPaymentFailedToast"),
+        )
+        for ((settled, hasEvent, toast) in endings) {
+            val pending = usePendingPayments()
+            val sent = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink()
+            whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+                sent.await()
+                Result.failure(PaymentPendingException("010203"))
+            }
+            whenever { lightningRepo.settledSparkSendEvent(eq("010203"), any()) }.thenReturn(settled)
+            val invoice = lightningInvoice("lnbcrt1swipedbefore", 1_000u)
+            setSendState(SendUiState(amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            val told = toldOverLink(link) {
+                if (hasEvent) emitNodeEvent(settled)
+                advanceUntilIdle()
+                sent.complete(Unit)
+            }
+
+            assertEquals(listOf(toast), told, "$settled $hasEvent")
+            assertFalse(pending.isPending("010203"), "$settled $hasEvent")
+        }
     }
 
     /** Opens [link] during a payment and lets it [end]. Returns the messages that told how, over the link's review. */

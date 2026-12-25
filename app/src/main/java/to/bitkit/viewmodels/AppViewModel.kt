@@ -304,6 +304,7 @@ import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -673,6 +674,9 @@ class AppViewModel @Inject constructor(
 
     private val processedPaymentsLock = Any()
     private val processedPayments = mutableSetOf<String>()
+
+    /** The Lightning payments that failed since Send last sent them, as their own event tells the user. */
+    private val failedByEvent = ConcurrentHashMap.newKeySet<String>()
     val usdtWallet = usdtRepo.state
     val isUsdtEnabled = usdtPreferences.enabled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val isUsdtVisible = usdtPreferences.visible.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -1602,6 +1606,7 @@ class AppViewModel @Inject constructor(
         )
         val paymentHash = event.paymentHash ?: outcome.invoicePaymentHash ?: event.paymentId
         if (paymentHash != null) {
+            failedByEvent += paymentHash
             refreshPaymentActivity(paymentHash)
             if (pendingPaymentRepo.isPending(paymentHash)) {
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
@@ -6635,6 +6640,7 @@ class AppViewModel @Inject constructor(
         }
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
+        failedByEvent -= paymentHash
         val result = sendLightning(decodedInvoice.bolt11, paymentAmount) { true }
         result.onSuccess { actualPaymentHash ->
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
@@ -6658,13 +6664,11 @@ class AppViewModel @Inject constructor(
                 pendingPaymentRepo.track(pendingHash)
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
                 val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
-                if (isSendReplaced(session)) {
-                    notifySendPending(context.getString(R.string.wallet__send_pending__description))
-                } else {
-                    setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
-                }
+                val isReplaced = isSendReplaced(session)
+                if (!isReplaced) setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
                 lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
-                resolveSettledPendingSend(pendingHash)
+                val settled = resolveSettledPendingSend(pendingHash)
+                if (isReplaced) notifyReplacedPendingSend(pendingHash, pendingSats, settled, wasPaidBefore)
                 return@onFailure
             }
             createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
@@ -6682,6 +6686,33 @@ class AppViewModel @Inject constructor(
             } else if (error !is LightningPaymentFailedError) {
                 // The event of a payment that failed on its way tells it.
                 notifyPaymentFailed(failure.message)
+            }
+        }
+    }
+
+    private fun notifyReplacedPendingSend(
+        paymentHash: String,
+        sats: ULong,
+        settled: PendingPaymentResolution?,
+        wasPaidBefore: Boolean,
+    ) {
+        when (settled) {
+            is PendingPaymentResolution.Success -> onSendSuccess(
+                NewTransactionSheetDetails(
+                    type = NewTransactionSheetType.LIGHTNING,
+                    direction = NewTransactionSheetDirection.SENT,
+                    paymentHashOrTxId = paymentHash,
+                    sats = sats.toLong(),
+                ),
+                allowDuplicateHash = wasPaidBefore,
+                isReplaced = true,
+            )
+
+            is PendingPaymentResolution.Failure ->
+                if (paymentHash !in failedByEvent) notifyPendingPaymentFailed()
+
+            null -> if (pendingPaymentRepo.isPending(paymentHash)) {
+                notifySendPending(context.getString(R.string.wallet__send_pending__description))
             }
         }
     }
@@ -6723,21 +6754,21 @@ class AppViewModel @Inject constructor(
     )
 
     /** Resolves a pending send whose outcome was handled before it was tracked, which no later event resolves. */
-    private suspend fun resolveSettledPendingSend(paymentHash: String) {
-        val event = lightningRepo.settledSparkSendEvent(paymentHash) ?: return
-        if (!pendingPaymentRepo.isPending(paymentHash)) return
-        when (event) {
-            is Event.PaymentSuccessful if event.paymentHash == paymentHash -> {
+    private suspend fun resolveSettledPendingSend(paymentHash: String): PendingPaymentResolution? {
+        val event = lightningRepo.settledSparkSendEvent(paymentHash) ?: return null
+        if (!pendingPaymentRepo.isPending(paymentHash)) return null
+        val resolution = when (event) {
+            is Event.PaymentSuccessful if event.paymentHash == paymentHash ->
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
-                pendingPaymentRepo.resolve(PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null))
-            }
+                PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null)
 
-            is Event.PaymentFailed if event.paymentHash == paymentHash -> {
-                pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
-            }
+            is Event.PaymentFailed if event.paymentHash == paymentHash ->
+                PendingPaymentResolution.Failure(paymentHash, event.reason)
 
-            else -> Unit
+            else -> return null
         }
+        pendingPaymentRepo.resolve(resolution)
+        return resolution
     }
 
     private suspend fun savePendingLnurlComment(
