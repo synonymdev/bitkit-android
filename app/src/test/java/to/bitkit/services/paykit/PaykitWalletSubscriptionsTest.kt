@@ -9,6 +9,7 @@ import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -636,6 +637,35 @@ class PaykitWalletSubscriptionsTest {
 
             assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$kept")
         }
+    }
+
+    @Test
+    fun `the wallet isn't up to date while a subscription may have gone out, which its one read decides`() = runTest {
+        nowMs = DAY
+        val (sent, draft) = sendMonthly()
+        val unclear = sent.copy(requestHash = null, msgId = null)
+        val end = report()
+        val stopped = report(stopped = true)
+        var reads = 0
+        whenever(wallet.receive()).thenAnswer { if (reads++ == 0) end else stopped }
+        suspend fun broughtUpToDate(order: PaykitSentRequest, activity: PayeeActivityList): PaykitFeedReadEnd {
+            orders.save(listOf(order))
+            whenever(wallet.payeeActivity()).thenReturn(activity)
+            reads = 0
+            return sut.bringUpToDate(wallet).also { assertEquals(1, reads) }
+        }
+
+        // The record that can't be opened may be the subscription's, accepted by now.
+        val unread = activityList(leftOut = 1uL)
+        assertEquals(PaykitFeedReadEnd.INCOMPLETE, broughtUpToDate(unclear, unread))
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear.copy(frequency = null), unread))
+
+        val accepted = activityList(recordOf(draft).copy(status = PayeeStatus.ACCEPTED), leftOut = 1uL)
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear, accepted))
+        assertEquals(setOf(PAYER), sut.activeSubscriptions())
+
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear, activityList()))
+        assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
     }
 
     @Test
