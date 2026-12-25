@@ -12158,6 +12158,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the review of a fixed amount takes a swipe once QuickPay is ruled out`() = test {
+        val lnurl = "lnurl1quickpayundecided"
+        val data =
+            LnurlPayData(lnurl, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val bolt11 = "lnbcrt1quickpayundecided"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(1_000u)).thenReturn(true)
+        for (link in listOf(lnurl, uri)) {
+            for (answer in listOf(Result.success(false), Result.failure<Boolean>(AppError("No rate")))) {
+                val decided = CompletableDeferred<Unit>()
+                whenever { quickPayRepo.canApply(any<ULong>()) }.doSuspendableAnswer {
+                    decided.await()
+                    answer
+                }
+
+                sut.onScanResult(link)
+                advanceUntilIdle()
+                assertTrue(sut.sendUiState.value.amount > 0uL, link)
+                assertFalse(sut.sendUiState.value.canSwipeToPay(), link)
+
+                decided.complete(Unit)
+                advanceUntilIdle()
+                assertNull(sut.quickPayData.value, link)
+                assertTrue(sut.sendUiState.value.canSwipeToPay(), link)
+            }
+        }
+    }
+
+    @Test
     fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
@@ -12946,6 +12978,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         for ((answer, event, toast) in endings) {
             val sent = CompletableDeferred<Unit>()
+            whenever(pendingPaymentRepo.isPending("010203")).thenReturn(toast == "SendPendingToast")
             val link = reviewAndGetLink()
             whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
                 sent.await()
@@ -12966,6 +12999,43 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.successSendUiState.value.paymentHashOrTxId, "$answer $event")
         }
         verify(pendingPaymentRepo).track("010203")
+    }
+
+    @Test
+    fun `a lightning payment that settled before it was tracked is told once over the review of a link`() = test {
+        stubSentActivity()
+        val paid = Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
+        val failed = Event.PaymentFailed("010203", "010203", reason = null)
+        // The payment's own event tells it, or never comes.
+        val endings = listOf(
+            Triple(paid, true, "PendingPaymentSucceededToast"),
+            Triple(paid, false, "PendingPaymentSucceededToast"),
+            Triple(failed, true, "PaymentFailedToast"),
+            Triple(failed, false, "PendingPaymentFailedToast"),
+        )
+        for ((settled, hasEvent, toast) in endings) {
+            val pending = usePendingPayments()
+            val sent = CompletableDeferred<Unit>()
+            val link = reviewAndGetLink()
+            whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+                sent.await()
+                Result.failure(PaymentPendingException("010203"))
+            }
+            whenever { lightningRepo.settledSparkSendEvent(eq("010203"), any()) }.thenReturn(settled)
+            val invoice = lightningInvoice("lnbcrt1swipedbefore", 1_000u)
+            setSendState(SendUiState(amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            val told = toldOverLink(link) {
+                if (hasEvent) emitNodeEvent(settled)
+                advanceUntilIdle()
+                sent.complete(Unit)
+            }
+
+            assertEquals(listOf(toast), told, "$settled $hasEvent")
+            assertFalse(pending.isPending("010203"), "$settled $hasEvent")
+        }
     }
 
     /** Opens [link] during a payment and lets it [end]. Returns the messages that told how, over the link's review. */
@@ -17571,6 +17641,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 advanceUntilIdle()
             }
         }
+
+    @Test
+    fun `a contact's payment that needs another amount returns to the one entered`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        whenever { payReviewedContact() }.doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 1_000u)
+            PaykitPayment(PaykitPayResult.Refused("destination_changed"), null)
+        }
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReturnToAmount, expectMostRecentItem())
+        }
+
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+    }
 
     private suspend fun TestScope.askAgainOnSavings(): CompletableDeferred<List<PaykitDestination>> {
         val asked = CompletableDeferred<List<PaykitDestination>>()
