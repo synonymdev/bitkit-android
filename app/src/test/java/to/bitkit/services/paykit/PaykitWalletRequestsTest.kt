@@ -811,7 +811,6 @@ class PaykitWalletRequestsTest {
             for (report in listOf(receiveReport(deferred()), receiveReport())) {
                 read(report)
                 assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
-                assertTrue(request.key in sut.triedRequests(), "No Allowance pays what the user declined")
 
                 sut.decline(request.id)
                 assertEquals(PaykitIncomingRequest.Status.DECLINED, status())

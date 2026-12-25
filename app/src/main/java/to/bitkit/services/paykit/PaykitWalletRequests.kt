@@ -123,8 +123,6 @@ class PaykitWalletRequests internal constructor(
     /** Which of the requests an Allowance pays, given the ones a payment was already begun for. */
     private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
         { _, _ -> PaykitCoveredRequests() },
-    /** No Allowance pays the request with this key any more, also after a restart. */
-    private val leaveToUser: (key: String, canWrite: () -> Boolean) -> Unit = { _, _ -> },
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -354,7 +352,6 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
-        leaveToUser = { key, canWrite -> automaticPayments.get().leaveToUser(key, canWrite) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
@@ -498,8 +495,7 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
-    // The requests and periods the user began to pay since the app started, by key, and the requests they ended whose
-    // end Paykit kept.
+    // The requests and periods the user began to pay since the app started, by key.
     private val answeredByHand = ConcurrentHashMap.newKeySet<String>()
 
     // The requests the user ended whose end Paykit kept, by key, and the orders whose cancel it kept, by ID. Their
@@ -707,8 +703,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The keys of the requests a payment was ever begun for, by the user or under an Allowance. One of the user's that
-     * was refused before its attempt counts here until the app restarts, and [PaykitAutomaticPayments] keeps it. One
-     * whose end Paykit kept counts too: were that refused, no Allowance pays what the user declined.
+     * was refused before its attempt counts here until the app restarts, and [PaykitAutomaticPayments] keeps it.
      */
     suspend fun triedRequests(): Set<String> =
         withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + answeredByHand }
@@ -1634,11 +1629,8 @@ class PaykitWalletRequests internal constructor(
             val key = PaykitIncomingRequest.key(id)
             closeRequests { PaykitIncomingRequest.isOf(it, key) }
             val hadEnded = ending(
-                onKept = {
-                    answeredByHand += key
-                    synchronized(keptEndsLock) { keptEnds += key }
-                    leaveToUser(key) { isOpen(wallet) }
-                },
+                // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
+                onKept = { synchronized(keptEndsLock) { keptEnds += key } },
             ) { answer(wallet) }
             notifyChanged()
             onStoreChanged()
