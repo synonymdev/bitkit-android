@@ -10,23 +10,31 @@ import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
+import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
@@ -34,6 +42,7 @@ import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.theme.AppThemeSurface
+import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -115,6 +124,32 @@ class AllowanceSheetTest {
     }
 
     @Test
+    fun `a new allowance is saved beside those listed as its sheet opened, not one that came since`() {
+        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
+        whenever(targetsRepo.targets).thenReturn(
+            flowOf(
+                PaykitPaymentRequestTargets(
+                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
+                    status = PaykitPaymentRequestTargetsStatus.Loaded,
+                )
+            )
+        )
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        walletAllowances.stub {
+            onBlocking { propose(any(), any(), any(), any()) } doReturn Result.success(Unit)
+        }
+        show(AllowanceRoute.Set)
+
+        entries.value = listOf(offer, offer.copy(id = "since", isProposedByMe = true))
+        clickTag("AllowanceContact-Leo")
+        clickTag("AllowanceSave")
+
+        verifyBlocking(walletAllowances) { propose(any(), any(), any(), eq(listOf(offer.id))) }
+        assertEquals(1, closed)
+    }
+
+    @Test
     fun `a new allowance reads the contacts that weren't loaded yet`() {
         show(AllowanceRoute.Set)
 
@@ -127,6 +162,12 @@ class AllowanceSheetTest {
     private fun click(text: String) {
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithText(text).performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun clickTag(tag: String) {
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag(tag).performClick()
         composeRule.waitForIdle()
     }
 

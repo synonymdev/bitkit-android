@@ -382,14 +382,18 @@ class PaykitWalletAllowances internal constructor(
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
 
-    /** The user confirmed the counterparty, the limits and that this wallet pays under them. */
+    /**
+     * The user confirmed the counterparty, the limits and that this wallet pays under them, having [seen] the
+     * Allowances with these IDs. None goes out while the wallet has another one for the contact.
+     */
     suspend fun propose(
         publicKey: String,
         terms: AllowanceTerms,
         limits: PaykitAllowanceLimits,
+        seen: List<String> = emptyList(),
     ): Result<Unit> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        if (!wasReadWhole(wallet) && findEarlierProposal(publicKey, wallet) != null) return@act
+        if (findEarlierProposal(publicKey, wallet, seen) != null) return@act
         try {
             val sent = proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
             // The proposal went out, so a failure to keep its limits never fails it.
@@ -415,20 +419,24 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * The Allowance for the contact with [publicKey] that this wallet proposed before and that only shows as the feed
-     * is read now: Paykit can have kept it when the app ended, and lists it once a read sent it. The user hasn't seen
-     * it, and a second one would let the contact take up to twice the limits. Fails without one while the feed can't be
-     * read whole, as one can still go out then.
+     * An Allowance for the contact with [publicKey] that this wallet proposed before and that isn't among those the
+     * user has [seen]: Paykit can have kept it when the app ended or its call failed, and lists it once a read of the
+     * feed sent it. A second one would let the contact take up to twice the limits. Fails without one while the feed
+     * wasn't read whole or the list lacks some, as there can still be one then.
      */
-    private suspend fun findEarlierProposal(publicKey: String, wallet: NativeWallet): PaykitAllowance? {
-        val shown = _entries.value.orEmpty().map { it.id }.toSet()
-        val failure = runSuspendCatching { receive(wallet) }.exceptionOrNull()
+    private suspend fun findEarlierProposal(
+        publicKey: String,
+        wallet: NativeWallet,
+        seen: List<String>,
+    ): PaykitAllowance? {
+        val failure = if (wasReadWhole(wallet)) null else runSuspendCatching { receive(wallet) }.exceptionOrNull()
         val isWhole = wasReadWhole(wallet)
-        // Also after a read that failed, which can have brought it: the next try would take it for one the user saw.
-        val earlier = read(wallet).firstOrNull {
-            it.isAllower && it.canEnd && it.id !in shown && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
+        // Also after a read that failed, which can have brought it.
+        val (listed, isComplete) = listed(wallet)
+        val earlier = listed.firstOrNull {
+            it.isAllower && it.canEnd && it.id !in seen && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }
-        if (earlier == null && !isWhole) throw failure ?: PaykitAllowanceError.Unavailable
+        if (earlier == null && !(isWhole && isComplete)) throw failure ?: PaykitAllowanceError.Unavailable
         return earlier
     }
 

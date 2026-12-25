@@ -283,12 +283,13 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `saving converts the chosen dollar stops to sats once`() = test {
         val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
         val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)
-        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success(Unit))
+        val seen = listOf("entry-1")
+        whenever(walletAllowances.propose(LEO_KEY, terms, limits, seen)).thenReturn(Result.success(Unit))
         var saved = false
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100, seen) { saved = true }
 
-        verify(walletAllowances).propose(LEO_KEY, terms, limits)
+        verify(walletAllowances).propose(LEO_KEY, terms, limits, seen)
         assertTrue(saved)
     }
 
@@ -299,12 +300,12 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
 
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
     }
 
     @Test
     fun `a failed save keeps the sheet open and frees the button`() = test {
-        whenever(walletAllowances.propose(any(), any(), any()))
+        whenever(walletAllowances.propose(any(), any(), any(), any()))
             .thenReturn(Result.failure(PaykitAllowanceError.ContactNotLinked))
         var saved = false
 
@@ -350,17 +351,17 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `saving asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success(Unit))
         var saved = false
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
 
         sut.onAuthorized()
 
-        verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any(), any())
         assertTrue(saved)
         assertNull(loadedState().authorization)
     }
@@ -394,7 +395,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         sut.onAuthorized()
 
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
         assertNull(loadedState().authorization)
         assertFalse(loadedState().isWorking)
     }

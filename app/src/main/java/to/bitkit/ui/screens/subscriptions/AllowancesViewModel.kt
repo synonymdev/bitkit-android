@@ -148,7 +148,17 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
+    /** The Allowances listed right now, for a sheet that opens over them. */
+    fun listedIds(): List<String> = walletAllowances.entries.value.orEmpty().map { it.id }
+
+    /** Sets a new Allowance beside those the user has [seen], by ID. */
+    fun propose(
+        contact: PubkyProfile,
+        perPaymentUsd: Int,
+        monthlyUsd: Int,
+        seen: List<String> = emptyList(),
+        onSuccess: () -> Unit,
+    ) {
         val terms = terms(perPaymentUsd, monthlyUsd)
         if (terms == null) {
             viewModelScope.launch { toastError(context.getString(R.string.subscriptions__allowance_error_unavailable)) }
@@ -156,7 +166,7 @@ class AllowancesViewModel @Inject constructor(
         }
         val limits = PaykitAllowanceLimits(perPaymentUsd, monthlyUsd)
         authorizeThen(isGated = true) {
-            runAction(onSuccess) { walletAllowances.propose(contact.publicKey, terms, limits) }
+            runAction(onSuccess) { walletAllowances.propose(contact.publicKey, terms, limits, seen) }
         }
     }
 
