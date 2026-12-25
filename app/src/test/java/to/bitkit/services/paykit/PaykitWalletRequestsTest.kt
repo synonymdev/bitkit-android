@@ -4345,6 +4345,30 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment Paykit is unsure of by itself is kept for a check without a message, and its end is told`() =
+        runTest {
+            val checks = checks()
+            val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+            val effects = PaykitAppOutcomeEffects(
+                checks,
+                linkContact = { _, _ -> },
+                notify = { notice, _ -> told += notice },
+            )
+            sut = createSut(effects = effects)
+            whenever(wallet.payments()).thenReturn(emptyList())
+
+            sut.handleOutcomes(listOf(PaymentOutcome.Uncertain("attempt")), wallet)
+
+            assertEquals(listOf("attempt"), checks.all().map { it.attemptId })
+            assertEquals(emptyList(), told)
+
+            sut.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+
+            assertEquals(emptyList(), checks.all())
+            assertEquals(listOf(PaykitAppOutcomeEffects.Notice.FAILED), told)
+        }
+
+    @Test
     fun `no outcomes reads no payments`() = runTest {
         sut.handleOutcomes(emptyList(), wallet)
 

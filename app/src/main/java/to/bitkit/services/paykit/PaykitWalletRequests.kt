@@ -2269,7 +2269,8 @@ class PaykitWalletRequests internal constructor(
             val payment = unanswered.firstOrNull { (it.attemptId ?: plans.attemptId) == attemptId && it.isShown() }
             payment?.outcomes?.add(outcome) == true
         }
-        applyOutcomes(others, wallet) { false }
+        // One Paykit is still unsure of is no news: it is asked for again, and shows until then that it may be paid.
+        applyOutcomes(others, wallet) { it is PaymentOutcome.Uncertain }
     }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
@@ -2784,8 +2785,8 @@ class PaykitWalletRequests internal constructor(
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
     /**
-     * [isShown] leaves telling the [outcome] to the screen that made the payment, as the Send sheet, which shows it or
-     * has it told once it closes.
+     * With [isShown] nothing is told of the [outcome] here: the screen that made the payment, as the Send sheet, shows
+     * it or has it told once it closes, or Paykit still asks how the payment ended.
      */
     suspend fun apply(
         outcome: PaymentOutcome,
