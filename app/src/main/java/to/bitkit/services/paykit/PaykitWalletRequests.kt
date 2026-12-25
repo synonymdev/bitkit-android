@@ -1495,17 +1495,16 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Subscribes to the proposal [request], held after a restore or not, and returns the payment due now, null while
-     * the first period hasn't started. Its ways are read before the acceptance, which approves the payment too, so
-     * Paykit refuses one that changed since. A subscription is accepted without an Allowance, so nothing pays the later
-     * periods by itself.
+     * Subscribes to the proposal [request], held after a restore or not, and returns the payment due now. Its ways are
+     * read before the acceptance, which approves the payment too, so Paykit refuses one that changed since. A
+     * subscription is accepted without an Allowance, so nothing pays the later periods by itself.
      */
-    suspend fun subscribe(request: PaykitIncomingRequest): PaykitFirstPayment? = withContext(ioDispatcher) {
+    suspend fun subscribe(request: PaykitIncomingRequest): PaykitSubscriptionAcceptance = withContext(ioDispatcher) {
         val wallet = openWallet()
         val destinations = proposedDestinations(request)
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
-        runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
+        val sent = runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             onCallFailed(it)
             val code = (it as? WalletException)?.let(::failure)?.code()
             if (code in REQUEST_ENDED) {
@@ -1515,6 +1514,10 @@ class PaykitWalletRequests internal constructor(
             }
             // One accepted earlier, as on another device, is subscribed to all the same.
             if (code != SUBSCRIBED) throw it
+        }.getOrNull()
+        if (sent?.delivery is MessageDelivery.Kept) {
+            onMessageLeft(true)
+            return@withContext PaykitSubscriptionAcceptance.Kept
         }
         notifyChanged()
         onStoreChanged()
@@ -1526,15 +1529,16 @@ class PaykitWalletRequests internal constructor(
                 "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: return@withContext PaykitSubscriptionAcceptance.Sent(null)
         val key = PaykitIncomingRequest.key(request.id)
         val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
         // As last read, it doesn't show the acceptance yet.
-        if (subscription?.isUnread == true) return@withContext null
+        if (subscription?.isUnread == true) return@withContext PaykitSubscriptionAcceptance.Sent(null)
         // One Paykit pays nothing of is no success.
         if (subscription?.isRenewing != true) throw PaykitRequestsError.Unavailable()
-        subscription.duePayments().firstOrNull { it.isPayable }
+        val first = subscription.duePayments().firstOrNull { it.isPayable }
             ?.let { due -> PaykitFirstPayment(due, destinations.takeIf { due.period == request.period }) }
+        PaykitSubscriptionAcceptance.Sent(first)
     }
 
     /**

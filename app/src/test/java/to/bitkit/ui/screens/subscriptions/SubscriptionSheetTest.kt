@@ -24,6 +24,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.ui.components.SubscriptionRoute
@@ -65,7 +66,7 @@ class SubscriptionSheetTest {
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
-            PaykitFirstPayment(running)
+            PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
         }
     }
     private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
@@ -105,6 +106,19 @@ class SubscriptionSheetTest {
 
         assertEquals(1, closed)
         assertFalse(isLocked)
+    }
+
+    @Test
+    fun `the review closes when Paykit keeps the acceptance, without the screen of a subscription that runs`() {
+        requests.stub { onBlocking { subscribe(any()) } doReturn PaykitSubscriptionAcceptance.Kept }
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertFalse(isLocked)
+        composeRule.onNodeWithTag("SubscriptionSubscribeSwipe").assertExists()
+        assertEquals(emptyList(), opened)
     }
 
     @Test
