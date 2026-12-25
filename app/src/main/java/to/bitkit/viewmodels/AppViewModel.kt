@@ -4418,8 +4418,8 @@ class AppViewModel @Inject constructor(
                 isMaxAmount = it.isMaxAmount && amount == it.amount,
                 isHardwareMax = it.isHardwareMax && amount == it.amount,
                 confirmedWarnings = persistentListOf(),
-                // It was quoted for the amount before.
-                paykitRoute = it.paykitRoute?.copy(spendingOnchain = null),
+                // Another amount needs a quote of its own.
+                paykitRoute = if (amount == it.amount) it.paykitRoute else it.paykitRoute?.copy(spendingOnchain = null),
             )
         }
         updateCanSwitchWallet()

@@ -18632,9 +18632,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the amount reported again keeps the quote continue waits for`() = test {
+    fun `the amount reported again while continue quotes a contact's fee is paid at that fee`() = test {
         val quote = holdSpendingQuote()
-        openContact(private = { listOf(onchainDestination(1u)) })
+        val onchain = onchainDestination(1u)
+        openContact(private = { listOf(onchain) })
 
         sut.sendEffect.test {
             enterContactAmount(5_000u)
@@ -18644,6 +18645,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
         }
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+
+        verifyBlocking(paykitRequests) {
+            payContact(
+                any(),
+                check { assertEquals(5_000uL to 300uL, it.amountSats to it.spendingFeeCapSats) },
+                eq(onchain.copy(amount = PaykitBitcoin.amount(5_000u))),
+                any(),
+            )
+        }
+    }
+
+    @Test
+    fun `a refused amount reported again can be continued`() = test {
+        val quote = holdSpendingQuote()
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        quote.complete(PaykitSpendingQuote.NoRoute)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
     }
 
     @Test
