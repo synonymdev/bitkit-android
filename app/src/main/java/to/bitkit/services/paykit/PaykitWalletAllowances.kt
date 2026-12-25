@@ -279,7 +279,7 @@ class PaykitWalletAllowances internal constructor(
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
-        if (list.leftOut == 0uL) forgetGone(gone, except = list.entries)
+        if (list.leftOut == 0uL) forgetGone(from, gone, except = list.entries)
         // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
         val ids = list.entries.map { it.record.toHex() }.toSet()
         val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
@@ -309,11 +309,11 @@ class PaykitWalletAllowances internal constructor(
      * Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays, and
      * so do all while one proposed since the read began may be missing in the list.
      */
-    private fun forgetGone(gone: Map<String, Long>, except: List<AllowanceView>) {
+    private fun forgetGone(from: NativeWallet, gone: Map<String, Long>, except: List<AllowanceView>) {
         if (gone.isEmpty() || hasProposed) return
         val contacts = except.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.counterparty) }.toSet()
         runCatching {
-            journal.update { kept ->
+            journal.update({ wallet() === from }) { kept ->
                 kept.copy(goneAtMs = kept.goneAtMs.filter { (key, atMs) -> key in contacts || gone[key] != atMs })
             }
         }.onFailure { Logger.warn("Failed to forget contacts who were gone", it, context = TAG) }
@@ -561,8 +561,12 @@ class PaykitWalletAllowances internal constructor(
         val ids = offers.map { it.id }.toSet()
         announcedOffers += ids
         _offersToAnnounce.update { pending -> pending.filterNot { it.id in ids } }
-        runCatching { journal.update { it.copy(unannouncedOffers = it.unannouncedOffers - ids) } }
-            .onFailure { Logger.warn("Failed to keep that an allowance offer was announced", it, context = TAG) }
+        val from = readFrom
+        runCatching {
+            journal.update({ from != null && wallet() === from }) {
+                it.copy(unannouncedOffers = it.unannouncedOffers - ids)
+            }
+        }.onFailure { Logger.warn("Failed to keep that an allowance offer was announced", it, context = TAG) }
         Unit
     }
 
