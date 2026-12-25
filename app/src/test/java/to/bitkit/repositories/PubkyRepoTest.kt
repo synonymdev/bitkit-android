@@ -5732,9 +5732,10 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion skips the contacts of a wallet that can't open, as with Paykit off or a Ring key`() = test {
+    fun `a profile deletion goes on without contacts with Paykit off where no wallet was ever set up`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(false)
+        whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(false)
         whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitWalletClosedError() }
 
         val result = sut.deleteProfile()
@@ -5981,7 +5982,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.mayHoldWallet(VALID_SELF_KEY)).thenReturn(true)
         walletStart = { Job().apply { complete() } }
 
-        // Refused for good, never set up here since a restore, or without the key that opens it.
+        // Refused for good, never set up here since a restore, without the key that opens it, or with Paykit off.
         for (canOpen in listOf(true, false)) {
             whenever(paykitWalletService.canOpen()).thenReturn(canOpen)
 

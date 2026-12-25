@@ -2075,7 +2075,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet set up here may be held until ring removes its app or payments are off, though nothing opens it`() =
+    fun `a wallet set up here may be held until ring removes its app, though nothing opens it`() =
         test {
             suspend fun mayHold() = sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
             val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
@@ -2105,13 +2105,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             stubEnrollment(installed)
             assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
             assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = null))
-            isPaykitSwitchOn.value = false
-            assertFalse(mayHold())
-            isPaykitSwitchOn.value = true
             whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
                 .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name) }
-            assertFailsWith<KeychainError> { mayHold() }
+            for (isOn in listOf(true, false)) {
+                isPaykitSwitchOn.value = isOn
+                assertFailsWith<KeychainError>("Switched on: $isOn") { mayHold() }
+            }
         }
+
+    @Test
+    fun `with paykit switched off a wallet that was ever set up here may be held`() = test {
+        isPaykitSwitchOn.value = false
+        val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+        val installed = asked.installed(byteArrayOf(1, 2))
+        val next = asked.after(installed.removed())
+
+        for (ringPubky in listOf(null, "to.pubky.ring:$RING_PUBKY")) {
+            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(ringPubky)
+            for (state in listOf(installed, installed.removed(), next, next.installed(byteArrayOf(3, 4)))) {
+                stubEnrollment(state)
+                val mayHold = sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+                assertTrue(mayHold, "$ringPubky, ${state.appId}, ${state.removedAppId}")
+            }
+            assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+            assertFalse(sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = null))
+        }
+    }
+
+    @Test
+    fun `with paykit switched off a phone where none was ever set up holds no wallet`() = test {
+        suspend fun mayHold() = sut.mayHoldWallet(ALICE, paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        val asked = PaykitEnrollmentState("00", "00", "00", null, PaykitEnrollmentState.SCOPES, ALICE)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+
+        for (state in listOf(null, asked, ringEnrollment(identity = BOB))) {
+            stubEnrollment(state)
+            isPaykitSwitchOn.value = true
+            assertTrue(mayHold(), "Switched on, one can still be set up: ${state?.identity}")
+            isPaykitSwitchOn.value = false
+            assertFalse(mayHold(), "${state?.identity}")
+        }
+    }
 
     @Test
     fun `a phone that never opened its wallet may get one until another one signs and no backup is left`() = feedTest {

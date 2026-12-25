@@ -518,9 +518,10 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether this phone, whose wallet of [publicKey] is closed, has one or may still get one, so nobody knows what it
-     * holds. One that was set up here counts whatever keeps it closed. Where none was, as on a phone just restored,
-     * none can come with payments off, without a Dispatch or a key that signs, before Pubky Ring approved the app of
-     * its identity, or once another app signs. A key store or backup that can't be read fails the caller.
+     * holds. One that was set up here counts whatever keeps it closed, also Paykit's switch. Where none was, as on a
+     * phone just restored, none can come with Paykit switched off, without a key that signs, before Pubky Ring approved
+     * the app of its identity, or once another app signs. A build without payments or a Dispatch has none. A key store
+     * or backup that can't be read fails the caller.
      */
     suspend fun mayHoldWallet(publicKey: String): Boolean =
         mayHoldWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
@@ -531,16 +532,18 @@ class PaykitWalletService @Inject constructor(
         paymentsAvailable: Boolean,
         dispatchOrigin: String?,
     ): Boolean = withContext(ioDispatcher) {
-        if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
-            return@withContext false
-        }
+        if (!paymentsAvailable || dispatchOrigin == null) return@withContext false
         val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(publicKey) }
+        // Until the app after a removed one is installed, the marker names the removed one.
+        val wasSetUp = state?.appId != null || state?.removedAppId != null
+        // Switched off, none opens that could tell what it holds, and none is set up.
+        if (!settingsStore.isPaykitSwitchOn.first()) return@withContext wasSetUp
         if (ringPubky() != null) {
             return@withContext state?.appId != null && !state.isRemoved || ringSignIn.isApprovedFor(publicKey)
         }
         when {
-            // Bitkit enrolls the app after a removed one by itself. Until it is installed, the marker names that one.
-            state?.appId != null || state?.removedAppId != null -> true
+            // Bitkit enrolls the app after a removed one by itself.
+            wasSetUp -> true
             keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
             !isSignedElsewhere -> true
             // An app this wallet had before, here or on another phone, goes on while another one signs.
