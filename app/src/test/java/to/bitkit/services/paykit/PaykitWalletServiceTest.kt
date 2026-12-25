@@ -2816,7 +2816,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `an approval taken back before its use installs nothing, and bitkit is out over restarts`() = feedTest {
         stubRingIdentity()
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
-        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.disconnectRemovedIdentity(ALICE)).thenReturn(Result.success(Unit))
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
         val removed = ringEnrollment().removed()
@@ -2836,7 +2836,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
 
             assertNull(service.nativeWallet)
-            verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+            verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(ALICE) }
             val restarted = createSut(StandardTestDispatcher(testScheduler))
             assertTrue(restarted.isRemovedByRing() && restarted.needsApproval(RING_PUBKY))
             // The next try asks Ring.
@@ -2936,6 +2936,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertNull(service.nativeWallet)
             assertTrue(service.isRemovedByRing(RING_PUBKY) && service.needsApproval(RING_PUBKY))
         }
+    }
+
+    @Test
+    fun `an approval that came while the wallet opened with one that ended waits for the next start`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(ringEnrollment().removed())
+        stubRingSignIn(sessionSecret = "new_session")
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        pubkyService.stub {
+            onBlocking { isAppGrantStanding("new_session", "0304") } doSuspendableAnswer {
+                service.ringSignIn.cancelApp("0304")
+                stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
+                false
+            }
+        }
+
+        withHost(onLoad = { error("Nothing is installed") }, enrolled = openWallet()) { host, enrollment ->
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+            verifyBlocking(host, never()) { completeEnrollment(any()) }
+            verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+        }
+
+        assertTrue(service.mayOpenLater.value)
+        assertTrue(service.ringSignIn.isApprovedFor(RING_PUBKY))
     }
 
     @Test

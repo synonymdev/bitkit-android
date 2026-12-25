@@ -766,7 +766,8 @@ class PaykitWalletService @Inject constructor(
         RingApproval.STANDING -> ringSignIn.install(identity)
         RingApproval.ENDED -> throw WalletException.NotSigner()
         RingApproval.UNKNOWN -> throw RingApprovalUnanswered
-        null -> null
+        // One that came while the one before it was asked about waits for the next start.
+        null -> if (ringSignIn.grant(identity) != null) throw RingApprovalUnanswered else null
     }
 
     /**
@@ -2214,8 +2215,9 @@ class PaykitWalletService @Inject constructor(
         if (opened == null && own?.appId != null) giveUpApp(key.ringPubky)
         val approved = opened ?: installApproved(identity)
         // Another caller can have ended the approval meanwhile. The key Ring shares enrolls nothing then.
-        val isOut = key.ringPubky != null && isRemovedByRing(key.ringPubky)
-        if (approved == null && isOut) throw WalletException.NotSigner()
+        if (approved == null && key.ringPubky != null && isRemovedByRing(key.ringPubky)) {
+            throw WalletException.NotSigner()
+        }
         val installed = approved ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             if (opened == null) keepUnfinishedOfReplaced()
