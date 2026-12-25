@@ -819,6 +819,7 @@ class PaykitWalletRequestsTest {
             "dispatch_unavailable" to true,
         )) {
             var isChanged = false
+
             // The feed gives new byte arrays at each read.
             fun records() = activityList(
                 payee(PayeeStatus.PROOF_RECEIVED).copy(record = RECORD.copyOf(), divergent = isChanged),

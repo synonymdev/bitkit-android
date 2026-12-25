@@ -4385,8 +4385,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a contact isn't saved again while their allowances can't be stopped`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        // Before a wallet runs, which calls this mock from another thread.
         whenever(automaticPayments.noteGone(any(), any())).thenAnswer { throw IOException("full") }
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         assertFailsWith<IOException> { sut.keepContacts(listOf(ALICE)) }
         assertFailsWith<IOException> { sut.importContacts(listOf(BOB)) }
@@ -4398,8 +4399,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a contact deleted or blocked here is noted as gone, and goes also when that fails`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        // Before a wallet runs, which calls this mock from another thread.
         whenever(automaticPayments.noteGone(any(), any())).thenAnswer { throw IOException("full") }
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         sut.deleteContact(ALICE)
         sut.importBlocks(listOf(BOB), takenOver = emptySet())
@@ -4440,17 +4442,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a contact change is noted only while its wallet is still the open one`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
-        val next = runningWallet()
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        val wallets = mutableListOf<NativeWallet>()
         val written = mutableListOf<Boolean>()
+        // Before a wallet runs, which calls this mock from another thread.
         whenever(automaticPayments.noteGone(any(), any())).thenAnswer {
             val canWrite = it.getArgument<() -> Boolean>(1)
             written += canWrite()
             // The next identity's wallet opens before the note is written.
-            sut.runWallet(next)
+            sut.runWallet(wallets.first())
             written += canWrite()
-            sut.runWallet(wallet)
+            sut.runWallet(wallets.last())
         }
+        wallets += runningWallet()
+        wallets += runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         sut.deleteContact(ALICE)
         sut.importContacts(listOf(BOB))
