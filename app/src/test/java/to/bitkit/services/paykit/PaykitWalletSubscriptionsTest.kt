@@ -1078,12 +1078,19 @@ class PaykitWalletSubscriptionsTest {
     @Test
     fun `a proposal that its payee canceled, or the user declined elsewhere, can't be subscribed to any more`() =
         runTest {
-            for (code in listOf("cancelled", "rejected")) {
-                whenever(wallet.acceptSubscription(any(), anyOrNull()))
-                    .thenAnswer { throw WalletException.Permanent(failure(code)) }
+            var changes = 0
+            val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes++ } }
+            var code = ""
+            whenever(wallet.acceptSubscription(any(), anyOrNull()))
+                .thenAnswer { throw WalletException.Permanent(failure(code)) }
 
+            for ((index, refusal) in listOf("cancelled", "rejected").withIndex()) {
+                code = refusal
                 assertFailsWith<PaykitRequestsError.Unavailable>(code) { sut.subscribe(proposal(day(0))) }
+                // The screens read their lists again, so none shows it open any more.
+                assertEquals(index + 1, changes, code)
             }
+            collector.cancel()
         }
 
     @Test

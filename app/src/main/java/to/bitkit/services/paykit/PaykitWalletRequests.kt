@@ -1417,7 +1417,11 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
             onCallFailed(it)
             val code = (it as? WalletException)?.let(::failure)?.code()
-            if (code in PROPOSAL_ENDED) throw PaykitRequestsError.Unavailable()
+            if (code in PROPOSAL_ENDED) {
+                // The screens can still show it open.
+                notifyChanged()
+                throw PaykitRequestsError.Unavailable()
+            }
             // One accepted earlier, as on another device, is subscribed to all the same.
             if (code != SUBSCRIBED) throw it
         }
