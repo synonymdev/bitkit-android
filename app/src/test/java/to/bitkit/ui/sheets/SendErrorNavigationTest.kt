@@ -247,27 +247,37 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `another payment leaves no earlier QuickPay or withdrawal behind`() {
+    fun `another payment leaves no earlier QuickPay, withdrawal or error behind`() {
         setContent(SendRoute.Recipient)
-        val payments = mapOf<String, NavHostController.() -> Unit>(
-            "review" to { navigateToSendConfirm() },
-            "amount" to { navigateToSendAmount(SendRoute.Recipient) },
+        val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
+            SendRoute.Confirm to { navigateToSendConfirm() },
+            SendRoute.Amount to { navigateToSendAmount(SendRoute.Recipient) },
+            SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay) },
+            SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
         )
         val shown = listOf(
             listOf(SendRoute.QuickPay),
             listOf(SendRoute.WithdrawConfirm),
             listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+            listOf(SendRoute.Error()),
+            listOf(SendRoute.Confirm, SendRoute.Error()),
+            listOf(SendRoute.UsdtReview, SendRoute.Error()),
+            listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L), SendRoute.Error()),
         )
         for (earlier in shown) {
             for ((payment, open) in payments) {
-                show(earlier)
+                for (start in listOf(null, SendRoute.Recipient)) {
+                    show(listOfNotNull(start) + earlier)
 
-                composeRule.runOnUiThread { navController.open() }
-                composeRule.waitForIdle()
+                    composeRule.runOnUiThread { navController.open() }
+                    composeRule.waitForIdle()
 
-                val current = navController.currentDestination
-                assertFalse(earlier.any { current?.hasRoute(it::class) == true }, "$payment, $earlier")
-                assertNull(navController.previousBackStackEntry, "$payment over $earlier")
+                    val name = "$payment over $earlier and $start"
+                    val lower = navController.previousBackStackEntry?.destination
+                    assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, name)
+                    assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                    assertEquals(start == null, lower == null, name)
+                }
             }
         }
     }

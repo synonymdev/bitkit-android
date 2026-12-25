@@ -9,6 +9,7 @@ import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -639,6 +640,35 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `the wallet isn't up to date while a subscription may have gone out, which its one read decides`() = runTest {
+        nowMs = DAY
+        val (sent, draft) = sendMonthly()
+        val unclear = sent.copy(requestHash = null, msgId = null)
+        val end = report()
+        val stopped = report(stopped = true)
+        var reads = 0
+        whenever(wallet.receive()).thenAnswer { if (reads++ == 0) end else stopped }
+        suspend fun broughtUpToDate(order: PaykitSentRequest, activity: PayeeActivityList): PaykitFeedReadEnd {
+            orders.save(listOf(order))
+            whenever(wallet.payeeActivity()).thenReturn(activity)
+            reads = 0
+            return sut.bringUpToDate(wallet).also { assertEquals(1, reads) }
+        }
+
+        // The record that can't be opened may be the subscription's, accepted by now.
+        val unread = activityList(leftOut = 1uL)
+        assertEquals(PaykitFeedReadEnd.INCOMPLETE, broughtUpToDate(unclear, unread))
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear.copy(frequency = null), unread))
+
+        val accepted = activityList(recordOf(draft).copy(status = PayeeStatus.ACCEPTED), leftOut = 1uL)
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear, accepted))
+        assertEquals(setOf(PAYER), sut.activeSubscriptions())
+
+        assertEquals(PaykitFeedReadEnd.COMPLETE, broughtUpToDate(unclear, activityList()))
+        assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
+    }
+
+    @Test
     fun `a subscription canceled here isn't active while the payer's app hasn't answered`() = runTest {
         orders.save(listOf(created().copy(status = PaykitSentRequest.Status.CANCELLED)))
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
@@ -1101,12 +1131,19 @@ class PaykitWalletSubscriptionsTest {
     @Test
     fun `a proposal that its payee canceled, or the user declined elsewhere, can't be subscribed to any more`() =
         runTest {
-            for (code in listOf("cancelled", "rejected")) {
-                whenever(wallet.acceptSubscription(any(), anyOrNull()))
-                    .thenAnswer { throw WalletException.Permanent(failure(code)) }
+            var changes = 0
+            val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes++ } }
+            var code = ""
+            whenever(wallet.acceptSubscription(any(), anyOrNull()))
+                .thenAnswer { throw WalletException.Permanent(failure(code)) }
 
+            for ((index, refusal) in listOf("cancelled", "rejected").withIndex()) {
+                code = refusal
                 assertFailsWith<PaykitRequestsError.Unavailable>(code) { sut.subscribe(proposal(day(0))) }
+                // The screens read their lists again, so none shows it open any more.
+                assertEquals(index + 1, changes, code)
             }
+            collector.cancel()
         }
 
     @Test

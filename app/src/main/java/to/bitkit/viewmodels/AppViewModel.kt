@@ -639,6 +639,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isContactPaymentUnderWay = false
 
+    // The key of the request whose review last said that it expired.
+    private var keyToldExpired: String? = null
+
     // Sheets still sliding out after they closed, timed by the coroutine clock: no payment request opens into one.
     private val sheetsSlidingOut = AtomicInteger(0)
     private var isUsdtIntroPresented = false
@@ -910,6 +913,8 @@ class AppViewModel @Inject constructor(
                     // launch auth state stale
                     wasGateUp -> resetIsAuthenticatedStateInternal()
                 }
+                // An open payment or request is the wiped wallet's
+                if (it == WipeState.Running || it is WipeState.Failed) hideSheet(shouldFlushDeferredScan = false)
                 wasGateUp = it.isGateUp
             }
         }
@@ -1019,6 +1024,10 @@ class AppViewModel @Inject constructor(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__source_lost),
                     )
+                    // A payment or request that is open or still opening is the lost identity's, and would cover the
+                    // screen this goes to
+                    cancelContactPaymentOpening()
+                    hideSheet()
                     mainScreenEffect(MainScreenEffect.NavigateToPubkyChoice)
                     pubkyRepo.clearAdoptedSourceLost()
                 }
@@ -2762,7 +2771,10 @@ class AppViewModel @Inject constructor(
             pubkyRepo.signIn.collect { signIn ->
                 // A sign-out, or a sign-in with none between, as a switch or a same-key adoption, leaves nothing of
                 // the last. The session restored at launch, or a sign-in after a sign-out, follows no shown request.
-                if (!isFirst && (signIn == null || last != null)) paymentRequestPresenter.reset()
+                if (!isFirst && (signIn == null || last != null)) {
+                    keyToldExpired = null
+                    paymentRequestPresenter.reset()
+                }
                 isFirst = false
                 last = signIn
             }
@@ -2782,7 +2794,8 @@ class AppViewModel @Inject constructor(
     private fun toastExpiredPaymentRequests(expired: List<PaykitIncomingRequest>) {
         // The opened request gives its own feedback.
         val opened = (currentSheet.value as? Sheet.Send)?.request?.key
-        if (expired.all { it.key == opened }) return
+        // Its review may have closed and said so before this.
+        if (expired.all { it.key == opened || it.key == keyToldExpired }) return
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__payment_request),
@@ -3006,8 +3019,27 @@ class AppViewModel @Inject constructor(
         if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
-        val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
-        toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
+        toastRequestRefusal(endOf(request, current), request)
+    }
+
+    /** Says why a payment's review ends, and notes a request's expiry, so that it isn't told again. */
+    private fun toastRequestRefusal(refusal: PaykitRefusal, request: PaykitIncomingRequest?) {
+        if (refusal == PaykitRefusal.EXPIRED) keyToldExpired = request?.key
+        toastPaykitRefusal(refusal, isRequest = request != null)
+    }
+
+    /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
+    private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
+        val expiresAtMs = (current ?: request).expiresAtMs
+        val isPastExpiry = expiresAtMs != null && expiresAtMs <= nowMillis()
+        return when (current?.status) {
+            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE -> PaykitRefusal.UNDER_WAY
+            PaykitIncomingRequest.Status.EXPIRED -> PaykitRefusal.EXPIRED
+            // A Billing Period past its deadline is no longer listed as due.
+            PaykitIncomingRequest.Status.UNAVAILABLE, null ->
+                if (isPastExpiry) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
+            else -> PaykitRefusal.UNAVAILABLE
+        }
     }
 
     private fun reviewedRequest(): PaykitIncomingRequest? =
@@ -3016,12 +3048,17 @@ class AppViewModel @Inject constructor(
     /** Asks where the payment goes until Paykit knows it, or closes [sheet] with the reason. */
     private suspend fun awaitDestinations(sheet: Sheet.Send, request: PaykitIncomingRequest): List<PaykitDestination>? {
         var attempt = 0
+        var logged: String? = null
         while (currentSheet.value === sheet) {
             val refusal = runSuspendCatching { paykitRequests.destinationsOf(request) }.fold(
                 onSuccess = { return it },
                 onFailure = {
                     val description = PaykitWalletService.describe(it)
-                    Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
+                    // The next tries mostly get the same answer.
+                    if (description != logged) {
+                        Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
+                        logged = description
+                    }
                     PaykitRefusal.of(paykitRequests.refusalCode(it))
                 },
             )
@@ -3032,7 +3069,7 @@ class AppViewModel @Inject constructor(
                     hideSheet()
                     if (!toastPaidRequest(current)) {
                         // It is still open, and its details may come later.
-                        toastPaykitRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal)
+                        toastRequestRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal, request)
                     }
                 }
                 // The lists may still show it as one to pay.
@@ -3756,9 +3793,9 @@ class AppViewModel @Inject constructor(
         isContactPaymentUnderWay = false
         when (attempt?.failure) {
             PaykitPaymentFailure.EARLIER_SEND_OPEN -> if (showEarlierOnchainSend(session)) return
-            // The prepared transaction costs more than the review showed.
+            // The prepared transaction costs more than the review showed, as with other coins than it was shown for.
             PaykitPaymentFailure.FEE_CHANGED -> if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) {
-                refreshOnchainSendIfNeeded()?.join()
+                refreshOnchainSendIfNeeded { dropAutoSelectedCoins() }?.join()
                 if (session == sendSession) dropFeeApproval()
                 return
             }
@@ -3888,7 +3925,7 @@ class AppViewModel @Inject constructor(
             prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment() }
             return
         }
-        toastPaykitRefusal(refusal, isRequest = payment.request != null)
+        toastRequestRefusal(refusal, payment.request)
         if (refusal == PaykitRefusal.WAITING || refusal == PaykitRefusal.CONTACT_UNCHECKED) return offerReviewAgain()
         hideSheet()
     }
@@ -3907,10 +3944,11 @@ class AppViewModel @Inject constructor(
         } else {
             _sendUiState.update { it.copy(isLoading = true) }
             val destinations = runSuspendCatching { paykitRequests.destinationsOf(request) }.getOrElse {
-                Logger.warn("Failed to read where a payment request is paid now", it, context = TAG)
+                val description = PaykitWalletService.describe(it)
+                Logger.warn("Failed to read where a payment request is paid now: '$description'", it, context = TAG)
                 if (session == sendSession) {
                     hideSheet()
-                    toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)))
+                    toastRequestRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)), request)
                 }
                 return false
             }
@@ -6427,8 +6465,17 @@ class AppViewModel @Inject constructor(
                 description = it,
             )
         }
+        // "Subscribed" is shown only for the first payment itself, not for another one that blocked it.
+        val requestKey = activeContactPayment?.request?.key
+        val paysRequest = previous != null && requestKey != null && paykitSavingsRetry.paysFor(previous) == requestKey
         if (previous != null && session == sendSession) {
-            _sendUiState.update { it.copy(address = previous.address, amount = previous.amountSats) }
+            _sendUiState.update {
+                it.copy(
+                    address = previous.address,
+                    amount = previous.amountSats,
+                    isInitialSubscriptionPayment = it.isInitialSubscriptionPayment && paysRequest,
+                )
+            }
         }
         showUnresolvedOnchainSend(
             session = session,
@@ -7197,11 +7244,13 @@ class AppViewModel @Inject constructor(
         if (!isSendSheetShownOrPending() || confirmedSendSession == sendSession) return
         // A hardware wallet's send does not depend on the Savings sync
         if (_sendUiState.value.hardwareWalletId != null) return
-        refreshOnchainSendIfNeeded {
-            // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
-            if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
-            _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
-        }
+        refreshOnchainSendIfNeeded { dropAutoSelectedCoins() }
+    }
+
+    /** Coins picked automatically before a sync may be gone after it, so they are picked again. The user's stay. */
+    private suspend fun dropAutoSelectedCoins() {
+        if (!settingsStore.data.first().coinSelectAuto) return
+        _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
     }
 
     /** Recheck the max sendable, reselect utxos for current amount & speed, then refresh fees using updated utxos */

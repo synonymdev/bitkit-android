@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.PubkySwapRouteQuote
 import kotlinx.serialization.Serializable
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.ext.debitSat
+import to.bitkit.ext.isSameAddress
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
 import to.bitkit.repositories.OnchainSendInput
@@ -249,7 +250,8 @@ class PaykitSpendingOnchain(
             throw it
         }
         val holdHash = holds.paymentHash(payment.invoice)
-        val matches = payment.deliveredSat == sats && payment.destinationAddress == address && holdHash != null
+        val matches = payment.deliveredSat == sats && payment.destinationAddress.isSameAddress(address) &&
+            holdHash != null
         if (!matches) {
             swaps.dropFailedSwap(payment.swapId)
             noteNotSent(attemptId)
@@ -299,7 +301,8 @@ class PaykitSpendingOnchain(
             Logger.warn("Pubky Swaps answered '${route::class.simpleName}', not a swap route", context = TAG)
             return null
         }
-        if (quote.deliveredSat != sats || quote.endpoint.value != endpoint.value || quote.debitSat < sats) {
+        val paysEndpoint = quote.endpoint.value.isSameAddress(endpoint.value)
+        if (quote.deliveredSat != sats || !paysEndpoint || quote.debitSat < sats) {
             Logger.warn("Pubky Swaps quote does not match the payment, dropped", context = TAG)
             return null
         }

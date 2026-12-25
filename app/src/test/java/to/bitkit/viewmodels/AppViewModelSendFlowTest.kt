@@ -374,6 +374,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val adoptedSourceLost = MutableStateFlow(false)
     private val contactImportFailure = MutableStateFlow<Throwable?>(null)
     private val requestChanges = MutableSharedFlow<Unit>()
     private val expiredRequests = MutableSharedFlow<List<PaykitIncomingRequest>>()
@@ -802,7 +803,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.adoptedSourceLost).thenReturn(adoptedSourceLost)
         whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
@@ -9479,6 +9480,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment on review closes once its wallet is wiped or its identity is gone`() = test {
+        val endings = listOf<() -> Unit>({ adoptedSourceLost.value = true }, { wipeState.value = WipeState.Running })
+        for (end in endings) {
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+
+            end()
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+        }
+    }
+
+    @Test
     fun `backgrounding a blocked app does not reread an unavailable keychain`() = test {
         settingsData.value = SettingsData(isPinEnabled = true)
         advanceUntilIdle()
@@ -15562,7 +15578,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val ends = listOf(
             PaykitIncomingRequest.Status.EXPIRED to "PaymentRequestExpiredToast",
             PaykitIncomingRequest.Status.CANCELLED to "PaymentRequestUnavailableToast",
-            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestUnavailableToast",
+            PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestPendingToast",
             // As by another phone or app of the user.
             PaykitIncomingRequest.Status.PAID to "AllowanceRequestPaidToast",
             // No longer listed at all.
@@ -15599,6 +15615,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.currentSheet.value, "$status")
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
         }
+    }
+
+    @Test
+    fun `a billing period past its deadline closes its review as expired`() = test {
+        val bolt11 = "lnbcrt1pastdeadline"
+        val request = firstPeriod().copy(expiresAtMs = 1)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(request, lightningDestination(bolt11))
+        // Its subscription lists it as due no more, after its deadline.
+        val subscription = request.copy(period = null, expiresAtMs = null)
+        whenever { paykitRequests.recurringRequests() }.thenReturn(listOf(subscription))
+        clearInvocations(toastManager)
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        // The presenter reports the same expiry, here after the review closed.
+        expiredRequests.emit(listOf(request))
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    @Test
+    fun `a review whose payment is being sent stays open past the request's expiry`() = test {
+        val bolt11 = "lnbcrt1sending"
+        val request = incomingRequest()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        openRequest(request, lightningDestination(bolt11))
+        val answer = CompletableDeferred<PaykitPayment>()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+        val expired = request.copy(status = PaykitIncomingRequest.Status.EXPIRED, expiresAtMs = 1)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(expired))
+        clearInvocations(toastManager)
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
@@ -16036,10 +16098,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         period: PaykitIncomingRequest,
         vararg shown: PaykitDestination,
         spendable: ULong = 100_000u,
+        savings: ULong = 0u,
     ) {
         shown.filter { it.rail == PaykitMethodAttempt.Rail.LIGHTNING }
             .forEach { stubLightningScan(bolt11 = it.payload, amountSats = 2_000u) }
-        balanceState.value = BalanceState(maxSendLightningSats = spendable)
+        balanceState.value = BalanceState(maxSendLightningSats = spendable, maxSendOnchainSats = savings)
         lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         whenever { paykitRequests.payPeriod(any(), any(), any(), any()) }
             .thenReturn(PaykitPayment(PAID, paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")))
@@ -17446,8 +17509,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused("deadline_passed"), null))
+        clearInvocations(toastManager)
         assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed))
         assertNull(sut.currentSheet.value)
+        // The presenter reports the same expiry, which the review told.
+        expiredRequests.emit(listOf(incomingRequest(PaykitBitcoin.amount(20_000u))))
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }
 
     @Test
@@ -17741,6 +17809,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only the first payment itself may end as subscribed once an earlier savings payment is shown`() = test {
+        val period = firstPeriod()
+        val earlier = OnchainSendAttempt(
+            walletId = WalletScope.default,
+            attemptId = "earlier",
+            requestId = null,
+            orderId = null,
+            address = REGTEST_ADDRESS,
+            amountSats = 7_000u,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1u,
+            isTransfer = false,
+            channelId = null,
+            tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+            txid = "ab".repeat(32),
+            candidateTxids = listOf("ab".repeat(32)),
+        )
+        for ((paysFor, isSubscribedShown) in listOf(null to false, period.key to true)) {
+            whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(null)
+            whenever { paykitSavingsRetry.paysFor(earlier) }.thenReturn(paysFor)
+            openFirstPayment(period, onchainDestination(2_000u), spendable = 0u, savings = 100_000u)
+            assertTrue(sut.sendUiState.value.isInitialSubscriptionPayment)
+            whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(earlier)
+
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                // The earlier payment is what Send shows now.
+                val effect = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+                assertEquals("ab".repeat(32), effect.paymentHash)
+            }
+
+            assertEquals(isSubscribedShown, sut.sendUiState.value.isInitialSubscriptionPayment, "$paysFor")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `coins the user picked for a request are the only ones it is paid with`() = test {
         val picked = SpendableUtxo(OutPoint("bb".repeat(32), 3u), 40_000u)
         settingsData.value = settingsData.value.copy(coinSelectAuto = false)
@@ -17781,6 +17889,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val plan = paidPlan()
         assertEquals(listOf(coin.outpoint), plan.coins)
         assertEquals(shown?.toULong(), plan.savingsFeeCapSats)
+    }
+
+    @Test
+    fun `a request whose fee rose with other coins is reviewed at theirs unless the user picked the old ones`() = test {
+        val coin = SpendableUtxo(OutPoint("aa".repeat(32), 1u), 50_000u)
+        val other = SpendableUtxo(OutPoint("cc".repeat(32), 0u), 60_000u)
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN).copy(failure = PaykitPaymentFailure.FEE_CHANGED)
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(coin, other)))
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+            .doSuspendableAnswer {
+                val coins = it.getArgument<List<SpendableUtxo>?>(3)
+                Result.success(if (coins == listOf(other)) 300uL else 100uL)
+            }
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((isAuto, reviewed, feeSats) in listOf(Triple(true, other, 300L), Triple(false, coin, 100L))) {
+            settingsData.value = settingsData.value.copy(coinSelectAuto = isAuto)
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(coin))
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            setSendState(sut.sendUiState.value.copy(selectedUtxos = persistentListOf(coin)))
+            // Another phone spent the coin before the swipe.
+            whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(other))
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+
+            confirmCurrentPayment()
+
+            verifyBlocking(paykitRequests) { payReviewedRequest() }
+            assertEquals<List<SpendableUtxo>?>(listOf(reviewed), sut.sendUiState.value.selectedUtxos)
+            assertEquals(feeSats, sut.sendUiState.value.onchainFeeUi.sats)
+            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            sut.hideSheet()
+            clearInvocations(paykitRequests)
+        }
     }
 
     @Test
@@ -18706,6 +18847,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(testPublicKey, sut.openingContact.value)
 
         sut.cancelContactPaymentOpening()
+        details.complete(listOf(onchainDestination(1u)))
+        advanceUntilIdle()
+
+        assertNull(sut.openingContact.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact's payment still opening is dropped once its identity is gone`() = test {
+        val details = CompletableDeferred<List<PaykitDestination>>()
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { details.await() }
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        adoptedSourceLost.value = true
+        advanceUntilIdle()
         details.complete(listOf(onchainDestination(1u)))
         advanceUntilIdle()
 

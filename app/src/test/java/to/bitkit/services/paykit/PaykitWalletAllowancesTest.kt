@@ -72,14 +72,14 @@ class PaykitWalletAllowancesTest {
         onBlocking { allowanceResume(any()) } doReturn AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD)
     }
     private var openWallet: NativeWallet? = wallet
-    private var canWrite = true
+
+    /** Runs at each read of the file while nothing was written. */
+    private var onEmptyRead: () -> Unit = {}
     private val journal by lazy {
         PaykitAllowanceJournal(
-            PaykitJsonFile(
-                File(folder.root, "allowances.json"),
-                PaykitAllowanceState.serializer(),
-                canWrite = { canWrite },
-            ) { PaykitAllowanceState() },
+            PaykitJsonFile(File(folder.root, "allowances.json"), PaykitAllowanceState.serializer()) {
+                PaykitAllowanceState().also { onEmptyRead() }
+            },
         )
     }
     private val keychain = memoryKeychain()
@@ -292,7 +292,7 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED)))
         sut.refresh()
         requestsOf = { setOf("open") }
-        canWrite = false
+        failWrites()
         assertTrue(sut.accept(RECORD.toHex()).isFailure)
 
         whenever(wallet.allowances())
@@ -302,6 +302,32 @@ class PaykitWalletAllowancesTest {
 
         verify(wallet, never()).acceptExecutableAllowance(any(), any())
         verify(wallet, never()).confirmAllowanceExecutor(any(), any())
+    }
+
+    @Test
+    fun `what one wallet notes never reaches the file of the next one`() = runTest {
+        val next = mock<NativeWallet> { onBlocking { allowances() } doReturn allowanceList() }
+        suspend fun whileNextOpens(view: AllowanceView, call: suspend () -> Unit) {
+            onEmptyRead = {}
+            openWallet = wallet
+            whenever(wallet.allowances()).thenReturn(allowanceList(view))
+            sut.refresh()
+            // It opens as the call reads the file, before it writes.
+            onEmptyRead = { openWallet = next }
+            call()
+            assertFalse(File(folder.root, "allowances.json").exists())
+        }
+        requestsOf = { setOf("open") }
+
+        whileNextOpens(allowance(AllowanceStatus.PROPOSED)) { assertTrue(sut.accept(RECORD.toHex()).isFailure) }
+        whileNextOpens(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)) {
+            assertTrue(sut.resumeAutomaticPayments(sut.paused).isFailure)
+        }
+        whileNextOpens(offer()) { sut.afterReceive(wallet) }
+
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        verify(wallet, never()).confirmAllowanceExecutor(any(), any())
+        verify(wallet, never()).acceptAllowance(any())
     }
 
     @Test
@@ -650,7 +676,7 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `an offer isn't accepted while its mark can't be saved`() = runTest {
-        canWrite = false
+        failWrites()
         whenever(wallet.allowances()).thenReturn(allowanceList(offer()))
 
         sut.afterReceive(wallet)
@@ -764,7 +790,6 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
         sut.afterReceive(wallet)
         assertEquals(listOf(read.copy(isReadyToPay = false)), sut.entries.value)
-        assertEquals(setOf(read.counterparty), sut.activeCounterparties())
 
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
         sut.afterReceive(wallet)
@@ -777,17 +802,27 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a contact who was gone is forgotten once no allowance with them is left`() = runTest {
-        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 2 }))
-        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L)) }
+    fun `a contact who was gone is forgotten once the feed was read and no allowance with them is left`() = runTest {
+        val (other, goneAgain) = listOf(2, 3).map { seed ->
+            checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { seed.toByte() }))
+        }
+        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L, goneAgain to 1L)) }
+        val before = sut.onReading()
+        journal.update { it.copy(goneAtMs = it.goneAtMs + (goneAgain to 2L)) }
+        val noted = journal.load().goneAtMs
 
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
-        sut.refresh()
-        assertEquals(setOf(CONTACT, other), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(noted, journal.load().goneAtMs)
 
+        // A screen reads the list at any time, and a read of the feed can end before it brought all there is.
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         sut.refresh()
-        assertEquals(setOf(CONTACT), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet)
+        assertEquals(noted, journal.load().goneAtMs)
+
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(mapOf(CONTACT to 1L, goneAgain to 2L), journal.load().goneAtMs)
     }
 
     @Test
@@ -859,6 +894,21 @@ class PaykitWalletAllowancesTest {
 
             assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
         }
+    }
+
+    @Test
+    fun `an allowance goes on after the server lost the account and it started again`() = runTest {
+        val accountUnknown = mock<WalletFailure> { on { code() } doReturn "dispatch_not_found" }
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        doThrow(WalletException.Permanent(accountUnknown)).doReturn(Unit)
+            .whenever(wallet).resumeAllowanceExecutor(any())
+        sut.afterReceive(wallet)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, times(2)).resumeAllowanceExecutor(RECORD)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
     }
 
     @Test
@@ -1002,24 +1052,6 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `an allowance that runs or is still offered keeps its counterparty`() = runTest {
-        val counterparty = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 })
-        val offered = allowance(AllowanceStatus.PROPOSED)
-        listOf(
-            allowance(AllowanceStatus.ACCEPTED) to true,
-            allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true) to true,
-            offered.copy(proposedHere = true) to true,
-            offered to false,
-            allowance(AllowanceStatus.REJECTED) to false,
-            allowance(AllowanceStatus.ENDED) to false,
-        ).forEach { (view, isActive) ->
-            whenever(wallet.allowances()).thenReturn(allowanceList(view))
-
-            assertEquals(setOfNotNull(counterparty.takeIf { isActive }), sut.activeCounterparties(), "${view.status}")
-        }
-    }
-
-    @Test
     fun `an executor that needs confirming can still be ended`() {
         val view = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)
         val allowance = checkNotNull(PaykitAllowance.from(view))
@@ -1157,6 +1189,9 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.resumeAllowanceExecutor(any())).doSuspendableAnswer { if (isHeld()) throw held }
         whenever(wallet.allowanceResume(any())).doSuspendableAnswer { resume() }
     }
+
+    /** Nothing can be saved any more, as on a full disk. */
+    private fun failWrites() = assertTrue(File(folder.root, "allowances.json.tmp").mkdir())
 
     private fun offer() = allowance(AllowanceStatus.PROPOSED).copy(role = AllowanceRole.ALLOWEE)
 

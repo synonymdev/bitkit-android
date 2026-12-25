@@ -340,9 +340,9 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
 
 /** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute) {
-    leaveSendApproval()
     // QuickPay that is shown takes the next payment itself.
     if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    leaveSendApproval()
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
 }
@@ -356,6 +356,8 @@ private fun NavController.leavePayableScreens() {
 }
 
 private fun NavController.leaveSendApproval() {
+    // An error goes with its send, and so does an approval it covers.
+    if (currentDestination?.hasRoute<SendRoute.Error>() == true) popBackStack()
     val shown = currentDestination ?: return
     when {
         // Every other Savings payment waits for as long as a pending one asks for an approval.

@@ -2,11 +2,13 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
+import com.synonym.paykit.NativeWallet
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.services.paykit.PaykitAccountLoss.State
@@ -137,15 +139,16 @@ class PaykitAccountLossTest : BaseUnitTest() {
 
     @Test
     fun `the records count as reconciled for the account's present generation only, also after a restart`() = test {
-        assertFalse(sut.isReconciled(2uL))
-        sut.onReconciled(2uL)
+        val wallet = mock<NativeWallet> { onBlocking { appId() } doReturn byteArrayOf(1, 2) }
+        assertFalse(sut.isReconciled(wallet, 2uL))
+        sut.onReconciled(wallet, 2uL)
 
         val restarted = create()
-        assertTrue(restarted.isReconciled(2uL))
-        assertFalse(restarted.isReconciled(3uL))
-        restarted.onReconciled(PaykitAccountLoss.FIRST_GENERATION)
-        assertFalse(restarted.isReconciled(PaykitAccountLoss.FIRST_GENERATION))
-        assertTrue(restarted.isReconciled(2uL))
+        assertTrue(restarted.isReconciled(wallet, 2uL))
+        assertFalse(restarted.isReconciled(wallet, 3uL))
+        restarted.onReconciled(wallet, PaykitAccountLoss.FIRST_GENERATION)
+        assertFalse(restarted.isReconciled(wallet, PaykitAccountLoss.FIRST_GENERATION))
+        assertTrue(restarted.isReconciled(wallet, 2uL))
     }
 
     private fun create(): PaykitAccountLoss {
