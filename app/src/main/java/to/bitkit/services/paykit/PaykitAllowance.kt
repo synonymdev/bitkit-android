@@ -18,6 +18,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
@@ -191,12 +192,15 @@ data class PaykitAllowanceState(
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts again only now. A new one starts with its
-     * acceptance: what its contact asked for after it can come in the same read.
+     * acceptance: what its contact asked for after it can come in the same read. One the contact accepted counts as
+     * accepted after their removal only once their clock can't have been ahead, also where it was kept as the start.
      */
     fun startOf(allowance: PaykitAllowance): Long? {
         val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
         val goneAt = goneAtMs[allowance.counterparty] ?: return start
-        return start?.takeIf { it > goneAt }
+        val isByTheirClock = allowance.isProposedByMe && start == allowance.acceptedAtMs
+        val aheadMs = if (isByTheirClock) CLOCK_TOLERANCE.inWholeMilliseconds else 0L
+        return start?.takeIf { it > goneAt + aheadMs }
     }
 
     /** Whether [allowance] started and goes on, see [startOf]. */
@@ -205,6 +209,11 @@ data class PaykitAllowanceState(
 
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })
+
+    private companion object {
+        /** How far ahead of this phone's clock Paykit lets a contact's be. */
+        val CLOCK_TOLERANCE = 5.minutes
+    }
 }
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */

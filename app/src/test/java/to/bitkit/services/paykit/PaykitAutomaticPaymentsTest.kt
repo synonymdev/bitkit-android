@@ -444,7 +444,7 @@ class PaykitAutomaticPaymentsTest {
         entries.value = emptyList()
         startPaying()
         sut.noteGone(listOf(PAYEE))
-        nowMs += MINUTE
+        nowMs += 6 * MINUTE
         entries.value = listOf(allowance(acceptedAtMs = nowMs))
         nowMs += MINUTE
         val request = receive(1)
@@ -452,6 +452,27 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `an acceptance the contact's clock can have put after their removal starts over`() = runTest {
+        entries.value = emptyList()
+        startPaying()
+        sut.noteGone(listOf(PAYEE))
+        entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
+        val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+
+        assertStartsOver(request)
+    }
+
+    @Test
+    fun `a start kept from the contact's clock, ahead of their removal, starts over`() = runTest {
+        entries.value = listOf(allowance(acceptedAtMs = nowMs + 4 * MINUTE))
+        startPaying()
+        val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        sut.noteGone(listOf(PAYEE))
+
+        assertStartsOver(request)
     }
 
     @Test
@@ -2022,6 +2043,19 @@ class PaykitAutomaticPaymentsTest {
         val request = shown(key)
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, request.status)
         assertFalse(request.awaitsAutomaticPayment)
+    }
+
+    /** The Allowance leaves the [open] request to the user, and pays one that comes later. */
+    private suspend fun assertStartsOver(open: String) {
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(open)
+
+        nowMs += 5 * MINUTE
+        val later = receive(2)
+        sut.afterReceive()
+        assertEquals(listOf(later), paid.map { it.first })
     }
 
     /** Another contact's Allowance starts to pay, so the ones that pay aren't the same any more. */
