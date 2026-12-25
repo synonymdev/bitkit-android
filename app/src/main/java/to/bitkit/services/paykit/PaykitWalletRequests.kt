@@ -2593,7 +2593,7 @@ interface PaykitOutcomeEffects {
     suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)
 }
 
-sealed class PaykitRequestsError(message: String) : AppError(message) {
+sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
     class Unavailable : PaykitRequestsError("The payment request can't be paid any more")
@@ -2603,7 +2603,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
-    class NotUpToDate : PaykitRequestsError("The wallet couldn't read everything that waits for it")
+    class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 

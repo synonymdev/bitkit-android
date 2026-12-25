@@ -4465,7 +4465,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
         runningWallet()
 
-        assertFailsWith<WalletException.RetryLater> { sut.requireDeletableProfile() }
+        val error = assertFailsWith<PaykitRequestsError.NotUpToDate> { sut.requireDeletableProfile() }
+        assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is WalletException.RetryLater })
         for (end in PaykitFeedReadEnd.entries - PaykitFeedReadEnd.COMPLETE) {
             read = { end }
             assertFailsWith<PaykitRequestsError.NotUpToDate>("$end") { sut.requireDeletableProfile() }
@@ -4536,7 +4537,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runWallet(wallet)
         advanceTimeBy(1.seconds)
 
-        assertFailsWith<WalletException.NeedsUser> { service.requireDeletableProfile() }
+        assertFailsWith<PaykitRequestsError.NotUpToDate> { service.requireDeletableProfile() }
         advanceTimeBy(1.seconds)
 
         verify(requests, never()).activeSubscriptions()

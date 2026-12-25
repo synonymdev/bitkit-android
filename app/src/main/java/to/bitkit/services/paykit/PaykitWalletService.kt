@@ -1383,8 +1383,8 @@ class PaykitWalletService @Inject constructor(
     /**
      * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
      * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
-     * that can't be read to its end refuses too. Only where no read can end any more does what the wallet holds decide,
-     * as once Pubky Ring removed the app.
+     * that can't be read to its end refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that.
+     * Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
      */
     suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
         whileOpen {
@@ -1399,13 +1399,13 @@ class PaykitWalletService @Inject constructor(
             if (error != null && isRemoved(error) && ringPubky() == null) {
                 // An identity made in Bitkit gets a new app, which reads on, once the feed finds the removal too.
                 feedReads.trySend(Unit)
-                throw error
+                throw PaykitRequestsError.NotUpToDate(error)
             }
             val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
             val isAppGone = error != null && isRemoved(error)
             // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
             if (!isUpToDate && !isAppGone && wallet.accountLoss() == null) {
-                throw error ?: PaykitRequestsError.NotUpToDate()
+                throw PaykitRequestsError.NotUpToDate(error)
             }
             requireNoActiveSubscription()
         }
