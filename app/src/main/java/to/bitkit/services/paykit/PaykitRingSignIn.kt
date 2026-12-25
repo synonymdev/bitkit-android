@@ -289,12 +289,15 @@ class PaykitRingSignIn<W>(
         return try {
             steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
         } catch (error: WalletException) {
-            if (error is WalletException.EnrollmentUnavailable || PaykitStoreReplacement.isUnreadable(error)) {
+            if (error.endsApproval()) {
                 end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
             }
             throw error
         }
     }
+
+    private fun WalletException.endsApproval() =
+        this is WalletException.EnrollmentUnavailable || PaykitStoreReplacement.isUnreadable(this)
 
     // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.
     private fun installing(nonce: String) = object : PaykitEnrollmentStateStore by enrollmentStore {
