@@ -2545,6 +2545,7 @@ class SparkRepoTest : BaseUnitTest() {
             note = "",
             contact = "pubkycontact",
             swapProvider = swapProvider,
+            isWalletOpen = { true },
             beforeSubmit = {},
             onTxid = {},
         )

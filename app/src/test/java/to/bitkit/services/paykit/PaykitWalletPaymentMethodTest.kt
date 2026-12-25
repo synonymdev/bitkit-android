@@ -762,6 +762,7 @@ class PaykitWalletPaymentMethodTest {
             assertEquals(MethodOutcome.Failed, method(usdt).payment(payment.attemptId), payment.attemptId)
         }
         assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
+        assertEquals(listOf(false, false), rails.onchainStarts, "from savings and a hardware wallet")
     }
 
     @Test
@@ -2543,6 +2544,9 @@ class PaykitWalletPaymentMethodTest {
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
         var onchainSends = 0
+
+        /** Whether the wallet of each on-chain payment was still open as it started. */
+        val onchainStarts = mutableListOf<Boolean>()
         var onchainSent: Triple<String, ULong, UInt>? = null
         var onchainTxidBeforeError = true
         var onchainSpending: Pair<Boolean, ULong?>? = null
@@ -2625,10 +2629,12 @@ class PaykitWalletPaymentMethodTest {
             savings: PaykitSavingsChoice,
             payee: String?,
             swapProvider: String?,
+            isWalletOpen: () -> Boolean,
             beforeSubmit: () -> Unit,
             onTxid: suspend (String) -> Unit,
         ): String {
             beforeCheck()
+            onchainStarts += isWalletOpen()
             beforeSubmit()
             onOnchainSend()
             onchainSends++
@@ -2647,9 +2653,11 @@ class PaykitWalletPaymentMethodTest {
             sats: ULong,
             transaction: PaykitSignedTransaction,
             attemptId: String,
+            isWalletOpen: () -> Boolean,
             beforeSubmit: () -> Unit,
         ): String {
             beforeCheck()
+            onchainStarts += isWalletOpen()
             beforeSubmit()
             signedSends += transaction
             signedError?.let { throw it }

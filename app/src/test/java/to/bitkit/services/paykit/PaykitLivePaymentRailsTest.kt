@@ -1705,6 +1705,26 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an on-chain send doesn't start from any balance once its wallet closed`() = runTest {
+        val spark = mock<SparkRepo>()
+        whenever(spark.canWithdraw(any())).thenReturn(true)
+        whenever(spark.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        val store = sendsStore()
+        val sut = rails(mock(), spark = spark, store = store)
+
+        for (viaSpending in listOf(true, false)) {
+            assertFailsWith<PaykitRailNotSent>("$viaSpending") {
+                sut.sendOnchain(ADDRESS, 1_000uL, 1u, viaSpending, null, ATTEMPT, "", isWalletOpen = { false }) {}
+            }
+        }
+        assertFailsWith<PaykitRailNotSent> {
+            sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT, isWalletOpen = { false })
+        }
+
+        assertEquals("{}", store.file("").readText())
+    }
+
+    @Test
     fun `a savings send in doubt that outlasts its wallet leaves nothing in the next one's file`() = runTest {
         val store = sendsStore()
         val sends = store.file("")

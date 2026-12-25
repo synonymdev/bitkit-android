@@ -605,6 +605,7 @@ class PaykitLivePaymentRails @Inject constructor(
         savings: PaykitSavingsChoice,
         payee: String?,
         swapProvider: String?,
+        isWalletOpen: () -> Boolean,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -618,13 +619,14 @@ class PaykitLivePaymentRails @Inject constructor(
                 tags = savings.tags,
                 contact = payee,
                 swapProvider = swapProvider,
+                isWalletOpen = isWalletOpen,
                 beforeSubmit = beforeSubmit,
                 onTxid = onTxid,
             )
         }
         // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
         // restart finds the send; only a refusal marks it never sent.
-        spending.beginSavingsSend(attemptId, address, sats)
+        spending.beginSavingsSend(attemptId, address, sats, isWalletOpen)
         var isPrepared = false
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
@@ -692,10 +694,11 @@ class PaykitLivePaymentRails @Inject constructor(
         sats: ULong,
         transaction: PaykitSignedTransaction,
         attemptId: String,
+        isWalletOpen: () -> Boolean,
         beforeSubmit: () -> Unit,
     ): String {
         if (!transaction.pays(address, sats)) throw PaykitRailNotSent("signed transaction pays something else")
-        val mayBeOut = spending.beginSignedSend(attemptId, address, sats, transaction.txid)
+        val mayBeOut = spending.beginSignedSend(attemptId, address, sats, transaction.txid, isWalletOpen)
         var isHandedOver = false
         trezorRepo.get().broadcastRawTxAtBoundary(transaction.bytes, paymentDeadlineAt = null) {
             beforeSubmit()

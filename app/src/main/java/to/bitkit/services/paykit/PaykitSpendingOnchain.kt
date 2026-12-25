@@ -143,8 +143,9 @@ class PaykitSpendingOnchain(
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid: by a swap of [swapProvider], or
      * by a Spark withdrawal without one, as the user reviewed it and never another way. [note] is what a swap's row
      * shows, [tags] are those of the activity and [contact] is whom it pays. No swap goes out while an earlier
-     * withdrawal to them may still arrive. [beforeSubmit] runs right before money leaves; when it throws,
-     * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
+     * withdrawal to them may still arrive, and nothing does once [isWalletOpen] is false as the send starts.
+     * [beforeSubmit] runs right before money leaves; when it throws, nothing is sent and this throws the same. Throws
+     * [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun send(
@@ -156,6 +157,7 @@ class PaykitSpendingOnchain(
         tags: List<String> = emptyList(),
         contact: String? = null,
         swapProvider: String? = null,
+        isWalletOpen: () -> Boolean,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -165,14 +167,35 @@ class PaykitSpendingOnchain(
             }
             // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
             val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
-            return sendThroughSpark(address, sats, maxDebitSats, attemptId, tags, contact, beforeSubmit, onTxid)
+            return sendThroughSpark(
+                address = address,
+                sats = sats,
+                maxDebitSats = maxDebitSats,
+                attemptId = attemptId,
+                tags = tags,
+                contact = contact,
+                isWalletOpen = isWalletOpen,
+                beforeSubmit = beforeSubmit,
+                onTxid = onTxid,
+            )
         }
         if (isSettlingHere(address, contact)) {
             throw PaykitRailNotSent("spark withdrawal settling", PaykitPaymentFailure.WITHDRAWAL_SETTLING)
         }
         // Asked here too, so no provider commits a swap for a payment that can't be made any more.
         beforeSubmit()
-        return sendThroughSwap(address, sats, swapProvider, maxFeeSats, attemptId, note, tags, beforeSubmit, onTxid)
+        return sendThroughSwap(
+            address = address,
+            sats = sats,
+            provider = swapProvider,
+            maxFeeSats = maxFeeSats,
+            attemptId = attemptId,
+            note = note,
+            tags = tags,
+            isWalletOpen = isWalletOpen,
+            beforeSubmit = beforeSubmit,
+            onTxid = onTxid,
+        )
     }
 
     @Suppress("LongParameterList")
@@ -183,13 +206,15 @@ class PaykitSpendingOnchain(
         attemptId: String,
         tags: List<String>,
         contact: String?,
+        isWalletOpen: () -> Boolean,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
-        begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids))
+        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids)
+        begin(attemptId, record, isWalletOpen)
         var refusal: Throwable? = null
         val sent = sparkRepo.withdraw(
             address = address,
@@ -233,6 +258,7 @@ class PaykitSpendingOnchain(
         attemptId: String,
         note: String,
         tags: List<String>,
+        isWalletOpen: () -> Boolean,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -242,7 +268,7 @@ class PaykitSpendingOnchain(
         }
         // Saved before a provider is asked, and given its swap right before the hold invoice is paid. Only that payment
         // makes the provider fund the swap, so a send stopped before it, also after the commit, sent nothing.
-        begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now()))
+        begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now()), isWalletOpen)
         val (payment, swapFeeSats) = runSuspendCatching {
             commitSwap(PaykitEndpoint(identifier, address), sats, provider, maxFeeSats)
         }.getOrElse {
@@ -393,21 +419,33 @@ class PaykitSpendingOnchain(
         return PaykitRailOnchainStatus.Failed
     }
 
-    /** Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't. */
-    fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = begin(
+    /**
+     * Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't, as once
+     * [isWalletOpen] is false.
+     */
+    fun beginSavingsSend(attemptId: String, address: String, sats: ULong, isWalletOpen: () -> Boolean) = begin(
         attemptId,
         PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, address, sats, now()),
+        isWalletOpen,
     )
 
     /**
      * Saves the send of the transaction [txid] a hardware wallet signed, before it goes out. Returns whether that
      * transaction may have gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with
-     * another one, as it is only ever made with one, and [PaykitRailNotSent] when it can't save.
+     * another one, as it is only ever made with one, and [PaykitRailNotSent] when it can't save, as once [isWalletOpen]
+     * is false.
      */
-    fun beginSignedSend(attemptId: String, address: String, sats: ULong, txid: String): Boolean {
+    fun beginSignedSend(
+        attemptId: String,
+        address: String,
+        sats: ULong,
+        txid: String,
+        isWalletOpen: () -> Boolean,
+    ): Boolean {
         val earlier = runCatching { sends.send(attemptId) }.getOrElse { throw PaykitRailInDoubt() }
         if (earlier == null) {
-            begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now()))
+            val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now())
+            begin(attemptId, record, isWalletOpen)
             return false
         }
         val candidate = earlier.candidateTxid ?: txid
@@ -474,8 +512,8 @@ class PaykitSpendingOnchain(
         .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
         .getOrDefault(false)
 
-    private fun begin(attemptId: String, send: PaykitRailOnchainSend) {
-        runCatching { sends.begin(attemptId, send) }.onFailure { throw PaykitRailNotSent(UNAVAILABLE) }
+    private fun begin(attemptId: String, send: PaykitRailOnchainSend, isWalletOpen: () -> Boolean) {
+        runCatching { sends.begin(attemptId, send, isWalletOpen) }.onFailure { throw PaykitRailNotSent(UNAVAILABLE) }
     }
 
     // Throws also when nothing is kept of the send any more, so it stops.
@@ -541,11 +579,12 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
     }
 
     /**
-     * Saves [send] as the attempt [attemptId] begins it. Nothing later adds one: a send can outlast its wallet, and the
-     * file be the next one's by then.
+     * Saves [send] as the attempt [attemptId] begins it, or throws once its wallet isn't open any more, as
+     * [isWalletOpen] says. Nothing later adds one: a send can outlast its wallet, and the file be the next one's by
+     * then.
      */
-    fun begin(attemptId: String, send: PaykitRailOnchainSend) {
-        synchronized(lock) { file.update { it + (attemptId to send) } }
+    fun begin(attemptId: String, send: PaykitRailOnchainSend, isWalletOpen: () -> Boolean) {
+        synchronized(lock) { file.update(isWalletOpen) { it + (attemptId to send) } }
     }
 
     /** Saves what [change] makes of the send of [attemptId]. False, with nothing saved, when none is kept. */
