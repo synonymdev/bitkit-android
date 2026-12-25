@@ -321,10 +321,12 @@ class PaykitLeftRecordsTest {
     @Test
     fun `what can't be kept for the user stays put away until it can`() = runTest {
         val alice = app(ALICE, "0102")
-        val key = PaykitIncomingRequest.key(RequestId(PAYEE, ByteArray(32) { 9 }))
         enroll(alice)
         orders.save(listOf(request("sent")))
-        requests.journal.begin(attempt("request", key))
+        for ((id, seed) in listOf("first" to 8, "second" to 9)) {
+            val key = PaykitIncomingRequest.key(RequestId(PAYEE, ByteArray(32) { seed.toByte() }))
+            requests.journal.begin(attempt(id, key))
+        }
         switch(alice, app(BOB, "0304"))
         storeDirectory.deleteRecursively()
         openStore()
@@ -332,17 +334,17 @@ class PaykitLeftRecordsTest {
         doAnswer { write() }.whenever(automaticPayments).keepForUser(any(), any())
 
         assertFailsWith<IOException> { sut.bringBack(app(ALICE, "0506")) }
-        assertEquals(listOf("request"), checks.all().map { it.attemptId })
+        assertEquals(listOf("first", "second"), checks.all().map { it.attemptId }, "Every warning comes first")
 
-        checks.clear("request")
+        checks.clear("first")
         write = {}
         sut.bringBack(app(ALICE, "0506"))
-        assertEquals(listOf("request"), checks.all().map { it.attemptId })
+        assertEquals(listOf("first", "second"), checks.all().map { it.attemptId })
         assertEquals(setOf("sent"), statuses().keys)
 
-        checks.clear("request")
+        checks.clear("first")
         sut.bringBack(app(ALICE, "0506"))
-        assertEquals(emptyList(), checks.all())
+        assertEquals(listOf("second"), checks.all().map { it.attemptId })
     }
 
     @Test
