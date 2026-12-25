@@ -8,7 +8,9 @@ sign-out. Checking the remote files needs remote storage access beyond the UI jo
 
 Profile deletion deletes every contact, deletes the pubky.app profile (not for a
 Ring identity) and the Bitkit profile copy, then signs out. Bitkit's Paykit data stays on the phone,
-so the same identity signs in again without a new enrollment.
+so the same identity signs in again without a new enrollment. While another phone goes on with the
+wallet, nothing is deleted until the user taps Use This Phone, which
+`backup-restore/restored-on-another-phone.xml` checks.
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
 

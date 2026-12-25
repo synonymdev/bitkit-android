@@ -1063,13 +1063,31 @@ class PaykitWalletRequests internal constructor(
     }
 
     // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
-    // further read begins after a while.
-    private suspend fun catchUp(wallet: NativeWallet) {
+    // further read begins after a while. Answers where the last one ended.
+    private suspend fun catchUp(wallet: NativeWallet): PaykitFeedReadEnd {
         val startedAtMs = clock.nowMs()
         repeat(MAX_FEED_READS) {
-            val hasMore = readFeed(wallet) == PaykitFeedReadEnd.MORE
-            if (!hasMore || clock.nowMs() - startedAtMs >= CATCH_UP.inWholeMilliseconds) return
+            val end = readFeed(wallet)
+            val isTimeUp = clock.nowMs() - startedAtMs >= CATCH_UP.inWholeMilliseconds
+            if (end != PaykitFeedReadEnd.MORE || isTimeUp) return end
         }
+        return PaykitFeedReadEnd.MORE
+    }
+
+    /**
+     * Reads the feed of [wallet] anew, for as long as a payment the user waits for does, and answers where that ended.
+     * [activeSubscriptions] is up to date only after [PaykitFeedReadEnd.COMPLETE]: the sent requests, also one whose
+     * send ended unclear, followed their records then too, which a read alone leaves to the next pass.
+     */
+    suspend fun bringUpToDate(wallet: NativeWallet): PaykitFeedReadEnd = withContext(ioDispatcher) {
+        val end = catchUp(wallet)
+        if (end == PaykitFeedReadEnd.COMPLETE) {
+            decideUnclearSends(wallet)
+            // Before the records, so those are at least as new.
+            val decided = decidedCancels(wallet)
+            if (follow(ownActivity(wallet), wallet, decided)) notifyChanged()
+        }
+        end
     }
 
     private suspend fun paying(
@@ -2573,6 +2591,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
+    class NotUpToDate : PaykitRequestsError("The wallet couldn't read everything that waits for it")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 

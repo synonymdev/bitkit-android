@@ -23,9 +23,7 @@ const val PAUSED_TOAST = "WalletPausedToast"
 
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
-    val isPaused = generateSequence(this) { it.cause }
-        .any { it is PaykitRequestsError.WalletPaused || PaykitWalletService.isPaused(it) }
-    if (!isPaused) return null
+    if (!PaykitWalletService.isFromPause(this)) return null
     return Toast(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.subscriptions__phone_paused_title),

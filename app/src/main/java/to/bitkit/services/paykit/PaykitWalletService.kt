@@ -215,6 +215,10 @@ class PaykitWalletService @Inject constructor(
         fun isPaused(error: Throwable): Boolean =
             error is WalletException.Recovery && error.failure.code() == PAUSED_CODE
 
+        /** Whether [error] comes from a refusal of Paykit or this app because another phone goes on with the wallet. */
+        fun isFromPause(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.any { it is PaykitRequestsError.WalletPaused || isPaused(it) }
+
         /** Whether [error] says that the server doesn't know the account, which it then lost with all it had of it. */
         fun isAccountUnknown(error: Throwable): Boolean =
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
@@ -499,6 +503,11 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var isOpenRefused = false
 
+    // Whether it found that another app or device signs for the identity, which lasts. That the signer has to be
+    // restored first doesn't say so: its ID can still come with the wallet backup.
+    @Volatile
+    private var isSignedElsewhere = false
+
     /**
      * Whether the closed wallet of [publicKey] was set up here and may open again, so nobody knows now what it holds. A
      * key store that can't be read fails the caller.
@@ -507,11 +516,50 @@ class PaykitWalletService @Inject constructor(
         KeychainPaykitEnrollmentStateStore(keychain, json).load()
             ?.takeIf { it.isFor(publicKey) && !it.isRemoved }?.appId != null
 
+    /**
+     * Whether this phone, whose wallet of [publicKey] is closed, has one or may still get one, so nobody knows what it
+     * holds. One that was set up here counts whatever keeps it closed, also Paykit's switch. Where none was, as on a
+     * phone just restored, none can come with Paykit switched off, once another app signs, or without a key that signs,
+     * for a Ring identity the one Pubky Ring shares. Ring's approval brings one too, and only that does after Ring
+     * removed the app. A build without payments or a Dispatch has none. A key store or backup that can't be read fails
+     * the caller.
+     */
+    suspend fun mayHoldWallet(publicKey: String): Boolean =
+        mayHoldWallet(publicKey, PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun mayHoldWallet(
+        publicKey: String,
+        paymentsAvailable: Boolean,
+        dispatchOrigin: String?,
+    ): Boolean = withContext(ioDispatcher) {
+        if (!paymentsAvailable || dispatchOrigin == null) return@withContext false
+        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(publicKey) }
+        // Until the app after a removed one is installed, the marker names the removed one.
+        val wasSetUp = state?.appId != null || state?.removedAppId != null
+        // Switched off, none opens that could tell what it holds, and none is set up.
+        if (!settingsStore.isPaykitSwitchOn.first()) return@withContext wasSetUp
+        val ringPubky = ringPubky()
+        if (isRemovedByRing(ringPubky)) return@withContext false
+        when {
+            state?.appId != null || ringPubky != null && ringSignIn.isApprovedFor(publicKey) -> true
+            // Bitkit enrolls the app after a removed one by itself.
+            ringPubky == null && wasSetUp -> true
+            // With the key Ring shares, a start sets the wallet up without asking Ring.
+            ringPubky != null && identityKey() == null -> false
+            ringPubky == null && keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
+            !isSignedElsewhere -> true
+            // An app this wallet had before, here or on another phone, goes on while another one signs.
+            else -> loadStoreBackup(peer(publicKey)) != null
+        }
+    }
+
     private val _isPaused = MutableStateFlow(false)
 
     /**
      * Whether the wallet was restored on another phone, which goes on with it. This one then pays, sends, backs up and
-     * withdraws nothing until the user goes on here with [useThisPhone]. It stays so while the wallet is closed.
+     * withdraws nothing until the user goes on here with [useThisPhone]. It stays so while the wallet is closed, also
+     * with Paykit switched off, until the sign-in ends.
      */
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
 
@@ -652,6 +700,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
         isOpenRefused = false
+        isSignedElsewhere = false
         var failure: Throwable? = null
         var isOvertaken = false
         try {
@@ -665,6 +714,8 @@ class PaykitWalletService @Inject constructor(
                 val isUnreached = failure?.let { couldNotReach(it) } == true
                 askedToWait = failure?.walletFailure()?.retryAfterMs()?.toLong()?.milliseconds ?: Duration.ZERO
                 isOpenRefused = signer != null || failure != null && !isUnreached
+                // One that only took the answer of another start leaves what that one found.
+                if (signer == null || failure != null) isSignedElsewhere = failure is WalletException.NotSigner
                 // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
                 _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
             }
@@ -1330,6 +1381,37 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
+     * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
+     * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
+     * that can't be read to its end refuses too. Only where no read can end any more does what the wallet holds decide,
+     * as once Pubky Ring removed the app.
+     */
+    suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
+            requireStillOpen(wallet)
+            val error = read.exceptionOrNull()
+            if (checkPause(wallet) || error != null && isPaused(error)) {
+                onPaused(wallet)
+                throw PaykitRequestsError.WalletPaused()
+            }
+            if (error != null && isRemoved(error) && ringPubky() == null) {
+                // An identity made in Bitkit gets a new app, which reads on, once the feed finds the removal too.
+                feedReads.trySend(Unit)
+                throw error
+            }
+            val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
+            val isAppGone = error != null && isRemoved(error)
+            // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
+            if (!isUpToDate && !isAppGone && wallet.accountLoss() == null) {
+                throw error ?: PaykitRequestsError.NotUpToDate()
+            }
+            requireNoActiveSubscription()
+        }
+    }
+
+    /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
      * until the user adds it back. It is not blocked, so a request it sent before can still be paid. Refused while a
      * subscription or Allowance runs with it.
@@ -1387,7 +1469,10 @@ class PaykitWalletService @Inject constructor(
         if (nativeWallet !== wallet) throw PaykitWalletClosedError()
     }
 
-    /** Withdraws the public endpoints before a profile deletion, with a wallet open or not, as in 3.2.0. */
+    /**
+     * Withdraws the public endpoints before a profile deletion, with a wallet open or not, as in 3.2.0. That another
+     * phone goes on with the wallet, which this can be what finds, shows in [isPaused] afterwards.
+     */
     suspend fun withdrawPublicEndpoints() {
         withTimeoutOrNull(WITHDRAW_TIMEOUT) {
             mutex.withLock { withdrawLocked(withdraw = ::takeDownEndpoints) }
@@ -1430,13 +1515,17 @@ class PaykitWalletService @Inject constructor(
     /**
      * The identity's sign-in ended, also as Pubky Ring removed Bitkit, or the user turned Paykit off: the contacts'
      * payment lists and the public endpoints are withdrawn, then the wallet shuts down. Where the server lost the
-     * account, the next open finds that again.
+     * account, the next open finds that again. That another phone goes on with the wallet stays known until the sign-in
+     * ends, so the next identity never counts as paused.
      */
     suspend fun close() {
         identityEnds.incrementAndGet()
+        // As this begins: the next identity can sign in before the wallet is closed.
+        val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
         stop {
             closeLocked()
             accountLoss.reset()
+            if (hasSignInEnded) _isPaused.update { false }
         }
     }
 
@@ -1573,16 +1662,11 @@ class PaykitWalletService @Inject constructor(
             forgetOffer()
             return Withdrawal(mayBePaused = isPaused.value)
         }
-        if (wallet === nativeWallet) {
-            withdraw(wallet)
-            // Its first write after an open may be what finds the other phone.
-            return Withdrawal(mayBePaused(wallet))
-        }
+        if (wallet === nativeWallet) return Withdrawal(withdrawFrom(wallet, withdraw))
         withdrawingWallet = wallet
         var hasLeft = false
         val mayBePaused = try {
-            withdraw(wallet)
-            mayBePaused(wallet)
+            withdrawFrom(wallet, withdraw)
         } finally {
             withdrawingWallet = null
             withContext(NonCancellable) {
@@ -1592,6 +1676,15 @@ class PaykitWalletService @Inject constructor(
             }
         }
         return Withdrawal(mayBePaused, hasLeft)
+    }
+
+    // Whether another phone may go on with [wallet]. Its first write after an open may be what finds that phone, and is
+    // then refused, so the pause is noted before the failure goes on to the caller.
+    private suspend fun withdrawFrom(wallet: NativeWallet, withdraw: suspend (NativeWallet) -> Unit): Boolean {
+        val withdrawal = runSuspendCatching { withdraw(wallet) }
+        val mayBePaused = mayBePaused(wallet)
+        withdrawal.onFailure { if (isPaused(it)) _isPaused.update { true } }.getOrThrow()
+        return mayBePaused
     }
 
     private suspend fun mayBePaused(wallet: NativeWallet): Boolean =
