@@ -3514,6 +3514,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
         whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
         assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
         verifyBlocking(pubkyService) { ensureDispatchSession("ring_secret") }
 
@@ -3622,6 +3623,7 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val ringPubky = stubManagedByRing()
         whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
         clearInvocations(pubkyService)
         assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
         verifyBlocking(pubkyService) { importSession("test_secret") }
