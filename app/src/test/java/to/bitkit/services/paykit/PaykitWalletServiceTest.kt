@@ -10,6 +10,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
 import com.synonym.paykit.EndpointSource
@@ -32,6 +33,7 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
@@ -3918,9 +3920,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         readOnce(wallet)
 
         inOrder(automaticPayments) {
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = true) }
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = false) }
-            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, hasBegunSince = true) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = false) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+        }
+    }
+
+    @Test
+    fun `an allowance may start only after a read that brought all that others sent`() = test {
+        val wallet = mock<NativeWallet>()
+        val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
+        val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
+        fun brought(vararg events: WalletEventData) =
+            report(events = events.map { WalletEvent(byteArrayOf(1), emptyList(), it) })
+        val reads = listOf(
+            brought() to true,
+            brought(kept) to true,
+            brought(deferred) to false,
+            brought(deferred, kept) to false,
+            report(scopeKeysAwaited = true) to false,
+            report(certificateRefused = mock()) to false,
+        )
+        stubReads(wallet, ArrayDeque(reads.map { it.first }))
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+
+        for ((_, mayStart) in reads) {
+            clearInvocations(automaticPayments)
+            readOnce(wallet)
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = mayStart) }
         }
     }
 
@@ -6614,7 +6641,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = before) }
-        verifyBlocking(allowances, times(3)) {
+        verifyBlocking(allowances, times(PaykitFeedReadEnd.entries.size - 1)) {
             afterReceive(wallet, null, isAtEnd = true, gone = PaykitGoneContacts())
         }
     }
@@ -7521,12 +7548,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sequence: ULong = 0uL,
         generation: ULong = 1uL,
         stopped: Boolean = false,
+        certificateRefused: PaymentRefusal? = null,
+        scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.generation } doReturn generation
         on { this.stopped } doReturn stopped
         on { this.sequence } doReturn sequence
         on { this.more } doReturn more
         on { this.recordsUnlisted } doReturn recordsUnlisted
+        on { this.certificateRefused } doReturn certificateRefused
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
         on { this.events } doReturn events
     }
 

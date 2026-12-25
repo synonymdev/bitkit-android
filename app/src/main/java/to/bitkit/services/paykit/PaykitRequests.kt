@@ -564,10 +564,16 @@ enum class PaykitFeedReadEnd {
 
     /** Something else still waits, so what the wallet's records lack may yet come. */
     INCOMPLETE,
+
+    /** All that others sent is there, but something this wallet kept isn't sent yet, as to a contact out of reach. */
+    UNSENT,
     ;
 
     /** Whether what Paykit kept to send later was sent or refused for good by then. */
     val hasSentAll: Boolean get() = this == COMPLETE || this == DEFERRED
+
+    /** Whether all that others sent is there, so no request from before can still come. */
+    val hasReceivedAll: Boolean get() = this == COMPLETE || this == UNSENT
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
@@ -577,10 +583,11 @@ enum class PaykitFeedReadEnd {
             }
             val isDeferred = events.any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
             return when {
-                // Entries a refused certificate holds back aren't in the records either.
+                // Entries a refused certificate or a missing key holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                report.recordsUnlisted != null || report.scopeKeysAwaited || isDeferred && keepsBatches -> INCOMPLETE
+                keepsBatches -> UNSENT
                 isDeferred -> DEFERRED
                 else -> COMPLETE
             }

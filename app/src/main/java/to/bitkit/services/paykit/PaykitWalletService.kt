@@ -2760,7 +2760,8 @@ class PaykitWalletService @Inject constructor(
         // Paykit pays nothing before its records are listed, as after an enrollment.
         if (!read.isListed) return
         // Another read can have begun since this one, before an Allowance seen now was there.
-        automaticPayments.get().onReceived(read.isAtEnd, hasBegunSince = read.number > allowancesSeenAt)
+        val hasBegunSince = read.number > allowancesSeenAt
+        automaticPayments.get().onReceived(read.isAtEnd, mayStart = read.end.hasReceivedAll && hasBegunSince)
         allowancesSeenAt = readsBegun.get()
     }
 

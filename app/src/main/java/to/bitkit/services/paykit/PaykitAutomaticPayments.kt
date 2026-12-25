@@ -237,6 +237,11 @@ class PaykitAutomaticPayments internal constructor(
     // there. Only used under [reviewMutex].
     private var unstarted = emptySet<String>()
 
+    // The new Allowances [startNew] read the feed for in vain. They wait for the feed's next read that brings all, as
+    // another one of their own would only find the same.
+    @Volatile
+    private var heldBack = emptySet<String>()
+
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
@@ -273,14 +278,15 @@ class PaykitAutomaticPayments internal constructor(
      * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
      * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
      * read to its end, as the payee can cancel a request further on in it. A feed that stopped may not get there, so
-     * what an Allowance would pay is shown once it waited long enough. [hasBegunSince] tells whether the read began
-     * after the last one was looked at here.
+     * what an Allowance would pay is shown once it waited long enough. [mayStart] tells whether the read brought all
+     * that others sent, and began after the last one was looked at here.
      */
-    suspend fun onReceived(isAtEnd: Boolean, hasBegunSince: Boolean) {
+    suspend fun onReceived(isAtEnd: Boolean, mayStart: Boolean) {
         withContext(ioDispatcher) {
             logged {
                 reviewMutex.withLock {
-                    review(if (isAtEnd && hasBegunSince) unstarted else emptySet())
+                    if (mayStart) heldBack = emptySet()
+                    review(if (mayStart) unstarted else emptySet())
                     val found = findUnstarted()
                     unstarted = found.ids
                     // The next read can be a push wake's, which looks at none of them.
@@ -313,7 +319,10 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun startNew(wallet: NativeWallet): List<PaykitAllowance> {
         val (paying, new) = reviewMutex.withLock { review() to findUnstarted().startable(wallet).ids }
         if (new.isEmpty() || !requests().isSynced) return paying
-        if (!requests().readToEnd(wallet)) return paying.also { awaitEnd(coveringAllowances()) }
+        if (heldBack.containsAll(new) || !requests().readToEnd(wallet)) {
+            heldBack = new
+            return paying.also { awaitEnd(coveringAllowances()) }
+        }
         return reviewMutex.withLock { review(starting = new) }
     }
 
