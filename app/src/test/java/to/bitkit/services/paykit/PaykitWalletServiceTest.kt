@@ -3417,6 +3417,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
         verify(requests).onAppRemoved("0102", wallet)
+        verify(requests).forgetActions()
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
         verify(store, never()).delete()
     }

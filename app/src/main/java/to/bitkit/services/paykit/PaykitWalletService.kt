@@ -2760,6 +2760,7 @@ class PaykitWalletService @Inject constructor(
         val pubky = ringPubky()?.takeIf { state.isFor(it) }
         if (state.isRestoredUnread || pubky == null) {
             if (!state.isRestoredUnread) stateStore.save(state.removed())
+            requests.get().forgetActions()
             Logger.warn("Closed a Paykit wallet to enroll anew, as its app was removed", context = TAG)
             // Not awaited: the shutdown waits for the feed, which ends with this.
             scope.launch {
