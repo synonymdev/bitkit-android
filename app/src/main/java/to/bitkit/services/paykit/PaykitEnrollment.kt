@@ -263,8 +263,8 @@ class PaykitSdkEnrollmentSteps(
 
 /**
  * Self-enrollment with the user's identity key (Paykit FFI README, "Enroll with the user's identity key"). Pay only,
- * with no extensions, so `paykit_prune` is never requested. Every step is idempotent for the same reference and auth
- * values, so a kill at any step resumes by running the steps again.
+ * with no extensions. Every step is idempotent for the same reference and auth values, so a kill at any step resumes by
+ * running the steps again.
  */
 class PaykitEnrollmentFlow<W>(
     private val steps: PaykitEnrollmentSteps<W>,
