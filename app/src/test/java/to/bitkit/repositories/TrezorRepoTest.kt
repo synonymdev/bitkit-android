@@ -2132,6 +2132,40 @@ class TrezorRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `connect should wait for a stale session disconnect in flight`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+
+        // bitkit-core holds a disconnect until the device's running operation ends, and then cancels every connect
+        val staleDisconnect = launch { sut.disconnectStaleSession(DEVICE_ID) }
+        disconnecting.await()
+        val connect = async { sut.connectKnownDevice(otherDeviceId) }
+        runCurrent()
+
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
+
+        disconnected.complete(Unit)
+        staleDisconnect.join()
+
+        assertTrue(connect.await().isSuccess)
+        verify(trezorService).connect(eq(otherDeviceId), any())
+        assertEquals(otherDeviceId, sut.state.value.connectedDeviceId())
+    }
+
+    @Test
     fun `disconnectStaleSession should close transport when core disconnect fails`() = test {
         whenever(trezorService.disconnect()).thenThrow(RuntimeException("disconnect failed"))
         sut = createSut()

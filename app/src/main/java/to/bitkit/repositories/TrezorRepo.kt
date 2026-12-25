@@ -146,6 +146,7 @@ class TrezorRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
+    private val staleDisconnects = MutableStateFlow(0)
 
     @Volatile
     private var transportReconnectJob: Job? = null
@@ -1521,18 +1522,23 @@ class TrezorRepo @Inject constructor(
             if (connectedId != null && connectedId != deviceId) {
                 return@withContext Result.success(Unit)
             }
-            val result = runSuspendCatching {
-                try {
-                    trezorService.disconnect()
-                } finally {
-                    disconnectTransportDevice(deviceId)
+            staleDisconnects.update { it + 1 }
+            try {
+                val result = runSuspendCatching {
+                    try {
+                        trezorService.disconnect()
+                    } finally {
+                        disconnectTransportDevice(deviceId)
+                    }
                 }
+                    .onFailure {
+                        Logger.warn("Failed to disconnect stale Trezor session for '$deviceId'", it, context = TAG)
+                    }
+                _state.update { it.copy(connected = null) }
+                result
+            } finally {
+                staleDisconnects.update { it - 1 }
             }
-                .onFailure {
-                    Logger.warn("Failed to disconnect stale Trezor session for '$deviceId'", it, context = TAG)
-                }
-            _state.update { it.copy(connected = null) }
-            result
         }
     }
 
@@ -1547,10 +1553,16 @@ class TrezorRepo @Inject constructor(
         deviceId: String,
         selection: WalletSelection,
         requestUsbPermission: Boolean,
-    ) = if (requestUsbPermission) {
-        trezorService.connect(deviceId, selection)
-    } else {
-        trezorService.connect(deviceId, selection, requestUsbPermission = false)
+    ): TrezorFeatures {
+        // bitkit-core's disconnect cancels every connect in flight. A stale-session disconnect asked for before this
+        // connect can still be waiting in bitkit-core behind the old device's operation, and would then cancel this
+        // connect as if the user had. So this connect starts after those disconnects are through.
+        staleDisconnects.first { it == 0 }
+        return if (requestUsbPermission) {
+            trezorService.connect(deviceId, selection)
+        } else {
+            trezorService.connect(deviceId, selection, requestUsbPermission = false)
+        }
     }
 
     private fun logCredentialFileState(deviceId: String, label: String) {
