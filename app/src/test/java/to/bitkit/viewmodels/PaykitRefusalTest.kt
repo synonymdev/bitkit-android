@@ -7,7 +7,8 @@ import kotlin.test.assertEquals
 class PaykitRefusalTest {
     @Test
     fun `a payment paykit can't make yet waits instead of ending as refused`() {
-        for (code in listOf("waiting_for_list", "client_not_now", "value_awaits_key")) {
+        val codes = listOf("waiting_for_list", "waiting_for_list_clock_behind", "client_not_now", "value_awaits_key")
+        for (code in codes) {
             for (isRequest in listOf(true, false)) {
                 assertEquals(PaykitRefusal.WAITING, PaykitRefusal.of(code, isRequest), code)
             }

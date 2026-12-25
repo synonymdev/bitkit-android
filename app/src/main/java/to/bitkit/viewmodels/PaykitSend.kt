@@ -242,7 +242,7 @@ internal enum class PaykitRefusal(
 
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
-            "waiting_for_list", "records_unlisted", "records_not_listed", "read_again",
+            "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again",
             "call_again", "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
 
