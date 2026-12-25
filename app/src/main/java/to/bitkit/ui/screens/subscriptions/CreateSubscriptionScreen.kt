@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.subscriptions
 
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -115,6 +116,7 @@ fun CreateSubscriptionSheet(
     viewModel: CreateSubscriptionViewModel = hiltViewModel(),
     amountInputViewModel: AmountInputViewModel = hiltViewModel(key = "SubscriptionAmount"),
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
+    isClosing: Boolean = false,
 ) {
     val context = LocalContext.current
     val currencies = LocalCurrencies.current
@@ -137,6 +139,8 @@ fun CreateSubscriptionSheet(
     val change = { update: () -> Unit -> if (!uiState.isCreating) update() }
 
     LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
+    // A proposal being sent is left as the sheet begins to close, and not only once it is off screen.
+    LaunchedEffect(isClosing) { if (isClosing) viewModel.leaveProposal() }
     LaunchedEffect(uiState.created?.id) {
         if (uiState.created != null) step = SubscriptionCreationStep.Sent
     }
@@ -454,6 +458,8 @@ internal fun SubscriptionRecipient(
     onExpirationChange: (PaymentRequestExpiration) -> Unit,
     onPropose: () -> Unit,
 ) {
+    // The system's Back leaves a proposal being sent just as the button does.
+    BackHandler(enabled = isCreating, onBack = onBack)
     PaymentRequestRecipientContent(
         targets = targets,
         targetsStatus = targetsStatus,
