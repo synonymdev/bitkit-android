@@ -377,7 +377,7 @@ class PaykitWalletAllowances internal constructor(
         if (allowance.isAllower) {
             // What is open stays the user's. Noted before, as what comes once the acceptance is out is paid.
             val earlier = requestsOf(allowance.counterparty)
-            journal.update { it.copy(manualRequests = it.manualRequests + earlier) }
+            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
             sending { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
             sending { wallet.acceptAllowance(id.fromHex()) }
@@ -402,7 +402,7 @@ class PaykitWalletAllowances internal constructor(
         if (paused.any { it.wallet !== wallet }) throw PaykitWalletClosedError()
         // Each of them starts to pay anew, so the requests that came until now stay the user's.
         val ids = paused.map { it.view.record.toHex() }.toSet()
-        runCatching { journal.update { it.withStopped(ids) } }.onFailure {
+        runCatching { journal.update({ this.wallet() === wallet }) { it.withStopped(ids) } }.onFailure {
             Logger.warn("Failed to keep that allowances start to pay anew", it, context = TAG)
             throw PaykitAllowanceError.Unavailable
         }
@@ -524,7 +524,9 @@ class PaykitWalletAllowances internal constructor(
     private suspend fun acceptOffer(offer: PaykitAllowance, wallet: NativeWallet) {
         // Marked before the accept, or one that goes through as the app stops would never be announced.
         runSuspendCatching {
-            journal.update { it.copy(unannouncedOffers = it.unannouncedOffers + offer.id) }
+            journal.update({ this.wallet() === wallet }) {
+                it.copy(unannouncedOffers = it.unannouncedOffers + offer.id)
+            }
             sending(isRepeated = true) { wallet.acceptAllowance(offer.id.fromHex()) }
         }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
