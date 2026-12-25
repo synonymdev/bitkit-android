@@ -113,8 +113,8 @@ class SubscriptionSheetTest {
         show(SubscriptionRoute.Review(proposal.key))
         swipe()
 
+        // Nothing is drawn again between the two.
         isClosing = true
-        composeRule.waitForIdle()
         answer.complete(Unit)
         composeRule.waitForIdle()
 
@@ -321,7 +321,7 @@ class SubscriptionSheetTest {
         initialRoute = route,
         onClose = { closed++ },
         onPay = { opened += it },
-        isClosing = isClosing,
+        isClosing = { isClosing },
         requestNotifications = {},
     )
 
