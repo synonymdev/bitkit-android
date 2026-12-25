@@ -4474,6 +4474,16 @@ class PubkyRepo @Inject constructor(
      * can arrive after any look at the wallet's contacts.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
+        // Before they are noted, as the wallet still has them until the removal arrives.
+        paykitWalletService.onDeletionBegins()
+        try {
+            noteAndDelete(signIn, publicKeys, delete)
+        } finally {
+            paykitWalletService.onDeletionEnded()
+        }
+    }
+
+    private suspend fun noteAndDelete(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
         var noted = emptySet<String>()
         updateStoreWhile(signIn) {
@@ -4482,8 +4492,9 @@ class PubkyRepo @Inject constructor(
         }
         // Once the sign-in ended nothing was noted.
         requireCurrent(signIn)
-        // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too.
-        if (noted.isNotEmpty()) notifyBackupStateChanged()
+        // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too. Also one
+        // known as deleted here already: another phone that saved them again since made the last backup without them.
+        notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
             if (it.leavesMessage()) throw it
             val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())

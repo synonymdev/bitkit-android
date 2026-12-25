@@ -5455,12 +5455,85 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.deleteProfile().isFailure)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
 
-        // Another try that can't go before it takes none off the list, so the backup has it already.
-        error = WalletException.NotSent(plain)
-        val notedVersion = sut.backupStateVersion.value
+        // Another try takes none off the list. The backup can come from a phone that saved them again meanwhile.
+        for (refusal in listOf(WalletException.NotSent(plain), WalletException.OutcomeUnknown(kept))) {
+            error = refusal
+            val notedVersion = sut.backupStateVersion.value
+            assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+            assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+            assertEquals(notedVersion + 1, sut.backupStateVersion.value)
+        }
+    }
+
+    @Test
+    fun `a contact deleted twice at once stays known as deleted when only the first deletion fails`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val answer = CompletableDeferred<Unit>()
+        var removals = 0
+        whenever(paykitWalletService.deleteContact(any())).doSuspendableAnswer {
+            if (++removals > 1) return@doSuspendableAnswer
+            answer.await()
+            throw TestAppError("Wallet busy")
+        }
+
+        val first = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        val second = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        assertEquals(1, removals)
+        answer.complete(Unit)
+
+        assertTrue(first.await().isFailure)
+        assertTrue(second.await().isSuccess)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
+    }
+
+    @Test
+    fun `a deletion is under way from before it is noted until it ended, also when it failed`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val steps = mutableListOf<Pair<String, Set<String>>>()
+        fun step(name: String) {
+            steps += name to store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        }
+        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins()
+        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded()
+        var error: Throwable? = TestAppError("Wallet busy")
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer {
+            step("removes")
+            error?.let { throw it }
+        }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            step("removes all")
+            throw TestAppError("Wallet busy")
+        }
+
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
-        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
-        assertEquals(notedVersion, sut.backupStateVersion.value)
+        assertTrue(sut.deleteProfile().isFailure)
+        error = null
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        val none = emptySet<String>()
+        val noted = setOf(VALID_CONTACT_KEY_A)
+        assertEquals(
+            listOf(
+                "begins" to none,
+                "removes" to noted,
+                "ended" to none,
+                "begins" to none,
+                "removes all" to noted,
+                "ended" to none,
+                "begins" to none,
+                "removes" to noted,
+                "ended" to noted,
+            ),
+            steps,
+        )
     }
 
     @Test

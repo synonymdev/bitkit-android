@@ -248,6 +248,9 @@ class PaykitWalletStore internal constructor(
         openStore = null
     }
 
+    /** Runs [block] under the lock a deletion takes, so the files next to the store stay as they are for all of it. */
+    fun <T> withFiles(block: () -> T): T = synchronized(filesLock) { block() }
+
     /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */
     fun writeFile(block: () -> Unit) = synchronized(filesLock) {
         check(exists) { "Failed to write next to a deleted Paykit store" }

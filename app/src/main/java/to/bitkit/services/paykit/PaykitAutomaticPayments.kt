@@ -88,8 +88,10 @@ class PaykitAutomaticPayments internal constructor(
     private val deletedContacts: suspend (NativeWallet) -> Set<String>,
     /** The contacts of the wallet, as its allow list was last read for their payment lists. */
     private val contacts: suspend (NativeWallet) -> List<String>,
-    /** Whether Paykit may still keep the removal of a contact, which it sends with whatever goes out next. */
-    private val hasKeptRemoval: () -> Boolean,
+    /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
+    private val hasPendingRemoval: () -> Boolean,
+    /** The contacts of the wallet as the server has them now. */
+    private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -173,7 +175,8 @@ class PaykitAutomaticPayments internal constructor(
             pubkyStore.data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()
         },
         contacts = { contactLists.get().contacts(it) },
-        hasKeptRemoval = { contactLists.get().hasKeptRemoval() },
+        hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
+        contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -364,21 +367,32 @@ class PaykitAutomaticPayments internal constructor(
      * Whether this wallet may pay [publicKey] by itself: it admits them, and they are no contact the user deleted.
      * Admitting alone doesn't tell, as a message to a deleted contact, such as the proof of a payment by hand, makes
      * the wallet admit them again. Nor do the [deletedContacts]: with those of other phones added they can name one
-     * saved again since, whom the allow list shows as a contact. It is asked about such a one only, and read from the
-     * server rarely. This fails when it can't be read: nothing is paid then, and no Allowance counts as stopped.
+     * saved again since, whom the allow list shows as a contact. It is asked about such a one only, and as last read,
+     * see [mayPayNow]. This fails when it can't be read: nothing is paid then, and no Allowance counts as stopped.
      */
-    private suspend fun NativeWallet.mayPay(publicKey: String): Boolean {
+    private suspend fun NativeWallet.mayPay(
+        publicKey: String,
+        readContacts: suspend (NativeWallet) -> List<String> = contacts,
+    ): Boolean {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return false
         // The deleted ones after it, as the user can delete them while the wallet answers.
-        return admits(peer) && (publicKey !in deletedContacts(this) || publicKey in contacts(this))
+        return admits(peer) && (publicKey !in deletedContacts(this) || publicKey in readContacts(this))
     }
 
     /**
-     * Whether [publicKey] was deleted and Paykit may still keep the removal. The allow list has them until then, and a
-     * payment to them would send the removal first, then pay somebody who is no contact any more.
+     * [mayPay] right before a payment or a decision for good, once no removal is awaited. The server is asked about a
+     * deleted contact then, as another phone or app of the user can have removed them since the allow list was read.
+     */
+    private suspend fun NativeWallet.mayPayNow(publicKey: String): Boolean =
+        mayPay(publicKey, contactsNow) && !awaitsRemoval(publicKey)
+
+    /**
+     * Whether [publicKey] was deleted and the removal is under way, or Paykit may still keep it. The allow list has
+     * them until then, and a payment to them would go out with the removal, or right after it, to somebody who is no
+     * contact any more.
      */
     private suspend fun NativeWallet.awaitsRemoval(publicKey: String): Boolean =
-        publicKey in deletedContacts(this) && hasKeptRemoval()
+        publicKey in deletedContacts(this) && hasPendingRemoval()
 
     // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
     private val PaykitAllowance.wasAccepted: Boolean
@@ -572,14 +586,19 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet()?.run { mayPay(allowance.counterparty) && !awaitsRemoval(allowance.counterparty) } == true &&
-            isAppOnScreen.first()
+            wallet()?.mayPayNow(allowance.counterparty) == true && isAppOnScreen.first()
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
     private suspend fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         // Its contact can be removed while the request is looked at again, or was deleted and the removal is to come.
-        if (wallet()?.run { mayPay(request.payee) && !awaitsRemoval(request.payee) } != true) return
+        // When that can't be told now, the next pass decides, and this one goes on with the other requests.
+        val isContact = runSuspendCatching { wallet()?.mayPayNow(request.payee) }.getOrElse {
+            val description = PaykitWalletService.describe(it)
+            Logger.warn("Failed to tell whether a request is from a contact: '$description'", context = TAG)
+            return
+        }
+        if (isContact != true) return
         // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
         val isTold = isEnabled.first()
         settle(request)
@@ -587,15 +606,19 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private fun settle(request: PaykitIncomingRequest) {
-        leaveToUser(request.key)
+        // The pass that settles it ends before the next wallet opens.
+        leaveToUser(request.key, journal.canWrite)
         requests().notifyChanged()
     }
 
-    /** Never tries the request with the key [key] again, also after a restart. */
-    fun leaveToUser(key: String) {
+    /**
+     * Never tries the request with the key [key] again, also after a restart unless [canWrite] says no, as after its
+     * wallet closed: the file can be the next identity's by then.
+     */
+    fun leaveToUser(key: String, canWrite: () -> Boolean) {
         settled += key
         waitingSince -= key
-        runCatching { journal.update { it.copy(manualRequests = it.manualRequests + key) } }
+        runCatching { journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) } }
             .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
     }
 

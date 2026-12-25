@@ -1,11 +1,14 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
+import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PaymentDecision
@@ -40,6 +43,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -55,10 +59,15 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.App
+import to.bitkit.CurrentActivity
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
@@ -90,6 +99,9 @@ class PaykitAutomaticPaymentsTest {
     private val received = mutableListOf<OneTimeRequest>()
     private var leftOut = 0uL
     private var openWallet: () -> NativeWallet? = { nativeWallet }
+
+    /** Whether the wallet of the next identity is the open one. */
+    private var isNextOpen = false
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
@@ -112,7 +124,7 @@ class PaykitAutomaticPaymentsTest {
     private var isAdmitted = true
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
-    private var isRemovalKept = false
+    private var isRemovalPending = false
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
@@ -121,10 +133,7 @@ class PaykitAutomaticPaymentsTest {
             WalletException.NeedsUser(failure("identity_unconfirmed")),
             WalletException.NotSent(failure("no_destination")),
             WalletException.NotSent(failure("unsupported_endpoint")),
-            WalletException.RetryLater(failure("identity_unavailable")),
             WalletException.RetryLater(failure("being_handled_by_other_wallet")),
-            WalletException.RetryLater(failure("transport")),
-            WalletException.OutcomeUnknown(failure("transport_no_answer")),
         )
     }
     private val journal by lazy {
@@ -148,6 +157,11 @@ class PaykitAutomaticPaymentsTest {
         override val becameReady = MutableSharedFlow<Unit>()
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = sats <= funds
+    }
+
+    @After
+    fun tearDown() {
+        App.currentActivity = null
     }
 
     @Before
@@ -495,7 +509,7 @@ class PaykitAutomaticPaymentsTest {
     fun `a deleted contact isn't paid while Paykit still keeps a removal, and only they wait for it`() = runTest {
         val events = events()
         startPaying()
-        isRemovalKept = true
+        isRemovalPending = true
         val first = receive(1)
         sut.afterReceive()
         assertEquals(listOf(first), paid.map { it.first })
@@ -511,7 +525,7 @@ class PaykitAutomaticPaymentsTest {
         assertAwaited(second)
 
         // They had been saved again, so the wallet still has them once all that was kept went out.
-        isRemovalKept = false
+        isRemovalPending = false
         sut.afterReceive()
         assertEquals(listOf(first, second), paid.map { it.first })
         assertEquals(emptyList(), events)
@@ -522,14 +536,14 @@ class PaykitAutomaticPaymentsTest {
         val events = events()
         startPaying()
         deleted = setOf(PAYEE)
-        isRemovalKept = true
+        isRemovalPending = true
         receive(1, sats = PER_PAYMENT + 1uL)
         repeat(2) { sut.afterReceive() }
         assertEquals(emptyList(), events)
         assertEquals(emptySet(), journal.load().manualRequests)
 
         // They had been saved again.
-        isRemovalKept = false
+        isRemovalPending = false
         sut.afterReceive()
         assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
     }
@@ -541,11 +555,11 @@ class PaykitAutomaticPaymentsTest {
         onRequests = {
             if (plans.current != null) {
                 deleted = setOf(PAYEE)
-                isRemovalKept = true
+                isRemovalPending = true
             }
         }
         sut.afterReceive()
-        assertTrue(isRemovalKept)
+        assertTrue(isRemovalPending)
         assertEquals(emptyList(), paid)
 
         onRequests = {}
@@ -554,7 +568,7 @@ class PaykitAutomaticPaymentsTest {
 
         // The removal arrives.
         readContacts = { listOf(OTHER_PAYEE) }
-        isRemovalKept = false
+        isRemovalPending = false
         sut.afterReceive()
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
@@ -606,6 +620,110 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         assertEquals(listOf(first, second), paid.map { it.first })
+    }
+
+    @Test
+    fun `right before a payment the server is asked whether a deleted contact is one, and at no other time`() =
+        runTest {
+            whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+            val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
+            var stored = PubkyStoreData()
+            var kept = emptyList<ByteArray>()
+            var asked = 0
+            val contactLists = mock<PaykitContactLists> {
+                // As last read, before another phone removed them.
+                onBlocking { contacts(any()) } doReturn listOf(PAYEE)
+                onBlocking { allowList(any()) } doAnswer {
+                    asked++
+                    AllowList(
+                        peers = kept.map { peer -> AllowedPeer(peer, kept = true, reply = null) },
+                        deny = emptyList(),
+                        flagged = emptyList(),
+                        inviteCodes = emptyList(),
+                    )
+                }
+            }
+            val lightning = mock<LightningRepo> {
+                on { lightningState } doReturn
+                    MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+                on { canSend(any()) } doReturn true
+            }
+            val sut = PaykitAutomaticPayments(
+                walletService = Lazy {
+                    mock {
+                        on { payingWallet } doReturn nativeWallet
+                        on { isReconciled(any()) } doReturn true
+                    }
+                },
+                requests = Lazy { requests },
+                allowances = allowances,
+                journal = journal,
+                lightningRepo = Lazy { lightning },
+                settingsStore = mock {
+                    on { areAllowancesEnabled } doReturn isEnabled
+                    on { allowancesEnabledAtMs } doReturn enabledAtMs
+                },
+                pubkyStore = mock { on { data } doAnswer { flowOf(stored) } },
+                contactLists = Lazy { contactLists },
+                ioDispatcher = ioDispatcher,
+            )
+            App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+            requests.onSynced()
+            sut.afterReceive()
+            nowMs += MINUTE
+            val first = receive(1)
+            sut.afterReceive()
+            assertEquals(listOf(first), paid.map { it.first })
+
+            stored = PubkyStoreData(deletedContacts = mapOf(identity to setOf(PAYEE)))
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+            assertEquals(0, asked)
+
+            val second = receive(2)
+            sut.afterReceive()
+            assertEquals(listOf(first), paid.map { it.first })
+            assertTrue(asked > 0)
+
+            kept = listOf(PAYEE_BYTES)
+            sut.afterReceive()
+            assertEquals(listOf(first, second), paid.map { it.first })
+        }
+
+    @Test
+    fun `requests wait while the server can't tell whether a deleted contact is one, and hold up no other`() = runTest {
+        var isOffline = true
+        val sut = createSut(
+            contactsNow = {
+                if (isOffline) throw WalletException.RetryLater(failure("transport"))
+                listOf(PAYEE)
+            },
+        )
+        val events = events(sut)
+        requests.onSynced()
+        sut.afterReceive()
+        entries.value = entries.value.orEmpty() + allowance().copy(id = "0404", counterparty = OTHER_PAYEE)
+        sut.afterReceive()
+        deleted = setOf(PAYEE)
+        val fitting = receive(1)
+        val overLimit = receive(2, sats = PER_PAYMENT + 1uL)
+        val ofOther = receive(3, payee = OTHER_PAYEE_BYTES)
+        suspend fun covered() = sut.covered(requests.receivedRequests(), emptySet())
+
+        sut.afterReceive()
+        assertEquals(listOf(ofOther), paid.map { it.first })
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.load().manualRequests - ofOther)
+        // Shown for the user to pay after a while, and still paid by itself.
+        assertEquals(setOf(fitting), covered().beingPaid)
+        nowMs += MINUTE
+        assertEquals(setOf(fitting), covered().waiting)
+
+        isOffline = false
+        sut.afterReceive()
+        assertEquals(listOf(ofOther, fitting), paid.map { it.first })
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+        assertTrue(overLimit in journal.load().manualRequests)
     }
 
     @Test
@@ -724,7 +842,7 @@ class PaykitAutomaticPaymentsTest {
         // The proposal got no answer, and was accepted before they were gone.
         doReturn(allowanceList(view())).whenever(nativeWallet).allowances()
         val gone = allowances.onReading()
-        assertEquals(setOf(PAYEE), gone.keys)
+        assertEquals(setOf(PAYEE), gone.atMs.keys)
         allowances.afterReceive(nativeWallet, gone = gone)
 
         assertStartsOver(request)
@@ -1376,6 +1494,18 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a decline Paykit kept isn't noted once its wallet closed, as the file is the next identity's`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        receive(1)
+        val kept = journal.read()
+
+        declineKept { isNextOpen = true }
+
+        assertEquals(kept, journal.read())
+    }
+
+    @Test
     fun `a request over the monthly limit stays the user's though Paykit kept its decline`() = runTest {
         startPaying()
         pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
@@ -1539,7 +1669,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a request waits while the account is lost, or its records aren't all listed yet`() = runTest {
+    fun `a request waits while the account is lost or out of reach, or its records aren't all listed yet`() = runTest {
         startPaying()
         val waits = listOf(
             "client_not_now",
@@ -1547,6 +1677,10 @@ class PaykitAutomaticPaymentsTest {
             "records_unlisted",
             "records_not_listed",
             "floor_unreadable",
+            "identity_unavailable",
+            "dispatch_unavailable",
+            "homeserver",
+            "transport",
         ).associateWith { WalletException.RetryLater(failure(it)) }
         val losses = listOf(
             "stopped",
@@ -1555,9 +1689,12 @@ class PaykitAutomaticPaymentsTest {
             "recovery_required",
             "own_recovery_required",
             "dispatch_recovery_required",
+            "dispatch_not_current",
+            "gone",
         ).associateWith { WalletException.Recovery(failure(it)) }
         val answers = mapOf(
             "dispatch_not_found" to WalletException.Permanent(failure("dispatch_not_found")),
+            "transport_no_answer" to WalletException.OutcomeUnknown(failure("transport_no_answer")),
             "dispatch_stale_generation" to WalletException.NotSent(failure("dispatch_stale_generation")),
         )
 
@@ -1617,6 +1754,81 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request refused while a server didn't answer is paid once with the next read`() = runTest {
+        startPaying()
+
+        listOf("identity_unavailable", "dispatch_unavailable").forEachIndexed { index, code ->
+            pay = { refused(WalletException.RetryLater(failure(code))) }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            assertPaidByAllowance(request)
+
+            pay = { paidResult(it) }
+            repeat(2) { sut.afterReceive() }
+            assertEquals(2, paid.count { it.first == request }, code)
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request), code)
+        }
+
+        // Whether to pay an identity nobody confirms only the user decides.
+        pay = { refused(WalletException.NeedsUser(failure("identity_unconfirmed"))) }
+        val unconfirmed = receive(3)
+        sut.afterReceive()
+        pay = { paidResult(it) }
+        repeat(2) { sut.afterReceive() }
+        assertEquals(1, paid.count { it.first == unconfirmed })
+        assertLeftToUser(unconfirmed)
+    }
+
+    @Test
+    fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
+        runTest {
+            startPaying()
+            val causes = listOf(
+                RefusalKind.DispatchUnavailable to true,
+                RefusalKind.IdentityUnavailable to true,
+                RefusalKind.WaitingForList(deviceClockBehind = false) to true,
+                RefusalKind.NotNow(NotNowKind.RecordReadOwed) to true,
+                RefusalKind.WaitingForList(deviceClockBehind = true) to false,
+                RefusalKind.NotNow(NotNowKind.EarlierWriteUnresolved) to false,
+                RefusalKind.IdentityUnconfirmed to false,
+            )
+
+            causes.forEachIndexed { index, (cause, isPassing) ->
+                val failed = refusal(RefusalKind.AttemptFailed, attempted = refusal(cause))
+                pay = { refused(WalletException.RetryLater(failure("attempt_failed", failed))) }
+                val request = receive(index + 1)
+                sut.afterReceive()
+                pay = { paidResult(it) }
+                repeat(2) { sut.afterReceive() }
+
+                assertEquals(if (isPassing) 2 else 1, paid.count { it.first == request }, "$cause")
+                if (!isPassing) assertLeftToUser(request)
+            }
+        }
+
+    @Test
+    fun `a request the user pays while it waits for a server isn't paid again`() = runTest {
+        startPaying()
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer { paidResult(it.getArgument(0)) }
+
+        listOf("identity_unavailable", "dispatch_unavailable").forEachIndexed { index, code ->
+            pay = { refused(WalletException.RetryLater(failure(code))) }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            nowMs += MINUTE
+            assertAwaited(request)
+
+            payByHand().join()
+            pay = { paidResult(it) }
+            repeat(2) { sut.afterReceive() }
+
+            assertEquals(1, paid.count { it.first == request }, code)
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request), code)
+        }
+        verify(nativeWallet, times(2)).payRequest(any(), any())
+    }
+
+    @Test
     fun `a request refused for a reason that may pass is tried once more when the allowances change`() = runTest {
         startPaying()
 
@@ -1666,7 +1878,7 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
             paid += Triple(PaykitIncomingRequest.key(id), it.getArgument(2), plans.current)
-            if (PaykitIncomingRequest.key(id) == first) throw WalletException.RetryLater(failure("transport"))
+            if (PaykitIncomingRequest.key(id) == first) throw WalletException.NotSent(failure("no_destination"))
             paidResult(id)
         }
 
@@ -2330,10 +2542,11 @@ class PaykitAutomaticPaymentsTest {
     }
 
     /** The user declines the request that came last, which Paykit keeps to send it later. */
-    private suspend fun declineKept() {
+    private suspend fun declineKept(whileSending: () -> Unit = {}) {
         val failure = failure("transport_no_answer")
         whenever(failure.keptBatch()).thenReturn(ByteArray(1))
         whenever(nativeWallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer {
+            whileSending()
             throw WalletException.OutcomeUnknown(failure)
         }
         requests.decline(received.last().id)
@@ -2344,9 +2557,9 @@ class PaykitAutomaticPaymentsTest {
         requests.onSynced()
     }
 
-    private fun TestScope.events(): List<PaykitAllowanceEvent> {
+    private fun TestScope.events(from: PaykitAutomaticPayments = sut): List<PaykitAllowanceEvent> {
         val seen = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.events.collect { seen += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it } }
         return seen
     }
 
@@ -2554,7 +2767,10 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
     )
 
-    private fun createSut(isEnabled: Flow<Boolean> = this.isEnabled) = PaykitAutomaticPayments(
+    private fun createSut(
+        isEnabled: Flow<Boolean> = this.isEnabled,
+        contactsNow: suspend (NativeWallet) -> List<String> = { readContacts() },
+    ) = PaykitAutomaticPayments(
         wallet = { openWallet() },
         requests = { requests },
         allowances = allowances,
@@ -2567,12 +2783,13 @@ class PaykitAutomaticPaymentsTest {
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
         contacts = { readContacts() },
-        hasKeptRemoval = { isRemovalKept },
+        contactsNow = contactsNow,
+        hasPendingRemoval = { isRemovalPending },
         clock = clock,
     )
 
     private fun createRequests(): PaykitWalletRequests = PaykitWalletRequests(
-        wallet = { nativeWallet },
+        wallet = { nativeWallet.takeUnless { isNextOpen } },
         orders = PaykitJsonFile(file("orders"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() },
         journal = PaykitMethodJournal(
             PaykitJsonFile(file("journal"), ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
@@ -2591,7 +2808,7 @@ class PaykitAutomaticPaymentsTest {
         ioDispatcher = Dispatchers.Unconfined,
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
-        leaveToUser = { sut.leaveToUser(it) },
+        leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

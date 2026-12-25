@@ -826,6 +826,34 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a contact who was gone isn't forgotten by a read a proposal ran beside`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val answer = CompletableDeferred<SentAllowance>()
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).doSuspendableAnswer { answer.await() }
+        val noted = mapOf(CONTACT to 1L)
+        journal.update { it.copy(goneAtMs = noted) }
+
+        val before = sut.onReading()
+        val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
+        runCurrent()
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(noted, journal.load().goneAtMs)
+
+        val meanwhile = sut.onReading()
+        answer.completeExceptionally(WalletException.OutcomeUnknown(mock()))
+        assertTrue(proposal.await().isSuccess)
+        // What follows a read can run once the next one began, which brings the proposal if it went out.
+        val next = sut.onReading()
+        for (read in listOf(before, meanwhile)) {
+            sut.afterReceive(wallet, gone = read)
+            assertEquals(noted, journal.load().goneAtMs)
+        }
+
+        sut.afterReceive(wallet, gone = next)
+        assertEquals(emptyMap(), journal.load().goneAtMs)
+    }
+
+    @Test
     fun `automatic payments stay paused while the paused allowance can't be opened`() = runTest {
         val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
         whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))

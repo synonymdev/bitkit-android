@@ -350,7 +350,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             isAppOnScreen = isAppOnScreen,
             deletedContacts = { emptySet() },
             contacts = { emptyList() },
-            hasKeptRemoval = { false },
+            hasPendingRemoval = { false },
         )
 
     private fun allowances() = PaykitWalletAllowances(

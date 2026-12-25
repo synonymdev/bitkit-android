@@ -8,6 +8,7 @@ import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeActivityList
@@ -122,7 +123,7 @@ class PaykitWalletRequests internal constructor(
     private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
         { _, _ -> PaykitCoveredRequests() },
     /** No Allowance pays the request with this key any more, also after a restart. */
-    private val leaveToUser: (String) -> Unit = {},
+    private val leaveToUser: (key: String, canWrite: () -> Boolean) -> Unit = { _, _ -> },
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -173,9 +174,11 @@ class PaykitWalletRequests internal constructor(
 
         /**
          * Refusals that say nothing of the request. A later read can lift most: the payee's payment details, or a
-         * record, haven't arrived yet. Also while the server lost the account or contradicts what it showed before, and
-         * until all records are listed after it started again. What was asked for before the loss Paykit never pays by
-         * itself then. A pause ends when the user goes on with the wallet here.
+         * record, haven't arrived yet, or a server wasn't reached or gave no answer. A payment that may have gone out
+         * is no refusal. Also while the server lost the account, which it can tell as an app that isn't current, or
+         * contradicts what it showed before, and until all records are listed after it started again. What was asked
+         * for before the loss Paykit never pays by itself then. A pause ends when the user goes on with the wallet
+         * here.
          */
         private val WAITING = setOf(
             "waiting_for_list",
@@ -186,6 +189,11 @@ class PaykitWalletRequests internal constructor(
             "records_unlisted",
             "records_not_listed",
             "floor_unreadable",
+            "identity_unavailable",
+            "dispatch_unavailable",
+            "homeserver",
+            "transport",
+            "transport_no_answer",
             "stopped",
             "alarm",
             "chain",
@@ -194,6 +202,8 @@ class PaykitWalletRequests internal constructor(
             "dispatch_recovery_required",
             "dispatch_not_found",
             "dispatch_stale_generation",
+            "dispatch_not_current",
+            "gone",
             "paused",
         )
 
@@ -338,7 +348,7 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
-        leaveToUser = { automaticPayments.get().leaveToUser(it) },
+        leaveToUser = { key, canWrite -> automaticPayments.get().leaveToUser(key, canWrite) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
@@ -959,8 +969,23 @@ class PaykitWalletRequests internal constructor(
         if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
         // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
         if (attempted?.kind() is RefusalKind.Destination) return PaykitPayResult.Refused(DESTINATION_CHANGED)
-        return refusalCode(error)?.let { PaykitPayResult.Refused(it) }
+        return refusalCode(error)?.let { PaykitPayResult.Refused(it, isPassing = attempted?.kind()?.isPassing == true) }
     }
+
+    // As the codes in [WAITING]: what an attempt failed for comes without its own.
+    private val RefusalKind.isPassing: Boolean
+        get() = when (this) {
+            is RefusalKind.DispatchUnavailable, is RefusalKind.IdentityUnavailable -> true
+            is RefusalKind.WaitingForList -> !deviceClockBehind
+            is RefusalKind.NotNow -> when (reason) {
+                is NotNowKind.RecordReadOwed, is NotNowKind.ReadAgain, is NotNowKind.ValueAwaitsKey,
+                is NotNowKind.RecordsUnlisted, is NotNowKind.RecordsNotListed, is NotNowKind.FloorUnreadable -> true
+
+                else -> false
+            }
+
+            else -> false
+        }
 
     /**
      * Pays the request to exactly the reviewed [destination], staging [plan] for the method. [isShown] says whether the
@@ -1011,7 +1036,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
-     * before the payment goes out, once no other payment runs, and nothing is paid without its yes.
+     * before the payment goes out, once no other payment runs, and nothing is paid without its yes. The request waits
+     * when that can't be told, as without a connection.
      */
     suspend fun payUnderAllowance(
         id: RequestId,
@@ -1039,7 +1065,7 @@ class PaykitWalletRequests internal constructor(
                 val isCovered = runSuspendCatching { isStillCovered() }.getOrElse {
                     val description = PaykitWalletService.describe(it)
                     Logger.warn("Failed to tell whether to pay under an allowance: '$description'", context = TAG)
-                    false
+                    throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 // Again as the last thing, as a read can begin or end while that asks the wallet.
@@ -1070,10 +1096,10 @@ class PaykitWalletRequests internal constructor(
 
         is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> PaykitAutomaticPayResult.STARTED
         is PaykitPayResult.MayBePaid -> PaykitAutomaticPayResult.LEFT_TO_USER
-        is PaykitPayResult.Refused -> when (result.code) {
-            LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
-            in WAITING -> PaykitAutomaticPayResult.WAITING
-            in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
+        is PaykitPayResult.Refused -> when {
+            result.code == LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
+            result.isPassing || result.code in WAITING -> PaykitAutomaticPayResult.WAITING
+            result.code in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
             else -> PaykitAutomaticPayResult.REFUSED
         }
     }
@@ -1580,7 +1606,7 @@ class PaykitWalletRequests internal constructor(
                 onKept = {
                     answeredByHand += key
                     synchronized(keptEndsLock) { keptEnds += key }
-                    leaveToUser(key)
+                    leaveToUser(key) { isOpen(wallet) }
                 },
             ) { answer(wallet) }
             notifyChanged()
