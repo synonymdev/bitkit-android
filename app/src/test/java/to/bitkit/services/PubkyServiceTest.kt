@@ -245,6 +245,61 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a grant is over only when the homeserver says so, and asking leaves the session saved`() = test {
+        var refusal: Exception? = null
+        val asked = mutableListOf<Any?>()
+
+        val answers = ServiceQueue.PUBKY.background {
+            mockCoreFunctions { call ->
+                if (call.method.name.substringBefore('-') == REVOKE) {
+                    asked += call.arguments[0]
+                    refusal?.let { throw it }
+                }
+                Unit
+            }.use {
+                val isOver = sut.isGrantOver("refused-secret")
+                refusal = PubkyException.Identity("revoke Pubky grant session (HTTP 401)")
+                isOver to sut.isGrantOver("refused-secret")
+            }
+        }
+
+        assertEquals(true to false, answers)
+        assertEquals(listOf<Any?>("refused-secret", "refused-secret"), asked)
+        verify(keychain, never()).delete(any())
+    }
+
+    @Test
+    fun `an app's grant that stands isn't ended by asking, and is over only when the homeserver says so`() = test {
+        val unauthorized = PubkyException.Identity("restore Pubky grant session (HTTP 401)")
+        val cases = listOf(
+            Triple(null, null, true),
+            Triple(unauthorized, null, false),
+            Triple(unauthorized, PubkyException.Transport("offline"), null),
+            Triple(PubkyException.Transport("offline"), null, null),
+            Triple(PubkyException.Identity("restore Pubky grant session (authentication failure)"), null, null),
+        )
+        for ((restore, revoke, isStanding) in cases) {
+            val asked = mutableListOf<String>()
+            val answer = ServiceQueue.PUBKY.background {
+                mockCoreFunctions { call ->
+                    val name = call.method.name.substringBefore('-').also { asked += it }
+                    (if (name == REVOKE) revoke else restore)?.let { throw it }
+                    if (name == REVOKE) return@mockCoreFunctions Unit
+                    // The user can decline any path but this one.
+                    val held = "/pub/pubky-dispatch/v1/apps/1ui67gx683i4nh5hmgbywkrkgc.json:rw"
+                    if (call.arguments[2] != held) throw PubkyException.Identity("do not cover ${call.arguments[2]}")
+                    grantSession("app-secret", held)
+                }.use { sut.isAppGrantStanding("app-secret", appId = "94ebee99fe3e6ba1737c59820a288a33") }
+            }
+
+            assertEquals(isStanding, answer)
+            assertEquals(restore == unauthorized, REVOKE in asked)
+        }
+        verify(keychain, never()).upsertString(any(), any())
+        verify(keychain, never()).delete(any())
+    }
+
+    @Test
     fun `the session sign-out deletes no Paykit v0_1 payment endpoints`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
 
@@ -303,7 +358,9 @@ class PubkyServiceTest : BaseUnitTest() {
 
     @Test
     fun `ensureDispatchSession keeps a session that already has the paths of the wallet`() = test {
+        assertFalse(sut.lacksDispatchAccess(), "No session")
         signInWith(capabilities = "/pub/pubky.app/:rw,$WALLET_CAPABILITIES")
+        assertFalse(sut.lacksDispatchAccess())
 
         val replaced = onPubkyQueue { sut.ensureDispatchSession("secret") }
 
@@ -317,6 +374,7 @@ class PubkyServiceTest : BaseUnitTest() {
         for (held in listOf("/pub/pubky.app/:rw", "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")) {
             coreCalls.clear()
             signInWith(capabilities = held)
+            assertTrue(sut.lacksDispatchAccess(), held)
             val extended = grantSession(secret = "extended-secret", capabilities = WALLET_CAPABILITIES)
 
             val replaced = onPubkyQueue(signIn = extended) { sut.ensureDispatchSession("secret") }

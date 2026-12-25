@@ -11,6 +11,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -171,6 +172,30 @@ class ProfileViewModelTest : BaseUnitTest() {
         sut.retry()
         advanceUntilIdle()
         verify(pubkyRepo).loadProfile()
+    }
+
+    @Test
+    fun `a retry that finds the user ended the sign-in in ring asks ring in the same tap`() = test {
+        var isAskedAgain = false
+        var isRemoved = false
+        val sut = createSut(
+            publicKey = null,
+            onRestore = {
+                isRemoved = isAskedAgain
+                false
+            },
+        )
+        doAnswer { isAskedAgain = true }.whenever(pubkyRepo).askAgainForRevocation()
+        val answers = mutableListOf<Boolean>()
+        whenever { ringSignInRepo.reconnectRemoved() }
+            .doSuspendableAnswer { Result.success(isRemoved.also { answers += it }) }
+        advanceUntilIdle()
+
+        sut.retry()
+        advanceUntilIdle()
+
+        assertEquals(listOf(false, true), answers)
+        verifyBlocking(pubkyRepo, times(2)) { restoreSessionIfNeeded() }
     }
 
     @Test

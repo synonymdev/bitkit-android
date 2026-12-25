@@ -32,6 +32,8 @@ import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -75,6 +77,9 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(ringSignIn.isApprovedFor(PUBKY)).thenAnswer {
             (ending ?: if (approval.isCompleted) approval.getCompleted() else null) is PaykitRingSignInResult.Approved
         }
+        whenever(paykitWalletService.checkApproval(PUBKY)).thenAnswer {
+            RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
+        }
     }
 
     @Test
@@ -93,8 +98,8 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity ring removed bitkit from signs in only with ring's new approval`() = test {
-        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+    fun `an identity that needs ring's approval signs in only with that, never with the shared key first`() = test {
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
 
         val result = async { sut.signIn(PUBKY) }
         runCurrent()
@@ -180,6 +185,27 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         verify(paykitWalletService, never()).startIfInUse()
+    }
+
+    @Test
+    fun `an approval taken back in ring, or that nobody can vouch for now, signs nobody in`() = test {
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        ending = PaykitRingSignInResult.Approved("session")
+        val cases = listOf(RingApproval.ENDED to RingSignInError(), RingApproval.UNKNOWN to RingApprovalUnanswered)
+        for ((answer, error) in cases) {
+            whenever(paykitWalletService.checkApproval(PUBKY)).thenReturn(answer)
+
+            assertEquals(error::class, sut.signIn(PUBKY).exceptionOrNull()?.let { it::class })
+            // As after a restart.
+            sut.resume()
+            runCurrent()
+        }
+
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).startIfInUse()
+        // It goes on waiting, unless the check ended it.
+        verify(ringSignIn, never()).cancel()
     }
 
     @Test
@@ -398,6 +424,8 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         assertEquals(true, result.await().getOrThrow())
         verify(paykitWalletService).startIfInUse()
+        // The user can end this approval as well, also in the same run.
+        verify(pubkyRepo).askAgainForRevocation()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)

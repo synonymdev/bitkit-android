@@ -66,8 +66,12 @@ object PubkyPublicKeyFormat {
 
     /** The Pubky key of the 32 identity bytes Paykit returns; null for any other length. */
     fun fromBytes(bytes: ByteArray): String? {
-        if (bytes.size != KEY_BYTES) return null
-        val rawKey = StringBuilder(rawKeyLength)
+        return if (bytes.size == KEY_BYTES) pubkyPrefix + zBase32(bytes) else null
+    }
+
+    /** [bytes] in z-base-32, as Pubky writes a key and Paykit the ID of an app. */
+    fun zBase32(bytes: ByteArray): String {
+        val encoded = StringBuilder(rawKeyLength)
         var buffer = 0
         var bits = 0
         for (byte in bytes) {
@@ -75,12 +79,12 @@ object PubkyPublicKeyFormat {
             bits += Byte.SIZE_BITS
             while (bits >= SYMBOL_BITS) {
                 bits -= SYMBOL_BITS
-                rawKey.append(zBase32Alphabet[(buffer shr bits) and SYMBOL_MASK])
+                encoded.append(zBase32Alphabet[(buffer shr bits) and SYMBOL_MASK])
             }
             buffer = buffer and ((1 shl bits) - 1)
         }
-        if (bits > 0) rawKey.append(zBase32Alphabet[(buffer shl (SYMBOL_BITS - bits)) and SYMBOL_MASK])
-        return pubkyPrefix + rawKey
+        if (bits > 0) encoded.append(zBase32Alphabet[(buffer shl (SYMBOL_BITS - bits)) and SYMBOL_MASK])
+        return encoded.toString()
     }
 
     /** Whether both name the same key, whatever case, prefix or unused final-symbol bits each was written with. */

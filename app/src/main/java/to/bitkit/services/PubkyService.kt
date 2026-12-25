@@ -43,7 +43,9 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.isPubkyConnectionFailure
+import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
@@ -124,6 +126,10 @@ class PubkyService @Inject constructor(
             "/priv/paykit/v1/payee/:rw",
             "/priv/paykit/v1/settlements/:rw",
         )
+
+        // The record of the app [appId] (Dispatch spec 4.1), the one path the user can't decline when approving it.
+        private fun appRecordCapability(appId: String) =
+            "/pub/pubky-dispatch/v1/apps/${PubkyPublicKeyFormat.zBase32(appId.fromHex())}.json:rw"
     }
 
     private val configureMutex = Mutex()
@@ -149,7 +155,7 @@ class PubkyService @Inject constructor(
         if (!PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
             throw PubkySessionIdentityError()
         }
-        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@pubkyCall false
+        if (!lacksDispatchAccess()) return@pubkyCall false
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
@@ -158,6 +164,10 @@ class PubkyService @Inject constructor(
         replaceSession(signedIn, secretKeyHex)
         true
     }
+
+    /** Whether [ensureDispatchSession] would have to replace the session. */
+    fun lacksDispatchAccess(): Boolean =
+        session?.let { !it.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) } == true
 
     suspend fun initialize() = configureMutex.withLock {
         if (isConfigured) return@withLock
@@ -199,6 +209,25 @@ class PubkyService @Inject constructor(
         session = null
         pubkyRevokeGrantSession(ended.sessionSecret, clientId)
     }
+
+    /**
+     * Whether the homeserver says that the grant of [sessionSecret] is over. Only asked right after it refused that
+     * session: one that it takes again by then would end with this.
+     */
+    suspend fun isGrantOver(sessionSecret: String): Boolean = runSuspendCatching {
+        pubkyCall { pubkyRevokeGrantSession(sessionSecret, clientId) }
+    }.onFailure { Logger.warn("Failed to learn why a session was refused", it, context = TAG) }.isSuccess
+
+    /**
+     * Whether the homeserver still takes [sessionSecret], which Pubky Ring granted with Bitkit's app [appId], or says
+     * that its grant is over. Null when it says neither.
+     */
+    suspend fun isAppGrantStanding(sessionSecret: String, appId: String): Boolean? = runSuspendCatching {
+        pubkyCall { pubkyImportGrantSession(sessionSecret, clientId, appRecordCapability(appId), secretKeyHex = null) }
+    }.fold(
+        onSuccess = { true },
+        onFailure = { if (it.isPubkySessionUnauthorized() && isGrantOver(sessionSecret)) false else null },
+    )
 
     /**
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would

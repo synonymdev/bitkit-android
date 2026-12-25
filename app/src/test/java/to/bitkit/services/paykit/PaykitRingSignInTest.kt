@@ -313,6 +313,28 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring's approval brings bitkit back after the user ended its sign-in, which can end again`() = test {
+        val app = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY, ringSession = "session")
+        val ended = listOf(app.revoked(), PaykitEnrollmentState.fresh(IDENTITY).signedElsewhere().revoked())
+        for (state in ended) {
+            assertTrue(state.isRemoved)
+            enrollmentStore.state = state
+            sut.begin(IDENTITY, ORIGIN)
+            relay.approve()
+            sut.await()
+
+            sut.install(IDENTITY)
+            sut.finish()
+
+            val approved = checkNotNull(enrollmentStore.state)
+            assertEquals(steps.appId.toHex(), approved.appId)
+            assertFalse(approved.isRemoved)
+            assertTrue(approved.isManagedByRing)
+            assertTrue(approved.revoked().isRemoved)
+        }
+    }
+
+    @Test
     fun `an app is installed only for the identity that approved it`() = test {
         assertNull(sut.install(IDENTITY))
         sut.begin(IDENTITY, ORIGIN)
