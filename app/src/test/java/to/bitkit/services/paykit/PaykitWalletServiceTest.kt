@@ -1360,7 +1360,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             seen += service.isOpen(wallet)
             // An order is written without a wallet only while none is open.
             seen += service.isOpen(null)
-            false
         }
         assertFalse(service.isOpen(wallet))
 
