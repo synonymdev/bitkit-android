@@ -2894,11 +2894,17 @@ class PaykitWalletService @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) startIfInUse()
     }
 
-    /** Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing. */
-    private suspend fun <T> settling(call: suspend () -> T): T = try {
-        call()
-    } finally {
-        requests.get().expireReads()
+    /**
+     * Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing, unless it
+     * answers that it had nothing to do, see [hadNothing].
+     */
+    private suspend fun <T> settling(hadNothing: (T) -> Boolean = { false }, call: suspend () -> T): T {
+        var mayHaveChanged = true
+        return try {
+            call().also { mayHaveChanged = !hadNothing(it) }
+        } finally {
+            if (mayHaveChanged) requests.get().expireReads()
+        }
     }
 
     /**
@@ -2942,12 +2948,16 @@ class PaykitWalletService @Inject constructor(
     /**
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
      * Where nothing was restored it is done at once. An account that started again needs it anew, at its new
-     * [generation]. Null once it was done before, while the account is lost, and when it failed.
+     * [generation]. Paykit is asked after every read, also once it was done: a payment record whose key comes later is
+     * reconciled only then. An answer without anything in it changes nothing any more. Null while the account is lost,
+     * and when it failed.
      */
     private suspend fun finishReconciliation(wallet: NativeWallet, generation: ULong): ReconciliationFinish? {
-        if (isReconciled(wallet) || accountLoss.state.value != State.None) return null
+        if (accountLoss.state.value != State.None) return null
+        val wasReconciled = isReconciled(wallet)
         return runSuspendCatching {
-            val finish = settling { wallet.finishReconciliation() }
+            val finish = settling({ wasReconciled && it.hadNothing }) { wallet.finishReconciliation() }
+            if (wasReconciled && finish.hadNothing) return@runSuspendCatching finish
             when (finish) {
                 is ReconciliationFinish.Done -> {
                     requests.get().onReconciled()
@@ -3058,6 +3068,8 @@ class PaykitWalletService @Inject constructor(
         // A read that began before the account started again accounts for nothing after it. The next one does.
         val isCurrent = accountLoss.version == lossVersion
         val reconciliation = if (isCurrent) finishReconciliation(wallet, report.generation) else null
+        // What it reconciled can leave messages to send, also when it isn't done or failed.
+        val mayHaveSettled = !wasReconciled || isCurrent && reconciliation?.hadNothing != true
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
@@ -3072,7 +3084,7 @@ class PaykitWalletService @Inject constructor(
         val isRead = isListed && (report.stopped || !report.more)
         val read = FeedRead(number, end, isListed, isRead, isAtEnd, hasAllOwn, wholeRead, report.generation, gone)
         wasRead(read)
-        passes.onRead(report, mayHaveSettled = !wasReconciled)
+        passes.onRead(report, mayHaveSettled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
@@ -3214,3 +3226,7 @@ class PaykitNotTakenBack : AppError("Paykit is still paused on this phone")
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")
+
+/** Whether Paykit had nothing to reconcile. */
+private val ReconciliationFinish.hadNothing: Boolean
+    get() = this is ReconciliationFinish.Done && report == null

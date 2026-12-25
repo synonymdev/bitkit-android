@@ -7583,7 +7583,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet finishes its reconciliation after each read until paykit says it is done`() = test {
+    fun `a wallet finishes its reconciliation after each read, and stays reconciled once paykit says so`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { report() }
         val answers = ArrayDeque<() -> ReconciliationFinish>(
@@ -7592,20 +7592,68 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 { throw WalletException.RetryLater(mock<WalletFailure>()) },
                 { throw WalletException.Recovery(mock<WalletFailure>()) },
                 { ReconciliationFinish.Done(reconciliation()) },
+                { ReconciliationFinish.Done(null) },
+                { ReconciliationFinish.Later },
+                { throw WalletException.RetryLater(mock<WalletFailure>()) },
             ),
         )
         whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
 
         // What automatic payments go by, which ask Paykit nothing themselves.
-        val states = List(6) {
+        val states = List(7) {
             readOnce(wallet)
             sut.isReconciled(wallet)
         }
 
-        assertEquals(List(3) { false } + List(3) { true }, states)
+        assertEquals(List(3) { false } + List(4) { true }, states)
         assertFalse(sut.isReconciled(mock()))
-        verifyBlocking(wallet, times(6)) { receive() }
-        verifyBlocking(wallet, times(4)) { finishReconciliation() }
+        verifyBlocking(wallet, times(7)) { receive() }
+        verifyBlocking(wallet, times(7)) { finishReconciliation() }
+    }
+
+    @Test
+    fun `what a key that came late opened is reconciled, handled and sent like the rest`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        val paid = PaymentOutcome.Paid("a", "message")
+        val finishes = ArrayDeque(
+            listOf(
+                ReconciliationFinish.Done(reconciliation()),
+                ReconciliationFinish.Done(null),
+                ReconciliationFinish.Done(null),
+                ReconciliationFinish.Done(reconciliation().copy(resolved = listOf(paid))),
+            ),
+        )
+        whenever(wallet.finishReconciliation())
+            .thenAnswer { finishes.removeFirstOrNull() ?: ReconciliationFinish.Done(null) }
+        val news = Channel<Unit>(Channel.CONFLATED)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            news.receive()
+            FeedWake.READY
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        verify(requests).onReconciled()
+        clearInvocations(requests, storeBackups, wallet)
+
+        news.send(Unit)
+        advanceTimeBy(5.seconds)
+        verifyBlocking(wallet) { finishReconciliation() }
+        verify(requests, never()).onReconciled()
+        verify(requests, never()).expireReads()
+        verify(storeBackups, never()).onChanged()
+        verifyBlocking(wallet, never()) { flush() }
+
+        news.send(Unit)
+        advanceTimeBy(5.seconds)
+        verify(requests).onReconciled()
+        verify(requests).expireReads()
+        verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
+        verify(storeBackups, atLeastOnce()).onChanged()
+        verifyBlocking(wallet) { flush() }
+        assertTrue(service.isReconciled(wallet))
     }
 
     @Test
@@ -7626,7 +7674,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for ((restored, reads) in listOf(reconciliation() to 2, null to 1)) {
             val wallet = mock<NativeWallet>()
             stubReads(wallet) { report() }
-            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(restored))
+            whenever(wallet.finishReconciliation())
+                .thenReturn(ReconciliationFinish.Done(restored), ReconciliationFinish.Done(null))
             whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
 
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -7649,7 +7698,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = ArrayDeque<() -> ReconciliationFinish>(
             List(3) { { ReconciliationFinish.Later } } + { ReconciliationFinish.Done(reconciliation()) },
         )
-        whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
+        whenever(wallet.finishReconciliation())
+            .thenAnswer { answers.removeFirstOrNull()?.invoke() ?: ReconciliationFinish.Done(null) }
         // A feed without news.
         whenever(wallet.feedWait(any())).doSuspendableAnswer {
             delay(it.getArgument<Int>(0).seconds)
@@ -7870,7 +7920,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val wallet = mock<NativeWallet>()
             var read: () -> WalletReceiveReport = { report(generation = 2uL) }
             stubReads(wallet) { read() }
-            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+            whenever(wallet.finishReconciliation())
+                .thenReturn(ReconciliationFinish.Done(reconciliation()), ReconciliationFinish.Done(null))
             val news = Channel<Unit>(Channel.CONFLATED)
             whenever(wallet.feedWait(any())).doSuspendableAnswer {
                 news.receive()
@@ -7896,7 +7947,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             advanceTimeBy(1.seconds)
             assertEquals(listOf(false, true), told)
             assertTrue(service.isReconciled(wallet))
-            verifyBlocking(wallet, times(1)) { finishReconciliation() }
+            verify(requests).onReconciled()
         }
 
     @Test
@@ -8203,15 +8254,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an account another app started again is reconciled anew too`() = feedTest {
-        val service = createSut(StandardTestDispatcher(testScheduler))
+    fun `an account another app started again is reconciled anew too`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(1uL, 1uL, 2uL, 2uL).map { report(generation = it) }))
+        val (done, later) = ReconciliationFinish.Done(null) to ReconciliationFinish.Later
+        whenever(wallet.finishReconciliation()).thenReturn(done, done, later, done)
 
-        service.runWallet(wallet)
-        runCurrent()
+        val states = List(4) {
+            readOnce(wallet)
+            sut.isReconciled(wallet)
+        }
 
-        verifyBlocking(wallet, times(2)) { finishReconciliation() }
+        assertEquals(listOf(true, true, false, true), states)
     }
 
     @Test
