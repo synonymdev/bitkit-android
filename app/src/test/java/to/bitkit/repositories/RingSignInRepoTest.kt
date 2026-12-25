@@ -424,6 +424,8 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         assertEquals(true, result.await().getOrThrow())
         verify(paykitWalletService).startIfInUse()
+        // The user can end this approval as well, also in the same run.
+        verify(pubkyRepo).askAgainForRevocation()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)

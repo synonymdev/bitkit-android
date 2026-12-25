@@ -1022,9 +1022,12 @@ class PubkyRepo @Inject constructor(
         val pubky = managedRingPubky() ?: return
         val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name).takeUnless { isRemovedByRing() }
         if (sessionSecret.isNullOrEmpty()) throw PubkySignInEndedError
-        runSuspendCatching { pubkyService.importSession(sessionSecret) }.onFailure {
-            if (checkRefusedSignIn(pubky, sessionSecret, it) != RefusedSignIn.ApprovedSince) throw it
-        }
+        runSuspendCatching { pubkyService.importSession(sessionSecret) }
+            .onSuccess { askAgainForRevocation() }
+            .onFailure {
+                if (it.isPubkyTemporarilyUnavailable()) throw it
+                if (checkRefusedSignIn(pubky, sessionSecret, it) != RefusedSignIn.ApprovedSince) throw it
+            }
     }
 
     /**

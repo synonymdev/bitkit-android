@@ -3499,6 +3499,26 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
 
+    @Test
+    fun `a refusal without proof that passed hides no revoke later in the same run`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val ringPubky = stubManagedByRing()
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+        whenever(pubkyService.ensureDispatchSession("ring_secret")).thenReturn(true)
+        // The clock is wrong for a while.
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(false)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("test_secret")
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isSuccess)
+
+        doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        assertTrue(sut.ensureDispatchSession("ring_secret") { true }.isFailure)
+
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+    }
+
     // It can have waited while Ring was in front or Bitkit closed.
     @Test
     fun `an approval that waited signs in, whatever refused the session before, only while it stands`() = test {

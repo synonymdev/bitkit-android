@@ -227,6 +227,8 @@ class RingSignInRepo @Inject constructor(
 
     // An identity Ring had removed Bitkit from was disconnected until now.
     private suspend fun openApproved(open: suspend () -> Unit = { paykitWalletService.startIfInUse() }) {
+        // This approval can end as the one before did.
+        pubkyRepo.askAgainForRevocation()
         if (pubkyRepo.currentSignIn() == null) pubkyRepo.restoreSessionIfNeeded()
         open()
     }
