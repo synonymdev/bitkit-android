@@ -963,6 +963,26 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `no period from before the loss is paid once the subscription ended, also while Paykit keeps that`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val running = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
+            val kept = keptError()
+            whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw kept }
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().first().status)
+
+            sut.endSubscription(running.id)
+
+            val ended = sut.recurringRequests().single()
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, ended.status)
+            assertEquals(listOf(PaykitIncomingRequest.Status.MAY_BE_PAID), ended.duePayments().map { it.status })
+        }
+    }
+
+    @Test
     fun `a period this wallet paid before the loss, or past its deadline, stays in doubt`() = runTest {
         withDays {
             nowMs = 1_001

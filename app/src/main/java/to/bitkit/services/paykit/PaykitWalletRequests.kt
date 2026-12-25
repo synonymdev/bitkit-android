@@ -512,14 +512,15 @@ class PaykitWalletRequests internal constructor(
         val received = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
-                val received = PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid = key in beingPaid)
+                PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid = key in beingPaid)
                     .copy(isUnread = isWalletPaused || key in listed.unread)
-                if (key in ended) received.declined() else received
             }
         }
         val inDoubt = inDoubtSinceLoss(received.filterNot { it.id.payee.toHex() in blocked }, wallet)
         val requests = received.map {
-            if (it.key in inDoubt) it.beforeLoss(nowMs, isBeingPaid = it.key in beingPaid) else it
+            val request = if (it.key in inDoubt) it.beforeLoss(nowMs, isBeingPaid = it.key in beingPaid) else it
+            // Only now, as one from before the loss wasn't open until here.
+            if (it.key in ended) request.declined() else request
         }.filterNot {
             // Paykit doesn't mark what a restore holds as blocked.
             (it.isOver || it.status == PaykitIncomingRequest.Status.HELD) && it.id.payee.toHex() in blocked
@@ -561,7 +562,10 @@ class PaykitWalletRequests internal constructor(
                 }.toMap(),
             ).copy(isUnread = isWalletPaused || key in listed.unread)
                 .takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
-                ?.let { if (isBlocked(request, blocked)) it else withPeriodsBeforeLoss(it, nowMs, wallet) }
+                ?.let {
+                    // One the user ended asks for nothing any more.
+                    if (isBlocked(request, blocked) || key in ended) it else withPeriodsBeforeLoss(it, nowMs, wallet)
+                }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)

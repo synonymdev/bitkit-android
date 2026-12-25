@@ -1371,6 +1371,24 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request from before the loss stays declined while Paykit keeps its decline`() = runTest {
+        val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
+        stubDoubt { since }
+        val request = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        val listed = sut.incomingRequests().single()
+        assertTrue(listed.isPayable)
+
+        sut.decline(listed.id)
+
+        val declined = sut.incomingRequests().single()
+        assertEquals(PaykitIncomingRequest.Status.DECLINED, declined.status)
+        assertFalse(declined.isPayable)
+    }
+
+    @Test
     fun `a payment on its way when the server lost the account is never made again`() = runTest {
         val since = refusal(RefusalKind.MayBePaid(doubtSinceLoss))
         stubDoubt { since }
