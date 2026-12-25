@@ -296,6 +296,26 @@ class PaykitLeftRecordsTest {
         }
 
     @Test
+    fun `a new app never hears how a payment of the one before ended, also where the store stayed`() = runTest {
+        val alice = app(ALICE, "0102").removed()
+        val id = RequestId(PAYEE, ByteArray(32) { 9 })
+        val key = PaykitIncomingRequest.key(id)
+        enroll(alice)
+        listOf(attempt("request", key), attempt("contact"), attempt("failed")).forEach(requests.journal::begin)
+        switch(alice, app(BOB, "0304"))
+        requests.journal.update("failed") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+
+        switch(app(BOB, "0304").removed(), app(ALICE, "0506"))
+
+        val expected = listOf(
+            PaykitPaymentCheck("request", id.requestHash.toHex(), "hash of request"),
+            PaykitPaymentCheck("contact", activityId = "hash of contact"),
+        )
+        assertEquals(expected.toSet(), checks.all().toSet())
+        verify(automaticPayments).leaveToUser(eq(key), any())
+    }
+
+    @Test
     fun `payments whose store stayed are told by it, and only their own identity gets them back`() = runTest {
         val alice = app(ALICE, "0102")
         val bob = app(BOB, "0304")

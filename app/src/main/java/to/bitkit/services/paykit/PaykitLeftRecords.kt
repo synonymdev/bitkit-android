@@ -94,10 +94,12 @@ class PaykitLeftRecords internal constructor(
         val left = all[identity] ?: return
         requests.get().restore(left.requests, wallet = null)
         endRequests(left.apps, marker.appId)
-        val known = attempts().map { it.attemptId }.toSet()
+        val isSameApp = left.apps[marker.appId] == false
+        val attempts = attempts().associateBy { it.attemptId }
         for ((check, paysFor) in left.payments) {
-            // Where the files stayed they tell of it, also when it ended meanwhile.
-            if (check.attemptId in known) continue
+            // The files can have stayed: the same app then hears how it ended, and one that failed needs no warning.
+            val attempt = attempts[check.attemptId]
+            if (attempt != null && (isSameApp || attempt.state == PaykitMethodAttempt.State.FAILED)) continue
             checks.save(check)
             paysFor?.let { automaticPayments.get().leaveToUser(it) { true } }
         }
