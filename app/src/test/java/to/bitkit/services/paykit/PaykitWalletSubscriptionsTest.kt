@@ -2440,6 +2440,7 @@ class PaykitWalletSubscriptionsTest {
             billingPeriod = period,
             details = emptyList(),
             paid = true,
+            recordUnread = false,
             mayBePaid = false,
             beingPaidHere = false,
             credited = isCredited,

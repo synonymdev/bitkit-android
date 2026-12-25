@@ -312,6 +312,7 @@ class PaykitWalletService @Inject constructor(
             WalletNoticeKind.SETTLEMENT_MARKS_CHANGED -> "settlement_marks_changed"
             WalletNoticeKind.SETTLEMENT_CREDITED_TWICE -> "settlement_credited_twice"
             WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE -> "settlement_credited_elsewhere"
+            WalletNoticeKind.DUPLICATE_PAYMENT_PROOF -> "duplicate_payment_proof"
             WalletNoticeKind.DROPPED_MESSAGES_LOST -> "dropped_messages_lost"
             WalletNoticeKind.FLOOR_RAISE_WAITING -> "floor_raise_waiting"
             WalletNoticeKind.STOP_NOT_RECORDED -> "stop_not_recorded"
@@ -328,6 +329,7 @@ class PaykitWalletService @Inject constructor(
             is NoticeSubject.Tag -> "tag"
             is NoticeSubject.RequestedProof -> "requested_proof"
             is NoticeSubject.CreditedElsewhere -> "credited_elsewhere"
+            is NoticeSubject.DuplicateProof -> "duplicate_proof"
             is NoticeSubject.Other -> "other"
         }
 

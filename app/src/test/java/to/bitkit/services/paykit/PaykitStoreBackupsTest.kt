@@ -86,7 +86,6 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         heldMessages = WalletHeldMessages(released = 0u, withdrawn = 0u, stillHeld = null),
         resends = 0uL,
         resendRefused = null,
-        certificateRefused = null,
         recordsUnlisted = unlisted,
         scopeKeysAwaited = false,
         keyEpochsAwaited = emptyList(),

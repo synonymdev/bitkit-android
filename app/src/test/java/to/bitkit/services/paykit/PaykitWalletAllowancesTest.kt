@@ -1529,6 +1529,7 @@ class PaykitWalletAllowancesTest {
         terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL),
         acceptanceCreatedAtMs = null,
         status = status,
+        endNotRecorded = false,
         executorAppId = null,
         consented = consented,
         confirmationNeeded = needsConfirmation,

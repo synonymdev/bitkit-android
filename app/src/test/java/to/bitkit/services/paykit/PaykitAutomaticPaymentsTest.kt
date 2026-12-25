@@ -3546,6 +3546,7 @@ class PaykitAutomaticPaymentsTest {
         terms = PaykitWalletAllowances.terms(PER_PAYMENT, monthlySats = 50_000uL),
         acceptanceCreatedAtMs = 1uL,
         status = AllowanceStatus.ACCEPTED,
+        endNotRecorded = false,
         executorAppId = null,
         consented = true,
         confirmationNeeded = false,

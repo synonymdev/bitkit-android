@@ -193,6 +193,7 @@ class PaykitAllowanceTest {
         terms = terms,
         acceptanceCreatedAtMs = null,
         status = status,
+        endNotRecorded = false,
         executorAppId = null,
         consented = false,
         confirmationNeeded = false,

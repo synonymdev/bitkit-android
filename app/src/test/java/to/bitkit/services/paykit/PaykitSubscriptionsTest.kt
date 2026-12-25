@@ -613,6 +613,7 @@ class PaykitSubscriptionsTest {
         billingPeriod = period,
         details = emptyList(),
         paid = isPaid,
+        recordUnread = false,
         mayBePaid = !isPaid,
         beingPaidHere = false,
         credited = false,
