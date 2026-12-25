@@ -10,12 +10,15 @@ import com.synonym.paykit.WalletFailure
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -57,6 +60,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -306,6 +310,42 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             assertEquals("Please try again.", awaitItem().description)
         }
+    }
+
+    // As without a network: the node waits for its remote store then, whether or not anybody still wants its answer.
+    @Test
+    fun `a request gives up a way to be paid that isn't made in time, and uses nothing that comes late`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        val network = CompletableDeferred<Unit>()
+        suspend fun <T> late(made: T): T = withContext(NonCancellable) { made.also { network.await() } }
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
+            .doSuspendableAnswer { late(Result.success(INVOICE)) }
+        whenever(walletRepo.newRequestAddress(PAYER)).doSuspendableAnswer { late(Result.success("bcrt1qfirst")) }
+        whenever(requests.usdtEndpoint()).doSuspendableAnswer { late(ListEndpoint(USDT, "0xabc")) }
+
+        ToastEventBus.events.test {
+            for (method in listOf(LIGHTNING, ONCHAIN, USDT)) {
+                receivingMethods.update { listOf(method) }
+                val sut = createSut()
+                sut.start(PAYER)
+                sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
+                // Too long for an invoice, so it would be kept for the payment of one.
+                sut.setNote("支".repeat(220))
+                sut.send()
+                runCurrent()
+                assertTrue(sut.uiState.value.isSending, method)
+
+                advanceTimeBy(11.seconds)
+
+                assertEquals("Please try again.", awaitItem().description, method)
+                assertFalse(sut.uiState.value.isSending, method)
+            }
+            network.complete(Unit)
+            advanceUntilIdle()
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
+        verify(activityRepo, never()).keepRequestNote(any(), any())
     }
 
     @Test

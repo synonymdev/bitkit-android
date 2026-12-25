@@ -1616,8 +1616,8 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `an attempt without a send record stays pending, and only a refusal mark makes it never sent`() = runTest {
-        assertEquals(PaykitRailOnchainStatus.Pending, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
+    fun `an attempt without a send record is told as such, and only a refusal mark makes it never sent`() = runTest {
+        assertEquals(PaykitRailOnchainStatus.NoRecord, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
 
         val refused = rails(mock(), store = sendsStore(SAVINGS_SEND.copy(notSent = true)))
         assertEquals(PaykitRailOnchainStatus.NeverSent, refused.onchainSend(ATTEMPT))

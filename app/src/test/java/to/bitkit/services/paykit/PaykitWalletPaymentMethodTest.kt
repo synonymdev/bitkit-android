@@ -116,7 +116,7 @@ class PaykitWalletPaymentMethodTest {
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
         clock: Clock = Clock.System,
-        onUsdtReceived: (String, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+        onUsdtReceived: (String?, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
         onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
         isWalletOpen: () -> Boolean = { true },
         isUsdtEnabled: () -> Boolean = { true },
@@ -781,6 +781,7 @@ class PaykitWalletPaymentMethodTest {
 
         // The next wallet's journal is open by then.
         assertEquals(emptyList(), journal().attempts())
+        assertTrue(rails.begun.isEmpty(), "Nothing began, so none of them reads as pending")
         assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
     }
 
@@ -801,6 +802,25 @@ class PaykitWalletPaymentMethodTest {
             assertEquals(MethodOutcome.Failed, sut.pay(ended))
         }
         assertEquals(0, rails.onchainSends + rails.signedSends.size)
+    }
+
+    @Test
+    fun `a signed payment that may be out from before stays pending when the journal can't note it`() = runTest {
+        rails.plan = signedPlan(signedTransaction(SCRIPT to 1_000uL))
+        rails.isSignedInDoubt = true
+        // Nothing can be written while a folder is in the way.
+        val obstacle = File(folder.root, "${file.name}.tmp")
+        rails.beforeRecord = { assertTrue(obstacle.mkdir()) }
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+        assertTrue(obstacle.delete())
+        assertEquals(true, journal.attempt("attempt")?.isUnsent)
+
+        // The rail's record of the earlier send, or none that can be read.
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Pending
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
     }
 
     @Test
@@ -2238,7 +2258,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `every usdt transfer verified for an attempt is reported, whatever Paykit is answered`() = runTest {
         val usdt = FakeUsdt()
-        val received = mutableListOf<Pair<String, PaykitUsdtReceived>>()
+        val received = mutableListOf<Pair<String?, PaykitUsdtReceived>>()
         val sut = method(usdt, onUsdtReceived = { attemptId, payer, transfer ->
             assertContentEquals(PAYER, payer)
             received += attemptId to transfer
@@ -2248,7 +2268,7 @@ class PaykitWalletPaymentMethodTest {
 
         usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_OWN, 999_999uL, 9L)
         assertNull(sut.verify(proof))
-        assertEquals(listOf("a" to PaykitUsdtReceived("0xab:17", 999_999uL, 9_000L)), received)
+        assertEquals("a" to PaykitUsdtReceived("0xab:17", 999_999uL, 9_000L), received.single())
 
         usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_ADDRESS, 1_000_000uL, 9L)
         assertNull(sut.verify(proof))
@@ -2291,6 +2311,37 @@ class PaykitWalletPaymentMethodTest {
             ),
             verified,
         )
+    }
+
+    @Test
+    fun `a payment without a request is verified, but told for no attempt`() = runTest {
+        val usdt = FakeUsdt()
+        val verified = mutableListOf<String>()
+        val transfers = mutableListOf<String?>()
+        val sut = method(
+            usdt,
+            onUsdtReceived = { attemptId, _, _ -> transfers += attemptId },
+            onVerified = { attemptId, _, _ -> verified += attemptId },
+        )
+        rails.received[HASH] = 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        val sats = PaykitBitcoin.amount(1_000uL)
+        val units = PaykitUsdtProfile.amount(1_000_000uL)
+        val preimage = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
+        val script = PaykitBitcoin.Proof.Onchain(SCRIPT).json
+        fun proofs(paidFor: PaidFor) = listOf(
+            methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, sats, "lightning", preimage, paidFor),
+            methodProof(onchain, ADDRESS, sats, "onchain", script, paidFor),
+            methodProof(PaykitUsdtProfile.IDENTIFIER, null, units, "usdt", usdt.proof.json, paidFor),
+        )
+
+        assertEquals(listOf<ULong?>(3uL, 3uL, 9_000uL), proofs(PaidFor.UNREQUESTED).map { sut.verify(it) })
+        assertTrue(verified.isEmpty())
+        assertEquals(listOf<String?>(null), transfers)
+
+        assertEquals(listOf<ULong?>(3uL, 3uL, 9_000uL), proofs(PaidFor.REQUEST).map { sut.verify(it) })
+        assertEquals(listOf("lightning", "onchain", "usdt"), verified)
+        assertEquals(listOf(null, "usdt"), transfers)
     }
 
     @Test
@@ -2650,6 +2701,9 @@ class PaykitWalletPaymentMethodTest {
 
         /** Runs before an on-chain payment is on the rail's record. */
         var beforeRecord: suspend () -> Unit = {}
+
+        /** Whether the transaction of a signed payment may be out from before, as the rail's record says. */
+        var isSignedInDoubt = false
         var onOnchainSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
@@ -2747,6 +2801,10 @@ class PaykitWalletPaymentMethodTest {
             onBegun: () -> Unit,
             beforeSubmit: () -> Unit,
         ): String {
+            if (isSignedInDoubt) {
+                runCatching { beginOnchain(isWalletOpen, onBegun) }
+                throw PaykitRailInDoubt()
+            }
             beginOnchain(isWalletOpen, onBegun)
             beforeCheck()
             beforeSubmit()
@@ -2771,7 +2829,7 @@ class PaykitWalletPaymentMethodTest {
 
         override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus {
             onRead()
-            return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.Pending
+            return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.NoRecord
         }
 
         override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {

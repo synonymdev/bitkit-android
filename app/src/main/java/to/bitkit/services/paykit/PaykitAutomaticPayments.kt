@@ -38,6 +38,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -236,28 +237,34 @@ class PaykitAutomaticPayments internal constructor(
     // there. Only used under [reviewMutex].
     private var unstarted = emptySet<String>()
 
-    // The wallet that [onReading] last looked at the new Allowances of.
-    @Volatile
-    private var seenWallet: NativeWallet? = null
+    // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
+    private val missedLook = AtomicReference<Any?>()
 
     /**
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
-     * Allowance that has to wait counts as stopped, see [startable]. So does one the user accepted before the first
-     * look at [wallet], as a push wake can have read the feed since, and this phone's clock made that acceptance. One
-     * the contact accepted keeps it: their requests have the time of the same clock, and can have come while the app
-     * was closed. A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about
-     * new ones.
+     * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance.
+     *
+     * A look is complete when it saw every Allowance and [isAlone] says at its end that its read is the only one. After
+     * any other, also one skipped while the wallet is paused, a message can have been judged that no look saw waiting.
+     * So every new Allowance counts as stopped at the next one, and starts only anew until then, see [review].
+     *
+     * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
      */
-    suspend fun onReading(wallet: NativeWallet) = withContext(ioDispatcher) {
-        if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext
-        val isFirst = seenWallet !== wallet
-        // A look that fails leaves the next one as the first.
-        seenWallet = null
-        logged("Failed to note which allowances have to wait") {
-            val kept = journal.read()
-            val new = allowances.listed(wallet).filter { it.wasAccepted && kept.isNew(it) }
-            startAnew(new.filter { isFirst && !it.isProposedByMe || it.awaitsMessage(wallet) })
-            seenWallet = wallet
+    suspend fun onReading(wallet: NativeWallet, isAlone: () -> Boolean) = withContext(ioDispatcher) {
+        if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext missedLook.set(Any())
+        val missed = missedLook.get()
+        var isComplete = false
+        try {
+            logged("Failed to note which allowances have to wait") {
+                val kept = journal.read()
+                val (listed, isWhole) = allowances.listed(wallet)
+                val new = listed.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
+                startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
+                isComplete = isWhole && isAlone()
+            }
+        } finally {
+            // Another one that wasn't complete can have ended since this one began.
+            if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
         }
     }
 
@@ -321,10 +328,11 @@ class PaykitAutomaticPayments internal constructor(
      * The Allowances this wallet pays under now. Each pays what its contact asks for after its acceptance or, where it
      * had stopped, after it goes on. What is already there then may have been shown for a decision, so it stays the
      * user's. Only the ones in [starting] start, which a read to the end of the feed began after, and only the
-     * [startable] ones. A request the user began to pay stays theirs as well, also after a restart. While the
-     * Allowances can't be read nothing is noted, or the ones that paid before would count as stopped. For the same
-     * reason one that is missing hasn't stopped, and a missing request is still whose it was: Paykit may only be unable
-     * to open its record right now. One stops while its contact is gone, see [mayPay].
+     * [startable] ones. After a look that missed something, see [onReading], a new one starts as if it had stopped. A
+     * request the user began to pay stays theirs as well, also after a restart. While the Allowances can't be read
+     * nothing is noted, or the ones that paid before would count as stopped. For the same reason one that is missing
+     * hasn't stopped, and a missing request is still whose it was: Paykit may only be unable to open its record right
+     * now. One stops while its contact is gone, see [mayPay].
      */
     private suspend fun review(starting: Set<String> = emptySet()): List<PaykitAllowance> {
         // One that closed meanwhile stopped nothing.
@@ -340,16 +348,18 @@ class PaykitAutomaticPayments internal constructor(
         val ready = active.filter { it.id in starting }.startable(wallet)
         // What is there as one starts stays the user's, also what a feed read still under way has brought.
         val received = requests().receivedRequests(isShared = starting.isEmpty())
+        // Asked after the requests are read: a read that judged one of them has had its look by then.
+        val hasMissed = missedLook.get() != null
         // One whose end Paykit only kept can be open again, also after a restart.
         val (ended, open) = received.partition { it.status in ENDED && !it.isEndKept }
         val answered = requests().triedRequests() + settled
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
-            val started = ready.filter { !kept.isPaying(it) }
-            val resumed = started.filter { kept.startOf(it) == null }
+            val starts = ready.filter { !kept.isPaying(it) }.associateWith { kept.startOf(it).takeUnless { hasMissed } }
+            val resumed = starts.filterValues { it == null }.keys
             val manual = open.filter { request -> request.key in answered || resumed.any { it.isFrom(request) } }
             kept.copy(
-                startedAtMs = kept.startedAtMs + started.associate { it.id to (kept.startOf(it) ?: nowMs) },
+                startedAtMs = kept.startedAtMs + starts.map { (allowance, atMs) -> allowance.id to (atMs ?: nowMs) },
                 // One that isn't listed, as while its payee is blocked, can come back.
                 manualRequests = kept.manualRequests - ended.keys + manual.keys,
             )

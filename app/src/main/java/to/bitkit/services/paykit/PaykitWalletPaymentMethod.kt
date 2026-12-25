@@ -63,7 +63,7 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
-    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    /** Keeps the saved attempt that pays the staged plan, which Paykit's answer doesn't always name. */
     fun began(attemptId: String)
 
     /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
@@ -214,8 +214,11 @@ data class PaykitRailPayment(
 }
 
 sealed interface PaykitRailOnchainStatus {
-    /** Not settled yet, or not known here. */
+    /** Not settled yet, or what is kept of it can't be read. */
     data object Pending : PaykitRailOnchainStatus
+
+    /** Nothing is kept of a send for the attempt. */
+    data object NoRecord : PaykitRailOnchainStatus
     data class Sent(val txid: String) : PaykitRailOnchainStatus
 
     /** Ended without paying the payee: nothing went out, or what went out came back. */
@@ -396,12 +399,13 @@ class PaykitWalletPaymentMethod(
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
      * Told of each USDT transfer to this wallet that [verify] finds signed by a payer, 32 bytes, also one of another
-     * amount than the payment's, and again each time Paykit asks again.
+     * amount than the payment's, and again each time Paykit asks again. The attempt is null without a request.
      */
-    private val onUsdtReceived: (attemptId: String, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+    private val onUsdtReceived: (attemptId: String?, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
-     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again.
+     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again, and
+     * never for a payment without a request.
      */
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
@@ -649,8 +653,7 @@ class PaykitWalletPaymentMethod(
             isUnsent = rail == PaykitMethodAttempt.Rail.ONCHAIN,
             allowance = payment.allowanceRecordKey?.toHex(),
         )
-        if (plan != null) rails.began(payment.attemptId)
-        return payOnce(fresh, plan?.request) { attempt ->
+        return payOnce(fresh, plan) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
                 plan == null -> markFailed(attempt, UNREVIEWED)
@@ -686,16 +689,18 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun payOnce(
         fresh: PaykitMethodAttempt,
-        request: PaykitReviewedRequest?,
+        plan: PaykitPaymentPlan?,
         send: suspend (PaykitMethodAttempt) -> MethodOutcome,
     ): MethodOutcome {
         // Marked before the journal is read, so no lookup finds a live send unsent. A retry answers from what was saved
         // and drops its own mark first, so only a call still sending keeps the attempt pending, and a duplicate call
         // never ends the mark of one still sending.
-        running.start(fresh.attemptId, request)
+        running.start(fresh.attemptId, plan?.request)
         var isMarked = true
         try {
             val (attempt, isNew) = begin(fresh)
+            // Not before it is saved: one that couldn't be, as once its wallet closed, never began and isn't pending.
+            if (plan != null) rails.began(attempt.attemptId)
             if (isNew) return send(attempt)
             running.end(fresh.attemptId)
             isMarked = false
@@ -830,8 +835,7 @@ class PaykitWalletPaymentMethod(
             usdtPayer = payer,
             usdtPayee = payee,
         )
-        if (plan != null) rails.began(payment.attemptId)
-        return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
+        return payOnce(fresh, plan) { sendUsdt(usdt, it, units, plan?.request) }
     }
 
     private suspend fun sendUsdt(
@@ -968,9 +972,6 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
-        // Saved right before anything is handed over, so once `pay` stopped without that nothing went out. The rail has
-        // its record by then, so an attempt never waits for one the rail refused to begin.
-        if (attempt.isUnsent) return endUnpaid(lookup, "never sent")
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
         // has it, or says the send ended unsent.
@@ -978,8 +979,13 @@ class PaykitWalletPaymentMethod(
             when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
                 PaykitRailOnchainStatus.Failed -> return endUnpaid(lookup, "on-chain send failed")
-                // Only the rail's own refusal mark says so: a send without a record, as after a restore, stays pending.
+                // Only the rail's own refusal mark says so.
                 PaykitRailOnchainStatus.NeverSent -> return endUnpaid(lookup, "never sent")
+                // The rail has its record before anything is handed over, which is noted right before, so nothing went
+                // out once `pay` stopped without both. One handed over lost its record, as after a restore.
+                PaykitRailOnchainStatus.NoRecord ->
+                    if (attempt.isUnsent) return endUnpaid(lookup, "never sent") else null
+
                 PaykitRailOnchainStatus.Pending, null -> null
             }
         } else {
@@ -1066,9 +1072,7 @@ class PaykitWalletPaymentMethod(
         val hash = parsed.settlementId.toHex()
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         if (rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }?.also {
-            onVerified(proof.attemptId, listOf(hash), null)
-        }
+        return received { rails.receivedLightning(hash, msats) }?.also { tellVerified(proof, listOf(hash)) }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -1078,9 +1082,18 @@ class PaykitWalletPaymentMethod(
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
         val received = received { rails.receivedOnchain(script, sats) } ?: return null
-        onVerified(proof.attemptId, received.txids, null)
+        tellVerified(proof, received.txids)
         return received.confirmedAtMs
     }
+
+    private fun tellVerified(proof: MethodProof, payments: List<String>, usdt: PaykitUsdtReceived? = null) {
+        requestAttemptId(proof)?.let { onVerified(it, payments, usdt) }
+    }
+
+    // Paykit also asks about payments without a request, for the payer's next list. No order or receipt takes what is
+    // told of them, so it would stay kept.
+    private fun requestAttemptId(proof: MethodProof): String? =
+        proof.attemptId.takeUnless { proof.paidFor == PaidFor.UNREQUESTED }
 
     // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after
     // either.
@@ -1102,14 +1115,14 @@ class PaykitWalletPaymentMethod(
         if (verified.recipient.lowercase() != own) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
-        runCatching { onUsdtReceived(proof.attemptId, proof.payer, received) }
+        runCatching { onUsdtReceived(requestAttemptId(proof), proof.payer, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // No transfer shows that zero was paid. A request may be paid more than it asks for. Without one the payer
         // states the amount, which Paykit records as the amount paid, so the transfer must be exactly that.
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
-        onVerified(proof.attemptId, listOf(received.transfer), received)
+        tellVerified(proof, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }
 

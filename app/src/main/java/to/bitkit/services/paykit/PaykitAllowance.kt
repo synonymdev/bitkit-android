@@ -191,13 +191,15 @@ data class PaykitAllowanceState(
     val goneAtMs: Map<String, Long> = emptyMap(),
 ) {
     /**
-     * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. A new one that
-     * needn't wait starts with its acceptance: what its contact asked for after it can come in the same read. One the
-     * contact accepted counts as accepted after their removal only once their clock can't have been ahead, also where
+     * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new
+     * one the user accepted, as what its contact asked for before can still be on its way, by a clock ahead of this
+     * phone's. One the contact accepted that needn't wait starts with that: what they asked for after it can come in
+     * the same read. It counts as accepted after their removal only once their clock can't have been ahead, also where
      * it was kept as the start.
      */
     fun startOf(allowance: PaykitAllowance): Long? {
-        val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else allowance.acceptedAtMs
+        val acceptedAtMs = allowance.acceptedAtMs.takeIf { allowance.isProposedByMe }
+        val start = if (allowance.id in startedAtMs) startedAtMs[allowance.id] else acceptedAtMs
         val goneAt = goneAtMs[allowance.counterparty] ?: return start
         val isByTheirClock = allowance.isProposedByMe && start == allowance.acceptedAtMs
         val aheadMs = if (isByTheirClock) CLOCK_TOLERANCE.inWholeMilliseconds else 0L

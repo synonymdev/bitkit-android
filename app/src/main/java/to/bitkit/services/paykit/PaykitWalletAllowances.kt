@@ -237,9 +237,14 @@ class PaykitWalletAllowances internal constructor(
         _entries.value.takeIf { readFrom != null && readFrom === wallet() }
     } ?: allowances()
 
-    /** The Allowances [wallet] has right now, for a look that shows nothing: the last read can lack a new one. */
-    suspend fun listed(wallet: NativeWallet): List<PaykitAllowance> =
-        wallet.allowances().entries.mapNotNull { PaykitAllowance.from(it) }
+    /**
+     * The Allowances [wallet] has right now, and whether Paykit left none out. It is for a look that shows nothing: the
+     * last read can lack a new one.
+     */
+    suspend fun listed(wallet: NativeWallet): Pair<List<PaykitAllowance>, Boolean> {
+        val list = wallet.allowances()
+        return list.entries.mapNotNull { PaykitAllowance.from(it) } to (list.leftOut == 0uL)
+    }
 
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
@@ -415,7 +420,7 @@ class PaykitWalletAllowances internal constructor(
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.isAnswerable }
         if (allowance.isAllower) {
-            // What is open stays the user's. Noted before, as what comes once the acceptance is out is paid.
+            // What is open stays the user's, also what Paykit can't list as the Allowance starts.
             val earlier = requestsOf(allowance.counterparty)
             journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
             sending { wallet.acceptExecutableAllowance(id.fromHex(), true) }
