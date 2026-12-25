@@ -47,8 +47,11 @@ import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -57,6 +60,7 @@ import javax.inject.Inject
 class EditProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
 ) : ViewModel() {
     companion object {
         private const val TAG = "EditProfileViewModel"
@@ -244,6 +248,10 @@ class EditProfileViewModel @Inject constructor(
 
     fun showDeleteConfirmation() {
         if (_uiState.value.isBusy || _uiState.value.isLoading) return
+        if (paykitWalletService.isPaused.value) {
+            viewModelScope.launch { ToastEventBus.sendPaused(PaykitRequestsError.WalletPaused(), context) }
+            return
+        }
         _uiState.update { it.copy(showDeleteDialog = true) }
     }
 
@@ -432,6 +440,7 @@ class EditProfileViewModel @Inject constructor(
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
+                if (ToastEventBus.sendPaused(error, context)) return
                 val description = R.string.profile__delete_active_subscription
                     .takeIf { error == PubkyContactError.ActiveSubscription }
                 _uiState.update { it.copy(showDeleteFailureDialog = true, deleteFailureDescription = description) }
