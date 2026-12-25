@@ -320,17 +320,16 @@ internal fun NavController.leaveSendConfirm(): Boolean = popToSendAmount() || po
 
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 private fun NavController.replaceSendConfirmation(route: SendRoute) {
-    // A Confirm that isn't shown can be below the review of a USDT payment, which stays.
-    val keepsConfirm = isUsdtPaymentOpen() && currentDestination?.hasRoute<SendRoute.Confirm>() != true
+    // Everything over the review of a USDT payment goes. Another USDT payment gets its own review, so not navigateTo.
+    if (isUsdtPaymentOpen()) return navigate(route) { popUpTo(SendRoute.UsdtReview) }
     val replaced = listOf(SendRoute.Confirm, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
-        .filterNot { keepsConfirm && it == SendRoute.Confirm }
         .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
     leaveSendApproval(isUsdtBusy)
-    if (isUsdtPaymentOpen()) return navigateTo(SendRoute.Amount) { popUpTo(SendRoute.UsdtReview) }
+    if (isUsdtPaymentOpen()) return replaceSendConfirmation(SendRoute.Amount)
     if (popBackStack(SendRoute.Amount, inclusive = false)) return
     if (startDestination == SendRoute.Confirm || startDestination == SendRoute.UsdtReview) {
         // A Pay From switch may have replaced the starting confirmation, so clear whichever one is there.
@@ -342,13 +341,12 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isU
 
 /** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
+    val shown = currentBackStackEntry
     leaveSendApproval(isUsdtBusy)
-    // QuickPay that is shown takes the next payment itself.
-    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
-    if (route == SendRoute.QuickPay) {
-        if (isUsdtPaymentOpen()) return navigateTo(route) { popUpTo(SendRoute.UsdtReview) }
-        leavePayableScreens()
-    }
+    // QuickPay that is shown takes the next payment itself. A screen that only comes back to light doesn't.
+    val isStillShown = currentBackStackEntry?.id == shown?.id
+    if (isStillShown && currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    if (route == SendRoute.QuickPay && !isUsdtPaymentOpen()) leavePayableScreens()
     replaceSendConfirmation(route)
 }
 

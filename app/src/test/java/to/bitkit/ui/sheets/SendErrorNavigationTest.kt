@@ -393,6 +393,56 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `another payment leaves no review or coins over a USDT payment under way`() {
+        setContent(SendRoute.Recipient)
+        val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
+            SendRoute.Amount to { navigateToSendAmount(SendRoute.Recipient) },
+            SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay) },
+            SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
+        )
+        for ((payment, open) in payments) {
+            show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
+            val review = navController.currentBackStackEntry?.id
+            composeRule.runOnUiThread {
+                navController.navigateTo(SendRoute.Confirm)
+                navController.navigateToCoinSelection()
+            }
+            composeRule.waitForIdle()
+
+            composeRule.runOnUiThread { navController.open() }
+            composeRule.waitForIdle()
+
+            assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, "$payment")
+            assertEquals(review, navController.previousBackStackEntry?.id, "$payment")
+        }
+    }
+
+    @Test
+    fun `a USDT payment opened later has its own review over the one under way`() {
+        setContent(SendRoute.Recipient)
+        val coverings = listOf(
+            listOf(SendRoute.Confirm, SendRoute.CoinSelection),
+            listOf(SendRoute.Confirm),
+        )
+        for (covering in coverings) {
+            show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
+            val review = navController.currentBackStackEntry?.id
+            composeRule.runOnUiThread { covering.forEach { navController.navigateTo(it) } }
+            composeRule.waitForIdle()
+
+            // The second one takes the place of the first, which wasn't paid.
+            repeat(2) {
+                composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.UsdtReview) }
+                composeRule.waitForIdle()
+
+                assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true, "$covering")
+                assertNotEquals(review, navController.currentBackStackEntry?.id, "$covering")
+                assertEquals(review, navController.previousBackStackEntry?.id, "$covering")
+            }
+        }
+    }
+
+    @Test
     fun `the USDT review of another payment is a new one`() {
         setContent()
         show(listOf(SendRoute.UsdtReview))
