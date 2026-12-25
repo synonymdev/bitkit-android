@@ -65,12 +65,13 @@ class PaykitAccountLoss @Inject constructor(
     @Volatile
     private var lastAsked: String? = null
 
-    /** What a read of the feed that began at [version] found. Nothing it finds ends a start that runs. */
-    fun found(state: State, version: Int) = synchronized(lock) {
+    /** What a read of the feed that began at [version] found. It never ends a start that runs. True for news. */
+    fun found(state: State, version: Int): Boolean = synchronized(lock) {
         val current = _state.value
         // Paykit already refused to start this one again here.
         val isRefused = current is State.InRing && state == State.Lost(current.loss)
         if (version == this.version && current !is State.Running && !isRefused) _state.update { state }
+        _state.value != current
     }
 
     /**

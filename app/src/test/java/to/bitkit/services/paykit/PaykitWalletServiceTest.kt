@@ -5570,6 +5570,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the lists hear of a loss that a failed read tells, and of the read that finds the account as before`() =
+        feedTest {
+            stubStoreFiles()
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            var read: () -> WalletReceiveReport = { report(generation = 2uL) }
+            stubReads(wallet) { read() }
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+            val news = Channel<Unit>(Channel.CONFLATED)
+            whenever(wallet.feedWait(any())).doSuspendableAnswer {
+                news.receive()
+                FeedWake.READY
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isReconciledSinceLoss(wallet))
+            // Whether a request from before the loss can be paid as the lists are told to read it anew.
+            val told = mutableListOf<Boolean>()
+            doAnswer { told += service.isReconciledSinceLoss(wallet) }.whenever(requests).notifyChanged()
+
+            read = { throw WalletException.Permanent(failure("dispatch_not_found")) }
+            news.send(Unit)
+            advanceTimeBy(1.seconds)
+            assertEquals(listOf(false), told)
+            assertFalse(service.isReconciled(wallet))
+
+            read = { report(generation = 2uL) }
+            service.onReturn()
+            advanceTimeBy(1.seconds)
+            assertEquals(listOf(false, true), told)
+            assertTrue(service.isReconciled(wallet))
+            verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        }
+
+    @Test
     fun `where ring manages the pubky a lost account starts again there`() = feedTest {
         stubRingIdentity()
         val service = createSut(StandardTestDispatcher(testScheduler))

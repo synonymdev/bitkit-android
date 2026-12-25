@@ -2298,7 +2298,12 @@ class PaykitWalletService @Inject constructor(
         }
         // Any other failure, as without a connection, tells nothing of the account.
         if (loss == null && error != null && !isAccountUnknown(error)) return
-        accountLoss.found(if (loss == null && error == null) State.None else lossState(loss), version)
+        noteFound(if (loss == null && error == null) State.None else lossState(loss), version)
+    }
+
+    // What the user may pay from before a loss goes by this too, and a read that failed tells the lists nothing.
+    private fun noteFound(state: State, version: Int) {
+        if (accountLoss.found(state, version)) requests.get().notifyChanged()
     }
 
     private fun lossState(loss: AccountLoss?): State =
@@ -2489,7 +2494,7 @@ class PaykitWalletService @Inject constructor(
         if (report.stopped) {
             lookForLoss(wallet, lossVersion)
         } else {
-            accountLoss.found(State.None, lossVersion)
+            noteFound(State.None, lossVersion)
         }
         val end = requests.get().onRead(wallet, report)
         storeBackups.onRead(wallet, report)
