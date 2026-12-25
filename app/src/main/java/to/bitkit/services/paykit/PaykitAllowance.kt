@@ -51,8 +51,8 @@ data class PaykitAllowance(
      */
     val isReadyToPay: Boolean = false,
     /**
-     * Whether this wallet can pay under it, now or later. It never can while another app of this identity pays under
-     * it, or once Paykit said that its payments don't go on here.
+     * Whether this wallet can pay under it, now or later. It can't while another app of this identity pays under it,
+     * nor while Paykit says that its payments don't go on here, which hardly ever changes.
      */
     val canPayHere: Boolean = true,
 ) {
@@ -77,7 +77,7 @@ data class PaykitAllowance(
     /** The payer side: this wallet pays the counterparty's requests automatically. */
     val isAllower: Boolean get() = role == Role.ALLOWER
 
-    /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
+    /** This wallet can't pay under it, as one restored from its recovery phrase: only a new one is sure to pay. */
     val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
 
     val canEnd: Boolean

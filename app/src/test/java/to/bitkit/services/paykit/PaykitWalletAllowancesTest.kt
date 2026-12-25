@@ -848,12 +848,7 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `this wallet can't pay under an allowance whose executor doesn't resume`() = runTest {
-        val held = mock<WalletFailure> { on { code() } doReturn "allowance_execution_held" }
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
-        whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(WalletException.NeedsUser(held))
-        sut.afterReceive(wallet)
-        assertEquals(true, sut.entries.value?.single()?.canPayHere, "A later read may still let it")
-
         val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" }
         val setUpBeforeLoss = mock<WalletFailure> { on { code() } doReturn "not_automatic" }
         listOf(WalletException.NeedsUser(notResumed), WalletException.Permanent(setUpBeforeLoss)).forEach {
@@ -864,6 +859,58 @@ class PaykitWalletAllowancesTest {
 
             assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
         }
+    }
+
+    @Test
+    fun `an allowance restored from before its acceptance needs a new one, and is asked about after each read`() =
+        runTest {
+            val held = executionHeld()
+            val offline = WalletException.RetryLater(mock())
+            whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+            // Without a connection nobody answers, so what was said before holds.
+            doThrow(offline).doThrow(held).doThrow(offline).doThrow(held)
+                .whenever(wallet).resumeAllowanceExecutor(any())
+
+            val shown = List(4) {
+                sut.afterReceive(wallet)
+                sut.entries.value?.single()
+            }
+
+            assertEquals(listOf<Boolean?>(false, true, true, true), shown.map { it?.needsNewOne })
+            assertEquals(listOf<Boolean?>(true, false, false, false), shown.map { it?.canPayHere })
+            assertEquals(true, shown.last()?.canEnd)
+            verify(wallet, times(4)).resumeAllowanceExecutor(RECORD)
+        }
+
+    @Test
+    fun `an allowance that something passing held goes on once its executor resumes`() = runTest {
+        val held = executionHeld()
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        doThrow(held).doReturn(Unit).whenever(wallet).resumeAllowanceExecutor(any())
+        sut.afterReceive(wallet)
+        assertEquals(listOf(true), sut.entries.value?.map { it.needsNewOne })
+
+        sut.afterReceive(wallet)
+
+        assertEquals(listOf(true), sut.entries.value?.map { it.canPayHere })
+        assertEquals(listOf(false), sut.entries.value?.map { it.needsNewOne })
+    }
+
+    @Test
+    fun `an allowance held until its consent was written goes on, though its executor isn't asked again`() = runTest {
+        val held = executionHeld()
+        val unknown = WalletException.OutcomeUnknown(mock())
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        // The second resume went through, and only its answer was lost.
+        doThrow(held).doThrow(unknown).whenever(wallet).resumeAllowanceExecutor(any())
+        repeat(2) { sut.afterReceive(wallet, generation = 1uL) }
+        assertEquals(listOf(true), sut.entries.value?.map { it.needsNewOne })
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED, consented = true)))
+
+        sut.afterReceive(wallet, generation = 1uL)
+
+        verify(wallet, times(2)).resumeAllowanceExecutor(RECORD)
+        assertEquals(listOf(true), sut.entries.value?.map { it.canPayHere })
     }
 
     @Test
@@ -899,22 +946,24 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `after the account started again an answer that may still change is no answer`() = runTest {
-        val held = mock<WalletFailure> { on { code() } doReturn "allowance_execution_held" }
+    fun `after the account started again an allowance is asked about until the answer is final`() = runTest {
+        val held = executionHeld()
         val ahead = mock<WalletFailure> { on { code() } doReturn "kept_batches_ahead" }
         val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed_after_restore" }
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED, consented = true)))
-        doThrow(WalletException.NeedsUser(held))
-            .doThrow(WalletException.OutcomeUnknown(ahead))
+        doThrow(WalletException.OutcomeUnknown(ahead))
+            .doThrow(held)
             .doThrow(WalletException.NeedsUser(notResumed))
             .whenever(wallet).resumeAllowanceExecutor(any())
 
-        val needsNewOne = List(3) {
-            sut.afterReceive(wallet, generation = 2uL)
+        // Null as the wallet opens again, before it accounted for the payments from before.
+        val needsNewOne = listOf(2uL, 2uL, null, 2uL, 2uL).map {
+            sut.afterReceive(wallet, generation = it)
             sut.entries.value?.single()?.needsNewOne
         }
 
-        assertEquals(listOf<Boolean?>(false, false, true), needsNewOne)
+        assertEquals(listOf<Boolean?>(false, true, true, true, true), needsNewOne)
+        verify(wallet, times(3)).resumeAllowanceExecutor(RECORD)
     }
 
     @Test
@@ -1089,6 +1138,11 @@ class PaykitWalletAllowancesTest {
         on { this.status } doReturn status
         on { this.periods } doReturn periods
     }
+
+    /** Paykit can't establish what was paid under the Allowance. */
+    private fun executionHeld() = WalletException.NeedsUser(
+        mock<WalletFailure> { on { code() } doReturn "allowance_execution_held" },
+    )
 
     private fun offer() = allowance(AllowanceStatus.PROPOSED).copy(role = AllowanceRole.ALLOWEE)
 
