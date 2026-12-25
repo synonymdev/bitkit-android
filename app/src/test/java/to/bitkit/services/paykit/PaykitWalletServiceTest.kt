@@ -5179,6 +5179,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a loss found before shows as the wallet opens, and only a read ends one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val read = CompletableDeferred<WalletReceiveReport>()
+        stubReads(wallet) { read.await() }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+        service.shutdown()
+
+        whenever(wallet.accountLoss()).thenReturn(null)
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+
+        read.complete(report())
+        runCurrent()
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+    }
+
+    @Test
+    fun `no loss shows for a wallet that a stop overtook as it opened, or that another phone goes on with`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val overtaken = mock<NativeWallet>()
+            val paused = pausedWallet()
+            for (wallet in listOf(overtaken, paused)) whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+
+            service.runIfCurrent(overtaken, isCurrent = false)
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+
+            service.runIfCurrent(paused, isCurrent = true)
+            runCurrent()
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        }
+
+    @Test
     fun `no account is lost on a healthy wallet, in an outage or where the feed waits for something else`() = feedTest {
         val healthy = suspend { report() }
         val outage = suspend { throw WalletException.RetryLater(failure("dispatch_unavailable")) }

@@ -985,7 +985,10 @@ class PaykitWalletService @Inject constructor(
      */
     @VisibleForTesting
     internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean, openedWith: String? = null) {
-        withContext(NonCancellable) { checkPause(wallet) }
+        withContext(NonCancellable) {
+            // Another phone that goes on with the wallet starts a lost account again.
+            if (!checkPause(wallet) && isCurrent) noteLoss(wallet)
+        }
         // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
         if (isCurrent && currentCoroutineContext().isActive) {
             uncheckedOpen = openedWith?.let { UncheckedOpen(wallet, it) }
@@ -2170,6 +2173,17 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // A loss that an earlier read found shows as [wallet] opens, before the feed is read. That there is none any more,
+    // as once Pubky Ring started the account again, only a read says.
+    private suspend fun noteLoss(wallet: NativeWallet) {
+        val version = accountLoss.version
+        runSuspendCatching { wallet.accountLoss()?.let(::lossState) }
+            .onSuccess { if (it != null) accountLoss.found(it, version) }
+            .onFailure {
+                Logger.warn("Failed to read whether the Paykit account was lost: '${describe(it)}'", context = TAG)
+            }
+    }
+
     // Notes whether a read of the feed that stopped, or failed with [error], did so as the server lost the account. The
     // wallet tells that from what it keeps, without asking anybody.
     private suspend fun lookForLoss(wallet: NativeWallet, version: Int, error: Throwable? = null) {
@@ -2179,13 +2193,11 @@ class PaykitWalletService @Inject constructor(
         }
         // Any other failure, as without a connection, tells nothing of the account.
         if (loss == null && error != null && !isAccountUnknown(error)) return
-        val found = when {
-            loss == null && error == null -> State.None
-            ringPubky() == null -> State.Lost(loss)
-            else -> State.InRing(loss)
-        }
-        accountLoss.found(found, version)
+        accountLoss.found(if (loss == null && error == null) State.None else lossState(loss), version)
     }
+
+    private fun lossState(loss: AccountLoss?): State =
+        if (ringPubky() == null) State.Lost(loss) else State.InRing(loss)
 
     // The sign-in of a wallet that opened without a connection shows that there is one again.
     private suspend fun awaitRetry() {
