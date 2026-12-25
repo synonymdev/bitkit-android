@@ -36,6 +36,7 @@ import org.lightningdevkit.ldknode.RouteHintHop
 import org.lightningdevkit.ldknode.RoutingFees
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -62,6 +63,7 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -1608,6 +1610,73 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.contactsSaved()
         runCurrent()
         verify(wallet, times(4)).allowList()
+    }
+
+    @Test
+    fun `a contact removed here is no contact right after that, however recently the allow list was read`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        read()
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+
+        sut.removing(wallet, ALICE) { peers.clear() }
+        assertEquals(emptyList(), sut.contacts(wallet))
+
+        // Also when nobody hears that they are gone.
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        assertEquals(listOf(BOB), sut.contacts(wallet))
+        assertFailsWith<IllegalStateException> {
+            sut.removing<Unit>(wallet, BOB) {
+                peers.clear()
+                error("no answer")
+            }
+        }
+        assertEquals(emptyList(), sut.contacts(wallet))
+    }
+
+    @Test
+    fun `a removal without an answer that arrives later takes the contact out of the list read before it`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        fun readFeed(hasSentAll: Boolean) = sut.onRead(sut.onReading(), hasSentAll)
+        readFeed(hasSentAll = true)
+        val overtaken = sut.onReading()
+        assertFailsWith<WalletException.OutcomeUnknown> {
+            sut.removing<Unit>(wallet, ALICE) {
+                throw WalletException.OutcomeUnknown(mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) })
+            }
+        }
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+
+        // Neither a read that began before the removal nor one that couldn't send it settles it.
+        sut.onRead(overtaken, hasSentAll = true)
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+        readFeed(hasSentAll = false)
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+
+        peers.clear()
+        readFeed(hasSentAll = true)
+        assertEquals(emptyList(), sut.contacts(wallet))
+    }
+
+    @Test
+    fun `feed reads leave the list of contacts as read once everything kept was sent`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        // A removal from before the start can still arrive with the first one.
+        assertEquals(listOf(ALICE), sut.contacts(wallet))
+        peers.clear()
+        sut.onRead(sut.onReading(), hasSentAll = true)
+        assertEquals(emptyList(), sut.contacts(wallet))
+        clearInvocations(wallet)
+
+        repeat(3) {
+            sut.onRead(sut.onReading(), hasSentAll = true)
+            sut.contacts(wallet)
+        }
+
+        verify(wallet, never()).allowList()
     }
 
     @Test

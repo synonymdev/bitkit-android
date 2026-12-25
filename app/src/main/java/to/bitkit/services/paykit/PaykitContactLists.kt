@@ -188,6 +188,13 @@ class PaykitContactLists internal constructor(
     @Volatile
     private var lastRead: ReadAllowList? = null
 
+    // Counts the removals Paykit may have kept to send again later, as those without an answer. The first stands for
+    // any from before the app started.
+    private val keptRemovals = AtomicLong(1L)
+
+    // The count as of which Paykit sent everything it kept.
+    private val sentRemovals = AtomicLong(0L)
+
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
 
@@ -238,6 +245,18 @@ class PaykitContactLists internal constructor(
     /** Reads the allow list of [wallet] from the server, for whatever reason: the next pass takes its contacts too. */
     suspend fun allowList(wallet: NativeWallet): AllowList = readAllowList(wallet).list
 
+    /** A read of the feed begins, which sends again what Paykit kept. Its [onRead] takes what this returns. */
+    fun onReading(): Long = keptRemovals.get()
+
+    /**
+     * That read returned. An allow list read before it can still have a contact whose removal only arrived with it, so
+     * the next look at the contacts reads the list again, until a read [hasSentAll] that Paykit kept.
+     */
+    fun onRead(removals: Long, hasSentAll: Boolean) {
+        if (sentRemovals.get() < keptRemovals.get()) contactsVersion.incrementAndGet()
+        if (hasSentAll) sentRemovals.set(removals)
+    }
+
     /** The keys of the contacts of [wallet], as last read for the lists. */
     suspend fun contacts(wallet: NativeWallet): List<String> = currentAllowList(wallet).list.contacts()
 
@@ -272,7 +291,9 @@ class PaykitContactLists internal constructor(
         var hasWithdrawn = false
         try {
             hasWithdrawn = withdraw(wallet, contact)
-            remove()
+            runSuspendCatching { remove() }
+                .onFailure { if (it.leavesMessage()) keptRemovals.incrementAndGet() }
+                .getOrThrow()
         } finally {
             if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)

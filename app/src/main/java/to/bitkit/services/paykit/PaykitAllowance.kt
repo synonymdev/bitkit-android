@@ -271,7 +271,7 @@ internal fun Throwable.walletFailure(): WalletFailure? = when (this) {
 /** Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed. */
 internal fun Throwable.isKept(): Boolean = walletFailure()?.keptBatch() != null
 
-/** Whether the call that failed can have left a message for a contact all the same. */
+/** Whether the call that failed can have left a message for a contact, or a change of the contacts, all the same. */
 internal fun Throwable.leavesMessage(): Boolean = this is WalletException.OutcomeUnknown || isKept()
 
 /** Whether the wallet that opened hasn't read its records yet, so what it holds is still to come. */

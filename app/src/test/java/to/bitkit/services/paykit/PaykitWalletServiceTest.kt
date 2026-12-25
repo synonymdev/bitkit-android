@@ -3007,11 +3007,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+        whenever(contactLists.onReading()).thenReturn(7L)
 
         readOnce(wallet)
 
         val order = inOrder(requests, contactLists)
+        order.verify(contactLists).onReading()
         order.verify(requests).onRead(wallet, report)
+        order.verify(contactLists).onRead(removals = 7L, hasSentAll = true)
         order.verify(requests).showRead(wallet, hasEvents = false)
         order.verify(requests).onSynced()
         order.verify(contactLists).afterReceive()

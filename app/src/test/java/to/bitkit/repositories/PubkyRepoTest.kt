@@ -12,6 +12,8 @@ import com.synonym.bitkitcore.PubkyProfileUpdate
 import com.synonym.paykit.AppRequestView
 import com.synonym.paykit.AppScope
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -5420,6 +5422,41 @@ class PubkyRepoTest : BaseUnitTest() {
         stubContacts(VALID_CONTACT_KEY_A)
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
         assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+    }
+
+    @Test
+    fun `a removal without an answer leaves the contact known as deleted, though the wallet still has it`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        val plain = mock<WalletFailure> { on { code() } doReturn "transport" }
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        var error: Throwable = WalletException.NotSent(plain)
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw error }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw error }
+
+        // Paykit sent and kept nothing.
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(emptySet(), deleted())
+
+        // Paykit sends it again later.
+        error = WalletException.OutcomeUnknown(kept)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+        error = WalletException.Recovery(kept)
+        assertTrue(sut.deleteProfile().isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+
+        // Another try that can't go before it takes none off the list.
+        error = WalletException.NotSent(plain)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
     }
 
     @Test

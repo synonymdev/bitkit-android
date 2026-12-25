@@ -2444,6 +2444,7 @@ class PaykitWalletService @Inject constructor(
     ): Boolean {
         val number = readsBegun.incrementAndGet()
         val lossVersion = accountLoss.version
+        val removals = contactLists.get().onReading()
         val report = runSuspendCatching { requests.get().receive(wallet) }
             .onFailure { lookForLoss(wallet, lossVersion, it) }
             .getOrThrow()
@@ -2456,6 +2457,7 @@ class PaykitWalletService @Inject constructor(
             accountLoss.found(State.None, lossVersion)
         }
         val end = requests.get().onRead(wallet, report)
+        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }

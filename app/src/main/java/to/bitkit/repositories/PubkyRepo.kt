@@ -112,6 +112,7 @@ import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.leavesMessage
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
@@ -4461,7 +4462,8 @@ class PubkyRepo @Inject constructor(
     /**
      * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
      * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
-     * [delete] fails, whom the wallet still has is no longer noted.
+     * [delete] fails, whom the wallet still has is no longer noted, unless Paykit may send the removal again later: it
+     * can arrive after any look at the wallet's contacts.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
@@ -4473,6 +4475,7 @@ class PubkyRepo @Inject constructor(
         // Once the sign-in ended nothing was noted.
         requireCurrent(signIn)
         runSuspendCatching { delete() }.onFailure {
+            if (it.leavesMessage()) throw it
             val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
             if (left.isEmpty()) throw it
             updateStoreWhile(signIn) { data ->
