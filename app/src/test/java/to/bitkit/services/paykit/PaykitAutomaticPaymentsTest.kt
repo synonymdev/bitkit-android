@@ -1634,7 +1634,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a request waits while the account is lost, or its records aren't all listed yet`() = runTest {
+    fun `a request waits while the account is lost or out of reach, or its records aren't all listed yet`() = runTest {
         startPaying()
         val waits = listOf(
             "client_not_now",
@@ -1642,6 +1642,8 @@ class PaykitAutomaticPaymentsTest {
             "records_unlisted",
             "records_not_listed",
             "floor_unreadable",
+            "identity_unavailable",
+            "dispatch_unavailable",
         ).associateWith { WalletException.RetryLater(failure(it)) }
         val losses = listOf(
             "stopped",
@@ -1650,6 +1652,8 @@ class PaykitAutomaticPaymentsTest {
             "recovery_required",
             "own_recovery_required",
             "dispatch_recovery_required",
+            "dispatch_not_current",
+            "gone",
         ).associateWith { WalletException.Recovery(failure(it)) }
         val answers = mapOf(
             "dispatch_not_found" to WalletException.Permanent(failure("dispatch_not_found")),
