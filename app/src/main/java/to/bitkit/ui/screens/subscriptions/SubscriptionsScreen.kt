@@ -64,6 +64,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -802,7 +803,11 @@ fun SubscriptionSheet(
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
 
-    LaunchedEffect(isAccepting, isCancelling) { onLockChange(isAccepting || isCancelling) }
+    // One that is gone meanwhile leaves only its sheet to close.
+    val isLocked = isAccepting || (isCancelling && subscription != null)
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(isLocked) { onLockChange(isLocked) }
     LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
@@ -873,15 +878,17 @@ fun SubscriptionSheet(
                 },
                 onCancel = {
                     isCancelling = true
-                    // Leaving this step ends the call before it returns.
-                    val result = try {
-                        viewModel.cancel(subscription)
-                    } finally {
-                        isCancelling = false
-                    }
-                    val hasEnded = result.isSuccess || result.exceptionOrNull() is PaykitRequestsError.Unavailable
-                    if (hasEnded) onClose()
-                    hasEnded
+                    // In the sheet's scope, as this step leaves when the subscription is gone before the call returns.
+                    scope.async {
+                        val result = try {
+                            viewModel.cancel(subscription)
+                        } finally {
+                            isCancelling = false
+                        }
+                        val hasEnded = result.isSuccess || result.exceptionOrNull() is PaykitRequestsError.Unavailable
+                        if (hasEnded) onClose()
+                        hasEnded
+                    }.await()
                 },
             )
         }

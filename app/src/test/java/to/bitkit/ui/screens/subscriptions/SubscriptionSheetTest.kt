@@ -7,7 +7,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -153,9 +152,15 @@ class SubscriptionSheetTest {
     }
 
     @Test
-    fun `its sheet can be closed once the subscription being canceled is gone`() {
+    fun `its sheet can be closed once the subscription being canceled is gone, and closes when the cancel ends`() {
         received = running
-        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { awaitCancellation() } }
+        val answer = CompletableDeferred<Unit>()
+        requests.stub {
+            onBlocking { endSubscription(any()) } doSuspendableAnswer {
+                answer.await()
+                throw PaykitRequestsError.Unavailable()
+            }
+        }
         show(SubscriptionRoute.Cancel(running.key))
         swipe()
         assertTrue(isLocked)
@@ -166,6 +171,11 @@ class SubscriptionSheetTest {
 
         assertFalse(isLocked)
         assertEquals(0, closed)
+
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+        assertFalse(isLocked)
+        assertEquals(1, closed)
     }
 
     /** Paykit answers that the proposal has ended, and [reload] sets what the lists give then. */
