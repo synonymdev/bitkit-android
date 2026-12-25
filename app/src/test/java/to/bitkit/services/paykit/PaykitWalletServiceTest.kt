@@ -33,7 +33,6 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
-import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
@@ -5401,7 +5400,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             brought(deferred) to false,
             brought(deferred, kept) to false,
             report(scopeKeysAwaited = true) to false,
-            report(certificateRefused = mock()) to false,
         )
         stubReads(wallet, ArrayDeque(reads.map { it.first }))
         whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
@@ -5977,12 +5975,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 reports.send(report)
                 advanceTimeBy(5.seconds)
             }
-            val unfinished = listOf(
-                report(more = true),
-                report(recordsUnlisted = "retry"),
-                report(certificateRefused = mock()),
-            )
-            for (part in unfinished) {
+            for (part in listOf(report(more = true), report(recordsUnlisted = "retry"))) {
                 read(part)
                 assertNull(service.blockedPeers())
             }
@@ -9178,7 +9171,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sequence: ULong = 0uL,
         generation: ULong = 1uL,
         stopped: Boolean = false,
-        certificateRefused: PaymentRefusal? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.generation } doReturn generation
@@ -9186,7 +9178,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { this.sequence } doReturn sequence
         on { this.more } doReturn more
         on { this.recordsUnlisted } doReturn recordsUnlisted
-        on { this.certificateRefused } doReturn certificateRefused
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
         on { this.events } doReturn events
     }

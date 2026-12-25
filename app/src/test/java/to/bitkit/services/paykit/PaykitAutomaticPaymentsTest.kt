@@ -1110,7 +1110,6 @@ class PaykitAutomaticPaymentsTest {
         val kept = WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code"))
         val deferred = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
         val reads = listOf(
-            report(certificateRefused = mock()),
             report(scopeKeysAwaited = true),
             report(deferred),
             report(deferred, kept),
@@ -3254,13 +3253,11 @@ class PaykitAutomaticPaymentsTest {
         vararg events: WalletEventData,
         more: Boolean = false,
         stopped: Boolean = false,
-        certificateRefused: PaymentRefusal? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.map { WalletEvent(ByteArray(1), emptyList(), it) }
         on { this.more } doReturn more
         on { this.stopped } doReturn stopped
-        on { this.certificateRefused } doReturn certificateRefused
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
     }
 

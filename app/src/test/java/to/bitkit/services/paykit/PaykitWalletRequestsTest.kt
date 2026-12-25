@@ -196,14 +196,12 @@ class PaykitWalletRequestsTest {
         vararg events: WalletEvent,
         stopped: Boolean = false,
         more: Boolean = false,
-        certificateRefused: PaymentRefusal? = null,
         recordsUnlisted: String? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.toList()
         on { this.stopped } doReturn stopped
         on { this.more } doReturn more
-        on { this.certificateRefused } doReturn certificateRefused
         on { this.recordsUnlisted } doReturn recordsUnlisted
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
     }
@@ -626,7 +624,6 @@ class PaykitWalletRequestsTest {
             for (report in listOf(
                 receiveReport(more = true),
                 receiveReport(stopped = true),
-                receiveReport(certificateRefused = mock()),
                 receiveReport(recordsUnlisted = "code"),
                 receiveReport(keptBatches()),
             )) {
@@ -848,7 +845,6 @@ class PaykitWalletRequestsTest {
     @Test
     fun `the feed is read to its end only once nothing waits any more, also no record this wallet has to write`() =
         runTest {
-            val refusal = mock<PaymentRefusal>()
             val reads = listOf(
                 receiveReport() to true,
                 receiveReport(keptBatches()) to false,
@@ -856,7 +852,6 @@ class PaykitWalletRequestsTest {
                 receiveReport(deferred(), keptBatches()) to false,
                 receiveReport(scopeKeysAwaited = true) to false,
                 receiveReport(keptBatches(), scopeKeysAwaited = true) to false,
-                receiveReport(certificateRefused = refusal) to false,
                 receiveReport(recordsUnlisted = "listing") to false,
                 receiveReport(stopped = true) to false,
                 receiveReport(more = true) to false,
@@ -5402,11 +5397,9 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         whenever(wallet.sendRequest(any(), any()))
             .thenAnswer { throw WalletException.OutcomeUnknown(failure("maybe_sent")) }
-        val refusal = mock<PaymentRefusal>()
         val unfinished = listOf(
             receiveReport(stopped = true),
             receiveReport(more = true),
-            receiveReport(certificateRefused = refusal),
             receiveReport(recordsUnlisted = "quota"),
             receiveReport(scopeKeysAwaited = true),
             receiveReport(keptBatches()),

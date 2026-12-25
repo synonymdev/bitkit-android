@@ -588,9 +588,9 @@ enum class PaykitFeedReadEnd {
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
             return when {
-                // Entries a refused certificate or a missing key holds back aren't in the records either.
-                report.stopped || report.certificateRefused != null -> INCOMPLETE
+                report.stopped -> INCOMPLETE
                 report.more -> MORE
+                // Entries a missing key holds back aren't in the records either.
                 report.recordsUnlisted != null || report.scopeKeysAwaited || keepsBatches(report) -> INCOMPLETE
                 report.hasDeferred() -> DEFERRED
                 else -> COMPLETE
@@ -604,8 +604,7 @@ enum class PaykitFeedReadEnd {
          */
         fun hasAllOwn(report: WalletReceiveReport): Boolean {
             val isAtEnd = !report.stopped && !report.more && !report.accountGone
-            val isListed = report.certificateRefused == null && report.recordsUnlisted == null
-            return isAtEnd && isListed && !keepsBatches(report)
+            return isAtEnd && report.recordsUnlisted == null && !keepsBatches(report)
         }
 
         private fun keepsBatches(report: WalletReceiveReport): Boolean = report.events.map { it.data }
