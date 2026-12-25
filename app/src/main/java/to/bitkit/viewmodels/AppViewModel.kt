@@ -4014,6 +4014,8 @@ class AppViewModel @Inject constructor(
 
                 else -> {
                     if (session == sendSession) isContactPaymentUnderWay = false
+                    // The review says so itself, without the toast that has the wallet asked elsewhere.
+                    if (refusal == PaykitRefusal.PAUSED) paykitWalletService.onPauseTold()
                     throw PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
                 }
             }

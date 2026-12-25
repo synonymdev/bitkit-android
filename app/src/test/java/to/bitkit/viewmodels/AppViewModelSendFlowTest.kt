@@ -17555,6 +17555,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT payment refused as another phone goes on has the open wallet asked`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("paused") }
+
+        assertFailsWith<PaykitPaymentRefusedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+
+        verify(paykitWalletService).onPauseTold()
+    }
+
+    @Test
     fun `a USDT payment that fails without a reason from Paykit keeps its review and its error`() = test {
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
         openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
