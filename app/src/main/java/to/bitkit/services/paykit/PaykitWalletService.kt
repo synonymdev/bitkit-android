@@ -430,6 +430,10 @@ class PaykitWalletService @Inject constructor(
     // profile, and the user who turns Paykit off. A shutdown keeps it.
     private val identityEnds = AtomicLong(0L)
 
+    // The wallet that one of those closes. It reads on until then, and no loss it still finds is told.
+    @Volatile
+    private var endingWallet: NativeWallet? = null
+
     private val _signInId = MutableStateFlow(0L)
 
     /**
@@ -1830,12 +1834,15 @@ class PaykitWalletService @Inject constructor(
             block()
         } finally {
             isTearingDown = false
+            // One that failed before it closed the wallet leaves it to go on.
+            endingWallet = null
         }
     }
 
     // Forgets a lost account at once, so none is started again while its wallet is being closed.
     private fun beginIdentityEnd() {
         identityEnds.incrementAndGet()
+        endingWallet = nativeWallet
         accountLoss.reset()
     }
 
@@ -2337,6 +2344,7 @@ class PaykitWalletService @Inject constructor(
     // Notes whether a read of the feed that stopped, or failed with [error], did so as the server lost the account. The
     // wallet tells that from what it keeps, without asking anybody.
     private suspend fun lookForLoss(wallet: NativeWallet, version: Int, error: Throwable? = null) {
+        if (wallet === endingWallet) return
         val loss = runSuspendCatching { wallet.accountLoss() }.getOrElse {
             Logger.warn("Failed to read whether the Paykit account is lost: '${describe(it)}'", context = TAG)
             return

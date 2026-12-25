@@ -5655,6 +5655,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a loss found again while the wallet is closed for good isn't told, unless the wallet goes on`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) { report(stopped = true).also { reads++ } }
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+        service.runWallet(wallet)
+        runCurrent()
+
+        service.tearingDown {
+            val before = reads
+            advanceTimeBy(1.minutes)
+            assertTrue(reads > before)
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        }
+
+        advanceTimeBy(1.minutes)
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(ACCOUNT_LOSS), accountLoss.state.value)
+    }
+
+    @Test
     fun `an account its server doesn't know is lost until a read works again, whatever fails meanwhile`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
