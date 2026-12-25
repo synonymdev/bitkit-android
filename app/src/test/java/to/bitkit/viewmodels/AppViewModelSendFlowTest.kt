@@ -17026,6 +17026,53 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT request canceled meanwhile closes its review also when Paykit throws that`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { refuse("cancelled") }
+
+        assertFailsWith<PaykitPaymentChangedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestUnavailableToast", it.testTag) })
+    }
+
+    @Test
+    fun `a USDT payment that fails without a reason from Paykit keeps its review and its error`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer { throw AppError("offline") }
+
+        val failure = assertFailsWith<AppError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+        advanceUntilIdle()
+
+        assertEquals("offline", failure.message)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a USDT transfer that was begun stays in its review when Paykit throws a refusal`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        whenever { payReviewedRequest() }.thenAnswer {
+            showUsdtTransfer(UsdtTransferStatus.PENDING)
+            refuse("cancelled")
+        }
+
+        assertFailsWith<Refusal> { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+        advanceUntilIdle()
+
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a USDT request that can still be paid keeps its review once refused`() = test {
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
         openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))

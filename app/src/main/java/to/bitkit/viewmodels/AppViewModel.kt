@@ -3907,9 +3907,19 @@ class AppViewModel @Inject constructor(
         isSoftwarePaymentSubmissionActive = true
         val finishSubmission = beginPaymentSubmission()
         try {
-            val (result, attempt) = payContact(payment, plan, destination, session)
-                .onFailure { if (session == sendSession) isContactPaymentUnderWay = false }
-                .getOrThrow()
+            val (result, attempt) = payContact(payment, plan, destination, session).getOrElse { error ->
+                // A reason the user gets words for ends as one that Paykit returns. Any other error, as of the
+                // connection, keeps its own, and a transfer that was begun stays in its review.
+                val code = paykitRequests.refusalCode(error)?.takeIf { code ->
+                    PaykitRefusal.of(code, isRequest = payment.request != null) != PaykitRefusal.REFUSED &&
+                        usdtRepo.state.value.transfers.none { it.id == quote.id }
+                }
+                if (code == null) {
+                    if (session == sendSession) isContactPaymentUnderWay = false
+                    throw error
+                }
+                PaykitPayment(PaykitPayResult.Refused(code), attempt = null)
+            }
             val refusal = result.refusal(payment)
             when {
                 refusal == null -> Unit
