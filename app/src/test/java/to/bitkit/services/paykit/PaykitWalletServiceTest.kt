@@ -6014,10 +6014,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runWallet(wallet)
         advanceTimeBy(5.seconds)
         assertFalse(service.isReconciledSinceLoss(wallet))
+        verify(requests).onReconciled()
 
         advanceTimeBy(10.minutes)
         assertTrue(service.isReconciledSinceLoss(wallet))
         verifyBlocking(wallet, times(2)) { reconcile() }
+        // What couldn't be credited before is asked about again.
+        verify(requests, times(2)).onReconciled()
     }
 
     @Test

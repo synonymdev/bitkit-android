@@ -2512,6 +2512,7 @@ class PaykitWalletService @Inject constructor(
         } finally {
             onStoreChanged()
         }
+        requests.get().onReconciled()
         requests.get().handleOutcomes(report.resolved, wallet)
         // The account can have started again meanwhile, which takes another one.
         if (reconciled !== current) return
