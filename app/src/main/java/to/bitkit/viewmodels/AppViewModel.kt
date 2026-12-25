@@ -753,7 +753,14 @@ class AppViewModel @Inject constructor(
     var isPaykitUsdtBusy by mutableStateOf(false)
         private set
 
-    fun updatePaykitUsdtBusy(busy: Boolean) { isPaykitUsdtBusy = busy }
+    /** Whether the contact's USDT payment on screen is on its way, not only being prepared or approved. */
+    var isPaykitUsdtUnderWay = false
+        private set
+
+    fun updatePaykitUsdtBusy(busy: Boolean, isUnderWay: Boolean = false) {
+        isPaykitUsdtBusy = busy
+        isPaykitUsdtUnderWay = isUnderWay
+    }
 
     val paykitReceivingMethods = combine(
         settingsStore.data,

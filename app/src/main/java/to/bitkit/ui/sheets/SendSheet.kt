@@ -634,7 +634,7 @@ fun SendSheet(
             }
             LaunchedEffect(appViewModel, navController) {
                 appViewModel.sendEffect.collect {
-                    val isUsdtBusy = appViewModel.isPaykitUsdtBusy
+                    val isUsdtBusy = appViewModel.isPaykitUsdtUnderWay
                     when (it) {
                         is SendEffect.NavigateToAmount -> navController.navigateToSendAmount(
                             startDestination,

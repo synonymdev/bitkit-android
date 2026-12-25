@@ -119,7 +119,7 @@ internal fun UsdtPaymentContent(
     onRecipientContinue: (String) -> Unit,
     onPageChange: (UsdtPage) -> Unit,
     onBack: () -> Unit,
-    onReview: () -> Unit,
+    onReview: (() -> Unit)?,
     onConfirm: () -> Unit,
     onDone: () -> Unit,
     onDetails: () -> Unit = {},
@@ -514,7 +514,7 @@ private fun UsdtAmountContent(
     wallet: UsdtWalletState,
     state: UsdtSendState,
     onAmountChange: (String) -> Unit,
-    onReview: () -> Unit,
+    onReview: (() -> Unit)?,
     onMaximum: (() -> Unit)?,
     hideBalance: Boolean,
     amountEditable: Boolean,
@@ -603,8 +603,8 @@ private fun UsdtAmountContent(
             )
             PrimaryButton(
                 text = stringResource(R.string.common__continue),
-                onClick = onReview,
-                enabled = amount.isNotEmpty() && !state.busy,
+                onClick = { onReview?.invoke() },
+                enabled = onReview != null && amount.isNotEmpty() && !state.busy,
                 isLoading = state.busy && !state.preparingMaximum,
                 textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
                 modifier = Modifier.testTag("UsdtReview")
@@ -695,7 +695,7 @@ private fun UsdtConfirmationLoading(
     note: String?,
     state: UsdtSendState,
     fundingSource: (@Composable () -> Unit)?,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     isPaymentRequest: Boolean,
 ) {
     Column(modifier = Modifier.fillMaxSize().testTag("UsdtConfirmLoading")) {
@@ -722,7 +722,7 @@ private fun UsdtConfirmationLoading(
             VerticalSpacer(16.dp)
         }
         // Also offered without an error: a review restored after process death has no quote in flight.
-        if (state.error != null || !state.busy) {
+        if (onRetry != null && (state.error != null || !state.busy)) {
             PrimaryButton(
                 text = stringResource(R.string.common__try_again),
                 onClick = onRetry,
