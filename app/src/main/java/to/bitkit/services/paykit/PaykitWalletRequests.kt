@@ -137,7 +137,7 @@ class PaykitWalletRequests internal constructor(
     private val onPaused: (NativeWallet) -> Unit = {},
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
-    private val onReading: suspend (NativeWallet, isAlone: Boolean) -> Unit = { _, _ -> },
+    private val onReading: suspend (NativeWallet, isAlone: () -> Boolean) -> Unit = { _, _ -> },
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
@@ -2150,9 +2150,9 @@ class PaykitWalletRequests internal constructor(
 
     /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
     suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
-        val isAlone = reads.updateAndGet { it.copy(begun = it.begun + 1, underWay = it.underWay + 1) }.underWay == 1
+        val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
         return try {
-            onReading(wallet, isAlone)
+            onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }

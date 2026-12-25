@@ -29,6 +29,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -74,6 +76,7 @@ import to.bitkit.repositories.LightningState
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -2367,25 +2370,46 @@ class PaykitAutomaticPaymentsTest {
         assertPaysOnlyLater(earlier, later = 2)
     }
 
+    // One of them can judge what the other brought.
     @Test
-    fun `a new allowance starts anew after two reads at once, as one can judge what the other brought`() = runTest {
-        requests.onSynced()
-        nowMs = 60 * MINUTE
-        entries.value = emptyList()
-        val answer = CompletableDeferred<Unit>()
-        onReceive = {
-            answer.await()
-            report()
+    fun `a new allowance starts anew after two reads at once, whichever of them looked first`() = runTest {
+        var onDispatch = {}
+        ioDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                val meanwhile = onDispatch
+                onDispatch = {}
+                meanwhile()
+                block.run()
+            }
         }
-        val reads = List(2) {
-            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.receive(nativeWallet) }
-        }
-        entries.value = listOf(allowance(acceptedAtMs = nowMs))
-        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
-        answer.complete(Unit)
-        reads.joinAll()
+        for ((index, isSecondFirst) in listOf(false, true).withIndex()) {
+            paid.clear()
+            received.clear()
+            entries.value = emptyList()
+            restart()
+            nowMs += 60 * MINUTE
+            val answer = CompletableDeferred<Unit>()
+            onReceive = {
+                answer.await()
+                report()
+            }
+            val reads = mutableListOf<Job>()
+            fun read() {
+                reads += backgroundScope.launch(UnconfinedTestDispatcher(testScheduler), CoroutineStart.UNDISPATCHED) {
+                    requests.receive(nativeWallet)
+                }
+            }
+            if (isSecondFirst) onDispatch = ::read
+            read()
+            if (!isSecondFirst) read()
+            assertEquals(2, reads.size)
+            entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+            val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            answer.complete(Unit)
+            reads.joinAll()
 
-        assertPaysOnlyLater(earlier, later = 2)
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
+        }
     }
 
     @Test

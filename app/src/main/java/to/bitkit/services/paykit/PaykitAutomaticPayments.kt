@@ -244,13 +244,13 @@ class PaykitAutomaticPayments internal constructor(
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
      * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance.
      *
-     * A look is complete when it saw every Allowance and its read is the only one, as [isAlone] tells when it begins.
-     * After any other, also one skipped while the wallet is paused, a message can have been judged that no look saw
-     * waiting. So every new Allowance counts as stopped at the next one, and starts only anew until then, see [review].
+     * A look is complete when it saw every Allowance and [isAlone] says at its end that its read is the only one. After
+     * any other, also one skipped while the wallet is paused, a message can have been judged that no look saw waiting.
+     * So every new Allowance counts as stopped at the next one, and starts only anew until then, see [review].
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
      */
-    suspend fun onReading(wallet: NativeWallet, isAlone: Boolean) = withContext(ioDispatcher) {
+    suspend fun onReading(wallet: NativeWallet, isAlone: () -> Boolean) = withContext(ioDispatcher) {
         if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext missedLook.set(Any())
         val missed = missedLook.get()
         var isComplete = false
@@ -260,7 +260,7 @@ class PaykitAutomaticPayments internal constructor(
                 val (listed, isWhole) = allowances.listed(wallet)
                 val new = listed.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
                 startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
-                isComplete = isAlone && isWhole
+                isComplete = isWhole && isAlone()
             }
         } finally {
             // Another one that wasn't complete can have ended since this one began.
