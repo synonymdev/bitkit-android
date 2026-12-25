@@ -124,13 +124,14 @@ class AllowancesViewModel @Inject constructor(
             if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
     ) { allowances, contacts, (isWorking, failures), authorization, pause ->
+        val listed = allowances ?: persistentListOf()
         AllowancesUiState(
             isLoaded = allowances != null,
-            allowances = allowances ?: persistentListOf(),
+            allowances = listed,
             contacts = contacts,
             isWorking = isWorking,
             authorization = authorization,
-            automaticPaymentPause = pause,
+            automaticPaymentPause = pause?.among(listed),
             failures = failures,
         )
     }.stateIn(
@@ -147,9 +148,6 @@ class AllowancesViewModel @Inject constructor(
     fun loadContactsIfNeeded() {
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
-
-    /** The Allowances listed right now, for a sheet that opens over them. */
-    fun listedIds(): List<String> = walletAllowances.entries.value.orEmpty().map { it.id }
 
     /** Sets a new Allowance beside those the user has [seen], by ID. */
     fun propose(
@@ -253,6 +251,12 @@ class AllowancesViewModel @Inject constructor(
         val perPaymentSats = currencyRepo.convertFiatToSats(BigDecimal(perPaymentUsd), USD).getOrNull() ?: return null
         val monthlySats = currencyRepo.convertFiatToSats(BigDecimal(monthlyUsd), USD).getOrNull() ?: return null
         return PaykitWalletAllowances.terms(perPaymentSats, monthlySats)
+    }
+
+    // What is paused can reach the screen before its list does, and Resume says yes only to those the user sees.
+    private fun PaykitPausedAllowances.among(listed: List<AllowanceUi>): PaykitPausedAllowances {
+        val ids = listed.map { it.id }.toSet()
+        return copy(allowances = allowances.filter { it.id in ids }.toImmutableList())
     }
 
     private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {

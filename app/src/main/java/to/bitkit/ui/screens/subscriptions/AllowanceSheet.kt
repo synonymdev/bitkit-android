@@ -84,11 +84,8 @@ fun AllowanceSheet(
     LaunchedEffect(viewModel) { viewModel.refresh() }
     LaunchedEffect(uiState.isWorking) { onLockChange(uiState.isWorking) }
 
-    // Those the user saw behind the sheet. Another one for the same contact came since, so none is set beside it.
-    val seen = rememberSaveable(route) { viewModel.listedIds() }
-
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
-    if (!uiState.isLoaded && route != AllowanceRoute.Set) {
+    if (!uiState.isLoaded && route !is AllowanceRoute.Set) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,12 +109,13 @@ fun AllowanceSheet(
         modifier = Modifier.sheetHeight()
     ) {
         when (route) {
-            AllowanceRoute.Set -> {
+            is AllowanceRoute.Set -> {
                 LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
                 AllowanceSetFlow(
                     uiState = uiState,
                     onSave = { contact, perPaymentUsd, monthlyUsd ->
-                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, seen, onSuccess = onClose)
+                        // None is set beside another one for the same contact that the user didn't see.
+                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, seen = route.listed, onSuccess = onClose)
                     },
                 )
             }

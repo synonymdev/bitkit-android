@@ -170,7 +170,7 @@ fun SubscriptionsScreen(
             allowancesContent = { topPadding ->
                 AllowancesScreen(
                     topPadding = topPadding,
-                    onClickAdd = { onAllowance(AllowanceRoute.Set) },
+                    onClickAdd = { onAllowance(AllowanceRoute.Set(listed = it)) },
                     onClickAllowance = {
                         val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
                         onAllowance(route)

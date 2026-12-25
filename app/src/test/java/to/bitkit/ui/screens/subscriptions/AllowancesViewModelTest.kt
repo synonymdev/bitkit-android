@@ -251,7 +251,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a ledger alarm reads as paused with nothing to resume`() = test {
-        val behind = pauseOf(PaykitAllowancePause.LEDGER_BEHIND, mock())
+        val behind = pauseOf(PaykitAllowancePause.LEDGER_BEHIND)
         pause.value = behind
         assertEquals(behind, loadedState().automaticPaymentPause)
 

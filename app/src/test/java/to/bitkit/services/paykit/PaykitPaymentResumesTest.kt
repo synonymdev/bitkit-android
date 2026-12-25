@@ -27,7 +27,7 @@ class PaykitPaymentResumesTest {
     private val news = MutableStateFlow(PaykitPaymentNews())
     private val sut = PaykitPaymentResumes(news)
     private val wholeReads = MutableStateFlow(1L)
-    private var payments = emptyList<PaymentEntry>()
+    private var payments: List<PaymentEntry>? = emptyList()
     private var reads = 0
     private val resumedAt = mutableListOf<Long>()
 
@@ -222,6 +222,21 @@ class PaykitPaymentResumesTest {
 
         assertEquals(listOf(0L, 10, 20), resumed())
     }
+
+    @Test
+    fun `a payment called uncertain is asked for after the next whole read also when the payments didn't load`() =
+        runTest {
+            payments = null
+            follow { setOf("first") }
+            assertEquals(listOf(0L), resumed())
+
+            payments = listOf(payment("first", PaymentStage.PAYING))
+            advanceTimeBy(10.seconds)
+            wholeReads.update { it + 1 }
+            runCurrent()
+
+            assertEquals(listOf(10L), resumed(), "Not only after a pause")
+        }
 
     @Test
     fun `a whole read asks nothing by itself, and puts no pause off`() = runTest {

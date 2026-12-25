@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceView
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -43,6 +44,7 @@ import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitRequestTargetsRepo
@@ -80,7 +82,7 @@ class AllowancesScreenTest {
     private val currencyRepo: CurrencyRepo = mock()
     private val settingsStore: SettingsStore = mock()
 
-    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry()))
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry("01")))
     private val pause = MutableStateFlow<PaykitPausedAllowances?>(pauseOf(PaykitAllowancePause.LEDGER_BEHIND))
     private val hasLedgerAlarm = MutableStateFlow(false)
     private var isHostShown by mutableStateOf(true)
@@ -151,8 +153,22 @@ class AllowancesScreenTest {
     }
 
     @Test
+    fun `resume is only for allowances on the screen, not for a paused one that its list lacks`() {
+        val listed = paused("01")
+        pauseFor(listed, paused("03"))
+
+        click("AllowancesResume")
+        repeat(Env.PIN_LENGTH) { click("N1") }
+
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
+        verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(listed)) }
+    }
+
+    @Test
     fun `resume is only for the allowances the card shows, not for one paused before the screen shows it`() {
-        val (shown, later) = List(2) { mock<PaykitPausedAllowance>() }
+        val (shown, later) = listOf(paused("01"), paused("02"))
+        entries.value = listOf(entry("01"), entry("02"))
         pauseFor(shown)
         val resume = composeRule.onNodeWithTag("AllowancesResume").fetchSemanticsNode().config[SemanticsActions.OnClick]
 
@@ -172,7 +188,8 @@ class AllowancesScreenTest {
 
     @Test
     fun `an allowance paused while the pin is entered waits for a yes of its own`() {
-        val (shown, later) = List(2) { mock<PaykitPausedAllowance>() }
+        val (shown, later) = listOf(paused("01"), paused("02"))
+        entries.value = listOf(entry("01"), entry("02"))
         pauseFor(shown)
         click("AllowancesResume")
         composeRule.onNodeWithTag("N1").assertExists()
@@ -332,6 +349,9 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag("AllowancesResume").assertExists()
     }
 
+    private fun paused(id: String) =
+        PaykitPausedAllowance(mock(), mock<AllowanceView> { on { record } doReturn id.fromHex() }, resume = null)
+
     private fun pauseFor(vararg allowances: PaykitPausedAllowance) {
         pause.value = pauseOf(PaykitAllowancePause.RESTORED, *allowances)
     }
@@ -345,8 +365,8 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag(tag).performClick()
     }
 
-    private fun entry() = PaykitAllowance(
-        id = "entry-1",
+    private fun entry(id: String) = PaykitAllowance(
+        id = id,
         counterparty = LEO_KEY,
         role = PaykitAllowance.Role.ALLOWER,
         lifecycle = AllowanceStatus.ACCEPTED,

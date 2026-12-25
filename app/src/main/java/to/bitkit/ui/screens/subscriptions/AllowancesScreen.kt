@@ -64,11 +64,14 @@ import to.bitkit.ui.utils.withAccent
 /** Row opacity for an allowance that no longer pays: ended, declined, expired or in conflict. */
 private const val INACTIVE_ROW_ALPHA = 0.64f
 
-/** The Allowances tab on the Subscriptions screen: the empty state or the allowance list, plus Add Allowance. */
+/**
+ * The Allowances tab on the Subscriptions screen: the empty state or the allowance list, plus Add Allowance, which gets
+ * the IDs of those listed.
+ */
 @Composable
 fun AllowancesScreen(
     topPadding: Dp,
-    onClickAdd: () -> Unit,
+    onClickAdd: (List<String>) -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
     walletPausedCard: (@Composable () -> Unit)? = null,
@@ -112,7 +115,7 @@ fun AllowanceAuthorizationHost(
 private fun AllowancesContent(
     uiState: AllowancesUiState,
     topPadding: Dp,
-    onClickAdd: () -> Unit,
+    onClickAdd: (List<String>) -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
     onClickResume: (PaykitPausedAllowances) -> Unit = {},
@@ -170,7 +173,7 @@ private fun AllowancesContent(
             VerticalSpacer(16.dp)
             PrimaryButton(
                 text = stringResource(R.string.subscriptions__allowance_add),
-                onClick = onClickAdd,
+                onClick = { onClickAdd(uiState.allowances.map { it.id }) },
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .testTag("AllowanceAdd")

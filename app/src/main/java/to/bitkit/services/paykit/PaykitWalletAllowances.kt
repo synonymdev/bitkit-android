@@ -7,11 +7,13 @@ import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.LimitPeriod
+import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PerPaymentRange
 import com.synonym.paykit.PeriodLimit
 import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
+import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.collections.immutable.ImmutableList
@@ -63,7 +65,9 @@ class PaykitPausedAllowance internal constructor(
     internal val view: AllowanceView,
     /** What Paykit offered to go on with it; null when that couldn't be read. */
     internal val resume: AllowanceResume?,
-)
+) {
+    val id: String get() = view.record.toHex()
+}
 
 /** The Allowances that pay again only once the user says so, and why, as one: the yes is for those shown with it. */
 @Immutable
@@ -92,8 +96,10 @@ class PaykitWalletAllowances internal constructor(
     private val isEnabled: Flow<Boolean>,
     /** Reads the feed, also on while it has more. */
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
-    /** Whether a read of the feed since the wallet opened brought all it did itself. */
+    /** Whether a read of the feed since the wallet opened, and since [onUnlisted], brought all it did itself. */
     private val wasReadWhole: (NativeWallet) -> Boolean = { true },
+    /** A proposal ended that may be on its way without Paykit listing it. */
+    private val onUnlisted: () -> Unit = {},
     /** The keys of the one-time requests a contact made so far. */
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
@@ -172,6 +178,7 @@ class PaykitWalletAllowances internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().catchUp(it) },
         wasReadWhole = { requests.get().wasReadWhole(it) },
+        onUnlisted = { requests.get().onProposalUnlisted() },
         requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
@@ -422,7 +429,7 @@ class PaykitWalletAllowances internal constructor(
      * An Allowance for the contact with [publicKey] that this wallet proposed before and that isn't among those the
      * user has [seen]: Paykit can have kept it when the app ended or its call failed, and lists it once a read of the
      * feed sent it. A second one would let the contact take up to twice the limits. Fails without one while the feed
-     * wasn't read whole or the list lacks some, as there can still be one then.
+     * wasn't read whole since then, or the list lacks some, as there can still be one.
      */
     private suspend fun findEarlierProposal(
         publicKey: String,
@@ -440,14 +447,17 @@ class PaykitWalletAllowances internal constructor(
         return earlier
     }
 
-    private suspend fun <T> proposing(propose: suspend () -> T): T {
+    private suspend fun proposing(propose: suspend () -> SentAllowance): SentAllowance {
         synchronized(lock) {
             proposalsBegun++
             proposalsUnderWay++
         }
+        var isListed = false
         return try {
-            propose()
+            propose().also { isListed = it.delivery !is MessageDelivery.Kept }
         } finally {
+            // Until a read of the feed from now on tells, one that Paykit kept, or that failed, can be on its way.
+            if (!isListed) onUnlisted()
             synchronized(lock) { proposalsUnderWay-- }
         }
     }

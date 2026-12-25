@@ -31,6 +31,7 @@ import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.SentRequest
 import com.synonym.paykit.ShownDestination
 import com.synonym.paykit.StorageException
@@ -52,6 +53,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -92,6 +94,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
@@ -426,6 +429,75 @@ class PaykitWalletRequestsTest {
                 assertFalse(sut.wasReadWhole(wallet))
             }
         }
+
+    @Test
+    fun `no second allowance goes out for one that may be on its way until a read since then is whole`() = runTest {
+        val offline = WalletException.RetryLater(failure("transport_no_answer"))
+        val unclear = WalletException.OutcomeUnknown(keptFailure())
+        val kept = SentAllowance(RECORD, "id", "message", MessageDelivery.Kept(ByteArray(1)))
+        val report = receiveReport()
+        var receive: suspend () -> WalletReceiveReport = { report }
+        var propose: () -> SentAllowance = { kept }
+        whenever(wallet.receive()).doSuspendableAnswer { receive() }
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { propose() }
+        val allowances = createAllowances()
+        for ((name, answer) in listOf("unclear" to { throw unclear }, "kept" to { kept })) {
+            receive = { report }
+            propose = answer
+            sut.catchUp(wallet)
+            // One that begins before the proposal and ends after it says nothing.
+            val earlier = CompletableDeferred<WalletReceiveReport>()
+            receive = { earlier.await() }
+            val reading = launch(UnconfinedTestDispatcher(testScheduler)) { sut.receive(wallet) }
+            receive = { throw offline }
+            clearInvocations(wallet)
+            assertTrue(allowances.propose().isSuccess, name)
+            earlier.complete(report)
+            reading.join()
+
+            assertEquals(offline, allowances.propose().exceptionOrNull(), name)
+            verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+            receive = { report }
+            assertTrue(allowances.propose().isSuccess, name)
+            verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `after an allowance that was sent the next one goes out without another read of the feed`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", MessageDelivery.Accepted(1uL)))
+        val allowances = createAllowances()
+        sut.catchUp(wallet)
+        clearInvocations(wallet)
+
+        repeat(2) { assertTrue(allowances.propose().isSuccess) }
+
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+        verify(wallet, never()).receive()
+    }
+
+    private suspend fun PaykitWalletAllowances.propose() =
+        propose(PAYER, PaykitWalletAllowances.terms(5uL, 50uL), PaykitAllowanceLimits(1, 10))
+
+    private fun createAllowances(): PaykitWalletAllowances {
+        val service = mock<PaykitWalletService> { on { listedWallet } doReturn wallet }
+        return PaykitWalletAllowances(
+            walletService = Lazy { service },
+            journal = PaykitAllowanceJournal(
+                PaykitJsonFile(File(folder.root, "allowances.json"), PaykitAllowanceState.serializer()) {
+                    PaykitAllowanceState()
+                },
+            ),
+            requests = Lazy { sut },
+            walletBackup = walletBackup,
+            settingsStore = mock { on { areAllowancesEnabled } doReturn flowOf(true) },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+    }
 
     @Test
     fun `a payment reads on while more of the feed waits, but not for long`() = runTest {

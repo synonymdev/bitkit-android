@@ -129,8 +129,8 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             val entries = if (named != null) payments() else null
             open = entries?.open()
             if (entries == null) {
-                // What failed after a read is made up for after the next one.
-                uncertainSince = uncertainSince?.let { reads }
+                // What failed after a read, or for one Paykit couldn't tell of, is made up for after the next one.
+                uncertainSince = reads.takeIf { uncertainSince != null || !named.isNullOrEmpty() }
                 return
             }
             val before = uncertain

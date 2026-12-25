@@ -67,7 +67,8 @@ sealed interface SubscriptionRoute {
 
 @Stable
 sealed interface AllowanceRoute {
-    data object Set : AllowanceRoute
+    /** Sets a new one, beside those [listed] on the screen it is added on, by ID. */
+    data class Set(val listed: List<String>) : AllowanceRoute
     data class Review(val entryId: String) : AllowanceRoute
     data class Details(val entryId: String) : AllowanceRoute
 }

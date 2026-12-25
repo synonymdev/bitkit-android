@@ -401,7 +401,7 @@ class ContentViewTest {
     fun `an allowance to answer counts as seen only while the lock doesn't cover it, as a subscription does`() {
         assertTrue(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Review("offer"))))
         assertFalse(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Details("offer"))))
-        assertFalse(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Set)))
+        assertFalse(isSeenOnceVisible(Sheet.Allowance(AllowanceRoute.Set(emptyList()))))
 
         assertTrue(isSeenOnceVisible(Sheet.Subscription(SubscriptionRoute.Review("proposal"))))
         assertFalse(isSeenOnceVisible(Sheet.Subscription(SubscriptionRoute.Details("proposal"))))

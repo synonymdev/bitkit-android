@@ -400,8 +400,15 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var behind: NativeWallet? = null
 
+    private data class WholeRead(val wallet: NativeWallet, val number: Long)
+
+    // The last read that brought all its wallet did itself.
     @Volatile
-    private var readWhole: NativeWallet? = null
+    private var wholeRead: WholeRead? = null
+
+    // How many reads had begun by the end of the last proposal that Paykit may not list, see [onProposalUnlisted].
+    @Volatile
+    private var readsAtProposal = 0L
 
     // The reads of the feed. One is under way from what is looked at before it until it is over.
     private data class FeedReads(val begun: Long = 0, val underWay: Int = 0)
@@ -2172,7 +2179,7 @@ class PaykitWalletRequests internal constructor(
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                if (PaykitFeedReadEnd.hasAllOwn(report)) readWhole = wallet
+                if (PaykitFeedReadEnd.hasAllOwn(report)) wholeRead = WholeRead(wallet, begun.begun)
                 onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
             }
         } finally {
@@ -2223,8 +2230,17 @@ class PaykitWalletRequests internal constructor(
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
-    /** Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn]. */
-    fun wasReadWhole(wallet: NativeWallet): Boolean = readWhole === wallet
+    /**
+     * Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn], and
+     * began after the last [onProposalUnlisted].
+     */
+    fun wasReadWhole(wallet: NativeWallet): Boolean =
+        wholeRead?.let { it.wallet === wallet && it.number > readsAtProposal } == true
+
+    /** A proposal ended that may be on its way without Paykit listing it, which only a read from now on can tell. */
+    fun onProposalUnlisted() {
+        readsAtProposal = reads.get().begun
+    }
 
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record there. */
     suspend fun readToEnd(wallet: NativeWallet): Boolean = withContext(ioDispatcher) {
@@ -2776,7 +2792,7 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
-        readWhole = null
+        wholeRead = null
         lastRead = null
         behind = null
         verifiedPayments.clear()

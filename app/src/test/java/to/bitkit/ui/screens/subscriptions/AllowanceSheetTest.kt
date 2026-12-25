@@ -2,10 +2,15 @@ package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,7 +129,7 @@ class AllowanceSheetTest {
     }
 
     @Test
-    fun `a new allowance is saved beside those listed as its sheet opened, not one that came since`() {
+    fun `a new allowance is saved beside those on the screen as add was tapped, not one that came since`() {
         val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
         whenever(targetsRepo.targets).thenReturn(
@@ -139,9 +144,14 @@ class AllowanceSheetTest {
         walletAllowances.stub {
             onBlocking { propose(any(), any(), any(), any()) } doReturn Result.success(Unit)
         }
-        show(AllowanceRoute.Set)
+        show(route = null)
+        val add = composeRule.onNodeWithTag("AllowanceAdd").fetchSemanticsNode().config[SemanticsActions.OnClick]
 
-        entries.value = listOf(offer, offer.copy(id = "since", isProposedByMe = true))
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.runOnUiThread {
+            entries.value = listOf(offer, offer.copy(id = "since", isProposedByMe = true))
+            add.action?.invoke()
+        }
         clickTag("AllowanceContact-Leo")
         clickTag("AllowanceSave")
 
@@ -151,7 +161,7 @@ class AllowanceSheetTest {
 
     @Test
     fun `a new allowance reads the contacts that weren't loaded yet`() {
-        show(AllowanceRoute.Set)
+        show(AllowanceRoute.Set(emptyList()))
 
         verifyBlocking(targetsRepo) { loadContactsIfNeeded() }
     }
@@ -171,7 +181,9 @@ class AllowanceSheetTest {
         composeRule.waitForIdle()
     }
 
-    private fun show(route: AllowanceRoute) {
+    /** Shows the sheet for [route], or the screen that opens one. */
+    private fun show(route: AllowanceRoute?) {
+        var shown by mutableStateOf(route)
         val viewModel = AllowancesViewModel(
             context = mock<Context> { on { getString(any()) } doReturn "" },
             walletAllowances = walletAllowances,
@@ -186,12 +198,22 @@ class AllowanceSheetTest {
         )
         composeRule.setContent {
             AppThemeSurface {
-                AllowanceSheet(
-                    route = route,
-                    onClose = { closed++ },
-                    viewModel = viewModel,
-                    requestNotifications = {},
-                )
+                val current = shown
+                if (current == null) {
+                    AllowancesScreen(
+                        topPadding = 0.dp,
+                        onClickAdd = { shown = AllowanceRoute.Set(it) },
+                        onClickAllowance = {},
+                        viewModel = viewModel,
+                    )
+                } else {
+                    AllowanceSheet(
+                        route = current,
+                        onClose = { closed++ },
+                        viewModel = viewModel,
+                        requestNotifications = {},
+                    )
+                }
             }
         }
         composeRule.waitForIdle()
