@@ -1705,6 +1705,42 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a savings send in doubt that outlasts its wallet leaves nothing in the next one's file`() = runTest {
+        val store = sendsStore()
+        val sends = store.file("")
+        for (result in listOf(
+            Result.success(OnchainSendOutcome.Unknown(TXID)),
+            Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID)),
+        )) {
+            val repo = mock<LightningRepo>()
+            whenever(
+                repo.sendOnChain(
+                    any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                    any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                    paymentDeadlineAt = anyOrNull(),
+                    contactPublicKey = anyOrNull(),
+                    approvedMiningFeeSats = anyOrNull(),
+                    reviewHigherFee = anyOrNull(),
+                    recheckBeforeSubmission = any(),
+                    onPrepared = any(),
+                    paykitAttemptId = anyOrNull(),
+                ),
+            ).doSuspendableAnswer {
+                it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
+                assertTrue(TXID in sends.readText())
+                sends.writeText("{}")
+                result
+            }
+
+            assertFailsWith<PaykitRailInDoubt> {
+                rails(repo, store = store).sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+            }
+
+            assertEquals("{}", sends.readText(), "$result")
+        }
+    }
+
+    @Test
     fun `a savings send is held to the reviewed fee, so a higher prepared fee sends nothing`() = runTest {
         val repo = mock<LightningRepo>()
         val prepared = CompletableDeferred<Unit>()

@@ -651,7 +651,7 @@ class PaykitLivePaymentRails @Inject constructor(
         ).getOrElse {
             // The send may have been dispatched: its candidate is kept, so a later look-up tells whether it paid.
             if (it is OnchainSendPendingError && broadcast == null) {
-                it.txid?.let { txid -> spending.saveSavingsInDoubt(attemptId, address, sats, txid) }
+                it.txid?.let { txid -> spending.noteSavingsInDoubt(attemptId, txid) }
                 throw PaykitRailInDoubt()
             }
             // Without a transaction nothing can be out. With one, only an error that says so shows it never left.
@@ -673,7 +673,7 @@ class PaykitLivePaymentRails @Inject constructor(
             }
 
             is OnchainSendOutcome.Rejected, is OnchainSendOutcome.Unknown -> {
-                spending.saveSavingsInDoubt(attemptId, address, sats, outcome.txid)
+                spending.noteSavingsInDoubt(attemptId, outcome.txid)
                 throw PaykitRailInDoubt()
             }
         }

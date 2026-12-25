@@ -75,6 +75,7 @@ class PaykitSpendingOnchain(
 ) {
     companion object {
         private const val TAG = "PaykitSpendingOnchain"
+        private const val UNAVAILABLE = "send record unavailable"
         private const val TXID_LENGTH = 64
         private const val HOLD_ROUTING_FEE_DIVISOR = 100uL
         private const val HOLD_ROUTING_FEE_BASE_SATS = 50uL
@@ -188,7 +189,7 @@ class PaykitSpendingOnchain(
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
-        persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids))
+        begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids))
         var refusal: Throwable? = null
         val sent = sparkRepo.withdraw(
             address = address,
@@ -241,8 +242,7 @@ class PaykitSpendingOnchain(
         }
         // Saved before a provider is asked, and given its swap right before the hold invoice is paid. Only that payment
         // makes the provider fund the swap, so a send stopped before it, also after the commit, sent nothing.
-        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now())
-        persist(attemptId, record)
+        begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now()))
         val (payment, swapFeeSats) = runSuspendCatching {
             commitSwap(PaykitEndpoint(identifier, address), sats, provider, maxFeeSats)
         }.getOrElse {
@@ -269,7 +269,7 @@ class PaykitSpendingOnchain(
         runSuspendCatching {
             holds.payHold(payment.invoice, maxRoutingFeeSats, tags) {
                 beforeSubmit()
-                persist(attemptId, record.copy(swapId = payment.swapId, holdHash = holdHash))
+                replace(attemptId) { it.copy(swapId = payment.swapId, holdHash = holdHash) }
             }
         }.onFailure {
             if (it !is PaykitRailNotSent) return@onFailure
@@ -394,7 +394,7 @@ class PaykitSpendingOnchain(
     }
 
     /** Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't. */
-    fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = persist(
+    fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = begin(
         attemptId,
         PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, address, sats, now()),
     )
@@ -407,7 +407,7 @@ class PaykitSpendingOnchain(
     fun beginSignedSend(attemptId: String, address: String, sats: ULong, txid: String): Boolean {
         val earlier = runCatching { sends.send(attemptId) }.getOrElse { throw PaykitRailInDoubt() }
         if (earlier == null) {
-            persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now()))
+            begin(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now()))
             return false
         }
         val candidate = earlier.candidateTxid ?: txid
@@ -421,11 +421,8 @@ class PaykitSpendingOnchain(
      * Saves the txid of the transaction a send from savings or a hardware wallet prepared, before it goes out, so a
      * restart finds it. Throws [PaykitRailNotSent] when it can't, and the send stops unsent.
      */
-    fun notePrepared(attemptId: String, txid: String) {
-        val send = runCatching { sends.send(attemptId) }.getOrNull()
-            ?: throw PaykitRailNotSent("send record unavailable")
-        persist(attemptId, send.copy(candidateTxid = txid, notSent = false))
-    }
+    fun notePrepared(attemptId: String, txid: String) =
+        replace(attemptId) { it.copy(candidateTxid = txid, notSent = false) }
 
     /** Notes the transaction a savings send broadcast. */
     fun noteSavingsBroadcast(attemptId: String, txid: String) =
@@ -442,42 +439,34 @@ class PaykitSpendingOnchain(
      * the very same transaction. Throws [PaykitRailInDoubt] when it can't save, and the send stays open.
      */
     fun noteSignedNotSent(attemptId: String) {
-        runCatching {
-            sends.save(attemptId, checkNotNull(sends.send(attemptId)).copy(candidateTxid = null, notSent = true))
-        }.onFailure { throw PaykitRailInDoubt() }
+        val isSaved = runCatching {
+            sends.replace(attemptId) { it.copy(candidateTxid = null, notSent = true) }
+        }.getOrDefault(false)
+        if (!isSaved) throw PaykitRailInDoubt()
     }
 
     /** Whether the transaction [txid] may have gone out for another attempt than [attemptId]. */
     fun mayBeOutForAnother(attemptId: String, txid: String): Boolean =
         runCatching { sends.mayHaveSent(txid, except = attemptId) }.getOrDefault(true)
 
-    /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
-    fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String) {
-        val send = PaykitRailOnchainSend(
-            route = PaykitRailOnchainSend.Route.SAVINGS,
-            address = address,
-            sats = sats,
-            startedAtMs = now(),
-            candidateTxid = candidateTxid,
-        )
-        runCatching { sends.save(attemptId, send) }
-            .onFailure { Logger.warn("Failed to save Paykit savings send '$attemptId'", it, context = TAG) }
-    }
+    /** Notes the [candidateTxid] of a savings send in doubt, so a later look-up tells whether it paid. */
+    fun noteSavingsInDoubt(attemptId: String, candidateTxid: String) =
+        sends.update(attemptId) { it.copy(candidateTxid = candidateTxid, notSent = false) }
 
     /** Saves every transaction of a savings send before it goes out again, or throws and it must not. */
-    fun noteRetried(attemptId: String, txids: List<String>) {
-        val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
-        persist(attemptId, send.copy(retriedTxids = txids))
-    }
+    fun noteRetried(attemptId: String, txids: List<String>) = replace(attemptId) { it.copy(retriedTxids = txids) }
 
     /**
      * Saves that a savings send's [inputs] go back to the wallet by [releaseTxid], or throws and they stay held. After
      * a restore the wallet's own send is all there is, so there is nothing to save then.
      */
     fun noteReleased(attemptId: String, releaseTxid: String?, inputs: List<OnchainSendInput>) {
-        val send = sends.send(attemptId) ?: return
         val releasedInputs = inputs.map { it.copy(txid = it.txid.lowercase()) }
-        persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid, releasedInputs = releasedInputs))
+        runCatching {
+            sends.replace(attemptId) {
+                it.copy(released = true, releaseTxid = releaseTxid, releasedInputs = releasedInputs)
+            }
+        }.onFailure { throw PaykitRailNotSent(UNAVAILABLE) }
     }
 
     /** Whether [txid] is a Spark withdrawal or swap claim saved for an attempt, which the wallet itself never holds. */
@@ -485,8 +474,14 @@ class PaykitSpendingOnchain(
         .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
         .getOrDefault(false)
 
-    private fun persist(attemptId: String, send: PaykitRailOnchainSend) {
-        runCatching { sends.save(attemptId, send) }.onFailure { throw PaykitRailNotSent("send record unavailable") }
+    private fun begin(attemptId: String, send: PaykitRailOnchainSend) {
+        runCatching { sends.begin(attemptId, send) }.onFailure { throw PaykitRailNotSent(UNAVAILABLE) }
+    }
+
+    // Throws also when nothing is kept of the send any more, so it stops.
+    private fun replace(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend) {
+        val isSaved = runCatching { sends.replace(attemptId, change) }.getOrDefault(false)
+        if (!isSaved) throw PaykitRailNotSent(UNAVAILABLE)
     }
 
     private fun now(): Long = clock.now().toEpochMilliseconds()
@@ -545,15 +540,29 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
         }
     }
 
-    fun save(attemptId: String, send: PaykitRailOnchainSend) {
+    /**
+     * Saves [send] as the attempt [attemptId] begins it. Nothing later adds one: a send can outlast its wallet, and the
+     * file be the next one's by then.
+     */
+    fun begin(attemptId: String, send: PaykitRailOnchainSend) {
         synchronized(lock) { file.update { it + (attemptId to send) } }
     }
 
-    fun update(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend) {
-        runCatching {
-            synchronized(lock) {
-                file.update { sends -> sends[attemptId]?.let { sends + (attemptId to change(it)) } ?: sends }
+    /** Saves what [change] makes of the send of [attemptId]. False, with nothing saved, when none is kept. */
+    fun replace(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend): Boolean =
+        synchronized(lock) {
+            file.withFile {
+                val sends = file.load()
+                val send = sends[attemptId] ?: return@withFile false
+                // Also when it stays the same, as only a write shows that the send may go on.
+                file.save(sends + (attemptId to change(send)))
+                true
             }
-        }.onFailure { Logger.warn("Failed to update Paykit on-chain send '$attemptId'", it, context = TAG) }
+        }
+
+    /** As [replace], for what may be lost. */
+    fun update(attemptId: String, change: (PaykitRailOnchainSend) -> PaykitRailOnchainSend) {
+        runCatching { replace(attemptId, change) }
+            .onFailure { Logger.warn("Failed to update Paykit on-chain send '$attemptId'", it, context = TAG) }
     }
 }
