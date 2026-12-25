@@ -3539,7 +3539,8 @@ class AppViewModel @Inject constructor(
             notifyPaymentSentOnLightning(event)
             return
         }
-        syncContactForActivity(paymentHash)
+        // Send may show another payment by now, so only this one's contact counts.
+        syncContactForActivity(paymentHash, isPendingOnly = true)
         val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, isQuickPay, event.feePaidMsat)
         pendingPaymentRepo.resolve(
             PendingPaymentResolution.Success(

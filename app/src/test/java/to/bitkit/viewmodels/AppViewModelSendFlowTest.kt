@@ -9849,6 +9849,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `pending lightning success leaves the contact of the next send alone`() = test {
+        val paymentHash = "pending_hash"
+        val nextContactKey = "pubkynext"
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+        whenever(pendingPaymentRepo.isActive(paymentHash)).thenReturn(false)
+        advanceUntilIdle()
+
+        // The payment that settles has no contact.
+        setActiveContactPaymentContext(nextContactKey)
+        emitNodeEvent(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 10uL,
+            ),
+        )
+        advanceUntilIdle()
+
+        verify(pendingPaymentRepo).resolve(PendingPaymentResolution.Success(paymentHash))
+        assertEquals(nextContactKey, activeContactPaymentContext()?.publicKey)
+        verify(activityRepo, never()).setContact(any(), eq(paymentHash), any(), any())
+    }
+
+    @Test
     fun `pending contact lightning failure clears context`() = test {
         val paymentHash = "pending_hash"
         whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
