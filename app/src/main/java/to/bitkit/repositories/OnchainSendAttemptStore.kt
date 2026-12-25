@@ -106,7 +106,7 @@ data class OnchainSendAttempt(
     val verifiedWinningFeeSats: ULong? = null,
     // Write-ahead boundary: false is proof that this original prepared payment never dispatched.
     val initialDispatchAttempted: Boolean = true,
-    // Set once its request was found ended, so a release cut short after its proof was removed can finish.
+    // Set once its release was approved, so one cut short after its proof was removed can finish.
     val releaseApproved: Boolean = false,
     // The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     val releaseTxid: String? = null,
@@ -341,7 +341,7 @@ class OnchainSendAttemptStore @Inject constructor(
         return null
     }
 
-    /** Records that the payment's request has ended before its original proof is removed. */
+    /** Records that the payment's release was approved, before its original proof is removed. */
     suspend fun approveRelease(expected: OnchainSendAttempt): OnchainSendAttempt? =
         withContext(ioDispatcher + NonCancellable) {
             mutex.withLock {

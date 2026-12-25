@@ -1,10 +1,8 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import to.bitkit.async.appScope
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
@@ -77,7 +76,7 @@ class PaykitRequestTargetsRepo internal constructor(
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(pubkyRepo, pubkyService, pubkyStore, settingsStore, ioDispatcher, PaykitFeatureFlags.arePaymentsAvailable)
 
-    private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
+    private val scope = appScope(ioDispatcher, TAG)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -191,7 +190,9 @@ class PaykitRequestTargetsRepo internal constructor(
                     }
                 }
             }
-            begun.forEach { key -> saves[key]?.let { lookedUp[key] = it } }
+            // Not after a sign-out, or of a contact removed meanwhile: saved again, it may have been looked up since.
+            val current = begun.filter { pubkyRepo.isCurrent(signIn) && pubkyRepo.contactSave(it) == saves[it] }
+            current.forEach { key -> saves[key]?.let { lookedUp[key] = it } }
         } finally {
             withContext(NonCancellable) { remember(signIn, saves, hasApp) }
         }

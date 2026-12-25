@@ -234,11 +234,16 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment to a contact without a request may go out again`() = test {
+    fun `a payment to a contact without a request may go out again, also after a sign-out`() = test {
         journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
         val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
-        whenever { requests.incomingRequests() }.thenReturn(emptyList())
+        var read = { emptyList<PaykitIncomingRequest>() }
+        whenever { requests.incomingRequests() }.thenAnswer { read() }
 
+        assertTrue(sut.isOffered(send))
+        sut.submissionCheck(send).invoke()
+
+        read = { throw PaykitWalletClosedError() }
         assertTrue(sut.isOffered(send))
         sut.submissionCheck(send).invoke()
     }

@@ -1850,6 +1850,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the amount of a Lightning payment made for Paykit is known by its payment hash`() = runTest {
+        sut.journal.begin(lightningAttempt())
+        sut.journal.begin(
+            lightningAttempt().copy(
+                attemptId = "swap",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                paymentHash = "cdef",
+            )
+        )
+        val failed = PaykitMethodAttempt.State.FAILED
+        sut.journal.begin(lightningAttempt().copy(attemptId = "failed", paymentHash = "0123", state = failed))
+
+        assertEquals(1_000uL, sut.lightningAmountSats("abcd"))
+        listOf("cdef", "0123", "unknown").forEach { assertNull(sut.lightningAmountSats(it), it) }
+    }
+
+    @Test
     fun `a payment answers with the attempt it began, also while its outcome is unknown`() = runTest {
         val id = RequestId(PAYER_BYTES, HASH)
         whenever(wallet.payments()).thenReturn(emptyList())
@@ -2381,6 +2398,44 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitPayResult.Refused(code), result)
             assertTrue(changes.isNotEmpty(), code)
             assertEquals(shown, sut.incomingRequests().single().status, code)
+        }
+    }
+
+    @Test
+    fun `a request another wallet may have paid offers no payment right after its refusal`() = runTest {
+        val doubt = refusal(RefusalKind.MayBePaid(mock<PriorPaymentDoubt>()))
+        val handled = "being_handled_by_other_wallet"
+        val mayBePaid = OneTimeRequestStatus.MAY_BE_PAID to PaykitIncomingRequest.Status.MAY_BE_PAID
+        val isHandled =
+            OneTimeRequestStatus.BEING_HANDLED_BY_OTHER_WALLET to PaykitIncomingRequest.Status.HANDLED_ELSEWHERE
+        val answers = listOf(
+            Triple(WalletException.NeedsUser(failure("may_be_paid", doubt)), PaykitPayResult.MayBePaid, mayBePaid),
+            Triple(
+                WalletException.NeedsUser(failure("may_be_paid_reconcile", doubt)),
+                PaykitPayResult.MayBePaid,
+                mayBePaid,
+            ),
+            Triple(WalletException.RetryLater(failure(handled)), PaykitPayResult.Refused(handled), isHandled),
+        )
+        var recorded = OneTimeRequestStatus.OPEN
+        whenever(wallet.requests()).thenAnswer { requestList(request(1, recorded)) }
+        for ((refusal, expected, states) in answers) {
+            val (state, shown) = states
+            recorded = OneTimeRequestStatus.OPEN
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                recorded = state
+                PaymentResult(PaymentDecision.Error(refusal), emptyList())
+            }
+            sut = createSut()
+            val request = sut.incomingRequests().single()
+            assertTrue(request.isPayable)
+
+            val result = sut.pay(request.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+            assertEquals(expected, result)
+            val after = sut.incomingRequests().single()
+            assertEquals(shown, after.status)
+            assertFalse(after.isPayable)
         }
     }
 

@@ -206,7 +206,10 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
 /** Nothing was paid, for the reason [description] tells the user. */
 internal class PaykitPaymentRefusedError(@StringRes val description: Int) : AppError("Paykit refused the payment")
 
-/** Nothing was paid, as the payment goes elsewhere or costs something else than its review showed. */
+/**
+ * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, or as its request may
+ * be paid already. Send shows which.
+ */
 internal class PaykitPaymentChangedError : AppError("Paykit payment changed since its review")
 
 /** What a payment Paykit refused means for the user. */

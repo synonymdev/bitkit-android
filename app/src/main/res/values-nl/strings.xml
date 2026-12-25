@@ -1100,9 +1100,9 @@
     <string name="subscriptions__allowances">Toelagen</string>
     <string name="subscriptions__allowances_empty_description">U kunt bestedingslimieten instellen om betaalverzoeken van vertrouwde contacten automatisch te voldoen.</string>
     <string name="subscriptions__allowances_empty_headline">Stel\n&lt;accent&gt;toelagen&lt;/accent&gt; in</string>
-    <string name="subscriptions__allowances_paused_description">Je toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om je goedkeuring tot je hervat.</string>
-    <string name="subscriptions__allowances_paused_ended_description">Je hebt na deze back-up mogelijk toelagen beëindigd. Controleer de lijst voordat je hervat.</string>
-    <string name="subscriptions__allowances_paused_restore_description">Verzoeken vragen om je goedkeuring tot je hervat.</string>
+    <string name="subscriptions__allowances_paused_description">Uw toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om uw goedkeuring tot u hervat.</string>
+    <string name="subscriptions__allowances_paused_ended_description">U hebt na deze back-up mogelijk toelagen beëindigd. Controleer de lijst voordat u hervat.</string>
+    <string name="subscriptions__allowances_paused_restore_description">Verzoeken vragen om uw goedkeuring tot u hervat.</string>
     <string name="subscriptions__allowances_paused_resume">Hervatten</string>
     <string name="subscriptions__allowances_paused_title">Automatische betalingen gepauzeerd</string>
     <string name="subscriptions__cancel">Annuleren</string>
@@ -1553,11 +1553,11 @@
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
-    <string name="wallet__send_pending__abandon">Verlopen betaling annuleren</string>
+    <string name="wallet__send_pending__abandon">Betaling annuleren</string>
     <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.</string>
     <string name="wallet__send_pending__abandon_done">Betaling geannuleerd. De munten staan weer in je wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.</string>
-    <string name="wallet__send_pending__abandon_note">Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
+    <string name="wallet__send_pending__abandon_note">Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
     <string name="wallet__send_pending__abandon_pending">De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.</string>
     <string name="wallet__send_pending__abandon_refused">Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.</string>
     <string name="wallet__send_pending__abandon_release">De munten van deze betaling terugsturen naar je wallet? Netwerkkosten: {fee} sats.</string>

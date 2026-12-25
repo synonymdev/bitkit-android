@@ -1923,6 +1923,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start whose session comes after another one overtook it leaves what that one found out`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        val failures = listOf(PubkyException.Transport("offline") to true, AppError("refused") to false)
+        // The second one checks the session of a wallet that opened before it.
+        for (isOpen in listOf(false, true)) {
+            for ((error, mayOpen) in failures) {
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                if (isOpen) service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+                val asked = CompletableDeferred<Unit>()
+                val session = CompletableDeferred<Result<Unit>>()
+                var answer = session
+                whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+                    asked.complete(Unit)
+                    answer.await()
+                }
+                val overtaken = launch { service.start(DISPATCH_ORIGIN) }
+                asked.await()
+
+                service.shutdown()
+                answer = CompletableDeferred(Result.failure(error))
+                service.start(DISPATCH_ORIGIN)
+                session.complete(Result.success(Unit))
+                overtaken.join()
+
+                assertEquals(mayOpen, service.mayOpenLater.value, "Open: $isOpen, $error")
+                assertEquals(mayOpen, service.mayOpenAgain(ALICE), "Open: $isOpen, $error")
+            }
+        }
+    }
+
+    @Test
     fun `an open the server asked to wait with is not tried again by itself before that`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val limited = mock<WalletFailure> {
