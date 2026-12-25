@@ -9495,6 +9495,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a scan that waits opens nothing over the choice of a pubky once the identity is gone`() = test {
+        val bolt11 = "lnbcrt1sourcelost"
+        enablePaykitUi()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        pubkyPublicKey.value = testPublicKey
+        whenever(pubkyRepo.hasSecretKey()).thenReturn(true)
+        val authUrl = "pubkyauth://signin_grant"
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, authUrl.toUri()))
+        advanceUntilIdle()
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+        advanceUntilIdle()
+        assertEquals(Sheet.PubkyAuth(authUrl), sut.currentSheet.value)
+
+        adoptedSourceLost.value = true
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        // It isn't lost: whatever closes next lets it open.
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
     fun `backgrounding a blocked app does not reread an unavailable keychain`() = test {
         settingsData.value = SettingsData(isPinEnabled = true)
         advanceUntilIdle()

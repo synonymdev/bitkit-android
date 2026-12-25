@@ -1024,7 +1024,8 @@ class AppViewModel @Inject constructor(
                     // A payment or request that is open or still opening is the lost identity's, and would cover the
                     // screen this goes to
                     cancelContactPaymentOpening()
-                    hideSheet()
+                    // A scan that waits would cover it as well
+                    hideSheet(shouldFlushDeferredScan = false)
                     mainScreenEffect(MainScreenEffect.NavigateToPubkyChoice)
                     pubkyRepo.clearAdoptedSourceLost()
                 }
