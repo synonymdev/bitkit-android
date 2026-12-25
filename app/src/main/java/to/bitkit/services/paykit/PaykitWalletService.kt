@@ -979,6 +979,7 @@ class PaykitWalletService @Inject constructor(
             if (nativeWallet !== open.wallet) return@stop
             beginIdentityEnd()
             _signInId.update { it + 1 }
+            requests.get().forgetActions()
             shutdownLocked()
             reminders.get().removeAll()
             forgetOffer()
@@ -1706,6 +1707,8 @@ class PaykitWalletService @Inject constructor(
         beginIdentityEnd()
         // As this begins: the next identity can sign in before the wallet is closed.
         val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
+        // With Paykit only off, what it kept is still sent once it is on again.
+        if (hasSignInEnded) requests.get().forgetActions()
         stop {
             closeLocked()
             accountLoss.reset()
@@ -1788,7 +1791,6 @@ class PaykitWalletService @Inject constructor(
         isSignedElsewhere = false
         _isPaused.update { false }
         _mayOpenLater.update { false }
-        requests.get().forgetActions()
         allowances.get().reset()
         automaticPayments.get().reset()
     }
@@ -2008,9 +2010,13 @@ class PaykitWalletService @Inject constructor(
         stop(block)
     }
 
-    /** Empties the lists of an identity that signs out. Its wallet can stay open, as for the store's last backup. */
+    /**
+     * Empties the lists of an identity that signs out, and forgets what it had under way: the next one can sign in
+     * before the wallet is closed. That can stay open, as for the store's last backup.
+     */
     fun endLists() {
         hasSignedOut = true
+        requests.get().forgetActions()
         requests.get().onStoreReplaced()
         requests.get().notifyChanged()
         allowances.get().reload()
