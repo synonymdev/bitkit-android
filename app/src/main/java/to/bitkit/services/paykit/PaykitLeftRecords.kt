@@ -101,7 +101,8 @@ class PaykitLeftRecords internal constructor(
             val attempt = attempts[check.attemptId]
             if (attempt != null && (isSameApp || attempt.state == PaykitMethodAttempt.State.FAILED)) continue
             checks.save(check)
-            paysFor?.let { automaticPayments.get().leaveToUser(it) { true } }
+            // Without that file no Allowance pays anything, so a damaged one holds nothing up.
+            paysFor?.let { key -> decoded(Unit) { automaticPayments.get().keepForUser(key) { true } } }
         }
         file.save(all - identity)
     }

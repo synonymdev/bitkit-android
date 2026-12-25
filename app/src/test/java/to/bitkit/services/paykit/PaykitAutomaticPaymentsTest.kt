@@ -271,6 +271,23 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `whoever has to keep that a request is the user's hears when it can't be`() = runTest {
+        startPaying()
+        val request = receive(1)
+
+        sut.leaveToUser("another") { false }
+        assertFailsWith<PaykitWalletClosedError> { sut.keepForUser(request) { false } }
+        assertEquals(emptySet(), journal.read().manualRequests)
+
+        sut.keepForUser(request) { true }
+        restart()
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `a request left to the user stays theirs after its payee was blocked for a while`() = runTest {
         startPaying()
         entries.value = listOf(allowance(isPaused = true))

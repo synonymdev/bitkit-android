@@ -14,17 +14,20 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -292,7 +295,7 @@ class PaykitLeftRecordsTest {
             )
             assertEquals(expected.toSet(), checks.all().toSet())
             // Nor does an Allowance pay it a second time.
-            verify(automaticPayments).leaveToUser(eq(key), any())
+            verify(automaticPayments).keepForUser(eq(key), any())
         }
 
     @Test
@@ -312,7 +315,34 @@ class PaykitLeftRecordsTest {
             PaykitPaymentCheck("contact", activityId = "hash of contact"),
         )
         assertEquals(expected.toSet(), checks.all().toSet())
-        verify(automaticPayments).leaveToUser(eq(key), any())
+        verify(automaticPayments).keepForUser(eq(key), any())
+    }
+
+    @Test
+    fun `what can't be kept for the user stays put away until it can`() = runTest {
+        val alice = app(ALICE, "0102")
+        val key = PaykitIncomingRequest.key(RequestId(PAYEE, ByteArray(32) { 9 }))
+        enroll(alice)
+        orders.save(listOf(request("sent")))
+        requests.journal.begin(attempt("request", key))
+        switch(alice, app(BOB, "0304"))
+        storeDirectory.deleteRecursively()
+        openStore()
+        var write: () -> Unit = { throw IOException() }
+        doAnswer { write() }.whenever(automaticPayments).keepForUser(any(), any())
+
+        assertFailsWith<IOException> { sut.bringBack(app(ALICE, "0506")) }
+        assertEquals(listOf("request"), checks.all().map { it.attemptId })
+
+        checks.clear("request")
+        write = {}
+        sut.bringBack(app(ALICE, "0506"))
+        assertEquals(listOf("request"), checks.all().map { it.attemptId })
+        assertEquals(setOf("sent"), statuses().keys)
+
+        checks.clear("request")
+        sut.bringBack(app(ALICE, "0506"))
+        assertEquals(emptyList(), checks.all())
     }
 
     @Test
@@ -329,7 +359,7 @@ class PaykitLeftRecordsTest {
         switch(bob, alice)
 
         assertEquals(emptyList(), checks.all())
-        verify(automaticPayments, never()).leaveToUser(any(), any())
+        verify(automaticPayments, never()).keepForUser(any(), any())
         storeDirectory.deleteRecursively()
         openStore()
         sut.bringBack(bob)

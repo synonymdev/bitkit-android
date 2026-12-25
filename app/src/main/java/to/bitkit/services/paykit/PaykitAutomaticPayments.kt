@@ -718,10 +718,15 @@ class PaykitAutomaticPayments internal constructor(
      * wallet closed: the file can be the next identity's by then.
      */
     fun leaveToUser(key: String, canWrite: () -> Boolean) {
+        runCatching { keepForUser(key, canWrite) }
+            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
+    }
+
+    /** As [leaveToUser], but throws when that can't be kept for after a restart. */
+    fun keepForUser(key: String, canWrite: () -> Boolean) {
         settled += key
         waitingSince -= key
-        runCatching { journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) } }
-            .onFailure { Logger.warn("Failed to note a request that isn't paid automatically", it, context = TAG) }
+        journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) }
     }
 
     /** An automatic payment of [sats] to [counterparty] went through. */
