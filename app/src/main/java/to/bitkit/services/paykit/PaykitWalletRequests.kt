@@ -1709,7 +1709,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Sends a request to [payer] for [price], payable to [endpoints], and keeps the order. When [watch] lets it keep
-     * none, nothing goes out, and this ends as canceled.
+     * none, nothing goes out, and this ends as canceled. The sign-in it is made in can end first, as [isCurrent] tells:
+     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out either.
      */
     suspend fun sendRequest(
         payer: String,
@@ -1718,6 +1719,7 @@ class PaykitWalletRequests internal constructor(
         expiresAtMs: Long?,
         endpoints: List<ListEndpoint>,
         watch: PaykitSendWatch? = null,
+        isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val wallet = openWallet()
         val order = PaykitSentRequest(
@@ -1733,7 +1735,7 @@ class PaykitWalletRequests internal constructor(
             usdtUnits = price.usdtUnits,
             appId = runSuspendCatching { wallet.appId().toHex() }.getOrNull(),
         )
-        send(order, price.rates, endpoints, wallet, watch)
+        send(order, price.rates, endpoints, wallet, watch, isCurrent)
     }
 
     /** Where a request asks for USDT: this wallet's own address, the same for every request. */
@@ -1743,9 +1745,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
-     * payer finds then, of the kinds the user accepts. The sign-in it is made in can end first, as [isCurrent] tells:
-     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out. [watch] is asked as for
-     * [sendRequest].
+     * payer finds then, of the kinds the user accepts. [watch] and [isCurrent] are asked as for [sendRequest].
      */
     suspend fun sendSubscription(
         payer: String,
@@ -1790,7 +1790,7 @@ class PaykitWalletRequests internal constructor(
         endpoints: List<ListEndpoint>?,
         wallet: NativeWallet,
         watch: PaykitSendWatch?,
-        isCurrent: () -> Boolean = { true },
+        isCurrent: () -> Boolean,
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.

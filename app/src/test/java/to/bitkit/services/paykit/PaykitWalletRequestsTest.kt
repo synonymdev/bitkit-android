@@ -102,6 +102,7 @@ import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.PendingPaymentRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
@@ -2159,6 +2160,20 @@ class PaykitWalletRequestsTest {
         // Its activity shows it as paid.
         assertFalse(checks().all().any { it.isFor(OTHER_HASH.toHex()) })
         assertEquals(R.string.wallet__payment_request_status_paid, listed(OneTimeRequestStatus.PAID).statusRes)
+    }
+
+    @Test
+    fun `a request never goes out from a wallet opened after its sign-in ended`() = runTest {
+        var isCurrent = true
+        val sut = createSut(openWallet = { wallet.also { isCurrent = false } })
+
+        val result = runCatching {
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), isCurrent = { isCurrent })
+        }
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(orders.load().isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
     }
 
     @Test
