@@ -1938,6 +1938,26 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a request and a billing period are never paid to a public endpoint`() {
+        val sut = method(FakeUsdt(spendable = 1_000_000uL))
+        val identifiers = listOf(PaykitBitcoin.LIGHTNING_BOLT11, PaykitBitcoin.LIGHTNING_LNURL, onchain)
+        rails.preview = PaykitPreview()
+        for (paidFor in PaidFor.entries) {
+            for (source in EndpointSource.entries) {
+                val candidates = identifiers.mapIndexed { index, identifier -> candidate(index.toUInt(), identifier) }
+                    .plus(endpoint(3u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS))
+                    .map { it.copy(source = source, paidFor = paidFor) }
+                val isPaid = source != EndpointSource.PUBLIC || paidFor == PaidFor.UNREQUESTED
+
+                val selected = sut.selectEndpoints(candidates, Amount("usd", "0.01"))
+
+                assertEquals(if (isPaid) 4 else 0, selected.payable.size, "$paidFor to $source")
+                assertTrue(selected.undecided.isEmpty(), "$paidFor to $source")
+            }
+        }
+    }
+
+    @Test
     fun `no way to pay takes a payment of zero, whatever asset it is in`() {
         val sut = method(FakeUsdt(spendable = 1_000_000uL))
         val candidates = listOf(

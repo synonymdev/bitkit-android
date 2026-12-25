@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.EndpointSource
 import com.synonym.paykit.EndpointSupport
 import com.synonym.paykit.MethodDeclaration
 import com.synonym.paykit.MethodException
@@ -531,8 +532,9 @@ class PaykitWalletPaymentMethod(
     }
 
     // A price in bitcoin goes to USDT only if its request [hasRates], so any other still has Paykit ask the payee for
-    // details this wallet can pay.
+    // details this wallet can pay. None is paid to a public address, which anyone may have paid.
     private fun isPayable(candidate: EndpointCandidate, amount: Amount?, hasRates: Boolean): Boolean {
+        if (candidate.source == EndpointSource.PUBLIC && candidate.paidFor != PaidFor.UNREQUESTED) return false
         val rail = rail(candidate.identifier)
         val takesAmount = when (amount?.asset) {
             PaykitBitcoin.ASSET ->
