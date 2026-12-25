@@ -28,6 +28,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -142,10 +143,13 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             this,
             viewModelFactory { initializer { createSut() } },
         )[CreatePaymentRequestViewModel::class]
-        sut.start(PAYER)
-        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
-        sut.toggleMethod(PaykitPaymentOption.Savings)
-        return sut
+        return sut.also { it.fillIn() }
+    }
+
+    private fun CreatePaymentRequestViewModel.fillIn() {
+        start(PAYER)
+        setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        toggleMethod(PaykitPaymentOption.Savings)
     }
 
     /** The wallet keeps each order, as it still may, and then waits for Paykit's answer, one of [paykit] each. */
@@ -554,6 +558,44 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             assertEquals(failed, sut.uiState.value.sent)
             verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
         }
+
+    @Test
+    fun `an earlier request that ends late changes nothing of the next one, also while that is sent`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val delivered = kept.copy(status = PaykitSentRequest.Status.REQUESTED)
+        val ends = listOf<(CompletableDeferred<PaykitSentRequest>) -> Unit>(
+            { it.complete(delivered) },
+            { it.completeExceptionally(WalletException.NotJoined()) },
+        )
+        for (end in ends) {
+            for (isNextSent in listOf(false, true)) {
+                clearInvocations(requests)
+                val first = CompletableDeferred<PaykitSentRequest>()
+                val second = CompletableDeferred<PaykitSentRequest>()
+                val sut = ViewModelStore().filledIn()
+                keepsThenAwaits(first, second)
+                sut.send()
+                advanceTimeBy(6.seconds)
+                assertEquals(kept, sut.uiState.value.sent)
+                sut.startFromContacts()
+                sut.fillIn()
+                if (isNextSent) sut.send()
+
+                end(first)
+                runCurrent()
+
+                assertNull(sut.uiState.value.sent)
+                assertEquals(isNextSent, sut.uiState.value.isSending)
+                sut.send()
+                verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+                val next = kept.copy(id = "next")
+                second.complete(next)
+                advanceUntilIdle()
+                assertEquals(next, sut.uiState.value.sent)
+                assertFalse(sut.uiState.value.isSending)
+            }
+        }
+    }
 
     @Test
     fun `a request whose sheet closed once its order was kept says only that it was refused`() = test {

@@ -101,6 +101,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(CreatePaymentRequestUiState())
     val uiState: StateFlow<CreatePaymentRequestUiState> = _uiState.asStateFlow()
 
+    // The last send. An earlier one can still end, which changes nothing of what the user does since.
+    @Volatile
     private var sending: PaykitRequestSend? = null
 
     init {
@@ -200,17 +202,20 @@ class CreatePaymentRequestViewModel @Inject constructor(
             viewModelScope.launch { showSendError(PaykitRequestsError.Offline()) }
             return
         }
+        val started = PaykitRequestSend()
+        sending = started
         _uiState.update { it.copy(isSending = true) }
         // Whoever signs in meanwhile has nothing to do with it, so they aren't told how it ended.
         val signIn = pubkyRepo.signIn.value
-        sending = sender.start(
+        sender.start(
+            started = started,
             send = { watch -> sendRequest(state, payer, watch) },
-            onQueued = ::show,
+            onQueued = { show(it, started) },
             onEnd = { result ->
-                result.onSuccess { show(it) }.onFailure {
+                result.onSuccess { show(it, started) }.onFailure {
                     Logger.error("Failed to send payment request", it, context = TAG)
                     if (pubkyRepo.signIn.value == signIn) showSendError(it)
-                    _uiState.update { state -> state.copy(isSending = false) }
+                    _uiState.update { state -> if (sending === started) state.copy(isSending = false) else state }
                 }
                 // Paykit can refuse it just before it is shown as queued.
                 refreshSent()
@@ -218,7 +223,10 @@ class CreatePaymentRequestViewModel @Inject constructor(
         )
     }
 
-    private fun show(sent: PaykitSentRequest) = _uiState.update { it.copy(isSending = false, sent = sent) }
+    private fun show(sent: PaykitSentRequest, started: PaykitRequestSend) = _uiState.update {
+        val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
+        if (isItsScreen) it.copy(isSending = false, sent = sent) else it
+    }
 
     private suspend fun sendRequest(
         state: CreatePaymentRequestUiState,
@@ -296,7 +304,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private suspend fun refreshSent() {
         val id = _uiState.value.sent?.id ?: return
         runSuspendCatching { requests.sentRequests().firstOrNull { it.id == id } }
-            .onSuccess { sent -> sent?.let { _uiState.update { state -> state.copy(sent = it) } } }
+            .onSuccess { sent ->
+                _uiState.update { if (sent != null && it.sent?.id == id) it.copy(sent = sent) else it }
+            }
     }
 }
 

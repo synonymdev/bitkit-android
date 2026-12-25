@@ -79,6 +79,9 @@ class CreateSubscriptionViewModel @Inject constructor(
     val uiState: StateFlow<CreateSubscriptionUiState> = _uiState.asStateFlow()
 
     private var iconBytes: ByteArray? = null
+
+    // The last send. An earlier one can still end, which changes nothing of what the user does since.
+    @Volatile
     private var sending: PaykitRequestSend? = null
 
     init {
@@ -130,14 +133,17 @@ class CreateSubscriptionViewModel @Inject constructor(
             viewModelScope.launch { showError(PaykitRequestsError.Offline(), signIn) }
             return
         }
+        val started = PaykitRequestSend()
+        sending = started
         _uiState.update { it.copy(isCreating = true) }
-        sending = sender.start(
+        sender.start(
+            started = started,
             send = { watch -> propose(draft, payer, signIn, watch) },
-            onQueued = { show(it, signIn) },
+            onQueued = { show(it, started, signIn) },
             onEnd = { result ->
-                result.onSuccess { show(it, signIn) }.onFailure {
+                result.onSuccess { show(it, started, signIn) }.onFailure {
                     showError(it, signIn)
-                    _uiState.update { state -> state.copy(isCreating = false) }
+                    _uiState.update { state -> if (sending === started) state.copy(isCreating = false) else state }
                 }
                 // Paykit can refuse it just before it is shown as queued.
                 refreshCreated()
@@ -146,20 +152,25 @@ class CreateSubscriptionViewModel @Inject constructor(
     }
 
     // The sheet shows how the proposal stands; once it is gone, a notice does, and says only once that it is queued.
-    private suspend fun show(sent: PaykitSentRequest, signIn: PubkySignIn?) {
+    private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
         val proposal = checkNotNull(sent.toSubscription())
-        val before = _uiState.getAndUpdate { it.copy(isCreating = false, created = proposal) }.created
+        val before = _uiState.getAndUpdate {
+            val isItsScreen = sending === started && (it.isCreating || it.created?.id == proposal.id)
+            if (isItsScreen) it.copy(isCreating = false, created = proposal) else it
+        }
         when {
             viewModelScope.isActive || !isCurrent(signIn) -> Unit
             proposal.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
-            before == null -> toastQueued()
+            sending === started && before.created?.id != proposal.id -> toastQueued()
         }
     }
 
     private suspend fun refreshCreated() {
         val id = _uiState.value.created?.id ?: return
         runSuspendCatching { requests.sentRequests().firstOrNull { it.id == id }?.toSubscription() }
-            .onSuccess { created -> created?.let { _uiState.update { state -> state.copy(created = it) } } }
+            .onSuccess { created ->
+                _uiState.update { if (created != null && it.created?.id == id) it.copy(created = created) else it }
+            }
     }
 
     /** The user goes back from a proposal being sent: it isn't sent, unless its order is kept already. */

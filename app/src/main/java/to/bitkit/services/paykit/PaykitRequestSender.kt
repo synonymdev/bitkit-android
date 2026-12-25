@@ -53,14 +53,14 @@ class PaykitRequestSender @Inject constructor(
      * Paykit refuses it. [onQueued] is given the order when Paykit's answer takes longer than [ANSWER_WAIT], and
      * [onEnd] is told how the send ended, also once its screen is gone: with the order as it was kept when the send may
      * have gone out, but ended without Paykit's answer. Neither is called for one the user left before its order was
-     * kept.
+     * kept. Both can be called before this returns, so who has to tell its sends apart gives each its own [started].
      */
     fun start(
+        started: PaykitRequestSend = PaykitRequestSend(),
         send: suspend (PaykitSendWatch) -> PaykitSentRequest,
         onQueued: suspend (PaykitSentRequest) -> Unit,
         onEnd: suspend (Result<PaykitSentRequest>) -> Unit,
     ): PaykitRequestSend {
-        val started = PaykitRequestSend()
         // On its own, as a call to the node can't be canceled: without a network it waits for its remote store.
         val sending = scope.async { send(started).also { started.onKept(it) } }
         sending.invokeOnCompletion { it?.let(started::fail) }
