@@ -551,6 +551,10 @@ object PaykitStopReason {
     fun of(text: String?): String? = text?.payeeLine()
 }
 
+/** Whether something Paykit had kept to send it later was refused for good, so that it never goes out. */
+internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
+    events.any { (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.BatchRefused }
+
 /** Where one read of the feed ended. */
 enum class PaykitFeedReadEnd {
     /** At the end of the feed, with every record listed and everything this wallet kept sent. */

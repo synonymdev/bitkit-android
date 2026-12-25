@@ -2235,6 +2235,8 @@ class PaykitWalletRequests internal constructor(
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 val end = PaykitFeedReadEnd.of(report)
                 onKeptSent(ends, cancels, end)
+                // Also in a read that leaves more, as what was kept is sent before the feed is read.
+                if (report.hasRefusedKept()) underWay.onRefused()
                 if (end.hasSentAll) underWay.feedWasRead(start)
             }
         } finally {

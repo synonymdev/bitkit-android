@@ -50,6 +50,16 @@ class PaykitActionsUnderWay @Inject constructor() {
         var endedAt: Long? = null
 
         var isListed = false
+
+        /** Whether Paykit refused something since this began, see [onRefused]. */
+        var mayBeRefused = false
+
+        /**
+         * Whether a sheet opened since its call went through closes as it is over. The one for a new Allowance always
+         * does: left open, it could propose a second one beside the first that went out after all.
+         */
+        val closesSheet: Boolean
+            get() = endedAt != null && (isListed || !mayBeRefused || action == Action.PROPOSE)
     }
 
     private val lock = Any()
@@ -112,6 +122,12 @@ class PaykitActionsUnderWay @Inject constructor() {
         over.forEach { (subject, entry) -> leave(subject, entry) }
     }
 
+    /**
+     * Paykit refused for good something it had kept to send it later. That can be any of what is under way, so the
+     * [feedWasRead] that ends it tells nobody that it went through: its sheet stays, and the lists say how it ended.
+     */
+    fun onRefused() = synchronized(lock) { entries.values.forEach { it.mayBeRefused = true } }
+
     /** The identity they were for signed out. */
     fun reset() = synchronized(lock) {
         entries.clear()
@@ -135,14 +151,13 @@ class PaykitActionsUnderWay @Inject constructor() {
     }
 
     private fun leave(subject: Subject, entry: Entry) {
-        val hasGoneThrough = synchronized(lock) {
+        val closesSheet = synchronized(lock) {
             if (entries[subject] !== entry) return
             entries -= subject
             publish()
-            entry.endedAt != null
+            entry.closesSheet
         }
-        // A sheet opened again since then closes too.
-        if (hasGoneThrough) _wentThrough.tryEmit(Done(entry.action, subject))
+        if (closesSheet) _wentThrough.tryEmit(Done(entry.action, subject))
     }
 
     private fun publish() = _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }

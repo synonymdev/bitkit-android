@@ -86,6 +86,7 @@ import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.test.memoryKeychain
 import java.io.File
@@ -1265,6 +1266,25 @@ class PaykitWalletSubscriptionsTest {
         accept()
         sut.forgetActions()
         assertTrue(underWay.actions.value.isEmpty())
+    }
+
+    @Test
+    fun `an acceptance Paykit kept and then refused for good never counts as gone through`() = runTest {
+        val subject: Subject = Subject.Subscription(REQUEST_KEY)
+        val done = mutableListOf<Done>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { underWay.wentThrough.collect { done += it } }
+        val refused = DeliveryEvent.BatchRefused(ByteArray(1), "conflict")
+        val refusal = WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(refused))
+        // It is sent again before the feed is read, which can take more than one read.
+        for (reports in listOf(listOf(report(refusal)), listOf(report(refusal, more = true), report()))) {
+            underWay.run(Action.ACCEPT, subject, isListed = { false }) {}
+            done.clear()
+
+            reports.forEach { read(it) }
+
+            assertTrue(underWay.actions.value.isEmpty())
+            assertTrue(done.isEmpty())
+        }
     }
 
     @Test

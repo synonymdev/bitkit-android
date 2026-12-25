@@ -100,6 +100,27 @@ class PaykitActionsUnderWayTest {
     }
 
     @Test
+    fun `what Paykit may have refused closes no sheet as it ends, except the one that could propose again`() = runTest {
+        val told = told()
+        val subject: Subject = Subject.Allowance("1")
+        for (action in Action.entries) {
+            sut.run(action, subject, { false }) {}
+            sut.onRefused()
+            assertEquals(mapOf(subject to action), sut.actions.value, "A read to the end can still be to come")
+            told.clear()
+
+            sut.feedWasRead(sut.feedReadBegins())
+            assertTrue(sut.actions.value.isEmpty())
+            assertEquals(listOf(Done(action, subject)).filter { action == Action.PROPOSE }, told)
+
+            sut.run(action, subject, { false }) {}
+            told.clear()
+            sut.feedWasRead(sut.feedReadBegins())
+            assertEquals(listOf(Done(action, subject)), told, "Nothing was refused since it began")
+        }
+    }
+
+    @Test
     fun `an action ends also when the one who made it is gone`() = runTest {
         val told = told()
         val subject: Subject = Subject.Allowance("1")
