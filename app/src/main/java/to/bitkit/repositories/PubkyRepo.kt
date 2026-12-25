@@ -4483,7 +4483,7 @@ class PubkyRepo @Inject constructor(
         // Once the sign-in ended nothing was noted.
         requireCurrent(signIn)
         // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too.
-        notifyBackupStateChanged()
+        if (noted.isNotEmpty()) notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
             if (it.leavesMessage()) throw it
             val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())

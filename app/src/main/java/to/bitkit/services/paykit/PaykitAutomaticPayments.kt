@@ -88,6 +88,8 @@ class PaykitAutomaticPayments internal constructor(
     private val deletedContacts: suspend (NativeWallet) -> Set<String>,
     /** The contacts of the wallet, as its allow list was last read for their payment lists. */
     private val contacts: suspend (NativeWallet) -> List<String>,
+    /** Whether Paykit may still keep the removal of a contact, which it sends with whatever goes out next. */
+    private val hasKeptRemoval: () -> Boolean,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -171,6 +173,7 @@ class PaykitAutomaticPayments internal constructor(
             pubkyStore.data.first().deletedContacts[PubkyPublicKeyFormat.fromBytes(wallet.identity())].orEmpty()
         },
         contacts = { contactLists.get().contacts(it) },
+        hasKeptRemoval = { contactLists.get().hasKeptRemoval() },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -370,6 +373,13 @@ class PaykitAutomaticPayments internal constructor(
         return admits(peer) && (publicKey !in deletedContacts(this) || publicKey in contacts(this))
     }
 
+    /**
+     * Whether [publicKey] was deleted and Paykit may still keep the removal. The allow list has them until then, and a
+     * payment to them would send the removal first, then pay somebody who is no contact any more.
+     */
+    private suspend fun NativeWallet.awaitsRemoval(publicKey: String): Boolean =
+        publicKey in deletedContacts(this) && hasKeptRemoval()
+
     // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
     private val PaykitAllowance.wasAccepted: Boolean
         get() = isAllower && acceptedAtMs != null && lifecycle != AllowanceStatus.AWAITING_CONFLICT_CHECK
@@ -546,6 +556,8 @@ class PaykitAutomaticPayments internal constructor(
         sats: ULong,
         fitting: List<PaykitAllowance>,
     ): PaykitAutomaticPayResult {
+        // The next read of the feed sends what is kept, and the one that sent it all is followed by another pass.
+        if (wallet()?.awaitsRemoval(request.payee) == true) return PaykitAutomaticPayResult.WAITING
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
             val result = requests().payUnderAllowance(request.id, allowance.id, sats) { stillPays(allowance, request) }
@@ -560,7 +572,8 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet()?.mayPay(allowance.counterparty) == true && isAppOnScreen.first()
+            wallet()?.run { mayPay(allowance.counterparty) && !awaitsRemoval(allowance.counterparty) } == true &&
+            isAppOnScreen.first()
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

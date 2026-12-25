@@ -512,7 +512,10 @@ enum class PaykitAutomaticPayResult {
     /** The payment is on its way, went through or may have gone out. */
     STARTED,
 
-    /** Nothing was paid: the payee's payment details, a record or more of the feed haven't arrived yet. */
+    /**
+     * Nothing was paid: the payee's payment details, a record or more of the feed haven't arrived yet, or the payee was
+     * deleted and Paykit still keeps a contact's removal.
+     */
     WAITING,
 
     /** Nothing was paid: it is above what the Allowance still pays. */

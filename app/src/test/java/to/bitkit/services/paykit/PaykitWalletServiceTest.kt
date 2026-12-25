@@ -3162,7 +3162,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         readOnce(wallet)
 
-        val order = inOrder(requests, contactLists)
+        val order = inOrder(requests, contactLists, automaticPayments)
         order.verify(contactLists).onReading()
         order.verify(requests).onRead(wallet, report)
         order.verify(contactLists).onRead(removals = 7L, hasSentAll = true)
@@ -3170,6 +3170,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(requests).onSynced()
         order.verify(contactLists).afterReceive()
         order.verify(requests).afterReceive(wallet)
+        order.verify(automaticPayments).onReceived(eq(true), any())
     }
 
     @Test

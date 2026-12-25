@@ -254,7 +254,8 @@ class PaykitContactLists internal constructor(
      */
     fun onRead(removals: Long, hasSentAll: Boolean) {
         if (hasKeptRemoval()) contactsVersion.incrementAndGet()
-        if (hasSentAll) sentRemovals.set(removals)
+        // Reads can end in another order than they began.
+        if (hasSentAll) sentRemovals.updateAndGet { maxOf(it, removals) }
     }
 
     /** The keys of the contacts of [wallet], as last read for the lists, or as they are now while a removal is kept. */
@@ -434,8 +435,8 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
-    // Whether one can still arrive.
-    private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
+    /** Whether Paykit may still keep a contact's removal, which can arrive with any call then. */
+    fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
 
     // While Paykit keeps a removal no copy serves: any call can bring it to the server, and nobody tells of that here.
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =

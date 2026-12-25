@@ -5455,10 +5455,12 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.deleteProfile().isFailure)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
 
-        // Another try that can't go before it takes none off the list.
+        // Another try that can't go before it takes none off the list, so the backup has it already.
         error = WalletException.NotSent(plain)
+        val notedVersion = sut.backupStateVersion.value
         assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+        assertEquals(notedVersion, sut.backupStateVersion.value)
     }
 
     @Test

@@ -1649,16 +1649,26 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             }
         }
         assertEquals(listOf(ALICE), sut.contacts(wallet))
+        assertTrue(sut.hasKeptRemoval())
 
         // Neither a read that began before the removal nor one that couldn't send it settles it.
         sut.onRead(overtaken, hasSentAll = true)
         assertEquals(listOf(ALICE), sut.contacts(wallet))
         readFeed(hasSentAll = false)
         assertEquals(listOf(ALICE), sut.contacts(wallet))
+        assertTrue(sut.hasKeptRemoval())
 
         peers.clear()
         readFeed(hasSentAll = true)
         assertEquals(emptyList(), sut.contacts(wallet))
+        assertFalse(sut.hasKeptRemoval())
+
+        // One that began before the removal and ends last changes nothing.
+        clearInvocations(wallet)
+        sut.onRead(overtaken, hasSentAll = true)
+        assertFalse(sut.hasKeptRemoval())
+        assertEquals(emptyList(), sut.contacts(wallet))
+        verify(wallet, never()).allowList()
     }
 
     @Test

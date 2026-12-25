@@ -112,6 +112,7 @@ class PaykitAutomaticPaymentsTest {
     private var isAdmitted = true
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
+    private var isRemovalKept = false
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onRequests: () -> Unit = {}
@@ -488,6 +489,59 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(setOf(PAYEE), deleted)
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a deleted contact isn't paid while Paykit still keeps a removal, and only they wait for it`() = runTest {
+        val events = events()
+        startPaying()
+        isRemovalKept = true
+        val first = receive(1)
+        sut.afterReceive()
+        assertEquals(listOf(first), paid.map { it.first })
+
+        // The wallet has them until the removal arrives.
+        deleted = setOf(PAYEE)
+        val second = receive(2)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(listOf(first), paid.map { it.first })
+        assertPaidByAllowance(second)
+        nowMs += MINUTE
+        sut.afterReceive()
+        assertAwaited(second)
+
+        // They had been saved again, so the wallet still has them once all that was kept went out.
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(listOf(first, second), paid.map { it.first })
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a payment doesn't go out when its contact is deleted meanwhile and Paykit keeps the removal`() = runTest {
+        startPaying()
+        val request = receive(1)
+        onRequests = {
+            if (plans.current != null) {
+                deleted = setOf(PAYEE)
+                isRemovalKept = true
+            }
+        }
+        sut.afterReceive()
+        assertTrue(isRemovalKept)
+        assertEquals(emptyList(), paid)
+
+        onRequests = {}
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        // The removal arrives.
+        readContacts = { listOf(OTHER_PAYEE) }
+        isRemovalKept = false
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+        assertNoneOfTheirRequestsIsPaid()
     }
 
     @Test
@@ -2459,6 +2513,7 @@ class PaykitAutomaticPaymentsTest {
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
         contacts = { readContacts() },
+        hasKeptRemoval = { isRemovalKept },
         clock = clock,
     )
 
