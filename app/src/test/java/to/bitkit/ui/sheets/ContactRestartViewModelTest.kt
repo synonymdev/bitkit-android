@@ -38,7 +38,7 @@ class ContactRestartViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context> { on { getString(any()) } doAnswer { "${it.getArgument<Int>(0)}" } }
     private val state = MutableStateFlow<State>(State.Lost(LOSS))
-    private val accountLoss = mock<PaykitAccountLoss> { on { state } doReturn state }
+    private val accountLoss = mock<PaykitAccountLoss> { on { offered } doReturn state }
     private val walletService = mock<PaykitWalletService>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val sut by lazy { ContactRestartViewModel(context, accountLoss, walletService, sharedPubkyClient) }

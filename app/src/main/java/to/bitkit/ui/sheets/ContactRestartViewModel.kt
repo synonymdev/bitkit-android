@@ -35,9 +35,9 @@ class ContactRestartViewModel @Inject constructor(
         private const val TAG = "ContactRestartViewModel"
     }
 
-    val uiState: StateFlow<ContactRestartUiState> = accountLoss.state
+    val uiState: StateFlow<ContactRestartUiState> = accountLoss.offered
         .map { it.toUiState() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, accountLoss.state.value.toUiState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, accountLoss.offered.value.toUiState())
 
     /** It goes on when the sheet closes. */
     fun onClickRestart() {

@@ -8545,6 +8545,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a signer that stopped has the user start the account again, while the wallet goes on`() = feedTest {
+        val host = mock<WalletHost>()
+        val stopped = refusal("stopped")
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw stopped }
+        whenever(host.apps(any())).thenReturn(emptyList())
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
+        val (service, wallet) = losingWallet(host) { report() }
+        whenever(wallet.accountLoss()).thenReturn(null)
+        val news = Channel<Unit>(Channel.CONFLATED)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            news.receive()
+            FeedWake.READY
+        }
+        runCurrent()
+        val offered = PaykitAccountLoss.State.Lost(null)
+
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
+        // The list of the apps is read from what the signer keeps here.
+        service.withSigner { it.apps() }
+        news.send(Unit)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(offered, accountLoss.offered.value)
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        assertTrue(service.isReconciled(wallet))
+
+        enrolling { assertTrue(service.startAccountAgain()) }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
+
+        // Its periodic work tells it too, and that it signs again. A failure without a connection tells nothing.
+        val offline = WalletException.RetryLater(failure("transport"))
+        val shown = listOf(null, stopped, offline, null, stopped, WalletException.NotSigner()).map { error ->
+            whenever(host.resumeAppApprovals(any(), any()))
+                .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), error))
+            service.withSigner { it.resumeAppApprovals() }
+            accountLoss.offered.value
+        }
+        val none = PaykitAccountLoss.State.None
+        assertEquals(listOf(none, offered, offered, none, offered, none), shown)
+    }
+
+    @Test
     fun `an account that another installation signs for, or whose signer id is gone, isn't started here`() = feedTest {
         val host = mock<WalletHost>()
         whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
