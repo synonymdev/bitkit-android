@@ -258,8 +258,7 @@ class PaykitLegacyImport @Inject constructor(
                 val state = json.encodeToString(source.state)
                 whileOpen(open) {
                     walletBackup.update {
-                        val read = it.withLegacyState(identity, state)
-                        if (receipts.isEmpty()) read else read.withLegacyReceipts(identity, receipts, clock.nowMs())
+                        it.withLegacyState(identity, state).withLegacyReceipts(identity, receipts)
                     }
                 }
             }
@@ -315,13 +314,13 @@ class PaykitLegacyImport @Inject constructor(
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
-        if (lastRead != null) return Source(lastRead, publicKey, isComplete = false)
+        val isUnshared = secretKey.isSuccess && secretKey.getOrNull() == null
+        if (lastRead != null) return Source(lastRead, publicKey, isComplete = isUnshared)
         val export = kept.mapCatching { backup ->
             readExport(backup, publicKey)?.let { importState(it) to it.receipts }
         }
         if (!isOver && export.getOrThrow() == null) current.getOrThrow()
         val copy = export.getOrNull()
-        val isUnshared = secretKey.isSuccess && secretKey.getOrNull() == null
         val hasNothing = current.isSuccess && copy == null && generation == null
         return Source(
             copy?.first,
@@ -434,10 +433,14 @@ class PaykitLegacyImport @Inject constructor(
         val payments = receipts.paymentsIn(transfers + received)
         val now = clock.nowMs()
         val since = saved?.legacyReceiptsSince(identity) ?: now
-        val left = if (now - since >= WAIT_LIMIT.inWholeMilliseconds) emptyMap() else receipts - payments.keys
+        val over = if (now - since >= WAIT_LIMIT.inWholeMilliseconds) receipts.keys else payments.keys
         whileOpen(open) {
             if (payments.isNotEmpty()) sentReceipts.restore(payments.values.toList())
-            if (saved != null) walletBackup.update { it.withLegacyReceipts(identity, left, now) }
+            if (saved != null) {
+                walletBackup.update {
+                    it.withLegacyReceipts(identity, sent).withLegacyReceiptsLookedFor(identity, over, now)
+                }
+            }
         }
     }
 

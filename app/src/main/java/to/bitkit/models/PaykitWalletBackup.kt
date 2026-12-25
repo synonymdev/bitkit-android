@@ -215,20 +215,23 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         (legacyImportReceipts(identity)?.get(OCCASIONS) as? JsonObject).orEmpty()
             .mapNotNull { (id, occasion) -> occasion.text?.let { id to it } }.toMap()
 
-    /** When the first of the [legacyReceipts] was looked for, in Unix milliseconds. Null when none is left. */
+    /** When their payments were first looked for, in Unix milliseconds. Null before that, and when none is left. */
     fun legacyReceiptsSince(identity: ByteArray): Long? =
         (legacyImportReceipts(identity)?.get(SINCE) as? JsonPrimitive)?.longOrNull
 
-    /** Leaves [receipts] to be looked for. The first look for any of them is what counts. */
-    fun withLegacyReceipts(identity: ByteArray, receipts: Map<String, String>, nowMs: Long) =
+    /** Adds [receipts] to those to look for. */
+    fun withLegacyReceipts(identity: ByteArray, receipts: Map<String, String>) =
+        withLegacyReceipts(identity, legacyReceipts(identity) + receipts, legacyReceiptsSince(identity))
+
+    /** After a look for the receipts that is through with [ids]. The time of the first look is what counts. */
+    fun withLegacyReceiptsLookedFor(identity: ByteArray, ids: Set<String>, nowMs: Long) =
+        withLegacyReceipts(identity, legacyReceipts(identity) - ids, legacyReceiptsSince(identity) ?: nowMs)
+
+    private fun withLegacyReceipts(identity: ByteArray, receipts: Map<String, String>, since: Long?) =
         withLegacyImport(identity) { saved ->
-            val since = JsonPrimitive(legacyReceiptsSince(identity) ?: nowMs)
-            val occasions = JsonObject(receipts.mapValues { JsonPrimitive(it.value) })
-            if (receipts.isEmpty()) {
-                saved - RECEIPTS
-            } else {
-                saved + (RECEIPTS to JsonObject(mapOf(SINCE to since, OCCASIONS to occasions)))
-            }
+            val occasions = OCCASIONS to JsonObject(receipts.mapValues { JsonPrimitive(it.value) })
+            val fields = listOfNotNull(since?.let { SINCE to JsonPrimitive(it) }, occasions).toMap()
+            if (receipts.isEmpty()) saved - RECEIPTS else saved + (RECEIPTS to JsonObject(fields))
         }
 
     private fun legacyImportReceipts(identity: ByteArray) = legacyImport(identity)[RECEIPTS] as? JsonObject

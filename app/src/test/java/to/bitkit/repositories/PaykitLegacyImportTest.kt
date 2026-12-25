@@ -945,6 +945,20 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a state read before is final too once Ring doesn't share the key`() = test {
+        reader.server = { CURRENT }
+        list.beforeChange = { if (it == SAVED) throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+
+        list.beforeChange = {}
+        list.secretKey = { null }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED), list.contacts)
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `while Ring is away the older copy blocks nobody, and the homeserver is asked at the next start`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
@@ -1361,18 +1375,52 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a receipt sent on 3_2 is kept when the import is cut short before it looks for the payments`() = test {
+    fun `a receipt sent on 3_2 has its whole day from the first look, also after an import cut short`() = test {
         keepReceipts()
-        receivedOn32()
         reader.server = { state(listOf(contact(SAVED, "Alex")), receipts = RECEIPTS) }
         list.beforeChange = { throw AppError("cut short") }
         assertFailsWith<AppError> { sut.run(list) }
 
+        now += 24.hours
         list.beforeChange = {}
         reader.server = { unavailable() }
+        received()
+        restart()
+        receivedOn32()
         restart()
 
         assertEquals(setOf(LIGHTNING, ONCHAIN, "0xreceived:1"), sentReceipts.statuses.first().keys)
+    }
+
+    @Test
+    fun `receipts of 3_2 that another phone's backup brings meanwhile are kept`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        suspend fun bring(id: String) {
+            val receipts = """{"since":${now.toEpochMilliseconds()},"occasions":{"$id":"payer|request|"}}"""
+            val backup = """{"legacyImport":{"${identity.toHex()}":{"receipts":$receipts}}}"""
+            walletBackup.update { it + Json.decodeFromString<PaykitWalletBackup>(backup) }
+        }
+        fun left() = walletBackup.load().legacyReceipts(identity).keys
+        var next = "during the look"
+        keepReceipts()
+        reader.server = {
+            bring("during the read")
+            state(emptyList(), receipts = RECEIPTS)
+        }
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.doSuspendableAnswer {
+            bring(next)
+            Result.success(listOf(lightning(LIGHTNING)))
+        }
+
+        assertTrue(sut.run(list))
+        val missing = RECEIPTS[2].receiptId
+        assertEquals(setOf("during the read", "during the look", missing), left())
+
+        sut.tellEndedPlans(sut.endedPlans.value!!) {}
+        now += 24.hours
+        next = "during the last look"
+        restart()
+        assertEquals(setOf("during the last look"), left())
     }
 
     @Test

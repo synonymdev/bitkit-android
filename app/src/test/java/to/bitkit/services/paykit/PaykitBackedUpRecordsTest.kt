@@ -649,7 +649,8 @@ class PaykitBackedUpRecordsTest {
         val written = PaykitWalletBackup()
             .withLegacyNames(IDENTITY, mapOf(alice to "Alice", nameless to ""), blocked = emptySet())
             .withLegacyRows(IDENTITY, payments.mapValues { Json.encodeToJsonElement(it.value) })
-            .withLegacyReceipts(IDENTITY, receipts, nowMs = 1_782_324_309_000)
+            .withLegacyReceipts(IDENTITY, receipts)
+            .withLegacyReceiptsLookedFor(IDENTITY, emptySet(), nowMs = 1_782_324_309_000)
             .withLegacyNoticeShown(IDENTITY)
             .withLegacyImportDone(IDENTITY)
 
