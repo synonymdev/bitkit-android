@@ -92,7 +92,8 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         private val hasOpen: Boolean get() = open?.isEmpty() != true
 
         // The whole reads there were when Paykit called a payment uncertain, until it is asked after the next one: it
-        // repeats no payment while a message of the payee waits to be read.
+        // repeats no payment while a message of the payee waits to be read. It tells that only once, so a later answer
+        // without it changes nothing while a payment is open.
         private var uncertainSince: Long? = null
 
         suspend fun run() {
@@ -124,14 +125,13 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         private suspend fun ask(awaitsRead: Boolean) {
             val reads = wholeReads.value
             val outcomes = resume()
-            val isUncertain = outcomes?.any { it is PaymentOutcome.Uncertain }
-            uncertainSince = when {
-                isUncertain == false -> null
-                isUncertain == true && awaitsRead -> reads
-                else -> uncertainSince?.takeIf { it == reads }
-            }
             val entries = if (outcomes != null) payments() else null
             open = entries?.open()
+            uncertainSince = when {
+                !hasOpen -> null
+                awaitsRead && outcomes.orEmpty().any { it is PaymentOutcome.Uncertain } -> reads
+                else -> uncertainSince?.takeIf { it == reads }
+            }
             val now = news.value
             // A payment that began meanwhile may be missing in what was read, and Paykit may lack a result that came
             // after it asked.

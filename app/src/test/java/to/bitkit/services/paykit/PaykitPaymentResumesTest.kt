@@ -162,14 +162,33 @@ class PaykitPaymentResumesTest {
     @Test
     fun `a payment called uncertain is asked for after the next whole read however long that takes`() = runTest {
         payments = listOf(payment("first", PaymentStage.PAYING))
-        follow { listOf(PaymentOutcome.Uncertain("first")).takeIf { resumedAt.size != 2 } }
+        // Paykit tells an outcome only until it is acknowledged.
+        val answers = ArrayDeque(listOf(listOf(PaymentOutcome.Uncertain("first")), null))
+        follow { if (answers.isEmpty()) emptyList() else answers.removeFirst() }
         advanceTimeBy(200.seconds)
         assertEquals(listOf(0L, 60, 180), resumed(), "One of them failed")
 
-        wholeReads.update { it + 1 }
-        runCurrent()
+        repeat(2) {
+            wholeReads.update { it + 1 }
+            runCurrent()
+        }
 
         assertEquals(listOf(200L), resumed())
+    }
+
+    @Test
+    fun `a payment called uncertain is asked for no more once none is open`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        val answers = ArrayDeque(listOf(listOf(PaymentOutcome.Uncertain("first"))))
+        follow { answers.removeFirstOrNull().orEmpty() }
+        payments = listOf(payment("first", PaymentStage.FINISHED))
+        advanceTimeBy(61.seconds)
+        assertEquals(listOf(0L, 60), resumed())
+
+        wholeReads.update { it + 1 }
+        advanceTimeBy(1.hours)
+
+        assertEquals(emptyList(), resumed())
     }
 
     @Test
