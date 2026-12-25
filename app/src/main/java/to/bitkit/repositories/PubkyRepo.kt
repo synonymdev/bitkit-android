@@ -2787,7 +2787,7 @@ class PubkyRepo @Inject constructor(
                     val kept = if (unresolved.isEmpty()) {
                         emptySet()
                     } else {
-                        paykitWalletService.contacts().mapTo(mutableSetOf()) { it.ensurePubkyPrefix() }
+                        paykitWalletService.contacts().map { it.ensurePubkyPrefix() }.toSet().intersect(moved)
                     }
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
