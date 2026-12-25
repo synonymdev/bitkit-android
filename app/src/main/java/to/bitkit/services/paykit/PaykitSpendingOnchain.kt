@@ -449,7 +449,8 @@ class PaykitSpendingOnchain(
      * Saves the send of the transaction [txid] a hardware wallet signed, before it goes out, and runs [onBegun] as
      * [beginSavingsSend] does, also when the attempt has or may have an earlier send. Returns whether that transaction
      * may have gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with another one,
-     * as it is only ever made with one, and [PaykitRailNotSent] when it can't save, as once [isWalletOpen] is false.
+     * as it is only ever made with one, and when [onBegun] throws while an earlier send may be out. Throws
+     * [PaykitRailNotSent] when it can't save, as once [isWalletOpen] is false.
      */
     fun beginSignedSend(
         attemptId: String,
@@ -460,7 +461,7 @@ class PaykitSpendingOnchain(
         onBegun: () -> Unit,
     ): Boolean {
         val earlier = runCatching { sends.send(attemptId) }.getOrElse {
-            onBegun()
+            runCatching(onBegun)
             throw PaykitRailInDoubt()
         }
         if (earlier == null) {
@@ -468,13 +469,14 @@ class PaykitSpendingOnchain(
             begin(attemptId, record, isWalletOpen, onBegun)
             return false
         }
-        // The earlier send may be out already, so its record stays as it is when this throws.
-        onBegun()
         val candidate = earlier.candidateTxid ?: txid
         val isSameSend = earlier.route == PaykitRailOnchainSend.Route.SIGNED &&
             candidate.equals(txid, ignoreCase = true)
+        val mayBeOut = earlier.candidateTxid != null && !earlier.notSent
+        // The earlier send's record stays as it is when this throws.
+        runCatching(onBegun).onFailure { throw if (isSameSend && !mayBeOut) it else PaykitRailInDoubt() }
         if (!isSameSend) throw PaykitRailInDoubt()
-        return earlier.candidateTxid != null && !earlier.notSent
+        return mayBeOut
     }
 
     /**

@@ -805,6 +805,22 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a signed payment that may be out from before stays pending when the journal can't note it`() = runTest {
+        rails.plan = signedPlan(signedTransaction(SCRIPT to 1_000uL))
+        rails.isSignedInDoubt = true
+        // Nothing can be written while a folder is in the way.
+        val obstacle = File(folder.root, "${file.name}.tmp")
+        rails.beforeRecord = { assertTrue(obstacle.mkdir()) }
+        rails.afterRecord = { assertTrue(obstacle.delete()) }
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+    }
+
+    @Test
     fun `a payment that went out before its wallet closed is still followed`() = runTest {
         var isWalletOpen = true
         rails.onPay = { isWalletOpen = false }
@@ -2631,6 +2647,12 @@ class PaykitWalletPaymentMethodTest {
 
         /** Runs before an on-chain payment is on the rail's record. */
         var beforeRecord: suspend () -> Unit = {}
+
+        /** Runs once a signed payment in doubt is on the rail's record. */
+        var afterRecord: suspend () -> Unit = {}
+
+        /** Whether the transaction of a signed payment may be out from before, as the rail's record says. */
+        var isSignedInDoubt = false
         var onOnchainSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
@@ -2728,6 +2750,11 @@ class PaykitWalletPaymentMethodTest {
             onBegun: () -> Unit,
             beforeSubmit: () -> Unit,
         ): String {
+            if (isSignedInDoubt) {
+                runCatching { beginOnchain(isWalletOpen, onBegun) }
+                afterRecord()
+                throw PaykitRailInDoubt()
+            }
             beginOnchain(isWalletOpen, onBegun)
             beforeCheck()
             beforeSubmit()

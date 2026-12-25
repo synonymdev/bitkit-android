@@ -275,11 +275,14 @@ class PaykitSpendingOnchainTest {
 
     @Test
     fun `a signed send that may be out already counts as sent first, and else keeps its record`() = runTest {
+        val failure = AppError("disk full")
         beginSigned()
+        assertSame(failure, assertFails { beginSigned(onBegun = { throw failure }) }, "Nothing is out yet")
         sut.notePrepared(ATTEMPT, TXID)
         val record = sends().send(ATTEMPT)
 
-        assertFails { beginSigned(onBegun = { throw AppError("disk full") }) }
+        assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { throw failure }) }
+        assertFailsWith<PaykitRailInDoubt> { beginSigned(txid = CLAIM_TXID, onBegun = { throw failure }) }
         assertEquals(record, sends().send(ATTEMPT))
 
         var begun = 0
@@ -288,6 +291,7 @@ class PaykitSpendingOnchainTest {
         file.writeText("not json")
         assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { begun++ }) }
         assertEquals(3, begun)
+        assertFailsWith<PaykitRailInDoubt> { beginSigned(onBegun = { throw failure }) }
     }
 
     @Test

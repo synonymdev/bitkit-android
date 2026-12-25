@@ -802,6 +802,8 @@ class PaykitWalletPaymentMethod(
             if (it is MethodException) throw it
             // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
+            // A send from before can be in doubt although this one couldn't be noted: the lookup has to ask for it.
+            if (it is PaykitRailInDoubt) saveAfterSend(attempt.attemptId) { saved -> saved.copy(isUnsent = false) }
             return MethodOutcome.Pending
         }
         return saveAfterSend(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
