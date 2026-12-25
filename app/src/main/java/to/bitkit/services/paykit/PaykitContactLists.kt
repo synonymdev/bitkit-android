@@ -444,7 +444,7 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
-    /** Contacts are to be noted as deleted, and removed after that. Once that ended, [onDeletionEnded] has to follow. */
+    /** Contacts are to be noted as deleted, and removed after that. Once it ended, [onDeletionEnded] has to follow. */
     fun onDeletionBegins() {
         deletions.incrementAndGet()
     }

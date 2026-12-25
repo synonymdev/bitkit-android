@@ -88,7 +88,7 @@ class PaykitAutomaticPayments internal constructor(
     private val deletedContacts: suspend (NativeWallet) -> Set<String>,
     /** The contacts of the wallet, as its allow list was last read for their payment lists. */
     private val contacts: suspend (NativeWallet) -> List<String>,
-    /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes out with what is sent next. */
+    /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
     /** The contacts of the wallet as the server has them now. */
     private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
@@ -387,9 +387,9 @@ class PaykitAutomaticPayments internal constructor(
         mayPay(publicKey, contactsNow) && !awaitsRemoval(publicKey)
 
     /**
-     * Whether [publicKey] was deleted and the removal is under way, or Paykit may still keep it. The allow list has them
-     * until then, and a payment to them would go out with the removal, or right after it, to somebody who is no contact
-     * any more.
+     * Whether [publicKey] was deleted and the removal is under way, or Paykit may still keep it. The allow list has
+     * them until then, and a payment to them would go out with the removal, or right after it, to somebody who is no
+     * contact any more.
      */
     private suspend fun NativeWallet.awaitsRemoval(publicKey: String): Boolean =
         publicKey in deletedContacts(this) && hasPendingRemoval()

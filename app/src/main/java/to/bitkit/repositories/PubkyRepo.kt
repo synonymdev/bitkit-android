@@ -4492,7 +4492,7 @@ class PubkyRepo @Inject constructor(
         }
         // Once the sign-in ended nothing was noted.
         requireCurrent(signIn)
-        // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too. Also for one
+        // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too. Also one
         // known as deleted here already: another phone that saved them again since made the last backup without them.
         notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {

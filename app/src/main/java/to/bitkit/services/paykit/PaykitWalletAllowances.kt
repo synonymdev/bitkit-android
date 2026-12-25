@@ -299,8 +299,8 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. None while a proposal
-     * is under way, as Paykit may not list that one after this read yet.
+     * A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. None while a
+     * proposal is under way, as Paykit may not list that one after this read yet.
      */
     fun onReading(): Map<String, Long> = if (proposals.get() > 0) emptyMap() else journal.load().goneAtMs
 

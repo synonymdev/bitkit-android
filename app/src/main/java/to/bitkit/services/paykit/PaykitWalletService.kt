@@ -1446,8 +1446,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * To be called before contacts are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance pays
-     * a deleted contact the wallet still has.
+     * To be called before contacts are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance
+     * pays a deleted contact the wallet still has.
      */
     fun onDeletionBegins() = contactLists.get().onDeletionBegins()
 
