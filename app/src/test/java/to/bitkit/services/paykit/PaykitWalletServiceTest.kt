@@ -3516,21 +3516,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `the requests of a removed app end again when the next app opens, as saving that may have failed`() = feedTest {
-        for (removedAppId in listOf("0102", null)) {
+        for (earlier in listOf(ringEnrollment().removed(), ringEnrollment().revoked(), null)) {
             val service = createSut(StandardTestDispatcher(testScheduler))
             clearInvocations(requests)
             stubEnrollment(
-                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE)
-                    .after(ringEnrollment().takeIf { removedAppId != null }?.removed()),
+                PaykitEnrollmentState("00", "00", "00", "0304", PaykitEnrollmentState.SCOPES, ALICE).after(earlier),
             )
 
             val wallet = runningWallet(service)
             runCurrent()
 
-            if (removedAppId == null) {
+            if (earlier == null) {
                 verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
             } else {
-                verify(requests).onAppRemoved(removedAppId, wallet)
+                // The identity may still list one whose sign-in Ring ended, so what that one sent can be paid.
+                val isGone = !earlier.isRemovalUnconfirmed
+                verify(requests).onAppRemoved("0102", wallet, endsSent = isGone, endsUnknown = false)
             }
         }
     }

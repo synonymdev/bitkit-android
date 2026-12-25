@@ -129,9 +129,10 @@ class PaykitLeftRecords internal constructor(
     }
 
     // The identity still lists an app given up with a store that couldn't be opened, so what that one sent can be paid.
+    // It may still list one whose sign-in Ring ended.
     private fun apps(marker: PaykitEnrollmentState): Map<String, Boolean> {
         val removed = marker.removedAppId?.takeUnless { marker.isReplacement }
-        return listOfNotNull(marker.appId, removed).associateWith { it == removed }
+        return listOfNotNull(marker.appId, removed).associateWith { it == removed && !marker.isRemovalUnconfirmed }
     }
 
     private fun payments(): List<PaykitLeft.Payment> {

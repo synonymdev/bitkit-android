@@ -2620,14 +2620,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The app removed before this one closed for good with its removal, also when its requests couldn't be ended then.
-    // This one can be found removed just as it opens, and what it sent may still be paid then.
+    // This one can be found removed just as it opens, and what it sent may still be paid then. So may what an app sent
+    // whose sign-in Ring ended, and what names no app can be this one's by now.
     private fun endRequestsOfRemovedApp(wallet: NativeWallet) {
-        runCatching {
-            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeUnless { it.isRemoved }?.removedAppId
+        val state = runCatching {
+            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeUnless { it.isRemoved }
         }
             .onFailure { Logger.warn("Failed to read which Paykit app was removed", it, context = TAG) }
             .getOrNull()
-            ?.let { requests.get().onAppRemoved(it, wallet) }
+        state?.removedAppId?.let {
+            requests.get().onAppRemoved(it, wallet, endsSent = !state.isRemovalUnconfirmed, endsUnknown = false)
+        }
     }
 
     // It can read the feed and the identity's lists too, and settles what was kept to be sent, also when it fails. The

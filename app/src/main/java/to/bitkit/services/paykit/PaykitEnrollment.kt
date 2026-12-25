@@ -66,6 +66,8 @@ class PaykitEnrollmentState(
     val isSignedElsewhere: Boolean = false,
     /** Pubky Ring ended Bitkit's sign-in while no app was installed. It counts as a removal until Ring approves one. */
     val isSignInRevoked: Boolean = false,
+    /** Pubky Ring ended the sign-in of [removedAppId], which the identity may still list: what it sent can be paid. */
+    val isRemovalUnconfirmed: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -102,13 +104,16 @@ class PaykitEnrollmentState(
 
     fun withoutRingSession() = changed(ringSession = null)
 
-    fun removed() = changed(removedAppId = appId, isReplacement = false)
+    fun removed() = changed(removedAppId = appId, isReplacement = false, isRemovalUnconfirmed = false)
 
     /**
      * Ring ended every sign-in of Bitkit, so the app is over with them, if there is one. A store of it that still goes
      * aside does so before the next app is enrolled.
      */
-    fun revoked() = (if (appId == null) changed(isSignInRevoked = true) else removed()).withoutRingSession()
+    fun revoked() = when (appId) {
+        null -> changed(isSignInRevoked = true)
+        else -> removed().changed(isRemovalUnconfirmed = true)
+    }.withoutRingSession()
 
     fun signedElsewhere() = changed(isSignedElsewhere = true)
 
@@ -129,6 +134,7 @@ class PaykitEnrollmentState(
         isReplacement = earlier?.isReplacement == true,
         isSignedElsewhere = earlier != null &&
             (earlier.isRingApproved || earlier.isSignedElsewhere || earlier.isSignInRevoked),
+        isRemovalUnconfirmed = earlier?.isRemovalUnconfirmed == true,
     )
 
     private fun changed(
@@ -144,6 +150,7 @@ class PaykitEnrollmentState(
         isReplacement: Boolean = this.isReplacement,
         isSignedElsewhere: Boolean = this.isSignedElsewhere,
         isSignInRevoked: Boolean = this.isSignInRevoked,
+        isRemovalUnconfirmed: Boolean = this.isRemovalUnconfirmed,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -162,6 +169,7 @@ class PaykitEnrollmentState(
         isReplacement,
         isSignedElsewhere,
         isSignInRevoked,
+        isRemovalUnconfirmed,
     )
 
     val isRemoved: Boolean get() = isSignInRevoked || appId != null && removedAppId == appId

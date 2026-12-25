@@ -4491,7 +4491,7 @@ class PaykitWalletRequestsTest {
         for ((endsUnknown, ended) in listOf(false to setOf("own"), true to setOf("own", "restored"))) {
             orders.save(listOf(own, restored) + kept)
 
-            sut.onAppRemoved("0102", wallet, endsUnknown)
+            sut.onAppRemoved("0102", wallet, endsUnknown = endsUnknown)
 
             val canceled = orders.load().filter { it.status == PaykitSentRequest.Status.CANCELLED }
             assertEquals(ended, canceled.map { it.id }.toSet(), "The whole profile: $endsUnknown")
@@ -4521,6 +4521,20 @@ class PaykitWalletRequestsTest {
                 "The app left: $endsSent",
             )
         }
+    }
+
+    @Test
+    fun `an app that may not have left ends nothing that can be the next one's`() = runTest {
+        val sending = PaykitSentRequest("sending", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        val sent = sending.copy(id = "sent", status = PaykitSentRequest.Status.REQUESTED)
+        val proposal = sending.copy(id = "proposal", appId = null, frequency = SubscriptionFrequency.MONTHLY)
+        orders.save(listOf(sending, sent, proposal))
+
+        sut.onAppRemoved("0102", wallet, endsSent = false, endsUnknown = false)
+
+        val ended = sending.copy(status = PaykitSentRequest.Status.CANCELLED)
+        assertEquals(listOf(ended, sent, proposal), orders.load())
     }
 
     // Any app of the identity can go on with one that the payer has.
