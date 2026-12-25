@@ -286,7 +286,7 @@ class PaykitAutomaticPaymentsTest {
         val leftFile = PaykitJsonFile(file("left"), PaykitLeftRecords.serializer) { emptyMap() }
         val leftRecords = PaykitLeftRecords(leftFile, { requests }, warnings, { mock() }, { sut })
         val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
-        running = Running { createInjected(contactLists, warnings) }
+        running = Running { createInjected(contactLists, leftRecords) }
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
         startPaying()
         nowMs += MINUTE
@@ -3430,7 +3430,7 @@ class PaykitAutomaticPaymentsTest {
     /** As the app makes it. */
     private fun createInjected(
         contactLists: PaykitContactLists = mock(),
-        paymentChecks: PaykitPaymentChecks = mock(),
+        leftRecords: PaykitLeftRecords = mock(),
         stored: () -> PubkyStoreData = { PubkyStoreData() },
     ): PaykitAutomaticPayments {
         val lightning = mock<LightningRepo> {
@@ -3455,7 +3455,7 @@ class PaykitAutomaticPaymentsTest {
             },
             pubkyStore = mock { on { data } doAnswer { flowOf(stored()) } },
             contactLists = Lazy { contactLists },
-            paymentChecks = paymentChecks,
+            leftRecords = Lazy { leftRecords },
             ioDispatcher = ioDispatcher,
         )
     }

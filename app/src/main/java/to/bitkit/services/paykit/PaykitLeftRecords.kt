@@ -86,7 +86,7 @@ class PaykitLeftRecords internal constructor(
 
     /**
      * Gives the identity of the app that [marker] names back what it left. That is in the files beside the store before
-     * the wallet shows, and only then no longer here.
+     * the wallet shows, and only then no longer here. The wallet also opens after a failure, see [paymentChecks].
      */
     fun bringBack(marker: PaykitEnrollmentState) {
         val identity = marker.identity?.let(::key) ?: return
@@ -96,15 +96,25 @@ class PaykitLeftRecords internal constructor(
         endRequests(left.apps, marker.appId)
         val isSameApp = left.apps[marker.appId] == false
         val attempts = attempts().associateBy { it.attemptId }
-        for ((check, paysFor) in left.payments) {
-            // The files can have stayed: the same app then hears how it ended, and one that failed needs no warning.
+        // The files can have stayed: the same app then hears how it ended, and one that failed needs no warning.
+        val payments = left.payments.filter { (check) ->
             val attempt = attempts[check.attemptId]
-            if (attempt != null && (isSameApp || attempt.state == PaykitMethodAttempt.State.FAILED)) continue
-            checks.save(check)
-            // Without that file no Allowance pays anything, so a damaged one holds nothing up.
-            paysFor?.let { key -> decoded(Unit) { automaticPayments.get().keepForUser(key) { true } } }
+            attempt == null || !isSameApp && attempt.state != PaykitMethodAttempt.State.FAILED
         }
+        payments.forEach { checks.save(it.check) }
+        // Without that file no Allowance pays anything, so a damaged one holds nothing up.
+        payments.mapNotNull { it.paysFor }
+            .forEach { key -> decoded(Unit) { automaticPayments.get().keepForUser(key) { true } } }
         file.save(all - identity)
+    }
+
+    /**
+     * The payments the user is told may have gone out. Throws while what [identity] left isn't all back, as warnings
+     * can be missing then.
+     */
+    fun paymentChecks(identity: ByteArray?): List<PaykitPaymentCheck> {
+        check(identity?.toHex() !in load()) { "What the identity left isn't all back" }
+        return checks.all()
     }
 
     // What waited to be sent went with the store of its app, unless that one is [installed] again. Nobody can pay what

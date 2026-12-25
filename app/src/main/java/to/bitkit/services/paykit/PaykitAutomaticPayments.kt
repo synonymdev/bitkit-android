@@ -93,7 +93,7 @@ class PaykitAutomaticPayments internal constructor(
     private val contacts: suspend (NativeWallet) -> List<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
-    /** The payments that may have paid. */
+    /** The payments that may have paid. Throws while some can be missing. */
     private val checks: suspend () -> List<PaykitPaymentCheck>,
     /** The contacts of the wallet as the server has them now. */
     private val contactsNow: suspend (NativeWallet) -> List<String> = contacts,
@@ -164,7 +164,7 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
-        paymentChecks: PaykitPaymentChecks,
+        leftRecords: Lazy<PaykitLeftRecords>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().payingWallet },
@@ -181,7 +181,11 @@ class PaykitAutomaticPayments internal constructor(
         deletedContacts = { pubkyStore.deletedContacts(it) },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
-        checks = { withContext(ioDispatcher) { paymentChecks.all() } },
+        checks = {
+            withContext(ioDispatcher) {
+                leftRecords.get().paymentChecks(walletService.get().payingWallet?.identity())
+            }
+        },
         contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 
