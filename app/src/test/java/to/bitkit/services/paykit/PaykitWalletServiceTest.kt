@@ -141,6 +141,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.PubkySessionIdentityError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
@@ -213,10 +214,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> {
-        onBlocking { activeCounterparties() } doReturn emptySet()
         onBlocking { refresh() } doReturn Result.success(Unit)
     }
     private val automaticPayments = mock<PaykitAutomaticPayments>()
+    private val requestPresenter = mock<PaymentRequestPresenter>()
     private val reminders = mock<PaykitSubscriptionReminders>()
     private val receipts = mock<PaykitReceipts>()
     private val locksReaders = mock<PaykitLocksReaders>()
@@ -3127,11 +3128,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+        whenever(contactLists.onReading()).thenReturn(7L)
 
         readOnce(wallet)
 
         val order = inOrder(requests, contactLists)
+        order.verify(contactLists).onReading()
         order.verify(requests).onRead(wallet, report)
+        order.verify(contactLists).onRead(removals = 7L, hasSentAll = true)
         order.verify(requests).showRead(wallet, hasEvents = false)
         order.verify(requests).onSynced()
         order.verify(contactLists).afterReceive()
@@ -4288,13 +4292,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a contact who wasn't gone is saved without their allowances starting anew`() = test {
-        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = false, reply = mock<ReplyGrant>())))
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         sut.keepContacts(listOf(ALICE))
 
         verify(wallet).keepPeer(ALICE_BYTES)
         verify(automaticPayments).noteGone(emptyList())
+    }
+
+    @Test
+    fun `allowances start anew with a deleted contact saved again, though a reply grant admits them already`() = test {
+        val replied = listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = false, reply = mock<ReplyGrant>()) }
+        val list = allowList(peers = replied)
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.keepContacts(listOf(ALICE))
+        sut.importContacts(listOf(BOB))
+
+        val order = inOrder(wallet, automaticPayments)
+        order.verify(automaticPayments).noteGone(listOf(ALICE))
+        order.verify(wallet).keepPeer(ALICE_BYTES)
+        order.verify(automaticPayments).noteGone(listOf(BOB))
+        order.verify(wallet).keepPeer(BOB_BYTES)
     }
 
     @Test
@@ -4380,6 +4400,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the open requests of deleted contacts count as shown before the wallet removes any of them`() = test {
+        val peers = listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) }
+        val list = allowList(peers + AllowedPeer(CAROL_BYTES, kept = false, reply = mock<ReplyGrant>()))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteContact(ALICE)
+        sut.deleteAllContacts()
+
+        val order = inOrder(requestPresenter, wallet, requests)
+        order.verify(requestPresenter).markRequestsShown(setOf(ALICE))
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        // The lists then show what an allowance would have paid as the user's to pay.
+        order.verify(requests).notifyChanged()
+        order.verify(requestPresenter).markRequestsShown(setOf(ALICE, BOB))
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        order.verify(wallet).removeKeptPeer(BOB_BYTES)
+        order.verify(requests).notifyChanged()
+    }
+
+    @Test
     fun `a contact saved again while their removal runs stays`() = feedTest {
         var peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -4406,18 +4446,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact with an active subscription or allowance stays, and others can still be deleted`() = test {
+    fun `a contact with an active subscription stays, and others can still be deleted`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
         var subscribed = setOf(ALICE)
-        var allowed = emptySet<String>()
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
-        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
-        subscribed = emptySet()
-        allowed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
@@ -4426,19 +4460,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
-        // Once ended, nothing pays the contact any more and it goes.
-        allowed = emptySet()
+        // Once it ended, the contact goes.
+        subscribed = emptySet()
+        sut.requireNoActiveSubscription()
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
 
     @Test
-    fun `a profile can go only while no subscription or allowance runs by what a new read brought`() = test {
+    fun `a profile can go only while no subscription runs by what a new read brought`() = test {
         var subscribed = emptySet<String>()
-        var allowed = emptySet<String>()
         var brought: () -> Unit = {}
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
-        whenever(allowances.activeCounterparties()).thenAnswer { allowed }
         whenever(requests.bringUpToDate(any())).thenAnswer {
             brought()
             PaykitFeedReadEnd.COMPLETE
@@ -4450,12 +4483,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // The other phone accepted it, which the list kept here doesn't know before the read.
         brought = { subscribed = setOf(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
-        brought = {
-            subscribed = emptySet()
-            allowed = setOf(BOB)
-        }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
-        brought = { allowed = emptySet() }
+        brought = { subscribed = emptySet() }
         sut.requireDeletableProfile()
     }
 
@@ -5807,6 +5835,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the allowances hear who was gone as a read began only once it brought all there is`() = test {
+        val wallet = mock<NativeWallet>()
+        var gone = emptyMap<String, Long>()
+        whenever(allowances.onReading()).thenAnswer { gone }
+        stubReads(wallet) {
+            // Noted while the feed is read, so this read can't tell.
+            gone = mapOf(ALICE to 1L, BOB to 2L)
+            report()
+        }
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
+        val ends = ArrayDeque(PaykitFeedReadEnd.entries)
+        whenever(requests.onRead(any(), any())).thenAnswer { ends.removeFirst() }
+
+        repeat(ends.size) {
+            gone = mapOf(ALICE to 1L)
+            readOnce(wallet)
+        }
+
+        verifyBlocking(allowances) { afterReceive(wallet, null, isAtEnd = true, gone = mapOf(ALICE to 1L)) }
+        verifyBlocking(allowances, times(3)) { afterReceive(wallet, null, isAtEnd = true, gone = emptyMap()) }
+    }
+
+    @Test
     fun `a start whose end isn't known is made again only by the user, and then the same`() = feedTest {
         val host = mock<WalletHost>()
         val unknown = WalletException.OutcomeUnknown(failure("transport_no_answer"))
@@ -6890,6 +6941,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         publicEndpoints = Lazy { publicEndpoints },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },
+        requestPresenter = Lazy { requestPresenter },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { keepContactPaymentsOn },
         sharedPubkyClient = sharedPubkyClient,

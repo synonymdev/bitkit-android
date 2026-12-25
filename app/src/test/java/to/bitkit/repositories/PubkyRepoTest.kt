@@ -5425,6 +5425,105 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removal without an answer leaves the contact known as deleted, though the wallet still has it`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        val plain = mock<WalletFailure> { on { code() } doReturn "transport" }
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        var error: Throwable = WalletException.NotSent(plain)
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw error }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw error }
+
+        // Paykit sent and kept nothing.
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(emptySet(), deleted())
+
+        // Paykit sends it again later, so the backup has to hold it too.
+        error = WalletException.OutcomeUnknown(kept)
+        val backupVersion = sut.backupStateVersion.value
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+        assertTrue(sut.backupStateVersion.value > backupVersion)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+        error = WalletException.Recovery(kept)
+        assertTrue(sut.deleteProfile().isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+
+        // Another try that can't go before it takes none off the list.
+        error = WalletException.NotSent(plain)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+    }
+
+    @Test
+    fun `a contact of a Ring identity is known as deleted before its wallet removes it`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        openWallet()
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        assertFalse(sut.keepsRingContacts())
+        var noted = emptySet<String>()
+        whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A)).thenAnswer {
+            noted = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+            Unit
+        }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        assertEquals(setOf(VALID_CONTACT_KEY_A), noted)
+    }
+
+    @Test
+    fun `no contact is deleted while that can't be noted`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        whenever(pubkyStore.update(any())).thenAnswer { throw TestAppError("full") }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertTrue(sut.deleteProfile().isFailure)
+
+        verify(paykitWalletService, never()).deleteContact(any())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
+    fun `a contact added again is known as deleted until the wallet kept it`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+        var isOnline = false
+        val noted = mutableListOf<Set<String>>()
+        whenever(paykitWalletService.keepContacts(any())).thenAnswer {
+            noted += deleted()
+            if (!isOnline) throw TestAppError("offline")
+        }
+
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+
+        isOnline = true
+        val backupVersion = sut.backupStateVersion.value
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        assertEquals(emptySet(), deleted())
+        assertEquals(List(2) { setOf(VALID_CONTACT_KEY_A) }, noted)
+        assertTrue(sut.backupStateVersion.value > backupVersion)
+    }
+
+    @Test
     fun `a contact removed and saved again is told from the one before`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
@@ -6053,7 +6152,9 @@ class PubkyRepoTest : BaseUnitTest() {
         fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
         // The second one can't be deleted at first.
         var isOnline = false
+        val noted = mutableListOf<Set<String>>()
         whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            noted += deleted()
             contacts = if (isOnline) emptyList() else listOf(VALID_CONTACT_KEY_B)
             if (!isOnline) throw TestAppError("offline")
         }
@@ -6065,6 +6166,7 @@ class PubkyRepoTest : BaseUnitTest() {
         isOnline = true
         assertTrue(sut.deleteProfile().isSuccess)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
+        assertEquals(List(2) { setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B) }, noted, "Before the wallet did it")
     }
 
     @Test

@@ -89,6 +89,7 @@ import to.bitkit.repositories.isTemporaryBackupFailure
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitAccountLoss.Companion.FIRST_GENERATION
 import to.bitkit.services.paykit.PaykitAccountLoss.State
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -124,6 +125,7 @@ class PaykitWalletService @Inject constructor(
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
     private val allowances: Lazy<PaykitWalletAllowances>,
     private val automaticPayments: Lazy<PaykitAutomaticPayments>,
+    private val requestPresenter: Lazy<PaymentRequestPresenter>,
     private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
@@ -1365,12 +1367,12 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Refuses, as 3.2.0 did, while a subscription or Allowance runs with [publicKey], or with anyone when it is null:
-     * neither ends without the user ending it, and a deleted contact is never paid by itself.
+     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: none ends
+     * without the user ending it. An Allowance refuses nothing, as it pays no deleted contact.
      */
     suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
         whileOpen {
-            val counterparties = requests.get().activeSubscriptions() + allowances.get().activeCounterparties()
+            val counterparties = requests.get().activeSubscriptions()
             val isActive = if (publicKey == null) {
                 counterparties.isNotEmpty()
             } else {
@@ -1413,14 +1415,14 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
-     * until the user adds it back. It is not blocked, so a request it sent before can still be paid. Refused while a
-     * subscription or Allowance runs with it.
+     * until the user adds it back. It is not blocked, so a request it sent before can still be paid by hand. Refused
+     * while a subscription runs with it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
             requireNoActiveSubscription(publicKey)
-            removePeer(wallet, peer(publicKey))
+            removePeers(wallet, listOf(peer(publicKey)))
         }
     }
 
@@ -1428,7 +1430,17 @@ class PaykitWalletService @Inject constructor(
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            allowList(wallet).peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+            removePeers(wallet, allowList(wallet).peers.filter { it.kept }.map { it.pubky })
+        }
+    }
+
+    // What an Allowance would have paid is the user's from here on: it stays in the list, and doesn't ask by itself.
+    private suspend fun removePeers(wallet: NativeWallet, peers: List<ByteArray>) {
+        requestPresenter.get().markRequestsShown(peers.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet())
+        try {
+            peers.forEach { removePeer(wallet, it) }
+        } finally {
+            requests.get().notifyChanged()
         }
     }
 
@@ -1445,13 +1457,15 @@ class PaykitWalletService @Inject constructor(
         noteRemoved(wallet, peer)
     }
 
-    // Before any of [peers] is admitted again, unless [list] admits them already. When it can't be noted they stay
-    // gone: the Allowances with them would go on, and pay what was asked for meanwhile.
+    // Before any of [peers] is a contact again, unless [list] has them as one: a reply grant alone also admits someone
+    // deleted. When it can't be noted they stay gone: the Allowances with them would go on, and pay what was asked for
+    // meanwhile.
     private fun noteReturning(wallet: NativeWallet, peers: List<ByteArray>, list: AllowList) {
         requireStillOpen(wallet)
-        val admitted = list.peers.map { it.pubky.toList() }.toSet() - list.deny.map { it.toList() }.toSet()
+        val blocked = list.deny.map { it.toList() }.toSet()
+        val kept = list.peers.filter { it.kept }.map { it.pubky.toList() }.toSet() - blocked
         automaticPayments.get()
-            .noteGone(peers.filter { it.toList() !in admitted }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
+            .noteGone(peers.filter { it.toList() !in kept }.mapNotNull(PubkyPublicKeyFormat::fromBytes))
     }
 
     // Another app of the identity can admit them again. A save here notes it once more, so nothing fails without it.
@@ -2467,6 +2481,8 @@ class PaykitWalletService @Inject constructor(
         val isAtEnd: Boolean,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
+        /** Since when contacts were noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
+        val gone: Map<String, Long>,
     )
 
     /**
@@ -2480,6 +2496,8 @@ class PaykitWalletService @Inject constructor(
     ): Boolean {
         val number = readsBegun.incrementAndGet()
         val lossVersion = accountLoss.version
+        val removals = contactLists.get().onReading()
+        val gone = allowances.get().onReading()
         val report = runSuspendCatching { requests.get().receive(wallet) }
             .onFailure { lookForLoss(wallet, lossVersion, it) }
             .getOrThrow()
@@ -2492,6 +2510,7 @@ class PaykitWalletService @Inject constructor(
             accountLoss.found(State.None, lossVersion)
         }
         val end = requests.get().onRead(wallet, report)
+        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
@@ -2514,7 +2533,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         val isRead = isListed && (report.stopped || !report.more)
-        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.generation))
+        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.generation, gone))
         passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
@@ -2556,7 +2575,10 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun followRead(wallet: NativeWallet, read: FeedRead) {
         requests.get().afterReceive(wallet)
         followedRead.value = read.number
-        allowances.get().afterReceive(wallet, reconciled?.takeIf { isReconciled(wallet) }?.generation, read.isAtEnd)
+        // A message that waits for another record can still bring an Allowance.
+        val gone = if (read.end == PaykitFeedReadEnd.COMPLETE) read.gone else emptyMap()
+        val generation = reconciled?.takeIf { isReconciled(wallet) }?.generation
+        allowances.get().afterReceive(wallet, generation, read.isAtEnd, gone)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }

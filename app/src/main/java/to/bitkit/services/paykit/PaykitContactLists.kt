@@ -188,6 +188,13 @@ class PaykitContactLists internal constructor(
     @Volatile
     private var lastRead: ReadAllowList? = null
 
+    // Counts the removals Paykit may have kept to send again later, as those without an answer. The first stands for
+    // any from before the app started.
+    private val keptRemovals = AtomicLong(1L)
+
+    // The count as of which Paykit sent everything it kept.
+    private val sentRemovals = AtomicLong(0L)
+
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
 
@@ -238,7 +245,19 @@ class PaykitContactLists internal constructor(
     /** Reads the allow list of [wallet] from the server, for whatever reason: the next pass takes its contacts too. */
     suspend fun allowList(wallet: NativeWallet): AllowList = readAllowList(wallet).list
 
-    /** The keys of the contacts of [wallet], as last read for the lists. */
+    /** A read of the feed begins, which sends again what Paykit kept. Its [onRead] takes what this returns. */
+    fun onReading(): Long = keptRemovals.get()
+
+    /**
+     * That read returned. Once one [hasSentAll] that Paykit kept, a copy of the allow list serves for a while again,
+     * but none from before that read: it can still have a contact whose removal only arrived with it.
+     */
+    fun onRead(removals: Long, hasSentAll: Boolean) {
+        if (hasKeptRemoval()) contactsVersion.incrementAndGet()
+        if (hasSentAll) sentRemovals.set(removals)
+    }
+
+    /** The keys of the contacts of [wallet], as last read for the lists, or as they are now while a removal is kept. */
     suspend fun contacts(wallet: NativeWallet): List<String> = currentAllowList(wallet).list.contacts()
 
     /**
@@ -272,7 +291,9 @@ class PaykitContactLists internal constructor(
         var hasWithdrawn = false
         try {
             hasWithdrawn = withdraw(wallet, contact)
-            remove()
+            runSuspendCatching { remove() }
+                .onFailure { if (it.leavesMessage()) keptRemovals.incrementAndGet() }
+                .getOrThrow()
         } finally {
             if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)
@@ -413,9 +434,13 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
+    // Whether one can still arrive.
+    private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
+
+    // While Paykit keeps a removal no copy serves: any call can bring it to the server, and nobody tells of that here.
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {
-            it.wallet === wallet && it.version == contactsVersion.get() &&
+            !hasKeptRemoval() && it.wallet === wallet && it.version == contactsVersion.get() &&
                 clock.nowMs() - it.atMs < CONTACTS_MAX_AGE.inWholeMilliseconds
         } ?: readAllowList(wallet)
 

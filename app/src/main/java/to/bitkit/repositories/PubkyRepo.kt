@@ -112,6 +112,7 @@ import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.leavesMessage
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
@@ -152,7 +153,7 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
     data object NotSaved : PubkyContactError("Contact is no longer saved")
-    data object ActiveSubscription : PubkyContactError("An active subscription or Allowance needs the contact")
+    data object ActiveSubscription : PubkyContactError("An active subscription needs the contact")
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =
@@ -3648,7 +3649,7 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Adds the contacts a backup or another device has as deleted, per identity. One the user added back since stays a
-     * contact: the list only keeps the Shop import from adding it.
+     * contact, whom Allowances pay as before: the list only keeps the Shop import from adding it.
      */
     suspend fun addDeletedContacts(backup: Map<String, Set<String>>?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
@@ -4391,12 +4392,8 @@ class PubkyRepo @Inject constructor(
     private suspend fun keepContacts(signIn: PubkySignIn, profiles: List<PubkyProfile>) {
         val key = ringKey(signIn.publicKey)
         val chosen = profiles.mapTo(mutableSetOf()) { it.publicKey }
-        if (pubkyStore.data.first().deletedContacts[key].orEmpty().any { it in chosen }) {
-            updateStoreWhile(signIn) {
-                it.copy(deletedContacts = it.deletedContacts + (key to it.deletedContacts[key].orEmpty() - chosen))
-            }
-        }
         if (keepsRingContacts()) {
+            noteAddedAgain(signIn, chosen)
             val kept = profiles.map { RingContact(it.publicKey, it.ringName()) }
             val keys = kept.mapTo(mutableSetOf()) { it.publicKey }
             updateRingContacts(signIn) { current -> current.filter { it.publicKey !in keys } + kept }
@@ -4412,6 +4409,19 @@ class PubkyRepo @Inject constructor(
             requireCurrentAfterFailure(signIn)
             throw it
         }
+        // Only now, as no Allowance may pay a deleted contact whom the wallet didn't keep. One still noted is a contact
+        // all the same, so the save never fails for it.
+        runSuspendCatching { noteAddedAgain(signIn, chosen) }
+            .onFailure { Logger.warn("Failed to note contacts added again", it, context = TAG) }
+    }
+
+    private suspend fun noteAddedAgain(signIn: PubkySignIn, publicKeys: Set<String>) {
+        val key = ringKey(signIn.publicKey)
+        if (pubkyStore.data.first().deletedContacts[key].orEmpty().none { it in publicKeys }) return
+        updateStoreWhile(signIn) {
+            it.copy(deletedContacts = it.deletedContacts + (key to it.deletedContacts[key].orEmpty() - publicKeys))
+        }
+        notifyBackupStateChanged()
     }
 
     // A placeholder's name is its key, kept blank so the contact's profile name shows once it is found.
@@ -4459,7 +4469,9 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
-     * end is known all the same. Once it fails, whom the wallet still has is no longer noted.
+     * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
+     * [delete] fails, whom the wallet still has is no longer noted, unless Paykit may send the removal again later: it
+     * can arrive after any look at the wallet's contacts.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
@@ -4468,7 +4480,12 @@ class PubkyRepo @Inject constructor(
             noted = publicKeys.toSet() - it.deletedContacts[identity].orEmpty()
             it.copy(deletedContacts = it.withDeleted(signIn, publicKeys))
         }
+        // Once the sign-in ended nothing was noted.
+        requireCurrent(signIn)
+        // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too.
+        notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
+            if (it.leavesMessage()) throw it
             val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
             if (left.isEmpty()) throw it
             updateStoreWhile(signIn) { data ->

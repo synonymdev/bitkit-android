@@ -554,6 +554,9 @@ enum class PaykitFeedReadEnd {
     INCOMPLETE,
     ;
 
+    /** Whether what Paykit kept to send later was sent or refused for good by then. */
+    val hasSentAll: Boolean get() = this == COMPLETE || this == DEFERRED
+
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
             val events = report.events.map { it.data }

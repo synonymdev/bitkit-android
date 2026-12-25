@@ -238,11 +238,12 @@ class PaykitWalletAllowances internal constructor(
 
     private suspend fun read(
         wallet: NativeWallet,
+        gone: Map<String, Long> = emptyMap(),
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
         val list = wallet.allowances().also { onViews(it.entries) }
         val appId = if (list.entries.any { it.executorAppId != null }) wallet.appId() else null
-        publish(wallet, list, paused(list.entries, wallet), appId, pickedLimits(list.entries, wallet))
+        publish(wallet, list, paused(list.entries, wallet), appId, pickedLimits(list.entries, wallet), gone)
     }
 
     /** The dollar limits the user picked, by Allowance. Without them the screens show the sats at today's rate. */
@@ -263,6 +264,7 @@ class PaykitWalletAllowances internal constructor(
         paused: List<PaykitPausedAllowance>,
         appId: ByteArray?,
         limits: Map<String, PaykitAllowanceLimits>,
+        gone: Map<String, Long>,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
@@ -272,7 +274,7 @@ class PaykitWalletAllowances internal constructor(
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
-        if (list.leftOut == 0uL) forgetGone(except = list.entries)
+        if (list.leftOut == 0uL) forgetGone(gone, except = list.entries)
         // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
         val ids = list.entries.map { it.record.toHex() }.toSet()
         val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
@@ -292,12 +294,18 @@ class PaykitWalletAllowances internal constructor(
         allowances
     }
 
-    /** Without an Allowance, nothing starts anew once a contact who was gone is back. */
-    private fun forgetGone(except: List<AllowanceView>) {
+    /** A read of the feed begins: since when contacts are noted as gone by now, for [afterReceive]. */
+    fun onReading(): Map<String, Long> = journal.load().goneAtMs
+
+    /** Without an Allowance, nothing starts anew once a contact who was [gone] is back. One gone again since stays. */
+    private fun forgetGone(gone: Map<String, Long>, except: List<AllowanceView>) {
+        if (gone.isEmpty()) return
         val contacts = except.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.counterparty) }.toSet()
-        runCatching { journal.update { it.copy(goneAtMs = it.goneAtMs.filterKeys(contacts::contains)) } }.onFailure {
-            Logger.warn("Failed to forget contacts who were gone", it, context = TAG)
-        }
+        runCatching {
+            journal.update { kept ->
+                kept.copy(goneAtMs = kept.goneAtMs.filter { (key, atMs) -> key in contacts || gone[key] != atMs })
+            }
+        }.onFailure { Logger.warn("Failed to forget contacts who were gone", it, context = TAG) }
     }
 
     /** Whether this wallet pays under [view] only once the user says so again. */
@@ -328,9 +336,6 @@ class PaykitWalletAllowances internal constructor(
 
     private fun AllowanceResume.isHeldByAllowance(view: AllowanceView): Boolean =
         this is AllowanceResume.NotOffered && reason == ResumeUnavailable.NOT_HELD && view.confirmationNeeded
-
-    /** The other side of each Allowance that runs or that this identity still offers. */
-    suspend fun activeCounterparties(): Set<String> = allowances().filter { it.canEnd }.map { it.counterparty }.toSet()
 
     /** The user confirmed the counterparty, the limits and that this wallet pays under them. */
     suspend fun propose(
@@ -451,11 +456,17 @@ class PaykitWalletAllowances internal constructor(
      * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
      * [isNotResumed] and [canGoOn], stops; any other failure goes again after the next `receive`. [generation] is the
      * account's, and null until the wallet accounted for the payments from before it. [isAtEnd] tells whether that
-     * `receive` left nothing to read.
+     * `receive` left nothing to read. [gone] are the contacts noted as gone before it, see [onReading], and none unless
+     * it brought all there is. The list can lack an Allowance until then, as one whose proposal got no answer.
      */
-    suspend fun afterReceive(wallet: NativeWallet, generation: ULong? = null, isAtEnd: Boolean = true) {
+    suspend fun afterReceive(
+        wallet: NativeWallet,
+        generation: ULong? = null,
+        isAtEnd: Boolean = true,
+        gone: Map<String, Long> = emptyMap(),
+    ) {
         var views = emptyList<AllowanceView>()
-        val allowances = runSuspendCatching { read(wallet) { views = it } }.getOrElse {
+        val allowances = runSuspendCatching { read(wallet, gone) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }

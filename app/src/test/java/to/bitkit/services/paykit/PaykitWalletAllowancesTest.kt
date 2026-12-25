@@ -764,7 +764,6 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
         sut.afterReceive(wallet)
         assertEquals(listOf(read.copy(isReadyToPay = false)), sut.entries.value)
-        assertEquals(setOf(read.counterparty), sut.activeCounterparties())
 
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
         sut.afterReceive(wallet)
@@ -777,17 +776,27 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a contact who was gone is forgotten once no allowance with them is left`() = runTest {
-        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 2 }))
-        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L)) }
+    fun `a contact who was gone is forgotten once the feed was read and no allowance with them is left`() = runTest {
+        val (other, goneAgain) = listOf(2, 3).map { seed ->
+            checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { seed.toByte() }))
+        }
+        journal.update { it.copy(goneAtMs = mapOf(CONTACT to 1L, other to 1L, goneAgain to 1L)) }
+        val before = sut.onReading()
+        journal.update { it.copy(goneAtMs = it.goneAtMs + (goneAgain to 2L)) }
+        val noted = journal.load().goneAtMs
 
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL))
-        sut.refresh()
-        assertEquals(setOf(CONTACT, other), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(noted, journal.load().goneAtMs)
 
+        // A screen reads the list at any time, and a read of the feed can end before it brought all there is.
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         sut.refresh()
-        assertEquals(setOf(CONTACT), journal.load().goneAtMs.keys)
+        sut.afterReceive(wallet)
+        assertEquals(noted, journal.load().goneAtMs)
+
+        sut.afterReceive(wallet, gone = before)
+        assertEquals(mapOf(CONTACT to 1L, goneAgain to 2L), journal.load().goneAtMs)
     }
 
     @Test
@@ -999,24 +1008,6 @@ class PaykitWalletAllowancesTest {
 
         assertEquals(true, sut.entries.value?.single()?.canPayHere)
         verify(wallet).resumeAllowanceExecutor(RECORD)
-    }
-
-    @Test
-    fun `an allowance that runs or is still offered keeps its counterparty`() = runTest {
-        val counterparty = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 })
-        val offered = allowance(AllowanceStatus.PROPOSED)
-        listOf(
-            allowance(AllowanceStatus.ACCEPTED) to true,
-            allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true) to true,
-            offered.copy(proposedHere = true) to true,
-            offered to false,
-            allowance(AllowanceStatus.REJECTED) to false,
-            allowance(AllowanceStatus.ENDED) to false,
-        ).forEach { (view, isActive) ->
-            whenever(wallet.allowances()).thenReturn(allowanceList(view))
-
-            assertEquals(setOfNotNull(counterparty.takeIf { isActive }), sut.activeCounterparties(), "${view.status}")
-        }
     }
 
     @Test

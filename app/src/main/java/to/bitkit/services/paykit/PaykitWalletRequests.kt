@@ -2043,7 +2043,7 @@ class PaykitWalletRequests internal constructor(
     // stand. A message that waits then can still be the payer's answer to an order.
     private fun onKeptSent(ends: Set<String>, cancels: Set<String>, end: PaykitFeedReadEnd) =
         synchronized(keptEndsLock) {
-            if (end == PaykitFeedReadEnd.COMPLETE || end == PaykitFeedReadEnd.DEFERRED) keptEnds -= ends
+            if (end.hasSentAll) keptEnds -= ends
             if (end == PaykitFeedReadEnd.COMPLETE) keptCancels -= cancels
         }
 
