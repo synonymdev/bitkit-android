@@ -986,6 +986,8 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
 /** What settling does once the wallet named [txid], one of the attempt's own transactions, as accepted. */
 internal suspend fun OnchainSendAttemptStore.observeForTest(txid: String): OnchainSendAttempt? {
     val current = current() ?: return null
-    if (current.candidateTxids.none { it.equals(txid, ignoreCase = true) }) return null
+    // As the store's own rule: one of its listed transactions, or the one it names when it lists none.
+    val isOwn = current.candidateTxids.any { it.equals(txid, ignoreCase = true) } || current.txid.equals(txid, true)
+    if (!isOwn) return null
     return settleAccepted(current, txid, null)
 }

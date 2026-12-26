@@ -4226,12 +4226,12 @@ class LightningRepoTest : BaseUnitTest() {
         )
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
         whenever(lightningService.bumpFeeByRbf(any(), any())).thenReturn("replacement")
-        whenever(lightningService.accelerateByCpfp(any(), any(), any())).thenReturn("child")
+        whenever(lightningService.accelerateByCpfp(any(), anyOrNull(), anyOrNull())).thenReturn("child")
 
         assertIs<OnchainSendBlockedError>(sut.bumpFeeByRbf(open.uppercase(), 5uL).exceptionOrNull())
         assertIs<OnchainSendBlockedError>(sut.accelerateByCpfp(open, 5uL, "address").exceptionOrNull())
         verify(lightningService, never()).bumpFeeByRbf(any(), any())
-        verify(lightningService, never()).accelerateByCpfp(any(), any(), any())
+        verify(lightningService, never()).accelerateByCpfp(any(), anyOrNull(), anyOrNull())
 
         assertEquals(OnchainSendOutcome.Accepted("replacement"), sut.bumpFeeByRbf("other", 5uL).getOrThrow())
         // Once the send is accepted its transaction is boosted like any other.
@@ -5498,8 +5498,11 @@ class LightningRepoTest : BaseUnitTest() {
             )
         ).thenReturn(prepared)
         whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
-            .doSuspendableAnswer { throw OnchainSendBlockedError(attempt) }
-        whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+            .doSuspendableAnswer {
+                // The attempt is still there, so this is not the exit that released it without a dispatch.
+                whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+                throw OnchainSendBlockedError(attempt)
+            }
 
         assertTrue(repo.sendOnChain("address", 1_000uL).isFailure)
 

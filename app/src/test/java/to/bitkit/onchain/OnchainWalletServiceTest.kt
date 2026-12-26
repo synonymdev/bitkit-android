@@ -2381,7 +2381,10 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         openImported(requiredGap = WIDEST_STOP_GAP)
         sut.sync()
         clearInvocations(wallet)
+        whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
+        whenever(wallet.listTransactions()).thenReturn(emptyList())
 
+        // Nothing is listed, the coins' own transactions neither: the view cannot tell.
         assertFalse(sut.candidatesNeverReachedNetwork(sendAttempt()))
         verify(wallet).sync()
 

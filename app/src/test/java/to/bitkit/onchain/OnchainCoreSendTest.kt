@@ -154,7 +154,9 @@ class OnchainCoreSendTest : BaseUnitTest() {
         val core = prepared { throw failure }
         val send = sut.wrap(open, core, ADDRESS, deadline = null)
 
-        assertSame(failure, runCatching { send.broadcast() }.exceptionOrNull())
+        // The wallet's own error reaches the caller (as a copy, across the coroutine's context), never as "refused".
+        val error = runCatching { send.broadcast() }.exceptionOrNull()
+        assertIs<OnchainWalletException.PreparedSendAlreadyBroadcast>(error)
         assertEquals(0, wallet.listReads)
         verify(core, never()).cancel()
     }
