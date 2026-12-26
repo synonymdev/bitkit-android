@@ -1348,36 +1348,49 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a paykit record changed while nothing observed is uploaded once observing starts, and only once`() = test {
-        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+    fun `a change of paykit's records is uploaded once observing starts, also after a new start of the app`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
         stubBackupObservers()
+        // Paykit reads its feed without the node, which the observers wait for.
+        sut.markPaykitRecordsChanged()
+        assertTrue(checkNotNull(statuses.value[BackupCategory.WALLET]).isRequired)
+        val restarted = createSut()
         try {
             repeat(2) {
-                sut.startObservingBackups()
+                restarted.startObservingBackups()
                 runCurrent()
                 advanceTimeBy(61_000)
                 runCurrent()
-                sut.stopObservingBackups()
-                runCurrent()
-            }
-            verify(vssBackupClient, never()).putObject(any(), any())
-
-            // Paykit reads its feed without the node, which the observers wait for.
-            paykitWalletBackupStore.onRecordsChanged()
-            repeat(2) {
-                sut.startObservingBackups()
-                runCurrent()
-                advanceTimeBy(61_000)
-                runCurrent()
-                sut.stopObservingBackups()
+                restarted.stopObservingBackups()
                 runCurrent()
             }
 
             verify(vssBackupClient, times(1)).putObject(any(), any())
             verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
         } finally {
-            sut.stopObservingBackups()
+            restarted.stopObservingBackups()
         }
+    }
+
+    @Test
+    fun `a change of paykit's records is marked once a restore has ended, and not during a wipe`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        sut.setRestorePending(true)
+        val marking = backgroundScope.launch { sut.markPaykitRecordsChanged() }
+        runCurrent()
+        assertTrue(statuses.value.isEmpty())
+
+        sut.setRestorePending(false)
+        runCurrent()
+        assertTrue(marking.isCompleted)
+        assertTrue(checkNotNull(statuses.value[BackupCategory.WALLET]).isRequired)
+
+        val marked = statuses.value
+        sut.setWiping(true)
+        sut.markPaykitRecordsChanged()
+        assertEquals(marked, statuses.value)
     }
 
     @Test

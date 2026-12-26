@@ -1175,6 +1175,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { settingsStore },
             { backedUpRecords },
             { mock<BackupRepo>() },
+            { walletBackup },
             dispatcher,
         )
         val wallet = mock<NativeWallet>()
@@ -2094,6 +2095,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { settingsStore },
             { backedUpRecords },
             { mock<BackupRepo>() },
+            { walletBackup },
             StandardTestDispatcher(testScheduler),
         )
 

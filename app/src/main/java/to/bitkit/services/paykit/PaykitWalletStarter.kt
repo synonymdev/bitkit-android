@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
@@ -64,6 +65,7 @@ class PaykitWalletStarter @Inject constructor(
     private val settingsStore: Lazy<SettingsStore>,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
     private val backupRepo: Lazy<BackupRepo>,
+    private val walletBackupStore: Lazy<PaykitWalletBackupStore>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -101,6 +103,13 @@ class PaykitWalletStarter @Inject constructor(
         scope.launch { followUse() }
         scope.launch { revealReservedAddresses() }
         scope.launch { ringSignInRepo.get().resume() }
+        scope.launch { markRecordChanges() }
+    }
+
+    // For the whole process, as the wallet's records also change while no backup is being observed.
+    private suspend fun markRecordChanges() {
+        walletBackupStore.get().backupStateVersion.filter { it > 0 }
+            .collect { backupRepo.get().markPaykitRecordsChanged() }
     }
 
     private suspend fun revealReservedAddresses() {
