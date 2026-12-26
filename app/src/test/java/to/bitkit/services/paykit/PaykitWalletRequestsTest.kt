@@ -928,7 +928,11 @@ class PaykitWalletRequestsTest {
             verify(wallet, times(1)).rejectRequest(any(), anyOrNull())
 
             // Paykit drops what it kept once the server refuses that for good, whatever else still waits.
-            for (report in listOf(receiveReport(deferred()), receiveReport())) {
+            for (report in listOf(
+                receiveReport(deferred()),
+                receiveReport(scopeKeysAwaited = true),
+                receiveReport(),
+            )) {
                 read(report)
                 assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
 

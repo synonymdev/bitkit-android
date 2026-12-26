@@ -119,6 +119,11 @@ class PaykitActionsUnderWayTest {
 
         underWay.run(Action.PROPOSE, subject) {}
         underWay.run<Unit>(Action.PROPOSE, subject, { false }) { throw AppError("Refused") }
+        val readMeanwhile: suspend (Unit) -> Boolean = {
+            underWay.feedWasRead(underWay.feedReadBegins())
+            false
+        }
+        underWay.run(Action.PROPOSE, subject, readMeanwhile) {}
         assertEquals(1, reads, "Nothing waits for one after these")
     }
 

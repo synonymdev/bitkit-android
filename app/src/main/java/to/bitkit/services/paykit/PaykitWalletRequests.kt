@@ -2236,29 +2236,33 @@ class PaykitWalletRequests internal constructor(
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                val end = PaykitFeedReadEnd.of(report)
-                if (PaykitFeedReadEnd.hasAllOwn(report)) wholeRead = WholeRead(wallet, begun.begun)
-                onKeptSent(ends, cancels, end)
+                val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
+                if (hasAllOwn) {
+                    wholeRead = WholeRead(wallet, begun.begun)
+                    onKeptSent(ends, cancels)
+                }
                 // Also in a read that leaves more, as what was kept is sent before the feed is read.
                 if (report.hasRefusedKept()) underWay.onRefused()
-                if (PaykitFeedReadEnd.hasAllOwn(report)) underWay.feedWasRead(start)
+                if (hasAllOwn) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }
     }
 
-    // After a read to the [end] what Paykit kept was sent or refused for good, so the records say how the requests
-    // stand. A message that waits then can still be the payer's answer to an order.
-    private fun onKeptSent(ends: Set<String>, cancels: Set<String>, end: PaykitFeedReadEnd) =
-        synchronized(keptEndsLock) {
-            if (end.hasSentAll) keptEnds -= ends
-            if (end == PaykitFeedReadEnd.COMPLETE) keptCancels -= cancels
-        }
+    // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer
+    // that still waits for a key or another record changes them once it is there.
+    private fun onKeptSent(ends: Set<String>, cancels: Set<String>) = synchronized(keptEndsLock) {
+        keptEnds -= ends
+        keptCancels -= cancels
+    }
 
-    /** The orders whose kept cancel was sent or refused for good by now, by ID. */
+    /**
+     * The orders whose kept cancel was sent or refused for good by now, by ID. For one from before the wallet opened
+     * the first whole read since then tells.
+     */
     private fun decidedCancels(wallet: NativeWallet): Set<String> {
-        if (lastRead?.wallet !== wallet) return emptySet()
+        if (wholeRead?.wallet !== wallet) return emptySet()
         val waiting = synchronized(keptEndsLock) { keptCancels }
         return synchronized(ordersLock) { orders.load() }
             .filter { it.isCancelKept && it.id !in waiting }

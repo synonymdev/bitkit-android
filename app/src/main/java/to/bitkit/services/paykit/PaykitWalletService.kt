@@ -2968,7 +2968,7 @@ class PaykitWalletService @Inject constructor(
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
         val end = requests.get().onRead(wallet, report)
-        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
+        contactLists.get().onRead(removals, hasSentAll = PaykitFeedReadEnd.hasAllOwn(report))
         // After that, as the lists read anew once they hear of it.
         if (report.stopped) {
             lookForLoss(wallet, lossVersion)

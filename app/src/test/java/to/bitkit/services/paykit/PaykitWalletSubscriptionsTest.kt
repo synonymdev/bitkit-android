@@ -488,7 +488,7 @@ class PaykitWalletSubscriptionsTest {
                         report(more = true),
                         report(stopped = true),
                         report(keptBatches()),
-                        report(deferred()),
+                        report(keptBatches(), scopeKeysAwaited = true),
                     )
                     for (report in unfinished) {
                         read(report)
@@ -501,6 +501,31 @@ class PaykitWalletSubscriptionsTest {
                 }
             }
         }
+
+    @Test
+    fun `a kept cancel ends as its record says also while a key or a record of others is awaited`() = runTest {
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        for (report in listOf(report(scopeKeysAwaited = true), report(deferred()))) {
+            for (isRestarted in listOf(false, true)) {
+                sut = createSut()
+                orders.save(listOf(created()))
+                read(report) { sut.cancelSubscription("id") }
+                assertEquals(
+                    PaykitSentRequest.Status.CANCELLED,
+                    orders.load().single().status,
+                    "The read began before the cancel",
+                )
+
+                if (isRestarted) sut = createSut()
+                read(report)
+
+                assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status, "$isRestarted")
+                assertFalse(orders.load().single().isCancelKept)
+            }
+        }
+    }
 
     @Test
     fun `a subscription open again after its kept cancel was refused can be canceled again`() = runTest {
@@ -2211,12 +2236,17 @@ class PaykitWalletSubscriptionsTest {
         WalletException.OutcomeUnknown(it)
     }
 
-    private fun report(vararg events: WalletEvent, more: Boolean = false, stopped: Boolean = false) =
-        mock<WalletReceiveReport> {
-            on { this.events } doReturn events.toList()
-            on { this.more } doReturn more
-            on { this.stopped } doReturn stopped
-        }
+    private fun report(
+        vararg events: WalletEvent,
+        more: Boolean = false,
+        stopped: Boolean = false,
+        scopeKeysAwaited: Boolean = false,
+    ) = mock<WalletReceiveReport> {
+        on { this.events } doReturn events.toList()
+        on { this.more } doReturn more
+        on { this.stopped } doReturn stopped
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
+    }
 
     private fun keptBatches() =
         WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code")))

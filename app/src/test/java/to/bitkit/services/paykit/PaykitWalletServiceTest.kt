@@ -4684,6 +4684,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removal Paykit kept was sent once a read did all of this wallet's own, also while it waits for a key`() =
+        test {
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+            whenever(wallet.notices()).thenReturn(emptyList())
+            whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+            whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+
+            for ((report, isSent) in listOf(report(more = true) to false, report(scopeKeysAwaited = true) to true)) {
+                clearInvocations(contactLists)
+                whenever(wallet.receive()).thenReturn(report)
+
+                readOnce(wallet)
+
+                verify(contactLists).onRead(any(), hasSentAll = eq(isSent))
+            }
+        }
+
+    @Test
     fun `a contact who can't be reached holds up no feed read, and what a read queues follows in a pass of its own`() =
         feedTest {
             val service = createSut(StandardTestDispatcher(testScheduler))
