@@ -416,6 +416,20 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test(timeout = 30_000)
+    fun `an auto-reconnect fails when the disconnect before it hangs`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.isConnected() }.thenReturn(true)
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val result = sut.autoReconnect(preferredTransport = TransportType.USB)
+
+        assertEquals("Reconnect Hardware Device", result.exceptionOrNull()?.message)
+        verify(jadeService, never()).connect(any(), any(), any())
+        assertFalse(sut.state.value.isAutoReconnecting)
+    }
+
+    @Test(timeout = 30_000)
     fun `a stale session disconnect ends although the core disconnect hangs`() = test {
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
         whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }

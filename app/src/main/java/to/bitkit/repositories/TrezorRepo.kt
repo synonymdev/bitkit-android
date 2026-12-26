@@ -148,7 +148,7 @@ class TrezorRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
-    private val sessionCalls = MutableStateFlow(SessionCalls())
+    private val disconnectsInFlight = MutableStateFlow(0)
 
     @Volatile
     private var transportReconnectJob: Job? = null
@@ -1562,11 +1562,11 @@ class TrezorRepo @Inject constructor(
     // connectDevice. Each counted part has a limit, so the count always goes back and a connect needs no limit of
     // its own.
     private suspend fun <T> countingDisconnect(disconnect: suspend () -> T): T {
-        sessionCalls.update { it.copy(disconnects = it.disconnects + 1) }
+        disconnectsInFlight.update { it + 1 }
         try {
             return disconnect()
         } finally {
-            sessionCalls.update { it.copy(disconnects = it.disconnects - 1) }
+            disconnectsInFlight.update { it - 1 }
         }
     }
 
@@ -1602,20 +1602,12 @@ class TrezorRepo @Inject constructor(
     ): TrezorFeatures {
         // A disconnect asked for before this connect can still be waiting in bitkit-core behind the old device's
         // operation, and would then cancel this connect as if the user had. So this connect starts when no
-        // disconnect is counted. It is counted itself in the same step that finds none: a disconnect is either seen
-        // by this connect, which then waits, or comes after it and is meant to end it.
-        while (true) {
-            val calls = sessionCalls.first { it.disconnects == 0 }
-            if (sessionCalls.compareAndSet(calls, calls.copy(connects = calls.connects + 1))) break
-        }
-        try {
-            return if (requestUsbPermission) {
-                trezorService.connect(deviceId, selection)
-            } else {
-                trezorService.connect(deviceId, selection, requestUsbPermission = false)
-            }
-        } finally {
-            sessionCalls.update { it.copy(connects = it.connects - 1) }
+        // disconnect is counted.
+        disconnectsInFlight.first { it == 0 }
+        return if (requestUsbPermission) {
+            trezorService.connect(deviceId, selection)
+        } else {
+            trezorService.connect(deviceId, selection, requestUsbPermission = false)
         }
     }
 
@@ -1681,8 +1673,6 @@ class TrezorRepo @Inject constructor(
     }
 
     private class DisconnectHangs : AppError("Reconnect Hardware Device")
-
-    private data class SessionCalls(val disconnects: Int = 0, val connects: Int = 0)
 
     private data class AccountXpubFetchResult(
         val xpubs: Map<String, String>,
