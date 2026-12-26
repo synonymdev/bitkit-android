@@ -422,7 +422,7 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning node state maps correctly when online`() = test {
+    fun `electrum is ready while the node runs and has synced`() = test {
         val lightningState = LightningState(
             nodeLifecycleState = NodeLifecycleState.Running,
             lastSuccessfulSyncAt = System.currentTimeMillis(),
@@ -433,7 +433,6 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.READY, state.node)
             assertEquals(HealthState.READY, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }
@@ -464,7 +463,6 @@ class HealthRepoTest : BaseUnitTest() {
         sut.healthState.test {
             val state = awaitItem()
             assertEquals(HealthState.ERROR, state.internet)
-            assertEquals(HealthState.ERROR, state.node)
             assertEquals(HealthState.ERROR, state.electrum)
             assertEquals(HealthState.ERROR, state.channels)
             // backups should still be READY as they don't depend on internet
@@ -477,7 +475,7 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `node and electrum immediately update when connectivity changes`() = test {
+    fun `electrum immediately updates when connectivity changes`() = test {
         val connectivityFlow = MutableStateFlow(ConnectivityState.CONNECTED)
         whenever(connectivityRepo.isOnline).thenReturn(connectivityFlow)
 
@@ -494,7 +492,6 @@ class HealthRepoTest : BaseUnitTest() {
             // Initial state - all should be READY when connected
             val initialState = awaitItem()
             assertEquals(HealthState.READY, initialState.internet)
-            assertEquals(HealthState.READY, initialState.node)
             assertEquals(HealthState.READY, initialState.electrum)
 
             // Disconnect internet
@@ -503,7 +500,6 @@ class HealthRepoTest : BaseUnitTest() {
             // All should immediately become ERROR
             val disconnectedState = awaitItem()
             assertEquals(HealthState.ERROR, disconnectedState.internet)
-            assertEquals(HealthState.ERROR, disconnectedState.node)
             assertEquals(HealthState.ERROR, disconnectedState.electrum)
             assertEquals(HealthState.ERROR, disconnectedState.channels)
 
@@ -525,7 +521,7 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `node and electrum are error when sync fails`() = test {
+    fun `electrum is error when sync fails`() = test {
         val lightningState = LightningState(
             nodeLifecycleState = NodeLifecycleState.Running,
             lastSyncError = RuntimeException("Sync failed"),
@@ -537,14 +533,13 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.node)
             assertEquals(HealthState.ERROR, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }
     }
 
     @Test
-    fun `node and electrum are pending when syncing`() = test {
+    fun `electrum is pending when syncing`() = test {
         val lightningState = LightningState(
             nodeLifecycleState = NodeLifecycleState.Running,
             isSyncingWallet = true,
@@ -555,7 +550,6 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.node)
             assertEquals(HealthState.PENDING, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }
@@ -573,9 +567,7 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.node)
             assertEquals(HealthState.READY, state.electrum)
-            assertEquals(HealthState.PENDING, state.app)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -608,7 +600,6 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.node)
             assertEquals(HealthState.PENDING, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }
@@ -625,7 +616,6 @@ class HealthRepoTest : BaseUnitTest() {
 
         sut.healthState.test {
             val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.node)
             assertEquals(HealthState.ERROR, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }

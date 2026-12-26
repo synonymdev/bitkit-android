@@ -46,7 +46,7 @@ alwaysApply: true
 
 ### Rules for Compose Navigation:
 - we use strongly typed navigation in compose, most routes are in `ContentView.kt` file, package `to.bitkit.ui.Routes`
-- you should use navigation like: `navController.navigate(Routes.ExternalConnection)`
+- you should use navigation like: `navController.navigate(Routes.ElectrumConfig)`
 
 ## Rules to map RN (react native) to Compose:
 - use `docs/screens-map.md` for mapping screens

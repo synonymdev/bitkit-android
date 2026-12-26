@@ -1,0 +1,21 @@
+<journey name="spending settings during restart">
+  <description>
+    The Spending Balance settings screen stays usable while the wallet restarts after the app returns from the
+    background. Every return stops the node after a 5 second debounce and starts it again. During that window the
+    screen keeps the Spark row, instead of hiding behind the full-screen "Connecting to network" view, and the row
+    still opens Spark's detail screen.
+    Precondition: onboarded dev build (`to.bitkit.dev`) with Spark connected on its regtest (journeys/README.md
+    capabilities). The lifecycle lines are only in the app log or logcat ("Stopping node…", "Node stopped",
+    "Starting node…", "Node started"). On the emulator the stop takes about 6 to 12 seconds and the start about 1,
+    so dump the layout right after the relaunch.
+  </description>
+  <actions>
+    <action>Open the drawer (testTag "HeaderMenu"), tap Settings (testTag "DrawerSettings"), the Advanced tab (testTag "Tab-advanced"), then Spending Balance (testTag "Channels")</action>
+    <action>Verify the "Spending Balance" screen (testTag "SpendingSettings") lists "Spark via Breez" (testTag "SparkConnection") and shows Export Logs (testTag "export_logs_button")</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME`, wait 9 seconds so the debounced background stop begins, then run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity`</action>
+    <action>Verify at once that "Spark via Breez" is still listed and no "Connecting to network" text is on screen</action>
+    <action>Tap "Spark via Breez" and verify Spark's detail screen opens, then go back</action>
+    <action>Verify logcat for `to.bitkit.dev` contains "Stopping node…", then "Node stopped", then "Node started" after the relaunch</action>
+    <action>Verify "Spark via Breez" is still listed</action>
+  </actions>
+</journey>

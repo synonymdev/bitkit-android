@@ -14,11 +14,8 @@ import to.bitkit.data.CacheStore
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.AppHealthState
 import to.bitkit.repositories.HealthRepo
-import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkExitFundingState
 import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
@@ -32,7 +29,6 @@ import kotlin.test.assertTrue
 class AppStatusViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val healthRepo: HealthRepo = mock()
-    private val lightningRepo: LightningRepo = mock()
     private val sparkExitRepo: SparkExitRepo = mock()
     private val sparkRepo: SparkRepo = mock()
     private val cacheStore: CacheStore = mock()
@@ -46,14 +42,7 @@ class AppStatusViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(context.getString(R.string.settings__status__backup__error)).thenReturn(failedBackupSubtitle)
         whenever(context.getString(R.string.settings__status__backup__ready)).thenReturn(readyBackupSubtitle)
-        whenever(context.getString(R.string.other__node_stopped)).thenReturn("Stopped")
-        whenever(context.getString(R.string.other__node_starting)).thenReturn("Starting")
-        whenever(context.getString(R.string.other__node_running)).thenReturn("Running")
-        whenever(context.getString(R.string.other__node_stopping)).thenReturn("Stopping")
-        whenever(context.getString(R.string.other__node_initializing)).thenReturn("Setting up wallet…")
-        whenever(context.getString(R.string.settings__status__lightning_node__ready)).thenReturn("Synced")
         whenever(healthRepo.healthState).thenReturn(MutableStateFlow(AppHealthState()))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(emptyMap()))
         whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState()))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
@@ -63,7 +52,6 @@ class AppStatusViewModelTest : BaseUnitTest() {
         return AppStatusViewModel(
             context = context,
             healthRepo = healthRepo,
-            lightningRepo = lightningRepo,
             sparkExitRepo = sparkExitRepo,
             sparkRepo = sparkRepo,
             cacheStore = cacheStore,
@@ -169,44 +157,6 @@ class AppStatusViewModelTest : BaseUnitTest() {
 
         sut.uiState.test {
             assertEquals(readyBackupSubtitle, awaitItem().backupSubtitle)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `node subtitle shows synced when the node is healthy`() = test {
-        val lightningState = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-
-        whenever(healthRepo.healthState).thenReturn(MutableStateFlow(AppHealthState(node = HealthState.READY)))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.uiState.test {
-            val state = awaitItem()
-            assertEquals("Synced", state.nodeSubtitle)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `node subtitle shows NodeLifecycleState uiText while the node is pending`() = test {
-        val initialState = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
-        val lightningStateFlow = MutableStateFlow(initialState)
-
-        whenever(healthRepo.healthState).thenReturn(MutableStateFlow(AppHealthState(node = HealthState.PENDING)))
-        whenever(lightningRepo.lightningState).thenReturn(lightningStateFlow)
-
-        sut = createSut()
-
-        sut.uiState.test {
-            // Initial state
-            assertEquals("Starting", awaitItem().nodeSubtitle)
-
-            // Update state
-            lightningStateFlow.value = initialState.copy(nodeLifecycleState = NodeLifecycleState.Running)
-            assertEquals("Running", awaitItem().nodeSubtitle)
-
             cancelAndIgnoreRemainingEvents()
         }
     }

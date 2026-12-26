@@ -5,11 +5,9 @@
     and that system back from there does not reopen the Spending screen or the transfer flow
     (synonymdev/bitkit-android#809). iOS resets navigation to home on the same OK.
 
-    Precondition: onboarded dev wallet with an open, usable channel to the LSP and a POSITIVE
-    Spending balance. The transfer closes that channel, so reopen one afterwards if later work needs a
-    Spending balance: Blocktank opens no channels, so use Manual Setup to the staging LSP node
-    from `./lsp GET /info`, then mine blocks. Start on the
-    wallet home screen.
+    Precondition: onboarded dev wallet with a POSITIVE Spending balance and an open, usable channel
+    (journeys/README.md, "Lightning channels"). The transfer closes that channel and Bitkit opens no new
+    one. Start on the wallet home screen.
   </description>
   <actions>
     <action>Verify the Spending balance card (testTag "ActivitySpending") shows a positive amount</action>

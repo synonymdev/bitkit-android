@@ -7,7 +7,7 @@
   - Spark deposits: Savings pays Spark's deposit address and the deposit is claimed into the Spark balance. These create
     no transfer record; see [spark.md](spark.md#transfer-to-spending)
   - Channel orders: legacy Blocktank orders paid before Blocktank stopped selling channels
-  - Manual channels: Fund channel to non-LSP node
+  - Manual channels: legacy channels to other nodes, opened by older versions
 - **Transfers to Savings** = Moving from spending (lightning) → savings (onchain)
   - Spark withdrawals: the Spark balance sent to a Savings address, before any channel closes. These create no transfer
     record; see [spark.md](spark.md#transfer-to-savings)
@@ -34,7 +34,7 @@ When a transfer is settled:
 
 **This applies consistently to all transfer types:**
 - Channel orders (legacy LSP)
-- Manual channels
+- Manual channels (legacy)
 - Channel closes (coop/force)
 - Spark emergency exits
 
@@ -44,7 +44,7 @@ When a transfer is settled:
 
 ### TransferType Enum
 - `TO_SPENDING`: legacy Blocktank channel order (no longer created)
-- `MANUAL_SETUP`: Manual channel open
+- `MANUAL_SETUP`: legacy manual channel open (no longer created)
 - `TO_SAVINGS`: Generic channel close
 - `COOP_CLOSE`: Cooperative channel close
 - `FORCE_CLOSE`: Force channel close
@@ -85,40 +85,16 @@ Blocktank no longer sells channels, so the app creates no new `TO_SPENDING` reco
 every active transfer that carries an `lspOrderId` without asking Blocktank, unless its channel is still open and not
 ready yet; it then settles once the channel is ready or gone.
 
-### Manual Channel Open (MANUAL_SETUP)
+### Legacy Manual Channel (MANUAL_SETUP)
 
-**Phase 1: Open**
-```
-User enters node URI + amount
-    ↓
-Call lightningRepo.openChannel()
-    ↓
-Await ChannelPending event
-    ↓
-CREATE TRANSFER:
-  id = UUID
-  type = MANUAL_SETUP
-  amountSats = channelValueSats
-  channelId = event.channelId (available immediately!)
-  fundingTxId = event.fundingTxo.txid
-  lspOrderId = null
-  isSettled = false
-```
-
-**Phase 2: Channel Ready**
-```
-ChannelReady event OR isChannelReady becomes true
-    ↓
-SETTLE TRANSFER:
-  isSettled = true
-  settledAt = now
-```
+Bitkit no longer opens channels to other nodes, so the app creates no new `MANUAL_SETUP` record. An active one from an
+older version settles once its channel is ready or gone.
 
 ### Channel Close (COOP_CLOSE / FORCE_CLOSE)
 
 **Phase 1: Close Initiated**
 ```
-User selects channels to close
+User confirms Transfer to Savings
     ↓
 Call closeChannel(force = true/false)
     ↓
@@ -184,8 +160,7 @@ For manual transfers:
 See: `TransferRepo.resolveChannelIdForTransfer()`
 
 ### Creation Points
-- MANUAL_SETUP: When ChannelPending event received (`ExternalNodeViewModel.onConfirm`)
-- COOP_CLOSE: When close initiated (`TransferViewModel.closeSelectedChannels`)
+- COOP_CLOSE: When close initiated (`TransferViewModel.closeConfirmedChannels`)
 - FORCE_CLOSE: When force close initiated (`TransferViewModel.forceTransfer`)
 
 ### Update Points
@@ -280,7 +255,6 @@ transferRepo.updateType(transferId, FORCE_CLOSE)
 ```
 Before creating transfer, check:
 - For TO_SPENDING: No active transfer with same lspOrderId
-- For MANUAL_SETUP: No active transfer with same channelId
 - For closes: No active transfer with same channelId
 ```
 
@@ -297,12 +271,6 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 
 ## Testing Scenarios
 
-### MANUAL_SETUP Happy Path
-1. Open channel
-2. Verify transfer created on ChannelPending
-3. Wait for ChannelReady
-4. Verify transfer settled
-
 ### COOP_CLOSE Happy Path
 1. Close channel
 2. Verify transfer created
@@ -317,10 +285,9 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 
 ## Functional Tests
 
-### 1. To Savings - Legacy LSP Channel Coop Close
+### 1. To Savings - Channel Coop Close
 
-Needs a wallet that still has a channel from a Blocktank order; new channels come from Manual Setup (test 2).
-
+Needs a wallet that still has a channel; Bitkit opens no new ones.
 
 - transfer to savings → back home
 - **expect:**
@@ -335,48 +302,10 @@ Needs a wallet that still has a channel from a Blocktank order; new channels com
   - spending balance: 0
   - activity: entry CONFIRMED
 
-### 2. Manual Setup - Fund Channel to External Node
-
-The `manual-channel` plugin has the full recipe for bitkit-docker's LND.
-
-- uninstall app
-- open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
-  - **do not mine** the last `6` blocks yet!
-- **expect:**
-  - savings balance: DECREASED by transfer amount
-  - spending balance: 0 + new transfer icon
-  - activity: new unconfirmed transfer entry
-- tap spending → **expect** incoming transfer balance → back home
-- mine: `./bitcoin-cli mine 6`
-- **expect:**
-  - savings balance: UNCHANGED
-  - spending balance: INCREASED by transfer amount + no transfer icon
-  - activity: entry CONFIRMED
-
-### 3. Coop Close - Manual Channel Coop Close
-
-- (optional: if not ran right after test 2):
-  - uninstall app
-  - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
-- transfer to savings → back home
-- **expect:**
-  - savings balance: UNCHANGED + new transfer icon
-  - spending balance: 0
-  - activity: new UNCONFIRMED entry [^1]
-  - suggestions: new initiating card
-- tap savings → **expect:** incoming transfer balance → back home
-- mine: `./bitcoin-cli mine 6`
-- **expect:**
-  - savings balance: INCREASED by transfer amount + no transfer icon
-  - spending balance: 0
-  - activity: entry CONFIRMED
-
-### 4. Force Close - Manual Channel Force Close
+### 2. To Savings - Channel Force Close
 
 - in `TransferViewModel.kt` set `RETRY_INTERVAL_MS` and `GIVE_UP_MS` to 15 seconds
-- uninstall app
-- open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
-- drawer → app status → lightning node → disconnect LND's peer (port `23735`)
+- open a wallet that still has a channel, and stop the channel's other node
 - transfer to savings → back home → wait ± 15 sec
 - **expect:** force transfer sheet → tap 'force transfer'
 - **expect:**
@@ -395,5 +324,4 @@ The `manual-channel` plugin has the full recipe for bitkit-docker's LND.
 
 [^1]: Currently we can't display the channel closure transactions as 'transfer' yet in the activity list, due to an api missing in ldk-node. See comment in [ldk-node/wallet/mod.rs#L728-L738][ldk-node-comment]
 
-[external-node-channel]: https://github.com/synonymdev/bitkit-docker#external-node-channel
 [ldk-node-comment]: https://github.com/lightningdevkit/ldk-node/blob/22a5d7742cf4e9265173ae51106db4bd9668ec8a/src/wallet/mod.rs#L728-L738

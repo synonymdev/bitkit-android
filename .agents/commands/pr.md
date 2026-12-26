@@ -280,7 +280,7 @@ Concrete style target:
 ### QA Notes
 #### Journeys
 - [ ] J1: new `send-amount-over-balance.xml` — error shows before the 15 s timeout
-- [ ] J2: updated `lightning-transfer-detail.xml` — Connection opens Channel Detail
+- [ ] J2: updated `lightning-transfer-detail.xml` — the detail shows the transfer amount and fees
 #### Manual Tests
 - [ ] 1. Pair a Trezor over BLE → Home shows the hardware wallet card — BLE pairing not in Capabilities
 #### Automated Checks

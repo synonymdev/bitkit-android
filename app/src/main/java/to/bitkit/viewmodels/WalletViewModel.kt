@@ -1068,26 +1068,6 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun disconnectPeer(peer: PeerDetails) {
-        viewModelScope.launch {
-            lightningRepo.disconnectPeer(peer)
-                .onSuccess {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.INFO,
-                        title = context.getString(R.string.common__success),
-                        description = context.getString(R.string.wallet__peer_disconnected)
-                    )
-                }
-                .onFailure {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.common__error),
-                        description = it.message ?: context.getString(R.string.common__error_body)
-                    )
-                }
-        }
-    }
-
     fun updateBip21Invoice(
         amountSats: ULong? = walletState.value.bip21AmountSats,
         description: String = walletState.value.bip21Description,

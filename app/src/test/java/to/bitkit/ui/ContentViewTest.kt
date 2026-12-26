@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -25,6 +26,7 @@ import org.robolectric.annotation.Config
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.SavingsProgressState
 import to.bitkit.repositories.LightningState
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.navigateIfNotCurrent
@@ -229,7 +231,7 @@ class ContentViewTest {
     @Test
     fun `savings transfer with only spark skips availability`() {
         val navController = transferNavController()
-        val transferViewModel = mock<TransferViewModel>()
+        val transferViewModel = transferViewModel(progress = null)
 
         navController.navigateToTransferSavings(isSparkOnly = true, transferViewModel = transferViewModel)
 
@@ -239,9 +241,41 @@ class ContentViewTest {
     }
 
     @Test
+    fun `transfer to savings opens the progress of a transfer that runs or has a result to show`() {
+        listOf(true, false).forEach { isSparkOnly ->
+            listOf(SavingsProgressState.PROGRESS, SavingsProgressState.SUCCESS).forEach { state ->
+                val navController = transferNavController()
+                val transferViewModel = transferViewModel(state)
+
+                navController.navigateToTransferSavings(isSparkOnly, transferViewModel)
+
+                assertTrue(navController.currentDestination?.hasRoute<Routes.SavingsProgress>() == true)
+                verify(transferViewModel, never()).beginSavingsTransfer()
+            }
+        }
+    }
+
+    @Test
+    fun `back from savings progress leaves the transfer instead of returning to its swipe`() {
+        val navController = transferNavController()
+        navController.navigateTo(Routes.Spending)
+        navController.navigateToSavingsConfirm(transferViewModel(progress = null))
+        assertTrue(navController.currentDestination?.hasRoute<Routes.SavingsConfirm>() == true)
+
+        navController.navigateToSavingsProgress()
+        navController.popBackStack()
+
+        assertTrue(navController.currentDestination?.hasRoute<Routes.Spending>() == true)
+    }
+
+    private fun transferViewModel(progress: SavingsProgressState?) = mock<TransferViewModel> {
+        on { savingsProgress } doReturn MutableStateFlow(progress)
+    }
+
+    @Test
     fun `savings transfer with a channel opens availability`() {
         val navController = transferNavController()
-        val transferViewModel = mock<TransferViewModel>()
+        val transferViewModel = transferViewModel(progress = null)
 
         navController.navigateToTransferSavings(isSparkOnly = false, transferViewModel = transferViewModel)
 

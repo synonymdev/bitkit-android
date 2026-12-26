@@ -11731,7 +11731,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -12618,6 +12617,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(20_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a scanned or typed node id or channel request says it is not supported`() = test {
+        val nodeUri = "02abc@127.0.0.1:9735"
+        val lnurl = "lnurl1channelrequest"
+        val channelRequest = com.synonym.bitkitcore.LnurlChannelData(
+            uri = nodeUri,
+            callback = "https://example.com/channel",
+            k1 = "k1",
+            tag = "channelRequest",
+        )
+        whenever { coreService.decode(nodeUri) }
+            .thenReturn(Scanner.NodeId(nodeUri, com.synonym.bitkitcore.NetworkType.REGTEST))
+        whenever { coreService.decode(lnurl) }.thenReturn(Scanner.LnurlChannel(channelRequest))
+        sut.setIsAuthenticated(true)
+
+        for (input in listOf(nodeUri, lnurl)) {
+            clearInvocations(toastManager)
+            sut.onScanResult(input)
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals("ConnectionUnsupportedToast", it.testTag) })
+            assertNull(sut.currentSheet.value)
+
+            clearInvocations(toastManager)
+            sut.setSendEvent(SendEvent.AddressChange(input))
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals("ConnectionUnsupportedToast", it.testTag) })
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+        }
     }
 
     @Test
@@ -22951,7 +22982,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
             sut.onRecoveredTransfer(original)
             advanceUntilIdle()
-            assertEquals(MainScreenEffect.Navigate(Routes.ChannelDetail("original-order")), awaitItem())
+            assertEquals(MainScreenEffect.Navigate(Routes.Home, clearStack = true), awaitItem())
         }
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
     }

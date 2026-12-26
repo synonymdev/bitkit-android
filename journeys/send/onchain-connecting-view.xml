@@ -7,17 +7,15 @@
     channels have loaded keeps the purple Spending variant.
 
     Precondition: onboarded regtest wallet with confirmed Savings and no channels. Copy another
-    regtest wallet's on-chain address without an amount. Restart the node from the LDK debug screen with node startup
-    held long enough to paste the address, then release startup at the step below.
+    regtest wallet's on-chain address without an amount. The node restarts when the app
+    returns from the background, and the steps below use that window, so run them without pause.
   </description>
   <actions>
-    <action>Tap the header menu (testTag "HeaderMenu") and then Settings (testTag "DrawerSettings")</action>
-    <action>Tap the Advanced tab (testTag "Tab-advanced"), then Dev Settings (testTag "DevSettings"), then LDK</action>
-    <action>Tap Restart, go back to the wallet home screen at once and tap Send (testTag "Send")</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME`, wait 6 seconds so the debounced background stop begins, then run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity` and tap Send (testTag "Send") at once</action>
     <action>Verify Recipient shows Scan, Paste and Enter Manually and the connecting overlay is absent</action>
     <action>Tap Paste to open Amount for the copied on-chain address</action>
     <action>Verify the Send sheet shows the "Send Bitcoin" header, "Connecting to network" with "Connecting" in orange, the bitcoin coin inside orange rings, the text "Please wait for Bitkit to connect to the bitcoin network (±10 seconds)." and a spinner</action>
-    <action>Release node startup and verify the overlay clears to Amount with Savings available and the number pad enabled</action>
+    <action>Wait for the node to start and verify the overlay clears to Amount with Savings available and the number pad enabled</action>
     <action>Close the Send sheet</action>
   </actions>
 </journey>

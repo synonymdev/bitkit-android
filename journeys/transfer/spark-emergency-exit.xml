@@ -20,7 +20,7 @@
     <action>Tap the menu icon (testTag "HeaderMenu")</action>
     <action>Tap Settings (testTag "DrawerSettings")</action>
     <action>Tap the Advanced tab (testTag "Tab-advanced")</action>
-    <action>Tap Lightning Connections (testTag "Channels")</action>
+    <action>Tap Spending Balance (testTag "Channels")</action>
     <action>Tap the Spark connection (testTag "SparkConnection")</action>
     <action>Scroll down and verify "Transfer To Savings" (testTag "SparkTransferToSavings") is enabled and "Force Transfer To Savings" (testTag "SparkEmergencyExit") shows under it</action>
     <action>Note what `adb shell settings get system font_scale`, `adb shell wm size` and `adb shell wm density` report, to restore them at the end</action>

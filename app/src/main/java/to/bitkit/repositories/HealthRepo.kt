@@ -62,7 +62,6 @@ class HealthRepo @Inject constructor(
                     it.copy(
                         internet = newHealthState.internet,
                         electrum = newHealthState.electrum,
-                        node = newHealthState.node,
                         channels = newHealthState.channels,
                         isLightningViaSpark = newHealthState.isLightningViaSpark,
                         spark = newHealthState.spark,
@@ -82,13 +81,6 @@ class HealthRepo @Inject constructor(
         val nodeLifecycleState = lightningState.nodeLifecycleState
         val isSyncing = lightningState.isSyncingWallet
         val hasSyncError = lightningState.lastSyncError != null
-
-        val nodeHealth = when {
-            !isOnline -> HealthState.ERROR
-            isSyncing -> HealthState.PENDING
-            hasSyncError && nodeLifecycleState.isRunning() -> HealthState.ERROR
-            else -> nodeLifecycleState.asHealth()
-        }
 
         val electrumHealth = when {
             !isOnline -> HealthState.ERROR
@@ -111,21 +103,12 @@ class HealthRepo @Inject constructor(
             else -> computeChannelsHealth(lightningState.channels)
         }
 
-        val sparkHealth = when {
-            !sparkState.isSupported -> null
-            !isOnline -> HealthState.ERROR
-            sparkState.isReady -> HealthState.READY
-            sparkState.hasStartFailed -> HealthState.ERROR
-            else -> HealthState.PENDING
-        }
-
         return AppHealthState(
             internet = internetHealth,
             electrum = electrumHealth,
-            node = nodeHealth,
             channels = channelsHealth,
             isLightningViaSpark = isLightningViaSpark,
-            spark = sparkHealth,
+            spark = sparkState.health(isOnline),
         )
     }
 
@@ -180,10 +163,18 @@ class HealthRepo @Inject constructor(
     }
 }
 
+/** Spark's status, null where it is unsupported. */
+internal fun SparkState.health(isOnline: Boolean): HealthState? = when {
+    !isSupported -> null
+    !isOnline -> HealthState.ERROR
+    isReady -> HealthState.READY
+    hasStartFailed -> HealthState.ERROR
+    else -> HealthState.PENDING
+}
+
 data class AppHealthState(
     val internet: HealthState = HealthState.READY,
     val electrum: HealthState = HealthState.READY,
-    val node: HealthState = HealthState.READY,
     val channels: HealthState = HealthState.READY,
     /** No channel is usable, so Spark carries Lightning payments. */
     val isLightningViaSpark: Boolean = false,
@@ -199,7 +190,7 @@ data class AppHealthState(
     /** The menu's status: red when any part fails, else yellow while any is pending; Spark counts where supported. */
     internal fun computeApp(): HealthState {
         val sparkState = spark?.let { if (isSparkExiting) HealthState.PENDING else it }
-        val states = listOfNotNull(internet, electrum, node, backups, sparkState)
+        val states = listOfNotNull(internet, electrum, backups, sparkState)
         return when {
             HealthState.ERROR in states -> HealthState.ERROR
             HealthState.PENDING in states -> HealthState.PENDING

@@ -56,8 +56,7 @@ class SparkDetailViewModel @Inject constructor(
             healthRepo.healthState.collect { health ->
                 _uiState.update {
                     it.copy(
-                        status = health.spark?.let { s -> if (health.isSparkExiting) HealthState.PENDING else s }
-                            ?: HealthState.ERROR,
+                        status = health.spark?.let { s -> if (health.isSparkExiting) HealthState.PENDING else s },
                     )
                 }
             }
@@ -103,15 +102,15 @@ class SparkDetailViewModel @Inject constructor(
     /** An empty Spark is left out of the connections list, yet still receives here and keeps its withdrawals. */
     private suspend fun SparkState.toDetailUi(exit: SparkExitState, isOnline: Boolean) =
         toUi(lightningRepo, exit.showsResult, exit.earlierAddresses, isOnline)
-            ?: SparkUi(balanceSats = 0uL, withdrawals = withdrawals, isReceiving = isReceiving(isOnline))
+            ?: SparkUi(balanceSats = knownBalanceSats, withdrawals = withdrawals, isReceiving = isReceiving(isOnline))
 }
 
 @Immutable
 data class SparkDetailUiState(
     val spark: SparkUi? = null,
     val isRefreshing: Boolean = false,
-    /** Spark's connection, as App Status shows it. */
-    val status: HealthState = HealthState.PENDING,
+    /** Spark's connection, as App Status shows it; null in a build without Spark. */
+    val status: HealthState? = HealthState.PENDING,
     /** A running force transfer to savings: the status reads as App Status's Spark row does. */
     val exitStep: ExitStep? = null,
     /** Spark's on-chain deposit address, shown on regtest to fund Spark from Lightspark's regtest faucet. */

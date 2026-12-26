@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.transfer
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,29 +8,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
-import to.bitkit.models.Toast
+import to.bitkit.models.SavingsProgressState
+import to.bitkit.ui.LocalDrawerState
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.PrimaryButton
-import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
@@ -41,61 +42,48 @@ import to.bitkit.ui.utils.phoneScreenWidth
 import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.ui.utils.withAccentBoldBright
-import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
 
+/**
+ * @param isCurrent whether the navigation shows this screen. It turns false as the screen is left, while the screen
+ * stays composed until its exit animation ends.
+ */
 @Composable
 fun SavingsProgressScreen(
-    app: AppViewModel,
     transfer: TransferViewModel,
     wallet: WalletViewModel,
+    isCurrent: Boolean,
     onContinueClick: () -> Unit = {},
 ) {
-    val resources = LocalResources.current
-    var progressState by remember { mutableStateOf(SavingsProgressState.PROGRESS) }
+    val savingsProgress by transfer.savingsProgress.collectAsStateWithLifecycle()
+    var progressState by rememberSaveable { mutableStateOf(SavingsProgressState.PROGRESS) }
 
-    // Spark's withdrawal failed: its balance stayed in Spending, so the transfer is not reported as done.
-    fun toastSparkFailure(movesChannels: Boolean) {
-        app.toast(
-            type = Toast.ToastType.ERROR,
-            title = resources.getString(R.string.lightning__savings_spark_failed_toast),
-            description = resources.getString(
-                if (movesChannels) {
-                    R.string.lightning__savings_spark_failed_channels
-                } else {
-                    R.string.lightning__savings_spark_failed
-                }
-            ),
-        )
-    }
+    // A result that comes while the screen is being left, or under the menu, stays for the next time it is seen.
+    val isVisible = isCurrent && LocalDrawerState.current?.isOpen != true
 
-    fun showSparkFailure(movesChannels: Boolean) {
-        progressState = if (movesChannels) {
-            SavingsProgressState.SPARK_FAILED_PARTIAL
-        } else {
-            SavingsProgressState.SPARK_FAILED
+    LaunchedEffect(savingsProgress, isVisible) {
+        val result = savingsProgress
+        if (result == SavingsProgressState.PROGRESS) return@LaunchedEffect
+        if (result == null) {
+            // Nothing runs and no result is left, as after the app was restarted on this screen.
+            if (progressState == SavingsProgressState.PROGRESS) onContinueClick()
+            return@LaunchedEffect
         }
+        if (!isVisible) return@LaunchedEffect
+        wallet.refreshState()
+        progressState = result
+        transfer.onSavingsResultShown()
     }
 
-    // Effect to execute the transfer & update UI
-    LaunchedEffect(Unit) {
-        runChannelClose(
-            transfer = transfer,
-            wallet = wallet,
-            onSuccess = {
-                if (transfer.isSparkWithdrawFailed.value) {
-                    showSparkFailure(movesChannels = transfer.hasChannelsToClose())
-                } else {
-                    progressState = SavingsProgressState.SUCCESS
-                }
-            },
-            onInterrupted = {
-                if (transfer.isSparkWithdrawFailed.value) toastSparkFailure(movesChannels = true)
-                progressState = SavingsProgressState.INTERRUPTED
-            },
-            onGiveUp = { app.showSheet(Sheet.ForceTransfer) },
-        )
+    val activity = LocalActivity.current
+    DisposableEffect(isVisible) {
+        transfer.onSavingsProgressOpen(isVisible)
+        onDispose {
+            // A screen already left must not close the one opened after it, and a recreated activity shows it again.
+            val isRecreated = activity?.isChangingConfigurations == true
+            if (isVisible && !isRecreated) transfer.onSavingsProgressOpen(false)
+        }
     }
 
     SavingsProgressContent(
@@ -113,32 +101,6 @@ private const val INNER_RING_SHARE = 207f / 311f
 
 /** The figure's square against the outer ring, iOS's 256 of 311 pt. */
 private const val FIGURE_SHARE = 256f / 311f
-
-/** Cooperatively close the selected channel(s), retrying on failure. */
-private suspend fun runChannelClose(
-    transfer: TransferViewModel,
-    wallet: WalletViewModel,
-    onSuccess: () -> Unit,
-    onInterrupted: () -> Unit,
-    onGiveUp: () -> Unit,
-) {
-    val closesChannels = transfer.hasChannelsToClose()
-    val channelsFailedToCoopClose = transfer.closeSelectedChannels()
-
-    if (channelsFailedToCoopClose.isEmpty()) {
-        wallet.refreshState()
-        if (closesChannels) delay(5000)
-        onSuccess()
-        return
-    }
-
-    transfer.startCoopCloseRetries(
-        channels = channelsFailedToCoopClose,
-        onGiveUp = onGiveUp,
-    )
-    delay(2500)
-    onInterrupted()
-}
 
 @Composable
 internal fun SavingsProgressContent(
@@ -261,13 +223,6 @@ private fun ProgressMessage(progressState: SavingsProgressState) {
         text = stringResource(textRes).withAccentBoldBright(),
         color = Colors.White64,
     )
-}
-
-/** `SPARK_FAILED_PARTIAL`: Spark's balance did not move, while the selected channels still did. */
-enum class SavingsProgressState {
-    PROGRESS, SUCCESS, INTERRUPTED, SPARK_FAILED, SPARK_FAILED_PARTIAL;
-
-    val isSparkFailed get() = this == SPARK_FAILED || this == SPARK_FAILED_PARTIAL
 }
 
 @Preview(showSystemUi = true)

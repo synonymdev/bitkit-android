@@ -2,8 +2,8 @@
   <description>
     Verifies the transfer to spending flow on Spark. With Spark ready, the Spending suggestion card opens the
     "Spending Balance" intro once, then Funding, which lists "Transfer from Savings" (testTag "FundTransfer"),
-    "Transfer from HW wallet" (testTag "FundHardware"), "Use other wallet" (testTag "FundReceive") and "Manual setup"
-    (testTag "FundManual"), in that order, with no Learn More button. Transfer from Savings opens the "Transfer to
+    "Transfer from HW wallet" (testTag "FundHardware") and "Use other wallet" (testTag "FundReceive"), in that order,
+    with no Learn More button. Transfer from Savings opens the "Transfer to
     spending" intro once, then the amount screen (testTag "SpendingAmount"). The confirm screen shows "Network fees",
     "Service fees", "To spending" and "Total", and the Fast and Normal rows: Fast's fee is marked "max" and Normal's
     "est", and picking a row updates the Service fees and To spending tiles. Learn more explains the Fast and Later
@@ -21,7 +21,7 @@
   </description>
   <actions>
     <action>Tap the Spending suggestion card and verify the "Spending Balance" intro opens; tap "Get Started" (testTag "TransferIntro-button")</action>
-    <action>Verify "Transfer from Savings" (testTag "FundTransfer"), "Transfer from HW wallet" (testTag "FundHardware"), "Use other wallet" (testTag "FundReceive") and "Manual setup" (testTag "FundManual") are listed in that order and enabled, with no "Learn More" button (testTag "FundLearnMore")</action>
+    <action>Verify "Transfer from Savings" (testTag "FundTransfer"), "Transfer from HW wallet" (testTag "FundHardware") and "Use other wallet" (testTag "FundReceive") are listed in that order and enabled, with no "Learn More" button (testTag "FundLearnMore")</action>
     <action>Tap "Transfer from Savings" and verify the "Transfer to spending" intro opens; tap "Get Started" (testTag "SpendingIntro-button")</action>
     <action>Verify the amount screen (testTag "SpendingAmount") opens and wait until the available amount (testTag "SpendingAmountAvailable") shows a positive value</action>
     <action>Tap "25%" (testTag "SpendingAmountQuarter") and verify the amount is a quarter of the available amount; tap "Max" (testTag "SpendingAmountMax") and verify it equals the available amount</action>

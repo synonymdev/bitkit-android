@@ -13,7 +13,7 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
   reads the backup. The node starts and syncs long before the envelope is fetched, and the activity
   sync that follows used to upload the fresh wallet's state over the stored envelope — three
   `Backup succeeded for: 'ACTIVITY'` lines before `Full restore starting`, and a restored wallet
-  without its tag and without its closed connection.
+  without its tag.
 - The gate expires on its own and is held in memory only, so a restore that never returns, or an app
   killed mid-restore, cannot suppress backups for good.
 
@@ -26,8 +26,6 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
 3. **Fund through the staging LSP**, as the top-level README describes:
    `./lsp POST /regtest/chain/deposit '{"address":"<savings addr>","amountSat":500000}'` then
    `./lsp POST /regtest/chain/mine '{"count":3}'`. Give the wallet ~20s to sync.
-4. **The channel needs the node connected to the LSP.** On the spending amount screen the max starts
-   at `0` behind a spinner — wait for it to populate before entering an amount.
 
 ## Gotchas
 
@@ -45,7 +43,7 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
 ## Test tags used
 
 - Settings tabs `Tab-security` / `Tab-advanced`; rows `BackupWallet`, `BackupSettings`,
-  `ResetAndRestore`, `Channels`.
+  `ResetAndRestore`.
 - Backup flow: `BackupIntroViewContinue`, `TapToReveal`, `SeedContainer`; data backups list
   `BackupScrollView`.
 - Reset: `restore_reset_button`, `restore_reset_dialog`.
@@ -58,7 +56,6 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
 - Transfer: `ActivitySavings`, `TransferToSpending`, `TransferIntro-button`, `FundTransfer`,
   `SpendingIntro-button`, `SpendingAmount`, `SpendingAmountContinue`, `GRAB`,
   `TransferSuccess-button`.
-- Lightning connections: `Channel`, `CloseConnection`, `CloseConnectionButton`, `ChannelsClosed`.
 
 ## Required-restore connection recovery
 

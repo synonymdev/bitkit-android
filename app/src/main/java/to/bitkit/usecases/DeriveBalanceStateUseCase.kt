@@ -57,7 +57,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
             val totalOnchainSats = balanceDetails.totalOnchainBalanceSats
-            val channelFundableBalance = getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance())
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
@@ -73,7 +72,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
             val balanceState = BalanceState(
                 totalOnchainSats = totalOnchainSats,
-                channelFundableBalance = channelFundableBalance,
                 totalLightningSats = totalLightningSats,
                 // A payment goes over one rail, so the larger of the two balances caps it; Spark keeps its fee.
                 maxSendLightningSats = maxOf(
@@ -193,20 +191,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
                     ?: transfer.amountSats.toULong()
                 sum.safe() + sats.safe()
             }
-    }
-
-    private suspend fun getMaxChannelFundableAmount(fundableBalance: ULong): ULong {
-        if (fundableBalance == 0uL) return 0u
-
-        val fallback = (fundableBalance.toDouble() * FALLBACK_FEE_PERCENT).toULong()
-        val speed = settingsStore.data.first().defaultTransactionSpeed
-        val fee = lightningRepo.estimateSendAllFee(
-            speed = speed,
-        ).onFailure {
-            Logger.debug("Could not calculate channel funding fee, using fallback of: $fallback", context = TAG)
-        }.getOrDefault(fallback)
-
-        return fundableBalance.safe() - fee.safe()
     }
 
     private suspend fun getCoopCloseTransferSats(

@@ -8,7 +8,7 @@
     marketplace homeserver and PUBKY_SWAPS_ROUTES=true; bitkit-docker's
     default stack with the marketplace, payment-requests and lnurl-pay profiles; the provider running against
     bitkit-docker's LND and funded; adb reverse for 6286, 6287, 6288, 15411, 15412, 60001, 23735, 23000 and 23010.
-    The wallet has a spending balance from an LNURL channel with bitkit-docker's LND and an empty savings balance,
+    The wallet has a spending balance from a channel opened by an older build with bitkit-docker's LND and an empty savings balance,
     a Pubky profile on the local homeserver, and both the provider's and the fixture-issuer's pubkys saved as contacts.
     The contact is bitkit-docker's fixture-issuer, which publishes only a btc-regtest-p2wpkh endpoint.
   </description>

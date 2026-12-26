@@ -21,7 +21,6 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDataMigration
-import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -47,7 +46,6 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
-import to.bitkit.ext.of
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
@@ -405,17 +403,6 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.onPullToRefresh()
 
         verify(walletRepo).syncNodeAndWallet(SyncSource.MANUAL)
-    }
-
-    @Test
-    fun `disconnectPeer should call lightningRepo disconnectPeer`() = test {
-        val testPeer = PeerDetails.of("nodeId", "host", "9735")
-        val testError = Exception("Test error")
-        whenever(lightningRepo.disconnectPeer(testPeer)).thenReturn(Result.failure(testError))
-
-        sut.disconnectPeer(testPeer)
-
-        verify(lightningRepo).disconnectPeer(testPeer)
     }
 
     @Test
@@ -1179,7 +1166,6 @@ class WalletViewModelTest : BaseUnitTest() {
         anyOrNull(),
         anyOrNull(),
         anyOrNull(),
-        anyOrNull(),
         any(),
         any(),
         anyOrNull(),
@@ -1491,7 +1477,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -1992,7 +1977,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
-                anyOrNull(),
                 any(),
                 any(),
                 anyOrNull(),
@@ -2030,7 +2014,6 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -2059,7 +2042,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -2124,7 +2106,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -2490,7 +2471,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
-                anyOrNull(),
                 any(),
                 any(),
                 anyOrNull(),
@@ -2509,7 +2489,6 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -2521,7 +2500,6 @@ class WalletViewModelTest : BaseUnitTest() {
             any(),
             anyOrNull(),
             any(),
-            anyOrNull(),
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),

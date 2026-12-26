@@ -29,9 +29,9 @@ as blocked, not as an app failure or a pass.
 
 `public-node-lightning-endpoint.xml` requires a regtest Lightning node with announced channels
 that reach Bitkit's graph through the regtest RGS server, and an issuer that can send that node's
-bolt11 invoice without route hints as the request's only endpoint. Before running it, export the
-graph's node list from the LDK debug screen and check the payee is listed; otherwise report the
-journey as blocked.
+bolt11 invoice without route hints as the request's only endpoint. Before running it, run
+`adb shell content call --uri content://to.bitkit.dev.devtools --method probeReadiness` and check
+`graphNodeCount` is above 0; otherwise report the journey as blocked.
 
 The accepted journey uses:
 

@@ -44,13 +44,13 @@ import to.bitkit.repositories.SparkExitEarlierAddress
 import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
+import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.CaptionB
-import to.bitkit.ui.components.ChannelStatusUi
 import to.bitkit.ui.components.HorizontalSpacer
-import to.bitkit.ui.components.LightningChannel
 import to.bitkit.ui.components.MoneyCaptionB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.SparkBalanceBar
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
@@ -93,7 +93,7 @@ private fun Content(
     onTransferToSavings: () -> Unit = {},
     onEmergencyExit: () -> Unit = {},
 ) {
-    val spark = uiState.spark ?: SparkUi(balanceSats = 0uL)
+    val spark = uiState.spark ?: SparkUi(balanceSats = null)
     ScreenColumn {
         AppTopBar(
             titleText = stringResource(R.string.lightning__spark_provider_value),
@@ -112,18 +112,12 @@ private fun Content(
                     .verticalScroll(rememberScrollState())
                     .testTag("SparkScrollView")
             ) {
-                VerticalSpacer(16.dp)
-                LightningChannel(
-                    capacity = spark.balanceSats.toLong(),
-                    localBalance = spark.balanceSats.toLong(),
-                    remoteBalance = 0L,
-                    status = ChannelStatusUi.OPEN,
-                    showReceiving = spark.isReceiving,
-                    receivingUnlimited = spark.isReceiving,
-                    isSpark = true,
-                )
-                VerticalSpacer(16.dp)
-                HorizontalDivider()
+                spark.balanceSats?.let {
+                    VerticalSpacer(16.dp)
+                    SparkBalanceBar(balanceSats = it.toLong(), isReceiving = spark.isReceiving)
+                    VerticalSpacer(16.dp)
+                    HorizontalDivider()
+                }
 
                 SectionTitle(stringResource(R.string.lightning__status))
                 SparkStatusRow(uiState.status, uiState.exitStep)
@@ -131,20 +125,7 @@ private fun Content(
 
                 ProviderSection(depositAddress = uiState.depositAddress, onCopyText = onCopyText)
 
-                SectionTitle(stringResource(R.string.lightning__balance))
-                if (spark.isReceiving) {
-                    SectionRow(
-                        name = stringResource(R.string.lightning__receiving_label),
-                        valueContent = {
-                            CaptionB(text = stringResource(R.string.lightning__spark_receiving_unlimited))
-                        },
-                    )
-                }
-                SectionRow(
-                    name = stringResource(R.string.lightning__spending_label),
-                    valueContent = { MoneyCaptionB(sats = spark.balanceSats.toLong(), symbol = true) },
-                    modifier = Modifier.testTag("SparkBalance")
-                )
+                spark.balanceSats?.let { BalanceSection(balanceSats = it, isReceiving = spark.isReceiving) }
 
                 if (spark.deposits.isNotEmpty()) {
                     SectionTitle(stringResource(R.string.lightning__spark_deposits))
@@ -190,13 +171,15 @@ private fun Content(
 }
 
 @Composable
-private fun SparkStatusRow(status: HealthState, exitStep: ExitStep?) {
+private fun SparkStatusRow(status: HealthState?, exitStep: ExitStep?) {
     val (text, color, background) = when {
         exitStep == ExitStep.FUNDING -> Triple(R.string.settings__status__exit__funding, Colors.Yellow, Colors.Yellow16)
         exitStep == ExitStep.RUNNING -> Triple(R.string.settings__status__spark__exit, Colors.Yellow, Colors.Yellow16)
         status == HealthState.READY -> Triple(R.string.lightning__order_state__open, Colors.Green, Colors.Green16)
         status == HealthState.PENDING ->
             Triple(R.string.settings__status__spark__pending, Colors.Yellow, Colors.Yellow16)
+        status == null ->
+            Triple(R.string.wallet__payment_request_status_unavailable, Colors.White64, Colors.White16)
         else -> Triple(R.string.settings__status__spark__error, Colors.Red, Colors.Red16)
     }
     Row(
@@ -295,6 +278,42 @@ internal fun SparkDepositRows(depositUi: SparkDepositUi, onOpenTx: (String) -> U
 }
 
 @Composable
+internal fun SectionTitle(text: String) {
+    VerticalSpacer(32.dp)
+    Caption13Up(text = text, color = Colors.White64)
+    VerticalSpacer(8.dp)
+}
+
+@Composable
+internal fun SectionRow(
+    name: String,
+    valueContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clickableAlpha(onClick = onClick)
+    ) {
+        CaptionB(
+            text = name,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            contentAlignment = Alignment.CenterEnd,
+            modifier = Modifier.weight(1.5f),
+        ) {
+            valueContent()
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
 private fun CompactRow(
     name: String,
     modifier: Modifier = Modifier,
@@ -320,6 +339,24 @@ private fun CompactRow(
 }
 
 @Composable
+private fun BalanceSection(balanceSats: ULong, isReceiving: Boolean) {
+    SectionTitle(stringResource(R.string.lightning__balance))
+    if (isReceiving) {
+        SectionRow(
+            name = stringResource(R.string.lightning__receiving_label),
+            valueContent = {
+                CaptionB(text = stringResource(R.string.lightning__spark_receiving_unlimited))
+            },
+        )
+    }
+    SectionRow(
+        name = stringResource(R.string.lightning__spending_label),
+        valueContent = { MoneyCaptionB(sats = balanceSats.toLong(), symbol = true) },
+        modifier = Modifier.testTag("SparkBalance")
+    )
+}
+
+@Composable
 private fun Buttons(
     spark: SparkUi,
     onTransferToSavings: () -> Unit,
@@ -335,7 +372,7 @@ private fun Buttons(
         PrimaryButton(
             text = stringResource(R.string.wallet__transfer_to_savings),
             onClick = onTransferToSavings,
-            enabled = spark.balanceSats > 0uL && spark.isUsable,
+            enabled = (spark.balanceSats ?: 0uL) > 0uL && spark.isUsable,
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_transfer),

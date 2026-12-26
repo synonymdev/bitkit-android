@@ -54,10 +54,6 @@ fun Instant.formatted(
     zone: ZoneId = ZoneId.systemDefault(),
 ): String = dateTimeFormatterOf(pattern, locale, zone).format(this)
 
-fun ULong?.formatToString(pattern: String = DatePattern.DATE_TIME): String? {
-    return this?.let { Instant.ofEpochSecond(toLong()).formatted(pattern) }
-}
-
 fun Long.toTimeUTC(): String {
     val instant = Instant.ofEpochMilli(this)
     val dateTime = LocalDateTime.ofInstant(instant, ZoneId.of("UTC"))
@@ -274,7 +270,6 @@ enum class UiDateStyle {
 
 object DatePattern {
     const val DATE_TIME = "dd/MM/yyyy, HH:mm"
-    const val CHANNEL_DETAILS = "MMM d, yyyy, HH:mm"
 
     /** Skeleton for a backup's date: short month, day and year, ordered and joined per locale. */
     const val BACKUP_DATE_SKELETON = "MMMdyyyy"

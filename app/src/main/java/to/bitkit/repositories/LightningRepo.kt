@@ -9,7 +9,6 @@ import com.synonym.bitkitcore.LnurlException
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
-import com.synonym.bitkitcore.createChannelRequestUrl
 import com.synonym.bitkitcore.createWithdrawCallbackUrl
 import com.synonym.bitkitcore.lnurlAuth
 import kotlinx.collections.immutable.ImmutableList
@@ -39,7 +38,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -52,7 +50,6 @@ import org.lightningdevkit.ldknode.Address
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.ChannelConfig
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
@@ -89,12 +86,10 @@ import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ElectrumServer
-import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NATIVE_WITNESS_TYPES
 import to.bitkit.models.Network
 import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
-import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.TransactionSpeed
@@ -119,7 +114,6 @@ import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
-import to.bitkit.services.LnurlChannelResponse
 import to.bitkit.services.LnurlService
 import to.bitkit.services.LnurlWithdrawResponse
 import to.bitkit.services.NetworkGraphInfo
@@ -130,7 +124,6 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
 import to.bitkit.utils.isStoppedAtSubmission
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -173,7 +166,6 @@ class LightningRepo @Inject constructor(
 
     private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
     val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
-    val nodeEvents = nodeEventUpdates.mapNotNull { (it.event as? LdkNodeEvent)?.event }
     val paymentEvents = nodeEventUpdates.mapNotNull { it.event as? PaymentEvent }
 
     /** Whether Spark is connected and can send and receive Lightning payments. */
@@ -190,11 +182,6 @@ class LightningRepo @Inject constructor(
     private val _eventHandlers = ConcurrentHashMap.newKeySet<NodeEventHandler>()
     private val _isRecoveryMode = MutableStateFlow(false)
     val isRecoveryMode = _isRecoveryMode.asStateFlow()
-
-    private val _lastKnownChannels = MutableStateFlow<ImmutableList<ChannelDetails>>(persistentListOf())
-
-    /** Channels from the last read of a running node, kept while the node stops and restarts. */
-    val lastKnownChannels = _lastKnownChannels.asStateFlow()
 
     @Volatile
     private var isWiping = false
@@ -441,16 +428,10 @@ class LightningRepo @Inject constructor(
     private suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
-        customRgsServerUrl: String? = null,
         channelMigration: ChannelDataMigration? = null,
     ) = withContext(bgDispatcher) {
         runSuspendCatching {
-            lightningService.setup(
-                walletIndex,
-                customServerUrl,
-                customRgsServerUrl,
-                channelMigration,
-            )
+            lightningService.setup(walletIndex, customServerUrl, channelMigration)
         }.onFailure {
             Logger.error("Node setup error", it, context = TAG)
         }
@@ -461,7 +442,6 @@ class LightningRepo @Inject constructor(
         timeout: Duration? = null,
         shouldRetry: Boolean = true,
         customServerUrl: String? = null,
-        customRgsServerUrl: String? = null,
         eventHandler: NodeEventHandler? = null,
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
@@ -475,7 +455,6 @@ class LightningRepo @Inject constructor(
             timeout = timeout,
             shouldRetry = shouldRetry,
             customServerUrl = customServerUrl,
-            customRgsServerUrl = customRgsServerUrl,
             eventHandler = eventHandler,
             channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
@@ -521,7 +500,6 @@ class LightningRepo @Inject constructor(
         timeout: Duration? = null,
         shouldRetry: Boolean = true,
         customServerUrl: String? = null,
-        customRgsServerUrl: String? = null,
         eventHandler: NodeEventHandler? = null,
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
@@ -536,7 +514,7 @@ class LightningRepo @Inject constructor(
 
             if (shouldCancelPendingStop) cancelPendingStop()
             val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
-            val isConfigChange = customServerUrl != null || customRgsServerUrl != null
+            val isConfigChange = customServerUrl != null
 
             // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
             var shouldRetryStart = false
@@ -563,7 +541,6 @@ class LightningRepo @Inject constructor(
                         initialLifecycleState,
                         channelMigration,
                         customServerUrl,
-                        customRgsServerUrl,
                     )?.let { return@withLock it }
 
                     // A changed config starts only a node it built itself, never a handle another start left behind.
@@ -582,7 +559,7 @@ class LightningRepo @Inject constructor(
                             val hasClearedLegacyRoutingData = clearLegacyRoutingDataIfNeeded(walletIndex)
                             isGraphValidated = shouldValidateGraph && !hasClearedLegacyRoutingData
                             val setupResult =
-                                setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
+                                setup(walletIndex, customServerUrl, channelMigration)
                             if (setupResult.isFailure) {
                                 _lightningState.update {
                                     it.copy(
@@ -718,7 +695,6 @@ class LightningRepo @Inject constructor(
                     timeout = timeout,
                     shouldRetry = false,
                     customServerUrl = customServerUrl,
-                    customRgsServerUrl = customRgsServerUrl,
                     channelMigration = channelMigration,
                     shouldValidateGraph = isGraphValidated,
                     shouldCancelPendingStop = false,
@@ -735,7 +711,6 @@ class LightningRepo @Inject constructor(
                     timeout = timeout,
                     shouldRetry = shouldRetry,
                     customServerUrl = customServerUrl,
-                    customRgsServerUrl = customRgsServerUrl,
                     eventHandler = eventHandler,
                     channelMigration = channelMigration,
                     shouldValidateGraph = false, // Prevent infinite loop
@@ -838,14 +813,13 @@ class LightningRepo @Inject constructor(
         lifecycleState: NodeLifecycleState,
         channelMigration: ChannelDataMigration?,
         customServerUrl: String?,
-        customRgsServerUrl: String?,
     ): Result<Unit>? {
         // A successful migration start acknowledges receipt of the only local channel files.
         if (channelMigration != null && (lifecycleState.isRunningOrStarting() || lightningService.node != null)) {
             return Result.failure(ChannelMigrationNotAppliedError())
         }
         if (!lifecycleState.isRunningOrStarting()) return null
-        if (customServerUrl != null || customRgsServerUrl != null) {
+        if (customServerUrl != null) {
             // A node that is already up was not built with this config, so reporting success would
             // let the caller persist a server that never started.
             Logger.warn("Skipped LDK node start with custom config, state: $lifecycleState", context = TAG)
@@ -1435,7 +1409,6 @@ class LightningRepo @Inject constructor(
             stopLocked().mapCatching {
                 Logger.debug("node stopped, calling wipeStorage", context = TAG)
                 lastKnownNodeId = null
-                _lastKnownChannels.update { persistentListOf() }
                 lightningService.wipeStorage(walletIndex)
                 sparkRepo.wipe(walletIndex).getOrThrow()
                 clearProbeOutcomes()
@@ -1494,44 +1467,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun restartWithRgsServer(newRgsUrl: String): Result<Unit> = withContext(bgDispatcher) {
-        Logger.info("Changing ldk-node RGS server to: '$newRgsUrl'", context = TAG)
-
-        validateRgsUrl(newRgsUrl).onFailure {
-            Logger.warn("RGS server unreachable at '$newRgsUrl'", it, context = TAG)
-            return@withContext Result.failure(it)
-        }
-
-        configChangeMutex.withLock {
-            waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
-
-            var stopRequests: Long? = null
-            recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
-                whileStartPending {
-                    stop().onFailure {
-                        Logger.error("Failed to stop node during RGS server change", it, context = TAG)
-                        return@withContext Result.failure(it)
-                    }
-                    // A stop requested from here on, during the change's first build included, wins over every start.
-                    stopRequests = stopRequestCount.get()
-
-                    Logger.debug("Starting node with new RGS server: '$newRgsUrl'", context = TAG)
-
-                    startConfigChange(stopRequests = stopRequests, customRgsServerUrl = newRgsUrl)
-                }
-            }.onFailure {
-                // Recover in the background: a wedged node's release can gate the rebuild for tens of
-                // seconds, and the caller must surface this failure now rather than block on recovery.
-                Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig(stopRequests) }
-            }.onSuccess {
-                settingsStore.update { it.copy(rgsServerUrl = newRgsUrl) }
-
-                Logger.info("Successfully changed RGS server", context = TAG)
-            }
-        }
-    }
-
     /**
      * Starts the node with a changed server, retrying while the build fails because the stopped node's VSS
      * writes keep the store busy, which has nothing to do with the new server. A stop requested meanwhile wins.
@@ -1539,12 +1474,10 @@ class LightningRepo @Inject constructor(
     private suspend fun startConfigChange(
         stopRequests: Long?,
         customServerUrl: String? = null,
-        customRgsServerUrl: String? = null,
     ): Result<Unit> {
         var result = startNode(
             shouldRetry = false,
             customServerUrl = customServerUrl,
-            customRgsServerUrl = customRgsServerUrl,
             stopRequestsSeen = stopRequests,
         )
         var attempt = 1
@@ -1559,7 +1492,6 @@ class LightningRepo @Inject constructor(
             result = startNode(
                 shouldRetry = false,
                 customServerUrl = customServerUrl,
-                customRgsServerUrl = customRgsServerUrl,
                 shouldCancelPendingStop = false,
                 stopRequestsSeen = stopRequests,
             )
@@ -1603,29 +1535,6 @@ class LightningRepo @Inject constructor(
                 onchainBackend.balance(OnchainAccount(addressType)).totalSats
             }
         }
-    }
-
-    suspend fun getChannelFundableBalance(): ULong = withContext(bgDispatcher) {
-        val settings = settingsStore.data.first()
-        val selectedType = settings.selectedAddressType.toAddressType()
-        val monitoredTypes = settings.addressTypesToMonitor.mapNotNull { it.toAddressType() }
-        val typesToSum = (listOfNotNull(selectedType) + monitoredTypes).distinct().filter { it != AddressType.P2PKH }
-
-        if (typesToSum.isEmpty()) {
-            return@withContext getOnchainBalance().getOrNull()?.spendableSats ?: 0uL
-        }
-
-        var total = 0uL
-        for (type in typesToSum) {
-            val balance = executeWhenNodeRunning("getBalanceForAddressType") {
-                runCatching { onchainBackend.balance(OnchainAccount(type)).spendableSats }
-            }.getOrNull()
-            if (balance == null) {
-                return@withContext getOnchainBalance().getOrNull()?.spendableSats ?: 0uL
-            }
-            total = total.safe() + balance.safe()
-        }
-        total
     }
 
     suspend fun updateAddressType(
@@ -1869,12 +1778,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun disconnectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("disconnectPeer") {
-        lightningService.disconnectPeer(peer).map {
-            syncState()
-        }
-    }
-
     /** Signs [message] with the node key as a Lightning signed message, zbase32 encoded. */
     suspend fun signMessage(message: String): Result<String> = executeWhenNodeRunning("signMessage") {
         runSuspendCatching { lightningService.sign(message) }
@@ -2051,22 +1954,6 @@ class LightningRepo @Inject constructor(
         val callbackUrl = createWithdrawCallbackUrl(k1, callback, paymentRequest)
         Logger.debug("handleLnurlWithdraw callbackUrl generated: '$callbackUrl'", context = TAG)
         lnurlService.requestLnurlWithdraw(callbackUrl)
-    }
-
-    suspend fun requestLnurlChannel(
-        k1: String,
-        callback: String,
-        nodeId: String,
-    ): Result<LnurlChannelResponse> = executeWhenNodeRunning("requestLnurlChannel") {
-        requireWalletRestoreComplete()
-        val url = createChannelRequestUrl(
-            k1 = k1,
-            callback = callback,
-            localNodeId = nodeId,
-            isPrivate = true,
-            cancel = false,
-        )
-        lnurlService.requestLnurlChannel(url)
     }
 
     suspend fun requestLnurlAuth(
@@ -3389,18 +3276,6 @@ class LightningRepo @Inject constructor(
         Result.success(onchainBackend.cpfpFeeRate(parentTxId, urgent = true))
     }
 
-    suspend fun openChannel(
-        peer: PeerDetails,
-        channelAmountSats: ULong,
-        pushToCounterpartySats: ULong? = null,
-        channelConfig: ChannelConfig? = null,
-    ): Result<OpenChannelResult> = executeWhenNodeRunning("openChannel") {
-        requireWalletRestoreComplete()
-        lightningService.openChannel(peer, channelAmountSats, pushToCounterpartySats, channelConfig).also {
-            syncState()
-        }
-    }
-
     suspend fun closeChannel(
         channel: ChannelDetails,
         force: Boolean = false,
@@ -3421,13 +3296,12 @@ class LightningRepo @Inject constructor(
     suspend fun refreshChannelsAndPeers(onRefreshed: () -> Unit = {}): Result<Unit> = withContext(bgDispatcher) {
         if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext Result.success(Unit)
         runCatching {
-            val committed = _lightningState.updateAndGet {
+            _lightningState.update {
                 it.copy(
                     peers = getPeers().orEmpty().toImmutableList(),
                     channels = getChannels().orEmpty().toImmutableList(),
                 )
             }
-            if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels()
             onRefreshed()
         }.onSuccess {
             refreshFailureLogged.set(false)
@@ -3439,7 +3313,7 @@ class LightningRepo @Inject constructor(
     }
 
     fun syncState() {
-        val committed = _lightningState.updateAndGet {
+        _lightningState.update {
             it.copy(
                 nodeId = getNodeId().orEmpty(),
                 nodeStatus = getStatus(),
@@ -3448,7 +3322,6 @@ class LightningRepo @Inject constructor(
                 balances = getBalances(),
             )
         }
-        if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels()
         if (_lightningState.value.nodeLifecycleState.isRunning()) scheduleOrdinaryFollowupRetry()
     }
 
@@ -3600,11 +3473,6 @@ class LightningRepo @Inject constructor(
 
     fun getChannels(): List<ChannelDetails>? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.channels else null
-
-    private fun publishLastKnownChannels() = _lastKnownChannels.update {
-        val state = _lightningState.value
-        if (state.nodeLifecycleState.isRunning()) state.channels else it
-    }
 
     /**
      * The completion event of a send that settled before its caller started watching for it, read from the rail it
@@ -3796,15 +3664,6 @@ class LightningRepo @Inject constructor(
             runCatching { lightningService.hasPublicChannels(nodeId) }
         }
 
-    // region debug
-    fun getNetworkGraphInfo() = lightningService.getNetworkGraphInfo()
-
-    suspend fun exportNetworkGraphToFile(outputDir: String): Result<File> =
-        executeWhenNodeRunning("exportNetworkGraphToFile") {
-            lightningService.exportNetworkGraphToFile(outputDir)
-        }
-    // endregion
-
     // region probing
     suspend fun sendProbeForInvoice(bolt11: String, amountSats: ULong? = null): Result<ProbeDispatch> =
         executeWhenNodeRunning("sendProbeForInvoice") {
@@ -3877,7 +3736,7 @@ class LightningRepo @Inject constructor(
 
     fun probeReadiness(): ProbeReadiness {
         val state = _lightningState.value
-        val graph = getNetworkGraphInfo()
+        val graph = lightningService.getNetworkGraphInfo()
         return ProbeReadiness(
             nodeRunning = state.nodeLifecycleState.isRunning(),
             nodeId = state.nodeId.takeIf { it.isNotBlank() },
@@ -4029,7 +3888,7 @@ class LightningRepo @Inject constructor(
                 syncState()
                 val status = _lightningState.value.paymentRoutingRefreshStatus(
                     graphCacheModificationDate = lightningService.networkGraphCacheModificationDate(walletIndex),
-                    networkGraphInfo = getNetworkGraphInfo(),
+                    networkGraphInfo = lightningService.getNetworkGraphInfo(),
                     refreshStartedAtSecs = refreshStartedAtSecs,
                     requiresRgsRefresh = requiresRgsRefresh,
                     requiresScorerRefresh = requiresScorerRefresh,
@@ -4055,20 +3914,6 @@ class LightningRepo @Inject constructor(
         }
     }
     // endregion
-
-    /**
-     * Runs [restartNode] on the repo scope, for the same reason [stopDebounced] does: the node
-     * lifecycle outlives any screen that asks to change it. A caller cancelled mid-restart — a
-     * ViewModel cleared inside the bounded start retry delay — cannot drop the retry and strand the
-     * node Stopped.
-     *
-     * The caller still awaits the [Result], so a live caller keeps reporting the outcome; a cancelled
-     * one only loses the reporting, never the restart.
-     */
-    suspend fun restartNodeDetached(): Result<Unit> {
-        val owner = vssClients.captureOwner()
-        return scope.async { vssClients.withWallet(owner) { restartNode() } }.await()
-    }
 
     suspend fun restartNode(
         channelMigration: ChannelDataMigration? = null,

@@ -155,21 +155,6 @@ class DevSettingsViewModel @Inject constructor(
 
     private fun Throwable.recoveryMessage(): String = localizedMessage ?: message ?: "Unknown error"
 
-    fun openChannel() = viewModelScope.launch {
-        val peer = lightningRepo.getPeers()?.firstOrNull()
-
-        if (peer == null) {
-            ToastEventBus.send(type = Toast.ToastType.WARNING, title = "No peer connected")
-            return@launch
-        }
-
-        lightningRepo.openChannel(peer, 50_000u, 25_000u)
-            .onSuccess {
-                ToastEventBus.send(type = Toast.ToastType.INFO, title = "Channel pending")
-            }
-            .onFailure { ToastEventBus.send(it) }
-    }
-
     fun fakeBgReceive() = viewModelScope.launch {
         cacheStore.setBackgroundReceive(
             NewTransactionSheetDetails(

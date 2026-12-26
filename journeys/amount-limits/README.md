@@ -2,8 +2,7 @@
 
 These journeys exercise the "block numberpad input exceeding the max/available amount"
 behaviour added on `fix/block-input-over-max`. The same `AmountInputViewModel.setMaxAmount` +
-`MaxExceeded` effect path backs all three amount-entry screens (Send, Transfer→Spending,
-External node).
+`MaxExceeded` effect path backs both amount-entry screens (Send, Transfer→Spending).
 
 ## What the feature does
 - Typing a digit that would push the amount **over the cap is rejected** — the display stays at
@@ -24,9 +23,6 @@ External node).
    address can be priced. On regtest it also needs a build with `ESPLORA_URL` on Spark's regtest chain
    (`scripts/spark-regtest-esplora.py`); without it the Transfer Unavailable sheet opens. The number pad is disabled until that max loads — **wait for it** before
    typing.
-3. **External-node flow needs a reachable LN peer.** The staging LSP node works as the peer:
-   id `028a8910b0048630d4eb17af25668cdd7ea6f2d8ae20956e7a06e2ae46ebcb69fc`,
-   host `34.65.86.104`, port `9400` (from `./lsp GET /info`).
 
 ## Gotchas
 - **The cap can be lower than the visible "Available".** Fee/channel reserves mean e.g. Available
@@ -48,9 +44,6 @@ External node).
 - Transfer→Spending: screen `SpendingAmount`, field `SpendingAmountNumberField`,
   available `SpendingAmountAvailable`, 25% `SpendingAmountQuarter`, max `SpendingAmountMax`,
   continue `SpendingAmountContinue`.
-- External: funding `FundManual`; connection `NodeIdInput`/`HostInput`/`PortInput`/`ExternalContinue`;
-  amount screen `ExternalAmount`, field `ExternalAmountNumberField`, 25% `ExternalAmountQuarter`,
-  max `ExternalAmountMax`, continue `ExternalAmountContinue`.
 
 ## Spending immediately after a Lightning receipt
 
@@ -73,13 +66,11 @@ funds Savings, opens a private channel from LND, pays Bitkit 10 000 sats, and cr
 invoice on LND. To drive the XML journey separately, enter the pinned fixture's `docker/` directory.
 Run `./bitcoin-cli fund` to mine spendable regtest funds, then fund the app's Savings address with
 `./bitcoin-cli send 0.001 <bitkit-savings-address> -m 1`.
-Get the LND node ID from `identity_pubkey` in `./bitcoin-cli getinfo`. In Bitkit, open
-Settings → Advanced → Lightning Connections → Add
-Connection → Manual Setup. Enter the LND node ID, host `10.0.2.2`, and port `9735`, then tap
-Continue to connect. The emulator reaches the fixture's published host port through `10.0.2.2`.
-Return to Home without funding a channel from Bitkit. Run
-`./bitcoin-cli openchannel <bitkit-node-id> 100000` from `docker/`. The helper funds LND if needed,
-opens a private channel from LND, and mines the channel funding transaction. Wait for an
+Bitkit no longer connects to other nodes, so open the channel with an older build: install one that still has
+Manual Setup (v3.2.1 or earlier), connect it to the LND node ID from `identity_pubkey` in `./bitcoin-cli getinfo` at
+host `10.0.2.2` and port `9735`, run `./bitcoin-cli openchannel <bitkit-node-id> 100000` from `docker/`, then install
+this build over it. The helper funds LND if needed, opens a private channel from LND, and mines the channel funding
+transaction. Wait for an
 active channel with zero Spending. Create the outgoing amountless invoice with
 `./bitcoin-cli getlninvoice`. For the receipt step, use
 `./bitcoin-cli payinvoice <bitkit-lightning-invoice> 10000`. Then follow the XML's send

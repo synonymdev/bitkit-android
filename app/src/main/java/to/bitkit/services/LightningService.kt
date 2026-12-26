@@ -32,7 +32,6 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Bolt11InvoiceDescription
 import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Builder
-import org.lightningdevkit.ldknode.ChannelConfig
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
@@ -81,7 +80,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
 import to.bitkit.ext.uri
 import to.bitkit.models.Network
-import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
@@ -351,7 +349,6 @@ class LightningService internal constructor(
     suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
-        customRgsServerUrl: String? = null,
         channelMigration: ChannelDataMigration? = null,
     ) {
         awaitNodeRelease()
@@ -362,7 +359,6 @@ class LightningService internal constructor(
         val builtNode = build(
             walletIndex,
             customServerUrl,
-            customRgsServerUrl,
             config,
             monitor,
             channelMigration,
@@ -385,13 +381,12 @@ class LightningService internal constructor(
     private suspend fun build(
         walletIndex: Int,
         customServerUrl: String?,
-        customRgsServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
         channelMigration: ChannelDataMigration? = null,
     ): Node = ServiceQueue.LDK.background(ldkQueue) {
         try {
-            buildNode(walletIndex, customServerUrl, customRgsServerUrl, config, runtimeMonitor, channelMigration)
+            buildNode(walletIndex, customServerUrl, config, runtimeMonitor, channelMigration)
         } catch (e: BuildException) {
             throw LdkError(e)
         }
@@ -401,7 +396,6 @@ class LightningService internal constructor(
     private suspend fun buildNode(
         walletIndex: Int,
         customServerUrl: String?,
-        customRgsServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
         channelMigration: ChannelDataMigration?,
@@ -421,7 +415,7 @@ class LightningService internal constructor(
         val builder = Builder.fromConfig(config).apply {
             setCustomLogger(LdkLogWriter(onRecord = runtimeMonitor::onLog))
             configureChainSource(customServerUrl)
-            configureGossipSource(customRgsServerUrl)
+            configureGossipSource()
             configureScorerSource()
             setScoringFeeParams(scorerFeeParameters())
             setAddressType(selectedType)
@@ -480,8 +474,8 @@ class LightningService internal constructor(
         return vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
     }
 
-    private suspend fun Builder.configureGossipSource(customRgsServerUrl: String?) {
-        val rgsServerUrl = customRgsServerUrl ?: settingsStore.data.first().rgsServerUrl
+    private suspend fun Builder.configureGossipSource() {
+        val rgsServerUrl = settingsStore.data.first().rgsServerUrl
         if (rgsServerUrl != null) {
             Logger.info("Using gossip source: RGS server '$rgsServerUrl'", context = TAG)
             setGossipSourceRgs(rgsServerUrl)
@@ -1028,67 +1022,9 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun disconnectPeer(peer: PeerDetails): Result<Unit> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        val uri = peer.uri
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            try {
-                Logger.debug("Disconnecting peer: $uri", context = TAG)
-                node.disconnect(peer.nodeId)
-                Logger.info("Peer disconnected: $uri", context = TAG)
-                Result.success(Unit)
-            } catch (e: NodeException) {
-                Logger.warn("Peer disconnect error: $uri", LdkError(e), context = TAG)
-                Result.failure(e)
-            }
-        }
-    }
-
     // endregion
 
     // region channels
-    suspend fun openChannel(
-        peer: PeerDetails,
-        channelAmountSats: ULong,
-        pushToCounterpartySats: ULong? = null,
-        channelConfig: ChannelConfig? = null,
-    ): Result<OpenChannelResult> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return onLdkQueueAfterWalletSync(node) {
-            keychain.requireWalletRestoreComplete()
-            try {
-                val pushToCounterpartyMsat = pushToCounterpartySats?.let { it * 1000u }
-                Logger.debug("Initiating channel open (sats: '$channelAmountSats') with: '${peer.uri}'", context = TAG)
-
-                val userChannelId = node.openChannel(
-                    peer.nodeId,
-                    peer.address,
-                    channelAmountSats,
-                    pushToCounterpartyMsat,
-                    channelConfig,
-                )
-
-                val result = OpenChannelResult(
-                    userChannelId,
-                    peer,
-                    channelAmountSats,
-                    pushToCounterpartySats,
-                    channelConfig,
-                )
-
-                Logger.info("Channel open initiated, result: $result", context = TAG)
-
-                Result.success(result)
-            } catch (e: NodeException) {
-                val error = LdkError(e)
-                Logger.error("Error initiating channel open", error, context = TAG)
-                Result.failure(error)
-            }
-        }
-    }
-
     suspend fun closeChannel(
         channel: ChannelDetails,
         force: Boolean = false,
@@ -1807,7 +1743,6 @@ class LightningService internal constructor(
     // endregion
 
     // region debug
-
     fun getNetworkGraphInfo(): NetworkGraphInfo? {
         val node = this.node ?: return null
 
@@ -1827,15 +1762,6 @@ class LightningService internal constructor(
         val node = this.node ?: return
         loggerLdk.dumpNetworkGraphInfo(node, bolt11)
     }
-
-    suspend fun exportNetworkGraphToFile(
-        outputDir: String,
-        fileName: String = "network_graph_nodes.txt",
-    ): Result<File> {
-        val node = this.node ?: return Result.failure(ServiceError.NodeNotSetup())
-        return loggerLdk.exportNetworkGraphToFile(node, outputDir, fileName)
-    }
-
     // endregion
 }
 

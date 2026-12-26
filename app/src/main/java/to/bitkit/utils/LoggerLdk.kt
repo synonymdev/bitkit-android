@@ -1,14 +1,10 @@
 package to.bitkit.utils
 
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.LogWriter
 import org.lightningdevkit.ldknode.Node
-import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
-import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
@@ -16,9 +12,7 @@ import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 private const val LDK = "LDK"
 
 @Singleton
-class LoggerLdk @Inject constructor(
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
+class LoggerLdk @Inject constructor() {
     companion object {
         private const val TAG = "LogDumperLdk"
     }
@@ -148,33 +142,6 @@ class LoggerLdk @Inject constructor(
         sb.appendLine("\n=== END NETWORK GRAPH DUMP ===\n")
 
         Logger.info(sb.toString(), context = TAG)
-    }
-
-    suspend fun exportNetworkGraphToFile(
-        node: Node,
-        outputDir: String,
-        fileName: String = "network_graph_nodes.txt",
-    ): Result<File> = withContext(ioDispatcher) {
-        runCatching {
-            val graph = node.networkGraph()
-            val nodes = graph.listNodes()
-
-            val outputFile = File(outputDir, fileName)
-            outputFile.bufferedWriter().use { writer ->
-                writer.write("Network Graph Nodes Export\n")
-                writer.write("Total nodes: ${nodes.size}\n")
-                writer.write("Exported at: ${System.currentTimeMillis()}\n")
-                writer.write("---\n")
-                nodes.forEachIndexed { index, nodeId ->
-                    writer.write("${index + 1}. $nodeId\n")
-                }
-            }
-
-            Logger.info("Exported ${nodes.size} nodes to ${outputFile.absolutePath}", context = TAG)
-            outputFile
-        }.onFailure {
-            Logger.error("Failed to export network graph to file", it, context = TAG)
-        }
     }
 }
 
