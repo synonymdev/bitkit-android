@@ -71,6 +71,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever(lightningRepo.onchainSendWallet).thenReturn(FakeOnchainSendWallet())
         whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { paykitPaymentProofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
         sut = createViewModel()
     }
 

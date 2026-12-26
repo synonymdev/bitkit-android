@@ -98,6 +98,7 @@ class SendPendingPinTest {
             .doSuspendableAnswer { savedAttempt = it.getArgument(1) }
         whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer { store.current() }
         whenever { proofRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { proofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))

@@ -439,11 +439,15 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         assertEquals(OnchainSendEvidence.Unknown, f.coordinator.settle()?.evidence)
         assertEquals(OnchainSendEvidence.Unknown, f.reread()?.evidence)
 
-        // A send that never entered its broadcast is not touched.
-        val unsent = pending.copy(initialDispatchAttempted = false)
-        f.saved = Json.encodeToString(unsent)
-        assertEquals(unsent, f.coordinator.settle())
-        assertEquals(unsent, f.store.current())
+        // A send that never entered its broadcast is not made unknown. One restored from a backup stays as it is;
+        // one of this phone is released when it is read, as before this change: nothing of it was sent.
+        val restored = pending.copy(initialDispatchAttempted = false, restoredFromBackup = true)
+        f.saved = Json.encodeToString(restored)
+        assertEquals(restored, f.coordinator.settle())
+        assertEquals(restored, f.reread())
+        f.saved = Json.encodeToString(pending.copy(initialDispatchAttempted = false))
+        assertNull(f.coordinator.settle())
+        assertNull(f.saved)
 
         // A wallet that cannot be read settles nothing.
         f.core.rowsError = OnchainWalletException.Internal("read")
