@@ -1811,7 +1811,7 @@
     <string name="other__contact_restart__nav_title">Uruchom ponownie płatności do kontaktów</string>
     <string name="other__contact_restart__open_ring">Otwórz Pubky Ring</string>
     <string name="other__contact_restart__success">Płatności do kontaktów znów działają</string>
-    <string name="other__contact_restart__text">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz.</string>
+    <string name="other__contact_restart__text">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz. Być może trzeba będzie ponownie połączyć niektóre sklepy.</string>
     <string name="other__contact_restart__text_ring">Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Pubky Ring zarządza Twoim pubky: otwórz go tam i dotknij „Set up again”.</string>
     <string name="other__contact_restart__title"><![CDATA[Płatności do kontaktów\n<accent>zatrzymane</accent>]]></string>
     <string name="other__pay_self_invoice_description">Ta faktura została utworzona przez Twój własny portfel. Udostępnij ją komuś innemu, aby otrzymać płatność.</string>

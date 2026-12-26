@@ -1808,7 +1808,7 @@
     <string name="other__contact_restart__nav_title">Riavvia i pagamenti ai contatti</string>
     <string name="other__contact_restart__open_ring">Apri Pubky Ring</string>
     <string name="other__contact_restart__success">I pagamenti ai contatti funzionano di nuovo</string>
-    <string name="other__contact_restart__text">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi.</string>
+    <string name="other__contact_restart__text">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi. Potrebbe essere necessario ricollegare alcuni negozi.</string>
     <string name="other__contact_restart__text_ring">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Set up again”.</string>
     <string name="other__contact_restart__title"><![CDATA[Pagamenti ai contatti\n<accent>interrotti</accent>]]></string>
     <string name="other__pay_self_invoice_description">Questa fattura è stata creata dal tuo stesso wallet. Condividila con qualcun altro per ricevere un pagamento.</string>
