@@ -1005,6 +1005,7 @@ class TransferRepoTest : BaseUnitTest() {
 
     @Test
     fun `syncTransferStates does not settle FORCE_CLOSE as dust when the wallet holds its sweep`() = test {
+        setupClockNowMock()
         // Swept to native SegWit change, then the user switched to Taproot, whose dust limit the sweep misses.
         val transfer = forceCloseTransfer(amountSats = 420L)
         val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
@@ -1025,6 +1026,7 @@ class TransferRepoTest : BaseUnitTest() {
 
     @Test
     fun `syncTransferStates does not settle FORCE_CLOSE as dust when the wallet payments are unreadable`() = test {
+        setupClockNowMock()
         val transfer = forceCloseTransfer(amountSats = 20_000L)
         val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
             channelId = ID_CHANNEL,
