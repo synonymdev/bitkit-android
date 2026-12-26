@@ -18,7 +18,6 @@ import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.toSettingsString
 import to.bitkit.utils.Logger
 import java.io.File
-import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import javax.inject.Inject
@@ -100,7 +99,7 @@ data class OnchainRevealFloorData(
     val wasUnreadable: Boolean = false,
 ) {
     fun recordOf(key: String): OnchainWalletFloors? =
-        wallets[key] ?: if (wasUnreadable) lostOnchainWalletFloors() else null
+        wallets[key]?.withGapsInRange() ?: if (wasUnreadable) lostOnchainWalletFloors() else null
 }
 
 /** The stop gap required after anything was lost: the widest scan bitkit-core runs. */
@@ -116,7 +115,6 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * account needs a scan and this is not read.
  * @property requestedGap What the caller of an open asked [requiredGap] to be, kept from before the open until the
  * record is known to be of the wallet that opened.
- * @property isComplete False when floors were lost before, so [floors] may be lower than what was handed out.
  * @property walletTag Names the seed and network the record belongs to, see [OnchainWalletService]. A record of
  * another wallet, left by a wipe that did not finish, is dropped and not applied.
  */
@@ -127,7 +125,6 @@ data class OnchainWalletFloors(
     val requiredGap: UInt? = null,
     val scanned: Set<String> = emptySet(),
     val requestedGap: UInt? = null,
-    val isComplete: Boolean = true,
     val walletTag: String? = null,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
@@ -135,6 +132,17 @@ data class OnchainWalletFloors(
     /** What is left of this record once its store is lost: no account was scanned, and the widest gap is required. */
     fun withLostStore(): OnchainWalletFloors =
         copy(isStoreCreated = true, scanned = emptySet()).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
+
+    /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
+    fun withGapsInRange(): OnchainWalletFloors {
+        val required = requiredGap?.coerceIn(1u, ONCHAIN_RECOVERY_STOP_GAP)
+        val requested = requestedGap?.coerceIn(1u, ONCHAIN_RECOVERY_STOP_GAP)
+        return if (required == requiredGap && requested == requestedGap) {
+            this
+        } else {
+            copy(requiredGap = required, requestedGap = requested)
+        }
+    }
 
     /** With each of [known] that is higher than the floor here. */
     fun withFloors(known: Map<String, UInt>): OnchainWalletFloors {
@@ -173,7 +181,7 @@ data class OnchainWalletFloors(
 }
 
 /** The record of a store whose own record is gone: every floor is lost, and every account owes a scan. */
-fun lostOnchainWalletFloors(): OnchainWalletFloors = OnchainWalletFloors(isComplete = false).withLostStore()
+fun lostOnchainWalletFloors(): OnchainWalletFloors = OnchainWalletFloors().withLostStore()
 
 private fun OnchainAccount.floorKey(): String {
     require(addressType in ALL_ADDRESS_TYPES) { "Unsupported address type '$addressType'" }
@@ -183,8 +191,9 @@ private fun OnchainAccount.floorKey(): String {
 internal object OnchainRevealFloorSerializer : Serializer<OnchainRevealFloorData> {
     override val defaultValue = OnchainRevealFloorData()
 
-    // One record that cannot be read does not take the records of the other wallets with it. A file that cannot be
-    // read at all, also for an I/O error, is reported as corrupt, so that it is replaced and marked.
+    // One record that cannot be read does not take the records of the other wallets with it. A file whose content
+    // cannot be read at all is reported as corrupt, so that it is replaced and marked. A read that fails says nothing
+    // about the content: it is thrown and the file stays.
     override suspend fun readFrom(input: InputStream): OnchainRevealFloorData = try {
         val file = json.parseToJsonElement(input.readBytes().decodeToString()).jsonObject
         OnchainRevealFloorData(
@@ -196,8 +205,6 @@ internal object OnchainRevealFloorSerializer : Serializer<OnchainRevealFloorData
         )
     } catch (error: IllegalArgumentException) {
         throw CorruptionException("Failed to deserialize reveal floors", error)
-    } catch (error: IOException) {
-        throw CorruptionException("Failed to read reveal floors", error)
     }
 
     override suspend fun writeTo(t: OnchainRevealFloorData, output: OutputStream) {

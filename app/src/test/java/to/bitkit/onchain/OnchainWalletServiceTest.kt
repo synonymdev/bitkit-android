@@ -162,9 +162,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     /** A wallet that was opened before and handed out addresses up to index 7. */
-    private suspend fun givenUsedWallet(isComplete: Boolean = true) {
+    private suspend fun givenUsedWallet() {
         stores += STORE_PATH
-        givenFloors(floors = OnchainWalletFloors(isStoreCreated = true, isComplete = isComplete).raise(SEGWIT, 7u))
+        givenFloors(floors = OnchainWalletFloors(isStoreCreated = true).raise(SEGWIT, 7u))
     }
 
     private fun account(id: String, accountIndex: Int, xpub: String, addressType: String) = WatchOnlyAccountRecord(
@@ -735,7 +735,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a store replaced with floors that were lost before owes the widest scan`() = test {
-        givenUsedWallet(isComplete = false)
+        givenUsedWallet()
         val wallet = wallet()
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
 
@@ -746,7 +746,6 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertNull(owedGap())
         assertEquals(WIDEST_STOP_GAP, floors()?.requiredGap)
-        assertEquals(false, floors()?.isComplete)
     }
 
     @Test
@@ -936,7 +935,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertEquals(OnchainWalletOpenResult(owedScanStopGap = WIDEST_STOP_GAP), result)
         assertEquals(
-            OnchainWalletFloors(isStoreCreated = true, requiredGap = WIDEST_STOP_GAP, isComplete = false),
+            OnchainWalletFloors(isStoreCreated = true, requiredGap = WIDEST_STOP_GAP),
             floors(),
         )
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
@@ -945,7 +944,6 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertEquals("bcrt1q0", sut.newAddress().address)
-        assertEquals(false, floors()?.isComplete)
     }
 
     @Test
@@ -978,7 +976,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a failed scan keeps the widest stop gap owed`() = test {
-        givenUsedWallet(isComplete = false)
+        givenUsedWallet()
         val wallet = wallet()
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).thenAnswer { throw OnchainWalletException.Timeout() }
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet, wallet)
@@ -1007,7 +1005,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     @Test
     fun `floors a wipe left behind are not applied to the wallet of another seed`() = test {
         givenFloors(
-            floors = OnchainWalletFloors(isStoreCreated = true, isComplete = false, walletTag = "another-wallet")
+            floors = OnchainWalletFloors(isStoreCreated = true, walletTag = "another-wallet")
                 .raise(SEGWIT, 7u)
                 .requireGap(WIDEST_STOP_GAP),
         )
@@ -1328,7 +1326,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a record that is gone while the wallet is open releases no account and is not written back complete`() =
+    fun `a record that is gone while the wallet is open releases no account and is written back owing a scan`() =
         test {
             val wallet = wallet()
             stubOpen(wallet, wallet)
@@ -1341,7 +1339,6 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             sut.sync()
             verify(wallet).fullScan(WIDEST_STOP_GAP)
             assertEquals("bcrt1q0", sut.newAddress().address)
-            assertEquals(false, floors()?.isComplete)
             assertEquals(WIDEST_STOP_GAP, floors()?.requiredGap)
         }
 
@@ -1360,7 +1357,6 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         // The floors this session knew are back in the record
         assertEquals(5u, floors()?.floorOf(SEGWIT))
         assertEquals("bcrt1q0", sut.newAddress().address)
-        assertEquals(false, floors()?.isComplete)
     }
 
     @Test
@@ -1484,7 +1480,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a really new wallet owes nothing although a wipe left the record of another wallet`() = test {
         givenFloors(
-            floors = OnchainWalletFloors(isStoreCreated = true, isComplete = false, walletTag = "another-wallet")
+            floors = OnchainWalletFloors(isStoreCreated = true, walletTag = "another-wallet")
                 .raise(SEGWIT, 7u)
                 .requireGap(WIDEST_STOP_GAP)
                 .scanned(WIDEST_STOP_GAP, listOf(SEGWIT)),
@@ -1593,30 +1589,62 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(200u, owedGap())
     }
 
-    @Test
-    fun `a sync that waited for an owed scan whose caller gave up runs the scan itself`() = test {
+    @Test(timeout = 30_000)
+    fun `an owed scan goes on when its first caller gives up and the syncs that wait share it`() = test {
         val wallet = wallet()
         val scanning = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         var scans = 0
         whenever(wallet.fullScan(200u)).doSuspendableAnswer {
             scans += 1
             if (scans == 1) {
                 scanning.complete(Unit)
-                awaitCancellation()
+                release.await()
+                throw OnchainWalletException.Timeout()
             }
             fullScanResult()
         }
         stubOpen(wallet)
         sut.open(0, requiredGap = 200u)
 
-        val first = launch { sut.sync() }
+        val syncs = List(4) { async { runCatching { sut.sync() } } }
         scanning.await()
-        val second = async { sut.sync() }
-        first.cancel()
-        second.await()
+        syncs[0].cancel()
+        syncs[2].cancel()
+        release.complete(Unit)
 
+        assertTrue(syncs[1].await().exceptionOrNull() is OnchainWalletException.Timeout)
+        assertTrue(syncs[3].await().exceptionOrNull() is OnchainWalletException.Timeout)
+        assertEquals(1, scans)
+        assertEquals(200u, owedGap())
+
+        sut.sync()
         assertEquals(2, scans)
         assertNull(owedGap())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a stop ends the owed scan and the sync that waits for it`() = test {
+        val wallet = wallet()
+        val scanning = CompletableDeferred<Unit>()
+        var isScanEnded = false
+        whenever(wallet.fullScan(200u)).doSuspendableAnswer {
+            scanning.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                isScanEnded = true
+            }
+        }
+        stubOpen(wallet)
+        sut.open(0, requiredGap = 200u)
+        val sync = async { runCatching { sut.sync() } }
+        scanning.await()
+
+        sut.stop()
+
+        assertTrue(sync.await().exceptionOrNull() is OnchainWalletNotOpen)
+        assertTrue(isScanEnded)
     }
 
     @Test
@@ -1943,11 +1971,11 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet wiped after its floors were lost starts again with complete floors`() = test {
+    fun `a wallet wiped after its floors were lost starts again owing nothing`() = test {
         stores += STORE_PATH
         stubOpen(wallet(), wallet())
         sut.open(0, null)
-        assertEquals(false, floors()?.isComplete)
+        assertEquals(WIDEST_STOP_GAP, floors()?.requiredGap)
 
         sut.wipe(0)
         val result = sut.open(0, null)
@@ -2117,4 +2145,21 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     // endregion
+
+    // A required gap that bitkit-core refuses (it takes 1 to 1000) could never be paid: every sync would fail after its
+    // ordinary part and no account would hand out an address
+    @Test
+    fun `a required gap in the record above what the wallet takes is scanned with the widest gap`() = test {
+        stores += STORE_PATH
+        givenFloors(floors = OnchainWalletFloors(isStoreCreated = true, requiredGap = 5_000u))
+        val wallet = wallet()
+        whenever(wallet.fullScan(5_000u)).thenAnswer { throw OnchainWalletException.InvalidInput("stop gap") }
+        stubOpen(wallet)
+        sut.open(0, null)
+
+        sut.sync()
+
+        verify(wallet).fullScan(WIDEST_STOP_GAP)
+        assertNull(owedGap())
+    }
 }

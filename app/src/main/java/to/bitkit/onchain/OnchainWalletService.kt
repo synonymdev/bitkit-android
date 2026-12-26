@@ -18,9 +18,13 @@ import com.synonym.bitkitcore.OnchainWalletUtxo
 import com.synonym.bitkitcore.onchainGetAddressInfo
 import com.synonym.bitkitcore.onchainWalletDeleteStore
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -202,6 +206,10 @@ class OnchainWalletService @Inject constructor(
     // Two syncs that both find a scan owed run one scan: the second waits and finds it paid
     private val owedScanTurn = Mutex()
 
+    // The owed scan runs here and not in the caller that finds it owed, so that it outlives that caller and the
+    // callers that wait for it do not start another. A stop ends it.
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
     // Guarded by storeTurn
     private val unstopped = mutableListOf<OnchainWalletInterface>()
 
@@ -251,31 +259,30 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
         open.wallet.sync()
-        var isSettled = false
-        while (!isSettled) isSettled = payOwedScan(open)
+        payOwedScan(open)
     }
 
-    // Callers that find a scan owed at the same time share one scan and its result, also when it fails. False when
-    // the caller that ran it gave up, so that this one has to look again.
-    private suspend fun payOwedScan(open: OpenedWallet): Boolean {
-        val stopGap = owedScanStopGap(open) ?: return true
-        var isMine = false
+    // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
+    // goes on when the caller that started it gives up.
+    private suspend fun payOwedScan(open: OpenedWallet) {
+        val stopGap = owedScanStopGap(open) ?: return
         val shared = owedScanTurn.withLock {
-            open.owedScan ?: CompletableDeferred<Result<Unit>?>().also {
-                open.owedScan = it
-                isMine = true
-            }
+            open.owedScan ?: scope.async {
+                try {
+                    runSuspendCatching { scan(open, stopGap) }
+                } finally {
+                    withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
+                }
+            }.also { open.owedScan = it }
         }
-        if (!isMine) return shared.await()?.getOrThrow() != null
-        var result: Result<Unit>? = null
-        try {
-            result = runSuspendCatching { scan(open, stopGap) }
-        } finally {
-            withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
-            shared.complete(result)
+        val result = try {
+            shared.await()
+        } catch (_: CancellationException) {
+            // This caller gave up, or the wallet was stopped and the scan with it
+            currentCoroutineContext().ensureActive()
+            throw OnchainWalletNotOpen()
         }
         result.getOrThrow()
-        return true
     }
 
     /**
@@ -762,6 +769,7 @@ class OnchainWalletService @Inject constructor(
     private suspend fun stopLocked(): Result<Unit> {
         val current = opened ?: return Result.success(Unit)
         opened = null
+        current.owedScan?.cancel()
         return stopHandle(current.wallet)
     }
 
@@ -807,7 +815,8 @@ private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: 
     val changes = mutableMapOf<OnchainAccount, Int>()
 
     /** The owed scan that runs now, with its result for the callers that wait. Guarded by the owed scan turn. */
-    var owedScan: CompletableDeferred<Result<Unit>?>? = null
+    @Volatile
+    var owedScan: Deferred<Result<Unit>>? = null
 
     fun changed(account: OnchainAccount) {
         changes[account] = (changes[account] ?: 0) + 1

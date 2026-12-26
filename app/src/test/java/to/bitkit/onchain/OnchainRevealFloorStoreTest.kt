@@ -1,12 +1,16 @@
 package to.bitkit.onchain
 
 import androidx.datastore.core.CorruptionException
+import androidx.datastore.core.DataStoreFactory
 import com.synonym.bitkitcore.AddressType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import org.junit.Test
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import kotlin.test.assertEquals
@@ -95,7 +99,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         assertEquals(1_000u, lost.requiredGap)
         assertTrue(lost.isStoreCreated)
         assertEquals(
-            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u, isComplete = false),
+            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u),
             lostOnchainWalletFloors(),
         )
         assertTrue(scanned.requireGap(1_000u).scanned(50u, listOf(TAPROOT)).isScanOwed(TAPROOT))
@@ -118,7 +122,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     fun `the file keeps what was written`() = test {
         val written = OnchainRevealFloorData(
             mapOf(
-                "0" to OnchainWalletFloors(isStoreCreated = true, isComplete = false)
+                "0" to OnchainWalletFloors(isStoreCreated = true)
                     .raise(SEGWIT, 7u)
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
@@ -134,18 +138,11 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a file that cannot be read is reported as corrupt and not read as empty`() = test {
+    fun `a file whose content cannot be read is reported as corrupt and not read as empty`() = test {
         listOf("", "{", "[]", "null").forEach { content ->
             assertFailsWith<CorruptionException>(content) {
                 OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
             }
-        }
-        assertFailsWith<CorruptionException> {
-            OnchainRevealFloorSerializer.readFrom(
-                object : InputStream() {
-                    override fun read(): Int = throw IOException("disk")
-                }
-            )
         }
     }
 
@@ -174,4 +171,61 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
             assertEquals(lostOnchainWalletFloors().raise(SEGWIT, 3u), unreadable.load(0))
             assertEquals(lostOnchainWalletFloors(), unreadable.load(1))
         }
+
+    // A read that fails says nothing about what the file holds. Reported as corrupt, the file would be replaced and
+    // the floors of every wallet would be gone after one failed read.
+    @Test
+    fun `a read that fails is thrown and not reported as a corrupt file`() = test {
+        val error = runCatching {
+            OnchainRevealFloorSerializer.readFrom(
+                object : InputStream() {
+                    override fun read(): Int = throw IOException("EIO")
+                }
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        assertFalse(error is CorruptionException, "DataStore replaces the file for a CorruptionException")
+    }
+
+    @Test
+    fun `a required or requested gap outside what the wallet takes is brought into range when read`() = test {
+        val content = """{"wallets":{"0":{"requiredGap":5000,"requestedGap":0},"1":{"requiredGap":200}}}"""
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
+        val store = OnchainRevealFloorStore(InMemoryDataStore(read))
+
+        assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u), store.load(0))
+        assertEquals(OnchainWalletFloors(requiredGap = 200u), store.load(1))
+    }
+
+    // DataStore keeps what it read and wrote in memory, so a session does not notice that the file is gone, and its
+    // next write puts the whole file back
+    @Test
+    fun `a file deleted during a session keeps its records and is written again at the next write`() = test {
+        val file = File.createTempFile("floors", ".json").also { it.delete() }
+        val job = Job()
+        try {
+            val store = OnchainRevealFloorStore(
+                DataStoreFactory.create(
+                    serializer = OnchainRevealFloorSerializer,
+                    scope = CoroutineScope(testDispatcher + job),
+                    produceFile = { file },
+                )
+            )
+            store.update(0) { OnchainWalletFloors(isStoreCreated = true).raise(SEGWIT, 7u) }
+            store.update(1) { OnchainWalletFloors().raise(SEGWIT, 3u) }
+            assertTrue(file.delete())
+
+            assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
+            assertFalse(file.exists())
+            store.update(1) { it?.raise(SEGWIT, 4u) }
+
+            val written = OnchainRevealFloorSerializer.readFrom(file.inputStream())
+            assertEquals(7u, written.wallets["0"]?.floorOf(SEGWIT))
+            assertEquals(4u, written.wallets["1"]?.floorOf(SEGWIT))
+        } finally {
+            job.cancel()
+            file.delete()
+        }
+    }
 }
