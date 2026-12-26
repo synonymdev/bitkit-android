@@ -340,15 +340,16 @@ class PaykitBackedUpRecordsTest {
             usdtReceived = null,
         )
         val holder = open.copy(id = "holder", requestHash = "44".repeat(32), usdtReceived = whole.usdtReceived)
+        val expected = whole.copy(receiptMsgId = "another", usdtReceived = null)
         for (payment in listOf("11".repeat(32), "0x${"8d".repeat(32)}:3")) {
-            val receipt = Json.parseToJsonElement("""{"msgId":"$RECEIPT","payments":["$payment"]}""")
+            val receipt = Json.parseToJsonElement("""{"msgId":"another","payments":["$payment"]}""")
             saved.update { merged(unpaid, paid - "usdtReceived" + ("receipt" to receipt)) }
             for (here in listOf(emptyList(), listOf(open))) {
                 orders.save(listOf(holder) + here)
 
                 sut.restore(wallet)
 
-                assertEquals(listOf(holder, whole.copy(usdtReceived = null)), orders.load(), payment)
+                assertEquals(listOf(holder, expected), orders.load(), payment)
                 assertNull(orders.load().last().usdtResult)
             }
 
@@ -377,6 +378,93 @@ class PaykitBackedUpRecordsTest {
         sut.restore(wallet)
 
         assertEquals(listOf(expected), orders.load())
+    }
+
+    @Test
+    fun `a request is paid as the one of two backups that knows so says, whichever is first`() = runTest {
+        enroll(IDENTITY)
+        val receipted = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        val paid = receipted - "receipt"
+        val underpaid = Json.parseToJsonElement("""{"transfer":"another","units":1,"receivedAt":1766361800000}""")
+        val open = paid + ("status" to JsonPrimitive("proofReceived")) + ("usdtReceived" to underpaid)
+        // As the iOS app writes one paid without a proof.
+        val timed = open + mapOf(
+            "status" to JsonPrimitive("accepted"),
+            "paidAt" to JsonPrimitive(1766361900000),
+            "paidWith" to JsonPrimitive("onchain"),
+        )
+        val verified = sampleOrders().last()
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, verified.usdtResult)
+        val inUsdt = verified.copy(receiptMsgId = null)
+        val inBitcoin = inUsdt.copy(
+            paidAtMs = 1766361900000,
+            paidWith = PaykitMethodAttempt.Rail.ONCHAIN,
+            usdtReceived = PaykitUsdtReceived("another", 1uL, 1766361800000),
+        )
+        for ((copy, expected) in listOf(receipted to verified, paid to inUsdt, timed to inBitcoin)) {
+            for (backup in listOf(merged(open, copy), merged(copy, open))) {
+                orders.save(emptyList())
+                saved.update { backup }
+
+                sut.restore(wallet)
+
+                assertEquals(listOf(expected), orders.load())
+            }
+        }
+    }
+
+    // A transfer that didn't pay the request can be known here, or beside a payment whose receipt isn't there yet.
+    @Test
+    fun `a request shows the usdt transfer that paid it, as the one that knows so says`() = runTest {
+        enroll(IDENTITY)
+        val receipted = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        val paid = receipted - "receipt"
+        val underpaid = Json.parseToJsonElement("""{"transfer":"another","units":1,"receivedAt":1766361800000}""")
+        val unclear = paid + ("usdtReceived" to underpaid)
+        val verified = sampleOrders().last()
+        val open = verified.copy(
+            status = PaykitSentRequest.Status.PROOF_RECEIVED,
+            receiptMsgId = null,
+            usdtReceived = PaykitUsdtReceived("another", 1uL, 1766361800000),
+        )
+        orders.save(listOf(open))
+        saved.update { merged(paid, paid) }
+        sut.restore(wallet)
+        assertEquals(listOf(verified.copy(receiptMsgId = null)), orders.load())
+
+        for (backup in listOf(merged(unclear, receipted), merged(receipted, unclear))) {
+            for (here in listOf(emptyList(), listOf(open), listOf(open.copy(status = verified.status)))) {
+                orders.save(here)
+                saved.update { backup }
+
+                sut.restore(wallet)
+
+                assertEquals(listOf(verified), orders.load())
+                assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, orders.load().single().usdtResult)
+            }
+        }
+    }
+
+    @Test
+    fun `a request ended as the one of two backups that knows so says, unless it was paid`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject - "receipt"
+        val open = paid - "usdtReceived" + ("status" to JsonPrimitive("requested"))
+        val sending = open + ("status" to JsonPrimitive("sending"))
+        for (status in listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.CANCELLED)) {
+            val ended = open + ("status" to JsonPrimitive(status.name.lowercase()))
+            val others = listOf(open to status, sending to status, paid to PaykitSentRequest.Status.PAID)
+            for ((other, expected) in others) {
+                for (backup in listOf(merged(other, ended), merged(ended, other))) {
+                    orders.save(emptyList())
+                    saved.update { backup }
+
+                    sut.restore(wallet)
+
+                    assertEquals(listOf(expected), orders.load().map { it.status }, "$status")
+                }
+            }
+        }
     }
 
     @Test

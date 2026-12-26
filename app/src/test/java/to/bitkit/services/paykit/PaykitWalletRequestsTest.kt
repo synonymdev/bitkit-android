@@ -5364,6 +5364,89 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // Paykit's records on a restored wallet can be older than the wallet backup.
+    @Test
+    fun `a request restored as paid stays paid while its record doesn't say so`() = runTest {
+        stubSending()
+        val paid = sendCoffee().copy(status = PaykitSentRequest.Status.PAID)
+        val copy = checkNotNull(PaykitBackedUpRequest.of(paid)?.toOrder("backup"))
+        for (status in listOf(PayeeStatus.REQUESTED, PayeeStatus.ACCEPTED, PayeeStatus.PROOF_RECEIVED)) {
+            whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent(status)))
+            orders.save(emptyList())
+            sut.restore(listOf(copy), wallet)
+
+            repeat(2) { followFeedRead() }
+
+            assertEquals(listOf(paid.status), orders.load().map { it.status }, "$status")
+        }
+    }
+
+    // Its record reads requested on every phone, though nobody can pay it any more.
+    @Test
+    fun `a request that ended with its app is canceled after a restore, whichever comes first`() = runTest {
+        stubSending()
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
+        val sent = sendCoffee()
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        sut.onAppRemoved("0102", wallet)
+        val canceled = PaykitSentRequest.Status.CANCELLED
+        val copy = checkNotNull(PaykitBackedUpRequest.of(orders.load().single())?.toOrder("backup"))
+        for (isReadFirst in listOf(true, false)) {
+            orders.save(emptyList())
+            if (isReadFirst) followFeedRead()
+            val listed = List(if (isReadFirst) 1 else 0) { PaykitSentRequest.Status.REQUESTED }
+            assertEquals(listed, orders.load().map { it.status })
+
+            sut.restore(listOf(copy), wallet)
+            assertEquals(listOf(canceled), orders.load().map { it.status }, "Read first: $isReadFirst")
+            followFeedRead()
+            assertEquals(listOf(canceled), orders.load().map { it.status }, "Read first: $isReadFirst")
+        }
+
+        // What the payer did counts more, whether this phone knows of it before or after.
+        val answered = listOf(
+            PaykitSentRequest.Status.ACCEPTED,
+            PaykitSentRequest.Status.PROOF_RECEIVED,
+            PaykitSentRequest.Status.PAID,
+        )
+        for (status in answered) {
+            orders.save(listOf(sent.copy(status = status)))
+            sut.restore(listOf(copy), wallet)
+            assertEquals(listOf(status), orders.load().map { it.status })
+        }
+        orders.save(listOf(copy))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent(PayeeStatus.ACCEPTED)))
+        followFeedRead()
+        assertEquals(listOf(PaykitSentRequest.Status.ACCEPTED), orders.load().map { it.status })
+    }
+
+    // The older of two backups can have a request as still being sent. Its message is on the phone that sent it.
+    @Test
+    fun `a request restored as being sent ends as another backup says, whichever comes first`() = runTest {
+        stubSending()
+        val sent = sendCoffee()
+        val sending = PaykitSentRequest.Status.SENDING
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        fun copy(status: PaykitSentRequest.Status) =
+            checkNotNull(PaykitBackedUpRequest.of(sent.copy(status = status))?.toOrder("backup"))
+        for (status in listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.CANCELLED)) {
+            for (copies in listOf(listOf(sending, status), listOf(status, sending))) {
+                orders.save(emptyList())
+
+                copies.forEach { sut.restore(listOf(copy(it)), wallet) }
+                assertEquals(listOf(status), orders.load().map { it.status }, "$copies")
+                followFeedRead()
+                assertEquals(listOf(status), orders.load().map { it.status }, "$copies")
+            }
+
+            // How the send of one from this phone ended is known here.
+            orders.save(listOf(sent.copy(status = sending)))
+            assertEquals("msg", orders.load().single().msgId)
+            sut.restore(listOf(copy(status)), wallet)
+            assertEquals(listOf(sending), orders.load().map { it.status })
+        }
+    }
+
     // Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     @Test
     fun `a request that never went out hides no later one of the same terms`() = runTest {
