@@ -1126,13 +1126,8 @@ class OnchainWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
     }
 
-    // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
-    // once no loaded account owes a scan or an import and every watch-only account on record is loaded: until then
-    // the store may not list everything the wallet has.
-    // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
-    // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
-    //
-    // It runs after the full scan a caller asked for and at the end of every sync, never inside the scan itself.
+    // Runs after the full scan a caller asked for and at the end of every sync, never inside the scan itself. Takes
+    // storeTurn, so it must not be called with it held.
     private suspend fun hideUnlistedOnce(open: OpenedWallet) {
         val isOwed = runSuspendCatching { record(open).isUnlistedOwed() }.getOrDefault(false)
         // A caller that finds the look being taken leaves it to that one: a sync that joined a scan returns without
@@ -1145,6 +1140,11 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
+    // once no loaded account owes a scan or an import and every watch-only account on record is loaded: until then
+    // the store may not list everything the wallet has.
+    // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
+    // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
     private suspend fun hideUnlistedLocked(open: OpenedWallet) {
         if (opened !== open) return
         runSuspendCatching {
