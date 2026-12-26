@@ -2598,17 +2598,19 @@ class PaykitWalletRequests internal constructor(
     private fun unlisted(records: List<PayeeRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
         val listed = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
         val unlinked = orders.filter { it.requestHash == null }
-        return records.filter { record ->
-            val hash = record.requestHash?.toHex() ?: return@filter false
-            hash !in listed && unlinked.none { it.mayBeOf(record, orders) } && listed.add(hash)
-        }.mapNotNull { if (it.recurring) it.toSentSubscription() else PaykitSentRequest.ofOwn(it) }
+        return records.mapNotNull { record ->
+            val hash = record.requestHash?.toHex()?.takeIf { it !in listed } ?: return@mapNotNull null
+            val request = if (record.recurring) record.toSentSubscription() else PaykitSentRequest.ofOwn(record)
+            request?.takeIf { unlinked.none { it.mayBeOf(record) } }?.also { listed += hash }
+        }
     }
 
-    private fun PaykitSentRequest.mayBeOf(record: PayeeRequest, orders: List<PaykitSentRequest>): Boolean {
+    // Whether [record], which no order holds, may be of this one.
+    private fun PaykitSentRequest.mayBeOf(record: PayeeRequest): Boolean {
         val isAlike = isSendUnclear && recurrence == null && !record.recurring &&
             PaykitPaymentReference.of(note, id) == record.paymentReference &&
             PubkyPublicKeyFormat.toBytes(payer).contentEquals(record.payer)
-        return isAlike || recordOf(this, listOf(record), orders) != null
+        return isAlike || recordOf(this, listOf(record), orders = emptyList()) != null
     }
 
     private fun List<PeriodView>.toBillingPeriods() =
