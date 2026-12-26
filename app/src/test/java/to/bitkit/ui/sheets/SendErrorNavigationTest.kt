@@ -25,6 +25,7 @@ import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -346,6 +347,20 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
 
         assertEquals(shown, navController.currentBackStackEntry?.id)
+        assertNull(navController.previousBackStackEntry)
+    }
+
+    @Test
+    fun `another withdrawal opens on a screen of its own`() {
+        setContent()
+        show(listOf(SendRoute.WithdrawConfirm))
+        val earlier = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.WithdrawConfirm) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true)
+        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
         assertNull(navController.previousBackStackEntry)
     }
 

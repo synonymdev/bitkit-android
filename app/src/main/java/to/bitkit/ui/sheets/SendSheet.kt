@@ -341,7 +341,8 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
 /** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute) {
     // QuickPay that is shown takes the next payment itself.
-    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    val isReused = route == SendRoute.QuickPay && currentDestination?.hasRoute<SendRoute.QuickPay>() == true
+    if (isReused) return navigateTo(route)
     leaveSendApproval()
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
