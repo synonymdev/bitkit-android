@@ -32,6 +32,11 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val USDT_CONTACTS = "usdtContacts"
         private const val RECEIPTS = "receipts"
         private const val SENT_REQUESTS = "sentRequests"
+        private const val STATUS = "status"
+        private const val PAID = "paid"
+        private const val PAID_AT = "paidAt"
+        private const val RECEIPT = "receipt"
+        private val PAYMENT_FIELDS = setOf(STATUS, PAID_AT, "paidWith", "usdtReceived")
         private const val ALLOWANCES = "allowances"
         private const val SUBSCRIPTIONS = "subscriptions"
         private const val LIMITS = "limits"
@@ -53,7 +58,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val SINCE = "since"
         private const val OCCASIONS = "occasions"
         private const val LOCKS_READERS = "locksReaders"
-        private val MERGED_BY_ENTRY = setOf(USDT_CONTACTS, SENT_REQUESTS, LOCKS_READERS, ALLOWANCES, SUBSCRIPTIONS)
+        private val MERGED_BY_ENTRY = setOf(USDT_CONTACTS, LOCKS_READERS, ALLOWANCES, SUBSCRIPTIONS)
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
         fun of(
@@ -313,8 +318,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
      * and the one saved later stays. USDT contacts, sent requests, Locks readers, what the user chose for Allowances
      * and subscriptions and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a
-     * payment ends as the one that knows more of it says and a name replaces a missing one, and a part this version
-     * doesn't know as a whole.
+     * request is paid as the one that knows so says, a payment ends as the one that knows more of it says and a name
+     * replaces a missing one, and a part this version doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -322,6 +327,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
+                name == SENT_REQUESTS -> own.withPaidOf(theirs).withMissing(theirs)
                 name in MERGED_BY_ENTRY -> own.withMissing(theirs)
                 name == LEGACY_IMPORT -> own.withMissing(theirs).withLegacyOf(theirs)
                 own is JsonNull -> theirs
@@ -340,6 +346,27 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             JsonObject(this + other.mapValues { (key, theirs) -> this[key]?.withMissing(theirs) ?: theirs })
         else -> this
     }
+
+    // The sent requests, each paid as [other] has it where only that knows of its payment.
+    private fun JsonElement.withPaidOf(other: JsonElement): JsonElement {
+        if (this !is JsonObject || other !is JsonObject) return this
+        return JsonObject(
+            mapValues { (identity, saved) ->
+                val theirs = other[identity] as? JsonObject
+                if (saved !is JsonObject || theirs == null) return@mapValues saved
+                JsonObject(saved.mapValues { (id, own) -> own.paidAs(theirs[id]) })
+            }
+        )
+    }
+
+    private fun JsonElement.paidAs(other: JsonElement?): JsonElement {
+        if (this !is JsonObject || other !is JsonObject || isPaid() || !other.isPaid()) return this
+        return JsonObject(this + other.filterKeys { it in PAYMENT_FIELDS })
+    }
+
+    // The status alone doesn't say so: the iOS app keeps a payment without a proof beside it.
+    private fun JsonObject.isPaid() =
+        get(STATUS)?.text == PAID || listOf(PAID_AT, RECEIPT).any { (get(it) ?: JsonNull) !is JsonNull }
 
     // What was taken over from Bitkit 3.2, with each name and payment as [other] has it where that knows more.
     private fun JsonElement.withLegacyOf(other: JsonElement): JsonElement {
