@@ -31,6 +31,7 @@ import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.PubkyFileNotFoundError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -45,6 +46,7 @@ class PaykitRequestTargetsRepo internal constructor(
     private val pubkyService: PubkyService,
     private val pubkyStore: PubkyStore,
     settingsStore: SettingsStore,
+    walletService: PaykitWalletService,
     private val ioDispatcher: CoroutineDispatcher,
     private val arePaymentsAvailable: Boolean,
 ) {
@@ -73,8 +75,17 @@ class PaykitRequestTargetsRepo internal constructor(
         pubkyService: PubkyService,
         pubkyStore: PubkyStore,
         settingsStore: SettingsStore,
+        walletService: PaykitWalletService,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
-    ) : this(pubkyRepo, pubkyService, pubkyStore, settingsStore, ioDispatcher, PaykitFeatureFlags.arePaymentsAvailable)
+    ) : this(
+        pubkyRepo,
+        pubkyService,
+        pubkyStore,
+        settingsStore,
+        walletService,
+        ioDispatcher,
+        PaykitFeatureFlags.arePaymentsAvailable,
+    )
 
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -82,6 +93,14 @@ class PaykitRequestTargetsRepo internal constructor(
 
     // The contacts looked up since the app started, each under its save then.
     private val lookedUp = ConcurrentHashMap<String, Long>()
+
+    // Also while the wallet, which holds them, opens for the first time. That one couldn't be opened stands while it is
+    // tried again.
+    private val isReadingContacts = combine(
+        pubkyRepo.isLoadingContacts,
+        walletService.startsInProgress,
+        walletService.mayOpenLater,
+    ) { isLoading, starts, isUnreached -> isLoading || starts > 0 && !isUnreached }
 
     /**
      * The contacts to offer. Those that had an app at their last look-up come at once and are looked up again once per
@@ -95,7 +114,7 @@ class PaykitRequestTargetsRepo internal constructor(
         pubkyRepo.publicKey,
         pubkyRepo.contacts,
         pubkyRepo.contactsLoadVersion,
-        pubkyRepo.isLoadingContacts,
+        isReadingContacts,
     ) { isSwitchOn, publicKey, contacts, loadVersion, isLoading ->
         Saved(
             isOffered = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(isSwitchOn),
@@ -147,9 +166,8 @@ class PaykitRequestTargetsRepo internal constructor(
             !saved.isOffered -> none
             // A stored profile whose session isn't restored has contacts that can't be checked yet.
             !saved.isSignedIn && !pubkyRepo.hasIdentity() -> none
-            !saved.isSignedIn -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
             !saved.areLoaded && saved.isLoading -> none.copy(status = PaykitPaymentRequestTargetsStatus.Loading)
-            !saved.areLoaded -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
+            !saved.isSignedIn || !saved.areLoaded -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
             else -> null
         }
     }
