@@ -9602,6 +9602,9 @@ class AppViewModel @Inject constructor(
 
     fun resetQuickPay() = _quickPayData.update { null }
 
+    /** Makes a failed QuickPay a request of its own again, which gets a new payment. */
+    fun retryQuickPay() = _quickPayData.update { it?.copy(id = UUID.randomUUID().toString()) }
+
     /**
      * Leaves QuickPay for the swipe review. QuickPay takes a fixed invoice before the scan marks its amount
      * valid, so it is marked here as the fixed LNURL-pay path does: the request sets the amount, and paying

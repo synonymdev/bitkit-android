@@ -1267,6 +1267,9 @@ fun SendSheet(
                                             appViewModel.retryIncomingPaymentRequest(requestId)
                                         } else {
                                             appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
+                                            if (route.retryRoute == SendRetryRoute.QuickPay) {
+                                                appViewModel.retryQuickPay()
+                                            }
                                             navController.navigateTo(route.retryRoute.sendRoute) {
                                                 popUpTo(navController.graph.id) { inclusive = true }
                                             }

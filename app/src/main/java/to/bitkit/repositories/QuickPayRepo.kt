@@ -85,7 +85,7 @@ class QuickPayRepo @Inject constructor(
     private val mutex = Mutex()
     private val opsByKey = mutableMapOf<String, InFlightOp>()
 
-    /** The latest payment while it is open or once it succeeded, so its request never gets another one. */
+    /** The latest payment, open or ended, so its request never gets another one. */
     private var latestOp: InFlightOp? = null
     private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
@@ -367,8 +367,8 @@ class QuickPayRepo @Inject constructor(
     /** Follows the payment that the request of [session] already has, as its screen can open again. */
     private fun rejoinRequestLocked(session: QuickPaySession): Boolean {
         val op = latestOp?.takeIf { it.requestId == session.requestId } ?: return false
-        val success = op.success
-        if (success != null) emitToSession(session.id, success) else followLocked(op, session)
+        val outcome = op.outcome
+        if (outcome != null) emitToSession(session.id, outcome) else followLocked(op, session)
         return true
     }
 
@@ -716,17 +716,19 @@ class QuickPayRepo @Inject constructor(
         val op = opsByKey[invoiceHash]
         if (!duplicate && op != null && !op.dispatched) {
             spend.release(invoiceHash)
-            removeOpLocked(op)
             if (error !is PaymentPendingException) {
                 emitErrorLocked(op, error, paymentRequest)
+                removeOpLocked(op)
                 return false
             }
             // Refused for an earlier send of the invoice, which may have been paid since. A failed row proves nothing,
             // as the refusal can be for a retry of it still in flight, so anything else is tracked as pending.
             if (rows != null && isEarlierSendPaid(invoiceHash, rows)) {
                 emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
+                removeOpLocked(op)
                 return false
             }
+            removeOpLocked(op)
             emitPendingLocked(op)
             return true
         }
@@ -967,7 +969,7 @@ class QuickPayRepo @Inject constructor(
 
     private fun removeOpLocked(op: InFlightOp) {
         opsByKey.entries.removeAll { it.value === op }
-        if (latestOp === op && op.success == null) latestOp = null
+        if (latestOp === op && op.outcome == null) latestOp = null
     }
 
     private fun emitPendingLocked(op: InFlightOp) {
@@ -992,7 +994,7 @@ class QuickPayRepo @Inject constructor(
             paymentHash = op.invoiceHash,
             amountWithFee = (op.displaySats.safe() + feeSats.safe()).toLong(),
         )
-        op.success = success
+        op.outcome = success
         if (op.emitted) {
             op.settled.complete(Unit)
             return false
@@ -1004,6 +1006,8 @@ class QuickPayRepo @Inject constructor(
     }
 
     private fun emitErrorLocked(op: InFlightOp, error: Throwable, paymentRequest: String?): Boolean {
+        val failure = QuickPaySessionEvent.Error(error, paymentRequest)
+        op.outcome = failure
         if (op.emitted) {
             op.settled.complete(Unit)
             return false
@@ -1015,7 +1019,7 @@ class QuickPayRepo @Inject constructor(
         if (sessionId != null) {
             unackedFailures[sessionId] = error
         }
-        val notified = emitToSession(sessionId, QuickPaySessionEvent.Error(error, paymentRequest))
+        val notified = emitToSession(sessionId, failure)
         if (!notified && sessionId != null) {
             unackedFailures.remove(sessionId)
         }
@@ -1083,7 +1087,7 @@ class QuickPayRepo @Inject constructor(
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
         var emitted: Boolean = false,
-        var success: QuickPaySessionEvent.Success? = null,
+        var outcome: QuickPaySessionEvent? = null,
         val settled: CompletableDeferred<Unit> = CompletableDeferred(),
     )
 
