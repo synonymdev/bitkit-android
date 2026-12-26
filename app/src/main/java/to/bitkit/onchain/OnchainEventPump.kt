@@ -1,5 +1,6 @@
 package to.bitkit.onchain
 
+import android.os.SystemClock
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
@@ -27,8 +28,10 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.math.abs
+import kotlin.time.AbstractLongTimeSource
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.DurationUnit
 import kotlin.time.ExperimentalTime
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -308,7 +311,7 @@ class OnchainEventPump internal constructor(
         activities: OnchainEventActivities,
         failureStore: OnchainEventFailureStore,
         clock: Clock,
-    ) : this(activities, failureStore, clock, TimeSource.Monotonic)
+    ) : this(activities, failureStore, clock, ElapsedRealtime)
 
     companion object {
         private const val TAG = "OnchainEventPump"
@@ -324,7 +327,7 @@ class OnchainEventPump internal constructor(
 
         /**
          * A failure is counted once per start of the app, and again after this long in the same process, by time
-         * that passed and not by the wall clock.
+         * that passed, sleep included, and not by the wall clock.
          */
         val RECOUNT_AFTER = 24.hours
 
@@ -672,6 +675,14 @@ class OnchainEventPump internal constructor(
 }
 
 internal const val MS_PER_SECOND = 1_000L
+
+/**
+ * Time since the phone started, sleep included. `TimeSource.Monotonic` stops while the phone sleeps, so a day on an
+ * idle phone could take several.
+ */
+private object ElapsedRealtime : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+    override fun read(): Long = SystemClock.elapsedRealtime()
+}
 
 private data class Counted(val walletIndex: Int, val id: ULong, val txid: String)
 

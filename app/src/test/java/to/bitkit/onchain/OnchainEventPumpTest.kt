@@ -501,7 +501,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `an effect that throws does not stop the events`() = pumpTest {
-        val pump = OnchainEventPump(activities, failureStore(), clock)
+        val pump = OnchainEventPump(activities, failureStore(), clock, elapsed)
         pump.setEffects(
             OnchainEventEffects(
                 listed = { error("listed") },
@@ -1212,6 +1212,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
             activities,
             OnchainEventFailureStore(testDispatcher) { File(files, "failures.json") },
             clock,
+            elapsed,
         ).also { it.setEffects(OnchainEventEffects(notice = { notice -> notices += notice })) }
 
         fun received(txid: String) =
