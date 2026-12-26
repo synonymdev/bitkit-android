@@ -705,6 +705,7 @@ class PaykitWalletRequestsTest {
         whenever(service.warnedPayments()).thenReturn(emptyList())
         val pubkyRepo = mock<PubkyRepo> {
             on { publicKey } doReturn MutableStateFlow(null)
+            on { awaitsSession } doReturn MutableStateFlow(false)
             on { contactsLoadVersion } doReturn MutableStateFlow(0L)
             on { contacts } doReturn MutableStateFlow(emptyList())
             on { namedContacts } doReturn MutableStateFlow(emptyList())

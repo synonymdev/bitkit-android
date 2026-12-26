@@ -69,13 +69,14 @@ class PaymentRequestsViewModel @Inject constructor(
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.namedContacts
 
-    /** Whether there is nobody to ask yet; contacts still loading count as some. */
+    /** Whether there is nobody to ask yet; contacts still loading count as some, also those of a sign-in to come. */
     val hasNoContacts: StateFlow<Boolean> = combine(
         pubkyRepo.publicKey,
+        pubkyRepo.awaitsSession,
         pubkyRepo.contactsLoadVersion,
         pubkyRepo.contacts,
-    ) { publicKey, loadVersion, contacts ->
-        publicKey == null || loadVersion > 0 && contacts.isEmpty()
+    ) { publicKey, awaitsSession, loadVersion, contacts ->
+        publicKey == null && !awaitsSession || loadVersion > 0 && contacts.isEmpty()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _uiState = MutableStateFlow(PaymentRequestsUiState())
