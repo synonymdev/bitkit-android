@@ -51,6 +51,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.ServiceError
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -69,6 +70,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         const val XPUB_A = "tpub-a"
         const val XPUB_B = "tpub-b"
         const val SEED_XPUB = "tpub-seed"
+        val SEED_TAG = MessageDigest.getInstance("SHA-256").digest(SEED_XPUB.encodeToByteArray())
+            .take(16)
+            .joinToString("") { "%02x".format(it) }
         const val WIDEST_STOP_GAP = 1_000u
         const val MAX_REVEAL_INDEX = 100_000u
         val SEGWIT = OnchainAccount(AddressType.P2WPKH)
@@ -157,8 +161,10 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     private suspend fun owedGap(account: OnchainAccount = SEGWIT): UInt? =
         floors()?.let { floors -> floors.requiredGap?.takeIf { floors.isScanOwed(account) } }
 
+    /** A record as an open of the test wallet left it, with that wallet's tag unless [floors] has one. */
     private suspend fun givenFloors(walletIndex: Int = 0, floors: OnchainWalletFloors) {
-        floorData.updateData { it.copy(wallets = it.wallets + (walletIndex.toString() to floors)) }
+        val tagged = floors.copy(walletTag = floors.walletTag ?: SEED_TAG)
+        floorData.updateData { it.copy(wallets = it.wallets + (walletIndex.toString() to tagged)) }
     }
 
     /** A wallet that was opened before and handed out addresses up to index 7. */
@@ -989,6 +995,40 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(WIDEST_STOP_GAP, sut.open(0, null).owedScanStopGap)
         verify(wallet, times(2)).fullScan(WIDEST_STOP_GAP)
         verify(wallet, never()).fullScan(20u)
+    }
+
+    @Test
+    fun `a record lost while the wallet is open is written again with the tag of the wallet`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        sut.revealReceiveAddresses(SEGWIT, 5u)
+        floorData.updateData { OnchainRevealFloorData() }
+
+        sut.sync()
+
+        assertEquals(SEED_TAG, floorStore.load(0)?.walletTag)
+        assertEquals(5u, floors()?.floorOf(SEGWIT))
+    }
+
+    @Test
+    fun `floors in a record without a tag are not taken over, and its gap is kept`() = test {
+        stores += STORE_PATH
+        floorData.updateData {
+            val untagged = OnchainWalletFloors(isStoreCreated = true, requiredGap = 200u)
+                .raise(SEGWIT, 7u)
+                .scanned(200u, listOf(SEGWIT))
+            OnchainRevealFloorData(mapOf("0" to untagged))
+        }
+        val wallet = wallet()
+        stubOpen(wallet)
+
+        val result = sut.open(0, null)
+
+        assertEquals(200u, result.owedScanStopGap)
+        assertNull(floors()?.floorOf(SEGWIT))
+        verify(wallet, never()).revealReceiveAddressesToAccount(any(), any(), any())
+        assertEquals(SEED_TAG, floorStore.load(0)?.walletTag)
     }
 
     @Test

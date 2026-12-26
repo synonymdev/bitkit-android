@@ -498,8 +498,8 @@ class OnchainWalletService @Inject constructor(
             failedAccounts.forEach {
                 Logger.error("Failed to load watch-only account '${it.recordId}': ${redacted(it.error)}", context = TAG)
             }
-            adoptFloors(store.wallet, walletIndex)
-            val open = OpenedWallet(store.wallet, walletIndex)
+            val tag = adoptFloors(store.wallet, walletIndex)
+            val open = OpenedWallet(store.wallet, walletIndex, tag)
             val accounts = store.wallet.loadedAccounts()
             // An account whose reveal fails does not keep the wallet closed. It hands out nothing until one works.
             accounts.forEach { revealToFloor(open, it) }
@@ -588,18 +588,26 @@ class OnchainWalletService @Inject constructor(
         return requestBefore
     }
 
-    // The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
-    // wipe removed that wallet's store and not its record. Its floors, its scans and its gap say nothing about this
-    // wallet. What the caller asked for is about this wallet and is kept.
-    private suspend fun adoptFloors(wallet: OnchainWalletInterface, walletIndex: Int) {
+    // The record gets the tag of the wallet that opened, which is returned. A record with another tag is of another
+    // seed or network: a wipe removed that wallet's store and not its record. Its floors, its scans and its gap say
+    // nothing about this wallet. A record without a tag was written before a wallet opened with it and has no floors
+    // of its own: floors in one cannot be told from another wallet's and are dropped with its scans, and its gap is
+    // kept. What the caller asked for is about this wallet and is kept.
+    private suspend fun adoptFloors(wallet: OnchainWalletInterface, walletIndex: Int): String {
         val tag = wallet.tag()
         floorStore.update(walletIndex) { floors ->
-            val own = floors?.takeIf { it.walletTag == null || it.walletTag == tag }
-            if (floors != null && own == null) Logger.warn("Dropped floors of another wallet", context = TAG)
+            val own = when {
+                floors == null || floors.walletTag == tag -> floors
+                floors.walletTag != null -> null
+                floors.floors.isEmpty() -> floors
+                else -> OnchainWalletFloors(requiredGap = floors.requiredGap)
+            }
+            if (floors != null && own !== floors) Logger.warn("Dropped floors of another wallet", context = TAG)
             val required = (own ?: OnchainWalletFloors())
                 .copy(isStoreCreated = true, walletTag = tag, requestedGap = null)
             floors?.requestedGap?.let { required.requireGap(it) } ?: required
         }
+        return tag
     }
 
     private suspend fun owedScanStopGap(open: OpenedWallet): UInt? {
@@ -816,7 +824,7 @@ internal fun redacted(error: Throwable): String = redacted(error.toString())
 
 internal fun redacted(text: String): String = text.replace(KEY_SHAPED, "<key>")
 
-private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: Int) {
+private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: Int, private val tag: String) {
     /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
     val changes = mutableMapOf<OnchainAccount, Int>()
 
@@ -833,10 +841,14 @@ private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: 
 
     private var floors = emptyMap<String, UInt>()
 
-    /** [record] with the floors this session saw, which it then remembers. Floors only rise. */
+    /**
+     * [record] with the floors this session saw, which it then remembers, and with the tag of this wallet: a record
+     * that was lost during the session and is written again must not look like one that any seed may take over.
+     * Floors only rise.
+     */
     @Synchronized
     fun known(record: OnchainWalletFloors): OnchainWalletFloors =
-        record.withFloors(floors).also { floors = it.floors }
+        record.withFloors(floors).copy(walletTag = tag).also { floors = it.floors }
 }
 
 private class RequestBefore(val gap: UInt?)
