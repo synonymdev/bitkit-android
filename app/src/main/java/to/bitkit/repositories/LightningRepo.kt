@@ -108,6 +108,7 @@ import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainSendOutcome
@@ -115,6 +116,7 @@ import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.toListedTransaction
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
@@ -846,12 +848,8 @@ class LightningRepo @Inject constructor(
             Logger.info("Skipped node failure of '${event.paymentHash}', its retry went over Spark", context = TAG)
             return
         }
-        val observedTxid = when (event) {
-            is Event.OnchainTransactionReceived -> event.txid
-            is Event.OnchainTransactionConfirmed -> event.txid
-            else -> null
-        }
-        if (observedTxid != null) {
+        val listed = event.toListedTransaction()
+        if (listed != null) {
             runSuspendCatching {
                 // The journal asks the wallet what became of its transactions; the event only says when to ask.
                 val attempt = recoveryCoordinator.settle()
@@ -889,14 +887,9 @@ class LightningRepo @Inject constructor(
                     }
             }
 
-            is Event.OnchainTransactionReceived -> {
-                settledReceiveInvoice = null
-                settledReceiveAddress = invalidateSettledReceiveAddress(event)
-            }
-
             else -> {
                 settledReceiveInvoice = null
-                settledReceiveAddress = null
+                settledReceiveAddress = listed?.takeIf { !it.isConfirmed }?.let { invalidateSettledReceiveAddress(it) }
             }
         }
         val nodeEvent = event.toNodeEvent()
@@ -959,14 +952,14 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun invalidateSettledReceiveAddress(
-        event: Event.OnchainTransactionReceived,
+        transaction: OnchainListedTransaction,
     ): SettledReceiveAddress? {
         val cachedAddress = runSuspendCatching {
             cacheStore.data.first().onchainAddress
         }.onFailure {
             Logger.error("Failed to read cached receive address", it, context = TAG)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
-        if (event.details.outputs.none { it.scriptpubkeyAddress == cachedAddress }) return null
+        if (cachedAddress !in transaction.outputAddresses) return null
 
         val invalidated = runSuspendCatching {
             cacheStore.invalidateReceiveOnchainAddress(expectedAddress = cachedAddress)

@@ -41,11 +41,11 @@ sealed interface NotifyPaymentReceived {
                         includeNotification = includeNotification,
                     )
 
-                    is LdkNodeEvent -> from(event.event, includeNotification)
+                    is LdkNodeEvent -> fromOnchain(event.event, includeNotification)
                     is PaymentEvent.Successful, is PaymentEvent.Failed -> null
                 }
 
-            private fun from(event: Event, includeNotification: Boolean): Command? =
+            fun fromOnchain(event: Event, includeNotification: Boolean = false): Onchain? =
                 when (event) {
                     is Event.OnchainTransactionReceived -> Onchain(
                         txid = event.txid,
