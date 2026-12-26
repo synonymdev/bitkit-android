@@ -26,10 +26,10 @@ import org.robolectric.annotation.Config
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.SavingsProgressState
 import to.bitkit.repositories.LightningState
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.navigateIfNotCurrent
-import to.bitkit.ui.screens.transfer.SavingsProgressState
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.ConnectionStartupFailure

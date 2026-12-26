@@ -21,14 +21,16 @@ import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.amountOnClose
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.SavingsProgressState
 import to.bitkit.models.Toast
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
-import to.bitkit.ui.screens.transfer.SavingsProgressState
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -85,6 +87,7 @@ class TransferViewModel @Inject constructor(
     /** The savings transfer that runs since its commit, or its result until a screen showed it; null for none. */
     private val _savingsProgress = MutableStateFlow<SavingsProgressState?>(null)
     val savingsProgress = _savingsProgress.asStateFlow()
+    private var isSavingsProgressOpen = false
 
     /** Opens Transfer to Savings with nothing left from an earlier visit that ended before the swipe. */
     fun beginSavingsTransfer() {
@@ -169,7 +172,8 @@ class TransferViewModel @Inject constructor(
      * Commits and starts the transfer: closes [channels] and withdraws Spark's balance when [withdrawSpark]. Leaving
      * the screens neither stops nor repeats it. Spark's withdrawal pays at most [confirmedSparkFeeSats], the fee shown
      * when the user confirmed, even if the screen prices it again after. [onGiveUp] runs when channels that failed to
-     * close were retried in vain. Returns false without committing while another transfer runs.
+     * close were retried in vain. Returns false without committing while another transfer runs or
+     * its result was not shown yet.
      */
     fun onTransferToSavingsConfirm(
         channels: List<ChannelDetails>,
@@ -177,9 +181,11 @@ class TransferViewModel @Inject constructor(
         confirmedSparkFeeSats: ULong? = _sparkWithdrawFeeSats.value,
         onGiveUp: () -> Unit = {},
     ): Boolean {
-        if (_savingsProgress.value == SavingsProgressState.PROGRESS) return false
+        if (_savingsProgress.value != null) return false
         _savingsProgress.update { SavingsProgressState.PROGRESS }
         _isSparkWithdrawFailed.update { false }
+        // Progress opens next, and shows how the transfer ends.
+        isSavingsProgressOpen = true
         channelsToClose = channels
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
         viewModelScope.launch { runSavingsTransfer(channels, withdrawSpark, onGiveUp) }
@@ -191,22 +197,50 @@ class TransferViewModel @Inject constructor(
         withdrawSpark: Boolean,
         onGiveUp: () -> Unit,
     ) {
-        if (withdrawSpark) runSparkWithdrawal()
-        val channelsFailedToClose = closeChannels(channels)
-        if (channelsFailedToClose.isNotEmpty()) {
-            startCoopCloseRetries(channelsFailedToClose, onGiveUp)
-            delay(INTERRUPTED_RESULT_DELAY)
-        } else if (channels.isNotEmpty()) {
-            delay(CLOSED_RESULT_DELAY)
-        }
-        _savingsProgress.update {
-            when {
+        var result = SavingsProgressState.INTERRUPTED
+        try {
+            if (withdrawSpark) {
+                runSuspendCatching { runSparkWithdrawal() }.onFailure {
+                    Logger.error("Failed to withdraw Spark to savings", it, context = TAG)
+                    _isSparkWithdrawFailed.update { true }
+                }
+            }
+            val channelsFailedToClose = tryCloseChannels(channels)
+            if (channelsFailedToClose.isNotEmpty()) {
+                startCoopCloseRetries(channelsFailedToClose, onGiveUp)
+                delay(INTERRUPTED_RESULT_DELAY)
+            } else if (channels.isNotEmpty()) {
+                delay(CLOSED_RESULT_DELAY)
+            }
+            result = when {
                 channelsFailedToClose.isNotEmpty() -> SavingsProgressState.INTERRUPTED
                 !_isSparkWithdrawFailed.value -> SavingsProgressState.SUCCESS
                 channels.isNotEmpty() -> SavingsProgressState.SPARK_FAILED_PARTIAL
                 else -> SavingsProgressState.SPARK_FAILED
             }
+        } finally {
+            _savingsProgress.update { result }
         }
+        if (!isSavingsProgressOpen) toastSavingsFailure(result)
+    }
+
+    private suspend fun toastSavingsFailure(result: SavingsProgressState) {
+        val description = when (result) {
+            SavingsProgressState.INTERRUPTED -> R.string.lightning__savings_interrupted__text
+            SavingsProgressState.SPARK_FAILED -> R.string.lightning__savings_spark_failed
+            SavingsProgressState.SPARK_FAILED_PARTIAL -> R.string.lightning__savings_spark_failed_channels
+            SavingsProgressState.PROGRESS, SavingsProgressState.SUCCESS -> return
+        }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.lightning__savings_spark_failed_toast),
+            description = context.getString(description).removeAccentTags(),
+        )
+    }
+
+    /** Whether the progress screen is open; without it, a failed transfer says so in a toast. */
+    fun onSavingsProgressOpen(isOpen: Boolean) {
+        isSavingsProgressOpen = isOpen
     }
 
     /** The progress screen showed the transfer's result, so Transfer to Savings opens for another one. */
@@ -242,30 +276,34 @@ class TransferViewModel @Inject constructor(
             }
     }
 
+    private suspend fun tryCloseChannels(channels: List<ChannelDetails>): List<ChannelDetails> =
+        runSuspendCatching { closeChannels(channels) }
+            .onFailure { Logger.error("Failed to close channels", it, context = TAG) }
+            .getOrDefault(channels)
+
     private suspend fun closeChannels(channels: List<ChannelDetails>): List<ChannelDetails> {
         if (channels.isEmpty()) return emptyList()
         lightningRepo.awaitPeerConnected()
-        val channelsFailedToClose = coroutineScope {
-            channels.map { channel ->
-                async {
-                    lightningRepo.closeChannel(channel)
-                        .onSuccess {
-                            transferRepo.createTransfer(
-                                type = TransferType.COOP_CLOSE,
-                                amountSats = channel.amountOnClose.toLong(),
-                                channelId = channel.channelId,
-                                fundingTxId = channel.fundingTxo?.txid,
-                            )
-                        }
-                        .fold(
-                            onSuccess = { null },
-                            onFailure = { channel }
-                        )
-                }
-            }.awaitAll()
+        return coroutineScope {
+            channels.map { channel -> async { channel.takeUnless { closeChannel(it) } } }.awaitAll()
         }.filterNotNull()
+    }
 
-        return channelsFailedToClose
+    private suspend fun closeChannel(channel: ChannelDetails): Boolean {
+        runSuspendCatching { lightningRepo.closeChannel(channel).getOrThrow() }.onFailure {
+            Logger.error("Failed to close channel '${channel.channelId}'", it, context = TAG)
+            return false
+        }
+        // The channel is closed either way, so a failure to record it is not a failed close.
+        runSuspendCatching {
+            transferRepo.createTransfer(
+                type = TransferType.COOP_CLOSE,
+                amountSats = channel.amountOnClose.toLong(),
+                channelId = channel.channelId,
+                fundingTxId = channel.fundingTxo?.txid,
+            ).getOrThrow()
+        }.onFailure { Logger.error("Failed to record the close of '${channel.channelId}'", it, context = TAG) }
+        return true
     }
 
     private var coopCloseRetryJob: Job? = null
@@ -283,7 +321,7 @@ class TransferViewModel @Inject constructor(
             val giveUpTime = startTimeMs + GIVE_UP_MS
             while (isActive && System.currentTimeMillis() < giveUpTime) {
                 Logger.info("Trying coop close...")
-                val channelsFailedToCoopClose = closeChannels(channelsToClose)
+                val channelsFailedToCoopClose = tryCloseChannels(channelsToClose)
 
                 if (channelsFailedToCoopClose.isEmpty()) {
                     channelsToClose = emptyList()

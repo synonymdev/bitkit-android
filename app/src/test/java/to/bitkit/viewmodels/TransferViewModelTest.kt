@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -22,13 +23,15 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.createChannelDetails
+import to.bitkit.models.SavingsProgressState
+import to.bitkit.models.Toast
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.ui.screens.transfer.SavingsProgressState
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -283,6 +286,8 @@ class TransferViewModelTest : BaseUnitTest() {
         assertTrue(sut.isSparkWithdrawFailed.value)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
 
+        sut.onSavingsResultShown()
+        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.success(Unit))
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         assertFalse(sut.isSparkWithdrawFailed.value)
     }
@@ -407,6 +412,8 @@ class TransferViewModelTest : BaseUnitTest() {
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
         assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null), "the result was not shown yet")
+        sut.onSavingsResultShown()
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
     }
 
@@ -460,6 +467,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertEquals(SavingsProgressState.INTERRUPTED, sut.savingsProgress.value)
         verify(lightningRepo, times(2)).closeChannel(CHANNEL_A, false, null)
+        sut.onSavingsResultShown()
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
     }
 
@@ -468,6 +476,72 @@ class TransferViewModelTest : BaseUnitTest() {
         assertFalse(sut.confirmSavingsSwipe(emptyList(), true, SPARK_SATS, SPARK_FEE))
 
         assertNull(sut.savingsProgress.value)
+    }
+
+    @Test
+    fun `an exception ends the savings transfer with a failure`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever(clock.now()).thenReturn(Clock.System.now())
+        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { throw AppError(PAY_ERROR) }
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        finishTransfer()
+        assertEquals(SavingsProgressState.SPARK_FAILED_PARTIAL, sut.savingsProgress.value)
+        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
+        sut.onSavingsResultShown()
+
+        var closes = 0
+        whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            if (closes++ == 0) throw AppError(PAY_ERROR)
+            Result.success(Unit)
+        }
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
+        finishTransfer()
+        assertEquals(SavingsProgressState.INTERRUPTED, sut.savingsProgress.value)
+        assertEquals(2, closes, "the close was not retried")
+    }
+
+    @Test
+    fun `a close that could not be recorded still counts as closed`() = test {
+        whenever {
+            transferRepo.createTransfer(
+                type = any(),
+                amountSats = any(),
+                channelId = anyOrNull(),
+                fundingTxId = anyOrNull(),
+                lspOrderId = anyOrNull(),
+                claimableAtHeight = anyOrNull(),
+                txTotalSats = anyOrNull(),
+                preTransferOnchainSats = anyOrNull(),
+            )
+        }.doSuspendableAnswer { throw AppError(PAY_ERROR) }
+
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
+        finishTransfer()
+
+        assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
+        verify(lightningRepo, times(1)).closeChannel(CHANNEL_A, false, null)
+    }
+
+    @Test
+    fun `a failed savings transfer says so in a toast only while its progress is closed`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        val toasts = mutableListOf<Toast>()
+        val collecting = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        listOf(true, false).forEach { isOpen ->
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+            sut.onSavingsProgressOpen(isOpen)
+            finishTransfer()
+            assertEquals(if (isOpen) 0 else 1, toasts.size)
+            assertEquals(SavingsProgressState.SPARK_FAILED_PARTIAL, sut.savingsProgress.value)
+            sut.onSavingsResultShown()
+        }
+
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        collecting.cancel()
     }
 
     /** Past the time progress still shows after the closes. */

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
+import to.bitkit.models.SavingsProgressState
 import to.bitkit.models.Toast
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
@@ -74,6 +76,11 @@ fun SavingsProgressScreen(
         }
         progressState = result
         transfer.onSavingsResultShown()
+    }
+
+    DisposableEffect(Unit) {
+        transfer.onSavingsProgressOpen(true)
+        onDispose { transfer.onSavingsProgressOpen(false) }
     }
 
     SavingsProgressContent(
@@ -213,13 +220,6 @@ private fun ProgressMessage(progressState: SavingsProgressState) {
         text = stringResource(textRes).withAccentBoldBright(),
         color = Colors.White64,
     )
-}
-
-/** `SPARK_FAILED_PARTIAL`: Spark's balance did not move, while the selected channels still did. */
-enum class SavingsProgressState {
-    PROGRESS, SUCCESS, INTERRUPTED, SPARK_FAILED, SPARK_FAILED_PARTIAL;
-
-    val isSparkFailed get() = this == SPARK_FAILED || this == SPARK_FAILED_PARTIAL
 }
 
 @Preview(showSystemUi = true)
