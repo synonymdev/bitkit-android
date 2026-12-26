@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
+import com.synonym.paykit.AccountStart
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
@@ -15,6 +16,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.Test
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
@@ -46,6 +48,10 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         private val SAVED_SIGNER_ID = byteArrayOf(1)
         private val NEW_SIGNER_ID = byteArrayOf(2)
         private val LOSS = AccountLoss("https://lost.example", 3uL, AccountLossReason.DATA_LOST)
+        private val FOUND_LOSS = AccountLoss("https://lost.example", 4uL, AccountLossReason.DATA_CONTRADICTS)
+
+        private fun recovery(code: String) =
+            WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn code })
     }
 
     private val stateStore = MemoryStateStore()
@@ -522,6 +528,68 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an account whose signer stopped starts by the loss found then, whether the wallet named one or not`() = test {
+        steps.isStopped = true
+
+        for (named in listOf(null, LOSS)) {
+            saveSignerId()
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, named)
+
+            assertEquals(listOf(named, FOUND_LOSS), steps.accountStarts.takeLast(2).map { it.loss })
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        }
+        assertEquals(4, steps.accountStarts.size)
+        assertEquals(2, steps.surveys.size)
+        val calls = steps.accountStarts + steps.surveys
+        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId.toHex() }.toSet())
+        assertEquals(setOf(ORIGIN), calls.map { it.dispatchOrigin }.toSet())
+    }
+
+    @Test
+    fun `a start that fails after the signer stopped keeps nothing, and the next one looks for the loss anew`() = test {
+        restoreApp()
+        steps.isStopped = true
+
+        steps.surveyError = WalletException.RetryLater(mock<WalletFailure>())
+        assertFailsWith<WalletException.RetryLater> { startWithoutLoss() }
+        assertEquals(listOf<AccountLoss?>(null), steps.accountStarts.map { it.loss })
+
+        steps.surveyError = null
+        steps.foundStartError = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        assertFailsWith<WalletException.OutcomeUnknown> { startWithoutLoss() }
+        assertNull(walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(SAVED_SIGNER_ID.toHex(), stateStore.state?.missingSignerId)
+
+        steps.foundStartError = null
+        startWithoutLoss()
+
+        assertEquals(listOf(null, null, FOUND_LOSS, null, FOUND_LOSS), steps.accountStarts.map { it.loss })
+        assertEquals(3, steps.surveys.size)
+        assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertNull(stateStore.state?.missingSignerId)
+    }
+
+    @Test
+    fun `a loss is looked for only where the signer stopped`() = test {
+        saveSignerId()
+        val errors = listOf(
+            WalletException.RetryLater(mock<WalletFailure>()),
+            WalletException.OutcomeUnknown(mock<WalletFailure>()),
+            recovery("dispatch_recovery_required"),
+            WalletException.NotSigner(),
+            WalletException.UpdateRequired(),
+        )
+
+        for (error in errors) {
+            steps.startError = error
+            assertSame(error, assertFailsWith<WalletException> { startWithoutLoss() })
+        }
+
+        assertEquals(errors.size, steps.accountStarts.size)
+        assertTrue(steps.surveys.isEmpty())
+    }
+
+    @Test
     fun `no account starts again without the id it signed by, as that would take signing over`() = test {
         restoreApp(signerId = null)
 
@@ -594,6 +662,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
+    private suspend fun startWithoutLoss() = sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss = null)
+
     private fun restoreApp(signerId: ByteArray? = SAVED_SIGNER_ID) {
         stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, signerId)
     }
@@ -623,11 +693,17 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
-    private class AccountStart(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss?)
+    private class StartCall(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss? = null)
 
     private class FakeSteps : PaykitEnrollmentSteps<String> {
         var startError: WalletException? = null
-        val accountStarts = mutableListOf<AccountStart>()
+        val accountStarts = mutableListOf<StartCall>()
+
+        // A signer that stopped starts by [FOUND_LOSS] alone, which only a survey tells.
+        var isStopped = false
+        var foundStartError: WalletException? = null
+        var surveyError: WalletException? = null
+        val surveys = mutableListOf<StartCall>()
         val closed = mutableListOf<String>()
         var failAccept = false
         var signerRestoreRequired = false
@@ -704,9 +780,21 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             dispatchOrigin: String,
             loss: AccountLoss?,
         ): LocalSigner {
-            accountStarts += AccountStart(signerId, dispatchOrigin, loss)
+            accountStarts += StartCall(signerId, dispatchOrigin, loss)
             startError?.let { throw it }
+            if (isStopped && loss != FOUND_LOSS) throw recovery("stopped")
+            foundStartError?.let { throw it }
             return answer
+        }
+
+        override suspend fun surveyAccountStart(
+            identitySecret: ByteArray,
+            signerId: ByteArray,
+            dispatchOrigin: String,
+        ): AccountStart {
+            surveys += StartCall(signerId, dispatchOrigin)
+            surveyError?.let { throw it }
+            return AccountStart(FOUND_LOSS, cutOff = emptyList())
         }
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {

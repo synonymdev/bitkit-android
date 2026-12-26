@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
+import com.synonym.paykit.AccountStart
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -8588,7 +8589,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val stopped = refusal("stopped")
         whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw stopped }
         whenever(host.apps(any())).thenReturn(emptyList())
-        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
+        whenever(host.startAccountAgain(any(), any(), any(), eq(null))).doSuspendableAnswer { throw stopped }
+        whenever(host.surveyAccountStart(any(), eq(byteArrayOf(5)), any()))
+            .thenReturn(AccountStart(ACCOUNT_LOSS, cutOff = emptyList()))
+        whenever(host.startAccountAgain(any(), any(), any(), eq(ACCOUNT_LOSS))).thenReturn(NEW_SIGNER)
         val (service, wallet) = losingWallet(host) { report() }
         whenever(wallet.accountLoss()).thenReturn(null)
         val news = Channel<Unit>(Channel.CONFLATED)
@@ -8610,7 +8614,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         enrolling { assertTrue(service.startAccountAgain()) }
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
-        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
+        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(ACCOUNT_LOSS)) }
 
         // Its periodic work tells it too, and that it signs again. A failure without a connection tells nothing.
         val offline = WalletException.RetryLater(failure("transport"))
