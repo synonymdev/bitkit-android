@@ -767,21 +767,24 @@ data class PaykitSentRequest(
     fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
         val isUnclear = isSendUnclear && other.requestHash != null
         val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.status == Status.PAID
-        // It says what paid the request. Paykit's record may not be on this phone to say so, nor that it is paid.
-        val receipted = if (receiptMsgId == null && other.receiptMsgId != null) other else this
+        // The one that says what paid the request, a receipt first. Paykit's record may not be on this phone to say so,
+        // nor that it is paid.
+        val paid = if (receiptMsgId == null && (isPaidUnknown || other.receiptMsgId != null)) other else this
+        // A restored one has no message on this phone that says how its send ended.
+        val isOpen = status == Status.REQUESTED || status == Status.SENDING && msgId == null
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
             status = when {
-                isPaidUnknown || receipted.receiptMsgId != null -> Status.PAID
+                isPaidUnknown || paid.receiptMsgId != null -> Status.PAID
                 isUnclear && status == Status.SENDING -> other.status
-                status == Status.REQUESTED && other.status in UNPAYABLE -> other.status
+                isOpen && other.status in UNPAYABLE -> other.status
                 else -> status
             },
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
-            receiptMsgId = receipted.receiptMsgId,
-            usdtReceived = receipted.usdtReceived
-                ?: other.usdtReceived.takeIf { receipted.receiptMsgId == other.receiptMsgId },
+            receiptMsgId = paid.receiptMsgId,
+            usdtReceived = paid.usdtReceived
+                ?: (usdtReceived ?: other.usdtReceived).takeIf { receiptMsgId == other.receiptMsgId },
         )
     }
 

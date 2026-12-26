@@ -33,12 +33,13 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val RECEIPTS = "receipts"
         private const val SENT_REQUESTS = "sentRequests"
         private const val STATUS = "status"
-        private const val REQUESTED = "requested"
         private const val PAID = "paid"
         private const val PAID_AT = "paidAt"
         private const val RECEIPT = "receipt"
+        private const val USDT_RECEIVED = "usdtReceived"
+        private val UNANSWERED = setOf("sending", "requested")
         private val UNPAYABLE = setOf("failed", "cancelled")
-        private val PAYMENT_FIELDS = setOf(STATUS, PAID_AT, "paidWith", "usdtReceived")
+        private val PAYMENT_FIELDS = setOf(STATUS, PAID_AT, "paidWith", USDT_RECEIVED)
         private const val ALLOWANCES = "allowances"
         private const val SUBSCRIPTIONS = "subscriptions"
         private const val LIMITS = "limits"
@@ -362,19 +363,21 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     }
 
     private fun JsonElement.endedAs(other: JsonElement?): JsonElement {
-        if (this !is JsonObject || other !is JsonObject || isPaid()) return this
-        val isRequested = get(STATUS)?.text == REQUESTED
+        if (this !is JsonObject || other !is JsonObject || has(RECEIPT)) return this
         val known = when {
+            // Only the receipt says for sure which transfer paid it.
+            isPaid() -> if (other.has(RECEIPT)) setOf(USDT_RECEIVED) else emptySet()
             other.isPaid() -> PAYMENT_FIELDS
-            isRequested && other[STATUS]?.text in UNPAYABLE -> setOf(STATUS)
+            get(STATUS)?.text in UNANSWERED && other[STATUS]?.text in UNPAYABLE -> setOf(STATUS)
             else -> emptySet()
         }
         return JsonObject(this + other.filterKeys { it in known })
     }
 
     // The status alone doesn't say so: the iOS app keeps a payment without a proof beside it.
-    private fun JsonObject.isPaid() =
-        get(STATUS)?.text == PAID || listOf(PAID_AT, RECEIPT).any { (get(it) ?: JsonNull) !is JsonNull }
+    private fun JsonObject.isPaid() = get(STATUS)?.text == PAID || has(PAID_AT) || has(RECEIPT)
+
+    private fun JsonObject.has(field: String) = (get(field) ?: JsonNull) !is JsonNull
 
     // What was taken over from Bitkit 3.2, with each name and payment as [other] has it where that knows more.
     private fun JsonElement.withLegacyOf(other: JsonElement): JsonElement {

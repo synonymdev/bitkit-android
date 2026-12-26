@@ -413,14 +413,48 @@ class PaykitBackedUpRecordsTest {
         }
     }
 
+    // A transfer that didn't pay the request can be known here, or beside a payment whose receipt isn't there yet.
+    @Test
+    fun `a request shows the usdt transfer that paid it, as the one that knows so says`() = runTest {
+        enroll(IDENTITY)
+        val receipted = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        val paid = receipted - "receipt"
+        val underpaid = Json.parseToJsonElement("""{"transfer":"another","units":1,"receivedAt":1766361800000}""")
+        val unclear = paid + ("usdtReceived" to underpaid)
+        val verified = sampleOrders().last()
+        val open = verified.copy(
+            status = PaykitSentRequest.Status.PROOF_RECEIVED,
+            receiptMsgId = null,
+            usdtReceived = PaykitUsdtReceived("another", 1uL, 1766361800000),
+        )
+        orders.save(listOf(open))
+        saved.update { merged(paid, paid) }
+        sut.restore(wallet)
+        assertEquals(listOf(verified.copy(receiptMsgId = null)), orders.load())
+
+        for (backup in listOf(merged(unclear, receipted), merged(receipted, unclear))) {
+            for (here in listOf(emptyList(), listOf(open), listOf(open.copy(status = verified.status)))) {
+                orders.save(here)
+                saved.update { backup }
+
+                sut.restore(wallet)
+
+                assertEquals(listOf(verified), orders.load())
+                assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, orders.load().single().usdtResult)
+            }
+        }
+    }
+
     @Test
     fun `a request ended as the one of two backups that knows so says, unless it was paid`() = runTest {
         enroll(IDENTITY)
         val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject - "receipt"
         val open = paid - "usdtReceived" + ("status" to JsonPrimitive("requested"))
+        val sending = open + ("status" to JsonPrimitive("sending"))
         for (status in listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.CANCELLED)) {
             val ended = open + ("status" to JsonPrimitive(status.name.lowercase()))
-            for ((other, expected) in listOf(open to status, paid to PaykitSentRequest.Status.PAID)) {
+            val others = listOf(open to status, sending to status, paid to PaykitSentRequest.Status.PAID)
+            for ((other, expected) in others) {
                 for (backup in listOf(merged(other, ended), merged(ended, other))) {
                     orders.save(emptyList())
                     saved.update { backup }

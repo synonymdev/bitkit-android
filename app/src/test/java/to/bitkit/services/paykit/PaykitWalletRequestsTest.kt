@@ -5340,6 +5340,33 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(PaykitSentRequest.Status.ACCEPTED), orders.load().map { it.status })
     }
 
+    // The older of two backups can have a request as still being sent. Its message is on the phone that sent it.
+    @Test
+    fun `a request restored as being sent ends as another backup says, whichever comes first`() = runTest {
+        stubSending()
+        val sent = sendCoffee()
+        val sending = PaykitSentRequest.Status.SENDING
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        fun copy(status: PaykitSentRequest.Status) =
+            checkNotNull(PaykitBackedUpRequest.of(sent.copy(status = status))?.toOrder("backup"))
+        for (status in listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.CANCELLED)) {
+            for (copies in listOf(listOf(sending, status), listOf(status, sending))) {
+                orders.save(emptyList())
+
+                copies.forEach { sut.restore(listOf(copy(it)), wallet) }
+                assertEquals(listOf(status), orders.load().map { it.status }, "$copies")
+                followFeedRead()
+                assertEquals(listOf(status), orders.load().map { it.status }, "$copies")
+            }
+
+            // How the send of one from this phone ended is known here.
+            orders.save(listOf(sent.copy(status = sending)))
+            assertEquals("msg", orders.load().single().msgId)
+            sut.restore(listOf(copy(status)), wallet)
+            assertEquals(listOf(sending), orders.load().map { it.status })
+        }
+    }
+
     // Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     @Test
     fun `a request that never went out hides no later one of the same terms`() = runTest {
