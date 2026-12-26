@@ -1427,10 +1427,15 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         val other = async { sut.sync() }
         firstScan.reached.await()
 
-        // This sync waits for the import too, gives up and joins that scan
+        // This sync waits for the import too, gives up and joins that scan. It starts and goes on only when this
+        // coroutine suspends, so each step is given turns.
         val sync = async { sut.sync() }
+        repeat(10) { yield() }
         advanceTimeBy(OnchainWalletService.LDK_IMPORT_GRACE)
         runCurrent()
+        repeat(10) { yield() }
+        assertEquals(listOf("fullScan(20)"), wallet.scans(), "the sync joined the scan and started none")
+        assertEquals(2 * OnchainWalletService.LDK_IMPORT_GRACE.inWholeMilliseconds, currentTime)
         // The scan ends, the other sync starts its second one, and this sync joins that as well
         val secondScan = Hold()
         wallet.scanHold = secondScan
