@@ -7844,11 +7844,8 @@ class AppViewModel @Inject constructor(
 
         val amount = send.amount
         val lnurl = send.lnurl
-        // An on-chain payment, from Savings or a Spark leg, fetches no invoice from the unselected LNURL.
-        val isLnurlPay = lnurl is LnurlParams.LnurlPay && send.payMethod == SendMethod.LIGHTNING &&
-            send.routedPaykitRoute?.serviceLeg == null && send.activePaykitSwapRoute == null
 
-        if (isLnurlPay) {
+        if (send.paysLnurl && lnurl is LnurlParams.LnurlPay) {
             val amountMsats = lnurl.data.callbackAmountMsats(amount)
             lightningRepo.fetchLnurlInvoice(
                 data = lnurl.data,
@@ -9322,7 +9319,8 @@ class AppViewModel @Inject constructor(
         val incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
         val state = _sendUiState.value
         val missingRequest = state.isPaymentRequest && incomingPaymentRequest == null
-        val invoiceAmountMismatch = state.fixedLightningAmount?.let { it != state.amount } == true
+        val invoiceAmountMismatch = state.fixedLightningAmount?.let { it != state.amount } == true ||
+            state.isRefusedByLnurl()
         val isMismatched = missingRequest || invoiceAmountMismatch ||
             hasMismatchedIncomingPaymentRequest(contactPaymentContext)
         if (incomingPaymentRequest != null && !isMismatched) paykitPaymentRequestRepo.syncPaymentProofs()
@@ -9338,6 +9336,12 @@ class AppViewModel @Inject constructor(
             return false
         }
         return true
+    }
+
+    /** Whether the LNURL to be paid doesn't accept the amount. A fixed one accepts only its own, in whole sats. */
+    private fun SendUiState.isRefusedByLnurl(): Boolean {
+        val pay = (lnurl as? LnurlParams.LnurlPay)?.takeIf { paysLnurl && !paykitUsesUsdt } ?: return false
+        return if (pay.data.isFixedAmount()) amount != pay.data.minSendableSat() else !pay.accepts(amount)
     }
 
     private fun rejectMismatchedPaymentRequest() {
@@ -12028,6 +12032,11 @@ data class SendUiState(
     val routedPaykitRoute: PaykitRouteUi?
         get() = paykitRoute?.takeIf { payMethod == SendMethod.LIGHTNING }
 
+    /** An on-chain pick, a Spark leg or a swap route keeps the contact's LNURL in state without paying it. */
+    val paysLnurl: Boolean
+        get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING &&
+            routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
+
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
             pendingSparkMaxInvoice == decodedInvoice?.bolt11
@@ -12056,7 +12065,7 @@ data class SendUiState(
             it > 0u && !paykitUsesUsdt && payMethod == SendMethod.LIGHTNING
         }
 
-    /** The one amount an LNURL has. A contact's is paid the amount entered for the contact, so it has none. */
+    /** The one amount an LNURL has; none beside a contact's other ways to pay, where the amount is entered. */
     private val fixedLnurlAmount: ULong?
         get() = when (lnurl) {
             is LnurlParams.LnurlPay -> lnurl.data.takeIf { paykitRoute == null && it.isFixedAmount() }?.minSendableSat()
