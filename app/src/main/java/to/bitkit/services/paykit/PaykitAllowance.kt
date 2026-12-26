@@ -18,6 +18,8 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -289,6 +291,9 @@ internal fun Throwable.walletFailure(): WalletFailure? = when (this) {
     is WalletException.Recovery -> failure
     else -> null
 }
+
+/** How long the server that refused the call asked to wait before another one. */
+internal fun Throwable.retryAfter(): Duration? = walletFailure()?.retryAfterMs()?.toLong()?.milliseconds
 
 /** Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed. */
 internal fun Throwable.isKept(): Boolean = walletFailure()?.keptBatch() != null

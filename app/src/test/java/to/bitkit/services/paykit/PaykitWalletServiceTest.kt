@@ -2137,8 +2137,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     // The real service, opened as with payments on, whose server refuses each open and asks to wait as [onOpen] says.
-    private suspend fun TestScope.refusedService(onOpen: () -> ULong?): PaykitWalletService {
-        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+    private suspend fun TestScope.refusedService(
+        ioDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        onOpen: () -> ULong?,
+    ): PaykitWalletService {
+        val service = createSut(ioDispatcher, timeSource = testScheduler.timeSource)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
         whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(PubkySignIn("pubky-key", 1)))
@@ -2232,6 +2235,91 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         advanceTimeBy(2.seconds)
         assertEquals(listOf(20_000L, 80_000L), opens)
+    }
+
+    @Test
+    fun `the user's own try goes out once the wait is over, and waits for no later one`() = test {
+        val opens = mutableListOf<Long>()
+        val service = refusedService(testDispatcher) {
+            opens += testScheduler.currentTime
+            60_000uL
+        }
+        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        service.start()
+        advanceTimeBy(5.seconds)
+
+        screen.onClickTryAgain()
+        advanceTimeBy(56.seconds)
+        assertEquals(listOf(0L, 60_000L), opens)
+        assertFalse(screen.isWorking.value)
+
+        // Another start gets a new wait just before the user's try would go out.
+        backgroundScope.launch {
+            delay(59.seconds)
+            service.start()
+        }
+        screen.onClickTryAgain()
+        advanceTimeBy(60.seconds)
+        assertEquals(listOf(0L, 60_000L, 120_000L), opens)
+        assertFalse(screen.isWorking.value)
+    }
+
+    @Test
+    fun `a wait holds for the identity and the server it came from, also after a sign-out`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn 60_000uL }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenAnswer { throw WalletException.RetryLater(limited) }
+        assertNull(service.tryStart(DISPATCH_ORIGIN))
+        assertEquals(60.seconds, service.askedToWait)
+
+        // Another app signs for the next identity, which only an open finds out.
+        service.signOut()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw WalletException.NotSigner() }
+        stubRingIdentity()
+        assertEquals(OtherSigner.RING, service.tryStart(DISPATCH_ORIGIN))
+        assertEquals(Duration.ZERO, service.askedToWait)
+
+        service.signOut()
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        assertNull(service.tryStart(DISPATCH_ORIGIN))
+        verifyBlocking(pubkyService) { publicKeyFromSecret(SECRET_KEY) }
+        assertEquals(60.seconds, service.askedToWait)
+        assertTrue(service.mayOpenLater.value)
+
+        service.tryStart("https://other.example")
+        verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(SECRET_KEY) }
+    }
+
+    @Test
+    fun `a wait holds also when the start it came for is cancelled before it ends`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn 60_000uL }
+        stubRingIdentity()
+        var isRefused = false
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer {
+            isRefused = true
+            throw WalletException.RetryLater(limited)
+        }
+        // The start asks Ring once more after the refusal, whether the key is still the same.
+        var hasRingAnswer = false
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).doSuspendableAnswer {
+            if (isRefused && !hasRingAnswer) awaitCancellation()
+            Result.success(RING_KEY)
+        }
+        val cancelled = launch { service.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertTrue(isRefused)
+        cancelled.cancelAndJoin()
+
+        hasRingAnswer = true
+        isRefused = false
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.tryStart(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertFalse(isRefused, "The server is asked again within the wait")
+        assertEquals(60.seconds, service.askedToWait)
     }
 
     @Test

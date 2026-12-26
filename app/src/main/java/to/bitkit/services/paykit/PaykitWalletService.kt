@@ -97,12 +97,12 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -426,7 +426,18 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** The key of the signed-in identity, and its pubky when Pubky Ring shares that key. */
-    private class IdentityKey(val secretKeyHex: String, val ringPubky: String?)
+    private class IdentityKey(val secretKeyHex: String, val ringPubky: String?) {
+        /** Tells keys apart where the key itself mustn't be kept, as after a sign-out. */
+        val digest: String by lazy {
+            MessageDigest.getInstance("SHA-256").digest(secretKeyHex.encodeToByteArray()).toHex()
+        }
+    }
+
+    /** Until when the server at [dispatchOrigin] asked the identity with the key of [keyDigest] to wait. */
+    private class ServerWait(private val keyDigest: String, private val dispatchOrigin: String, val until: TimeMark) {
+        fun holds(key: IdentityKey, dispatchOrigin: String): Boolean =
+            until.hasNotPassedNow() && keyDigest == key.digest && this.dispatchOrigin == dispatchOrigin
+    }
 
     /** An open wallet whose session is still to be checked, and the key of the identity it opened for. */
     private class UncheckedOpen(val wallet: NativeWallet, val secretKeyHex: String)
@@ -531,18 +542,20 @@ class PaykitWalletService @Inject constructor(
      */
     val mayOpenLater: StateFlow<Boolean> = _mayOpenLater.asStateFlow()
 
-    // Until when a server that refused a start asked to wait before another one.
+    // The last wait a server asked for as it refused a start. A sign-out doesn't end it.
+    @Volatile
+    private var serverWait: ServerWait? = null
+
+    // When that ends for the identity and server of the last start, null where none kept that one closed.
     @Volatile
     private var mayStartAt: TimeMark? = null
 
-    /** How long a server that refused a start still asks to wait: until then none reaches it again. */
+    /** How long the server still asks to wait since the last start: until then none reaches it again. */
     val askedToWait: Duration
         get() = mayStartAt?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
 
-    /** Waits until a start may reach the server again, see [askedToWait]. */
-    suspend fun awaitMayStart() {
-        while (askedToWait > Duration.ZERO) delay(askedToWait)
-    }
+    /** Waits out what [askedToWait] is now, and nothing a server asks for meanwhile. */
+    suspend fun awaitMayStart() = delay(askedToWait)
 
     // Whether the last start failed in a way that another one would too, which isn't known while one is under way.
     @Volatile
@@ -904,15 +917,13 @@ class PaykitWalletService @Inject constructor(
             startLocked(dispatchOrigin) { error, isCurrent ->
                 failure = error
                 isOvertaken = !isCurrent
-                // Still under the lock, so a start that waits for it finds what the server asked for.
-                error?.walletFailure()?.retryAfterMs()?.let {
-                    mayStartAt = timeSource.markNow() + it.toLong().milliseconds
-                }
                 // Still under the lock, so a sign-out that follows ends it.
                 if (isCurrent && error is PaykitOnOtherPhone) pause()
             }.also { signer ->
                 if (isOvertaken) return@also
                 val isUnreached = failure?.let { couldNotReach(it) } == true
+                val isAskedToWait = failure is PaykitStartTooEarly || failure?.retryAfter() != null
+                mayStartAt = serverWait?.until.takeIf { isAskedToWait }
                 isOpenRefused = signer != null || failure != null && !isUnreached
                 // One that only took the answer of another start leaves what that one found.
                 if (signer == null || failure != null) isSignedElsewhere = failure is WalletException.NotSigner
@@ -983,11 +994,15 @@ class PaykitWalletService @Inject constructor(
                 return@withLock null
             }
             if (isRingManagedSince(earlierAnswer, key)) return@withLock OtherSigner.RING
-            if (askedToWait > Duration.ZERO) {
+            if (serverWait?.holds(key, dispatchOrigin) == true) {
                 onEnd(PaykitStartTooEarly, true)
                 return@withLock null
             }
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
+                // First, as this start can be cancelled at the next step, and still under the lock another waits for.
+                it.retryAfter()?.let { wait ->
+                    serverWait = ServerWait(key.digest, dispatchOrigin, timeSource.markNow() + wait)
+                }
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
                 onEnd(it, tells)
