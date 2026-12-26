@@ -174,7 +174,7 @@ class UsdtRepo @Inject constructor(
      */
     private fun List<UsdtTransfer>.hasJustSent() = any {
         !it.isIncoming && it.status == UsdtTransferStatus.PENDING &&
-            clock.now().epochSeconds < it.timestamp.toLong() + 60
+            clock.now().epochSeconds - it.timestamp.toLong() in 0L until 60L
     }
 
     private fun List<UsdtTransfer>.receiptIds() =

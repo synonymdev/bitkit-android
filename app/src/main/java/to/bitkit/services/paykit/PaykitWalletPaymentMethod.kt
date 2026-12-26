@@ -404,10 +404,10 @@ class PaykitWalletPaymentMethod(
     private val lightningPoll: Duration = LIGHTNING_POLL,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
-     * Told of each USDT transfer to this wallet that [verify] finds signed by a payer, 32 bytes, also one of another
+     * Told of each USDT transfer to this wallet that [verify] finds signed by the proof's payer, also one of another
      * amount than the payment's, and again each time Paykit asks again. The attempt is null without a request.
      */
-    private val onUsdtReceived: (attemptId: String?, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+    private val onUsdtReceived: (attemptId: String?, MethodProof, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
      * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again, and
@@ -1166,7 +1166,7 @@ class PaykitWalletPaymentMethod(
         if (verified.recipient.lowercase() != own) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
-        runCatching { onUsdtReceived(requestAttemptId(proof), proof.payer, received) }
+        runCatching { onUsdtReceived(requestAttemptId(proof), proof, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // No transfer shows that zero was paid. A request may be paid more than it asks for. Without one the payer
         // states the amount, which Paykit records as the amount paid, so the transfer must be exactly that.

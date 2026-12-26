@@ -123,7 +123,7 @@ class PaykitWalletPaymentMethodTest {
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
         clock: Clock = Clock.System,
-        onUsdtReceived: (String?, ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
+        onUsdtReceived: (String?, MethodProof, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
         onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
         isWalletOpen: () -> Boolean = { true },
         isUsdtEnabled: () -> Boolean = { true },
@@ -2435,8 +2435,9 @@ class PaykitWalletPaymentMethodTest {
     fun `every usdt transfer verified for an attempt is reported, whatever Paykit is answered`() = runTest {
         val usdt = FakeUsdt()
         val received = mutableListOf<Pair<String?, PaykitUsdtReceived>>()
-        val sut = method(usdt, onUsdtReceived = { attemptId, payer, transfer ->
-            assertContentEquals(PAYER, payer)
+        val sut = method(usdt, onUsdtReceived = { attemptId, proof, transfer ->
+            assertContentEquals(PAYER, proof.payer)
+            assertContentEquals(PAYEE, proof.payee)
             received += attemptId to transfer
         })
         val amount = PaykitUsdtProfile.amount(1_000_000uL)
