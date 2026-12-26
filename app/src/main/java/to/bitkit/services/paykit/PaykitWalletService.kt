@@ -151,6 +151,7 @@ class PaykitWalletService @Inject constructor(
         private const val PAUSED_CODE = "paused"
         private const val STOPPED_CODE = "stopped"
         private const val ACCOUNT_UNKNOWN_CODE = "dispatch_not_found"
+        private const val NO_CONNECTION_CODE = "transport"
         private const val NO_ANSWER_CODE = "transport_no_answer"
         private const val READ_OWED_CODE = "record_read_owed"
 
@@ -248,6 +249,10 @@ class PaykitWalletService @Inject constructor(
         /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
         fun hadNoAnswer(error: Throwable): Boolean =
             error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE
+
+        /** Whether the call's server couldn't be connected to, or gave no answer in time. */
+        fun isUnreachable(error: Throwable): Boolean = hadNoAnswer(error) ||
+            error is WalletException.RetryLater && error.failure.code() == NO_CONNECTION_CODE
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second

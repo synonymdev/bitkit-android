@@ -311,6 +311,9 @@ class AllowancesViewModel @Inject constructor(
 
     private fun errorDescription(error: Throwable): String = when (error) {
         PaykitAllowanceError.ContactNotLinked -> context.getString(R.string.subscriptions__allowance_error_not_linked)
+        is WalletException if PaykitWalletService.isUnreachable(error) ->
+            context.getString(R.string.pubky_auth__identity_unavailable_desc)
+
         is WalletException.RetryLater -> context.getString(R.string.other__try_again)
         PaykitAllowanceError.Unavailable, is PaykitWalletClosedError, is WalletException ->
             context.getString(R.string.subscriptions__allowance_error_unavailable)
