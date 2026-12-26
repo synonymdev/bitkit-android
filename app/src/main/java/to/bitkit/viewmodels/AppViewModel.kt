@@ -3718,7 +3718,7 @@ class AppViewModel @Inject constructor(
         }
         val reviewed = state.paykitPlan(satsPerVbyte)
             ?: return PaykitSavingsFee.quote(lightningRepo, state.amount, satsPerVbyte.toULong(), state.address)
-        return PaykitSavingsFee.requote(lightningRepo, reviewed)
+        return PaykitSavingsFee.requote(lightningRepo, reviewed, state.address)
     }
 
     /** Asks for a new swipe at the fee shown now, and for its warnings again. */

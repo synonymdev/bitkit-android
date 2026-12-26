@@ -22,12 +22,12 @@ class PaykitSavingsFeeTest : BaseUnitTest() {
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
         whenever(lightningRepo.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.success(listOf(coin)))
-        whenever(lightningRepo.calculateTotalFeeAtRate(any(), eq(4_000uL), eq(1uL), eq(listOf(coin))))
+        whenever(lightningRepo.calculateTotalFeeAtRate(eq("payee"), eq(4_000uL), eq(1uL), eq(listOf(coin))))
             .thenReturn(Result.success(153uL))
 
         assertEquals(
             PaykitSavingsFee.Quote(153uL, listOf(coin.outpoint)),
-            PaykitSavingsFee.quote(lightningRepo, sats = 4_000uL, satsPerVbyte = 1uL),
+            PaykitSavingsFee.quote(lightningRepo, sats = 4_000uL, satsPerVbyte = 1uL, address = "payee"),
         )
     }
 
@@ -42,6 +42,6 @@ class PaykitSavingsFeeTest : BaseUnitTest() {
         )
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(IllegalStateException("stopped")))
 
-        assertNull(PaykitSavingsFee.requote(lightningRepo, plan))
+        assertNull(PaykitSavingsFee.requote(lightningRepo, plan, address = "payee"))
     }
 }

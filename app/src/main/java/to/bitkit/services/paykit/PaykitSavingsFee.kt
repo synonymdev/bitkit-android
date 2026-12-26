@@ -1,34 +1,22 @@
 package to.bitkit.services.paykit
 
-import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.OutPoint
-import to.bitkit.env.Env
 import to.bitkit.repositories.LightningRepo
 
-/** The network fee of a Paykit payment from savings, quoted before the payee's address is known. */
+/** The network fee of a Paykit payment from savings. */
 object PaykitSavingsFee {
     /** A fee and the coins it is for. Coin selection can pick others the next time, for another fee. */
     data class Quote(val feeSats: ULong, val coins: List<OutPoint>?)
 
     /**
-     * A taproot output, as large as any payee output the quote must cover (P2TR and P2WSH weigh the same), one per
-     * network. Never paid: it only sizes the quote.
-     */
-    internal fun placeholderAddress(network: Network): String = when (network) {
-        Network.BITCOIN -> "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
-        Network.TESTNET, Network.SIGNET -> "tb1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq47zagq"
-        Network.REGTEST -> "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
-    }
-
-    /**
-     * The fee of sending [sats] at [satsPerVbyte] from the coins coin selection picks for it, to an output of the
-     * largest payee kind; null when it can't be quoted now.
+     * The fee of sending [sats] to [address] at [satsPerVbyte] from the coins coin selection picks for it; null when it
+     * can't be quoted now.
      */
     suspend fun quote(
         lightningRepo: LightningRepo,
         sats: ULong,
         satsPerVbyte: ULong,
-        address: String = placeholderAddress(Env.network),
+        address: String,
     ): Quote? {
         // Picked here too for a user who picks coins by hand, as the node would pick others for each quote.
         val coins = lightningRepo.determineUtxosToSpend(sats, satsPerVbyte)
@@ -38,16 +26,16 @@ object PaykitSavingsFee {
     }
 
     /**
-     * What the reviewed [plan] costs right before it is paid: what the user saw, from the same coins, while the wallet
-     * still holds them, else a new quote from others. Null when it can't be told now.
+     * What the reviewed [plan] costs right before it is paid to [address]: what the user saw, from the same coins,
+     * while the wallet still holds them, else a new quote. Null when it can't be told now.
      */
-    suspend fun requote(lightningRepo: LightningRepo, plan: PaykitPaymentPlan): Quote? {
+    suspend fun requote(lightningRepo: LightningRepo, plan: PaykitPaymentPlan, address: String): Quote? {
         val shownFee = plan.savingsFeeCapSats ?: return null
         val rate = plan.satsPerVbyte ?: return null
         if (plan.coins != null) {
             val spendable = lightningRepo.listSpendableOutputs().getOrNull() ?: return null
             if (spendable.map { it.outpoint }.containsAll(plan.coins)) return Quote(shownFee, plan.coins)
         }
-        return quote(lightningRepo, plan.amountSats, rate.toULong())
+        return quote(lightningRepo, plan.amountSats, rate.toULong(), address)
     }
 }
