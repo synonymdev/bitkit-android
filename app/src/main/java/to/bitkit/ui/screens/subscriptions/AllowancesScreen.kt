@@ -75,6 +75,7 @@ fun AllowancesScreen(
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
     walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
     viewModel: AllowancesViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -88,6 +89,7 @@ fun AllowancesScreen(
         onClickAllowance = onClickAllowance,
         onClickResume = viewModel::resumeAutomaticPayments,
         walletPausedCard = walletPausedCard,
+        walletUnreached = walletUnreached,
         modifier = modifier
     )
 }
@@ -120,6 +122,7 @@ private fun AllowancesContent(
     modifier: Modifier = Modifier,
     onClickResume: (PaykitPausedAllowances) -> Unit = {},
     walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
@@ -141,6 +144,7 @@ private fun AllowancesContent(
                 testTag = "AllowancesLoading",
                 topPadding = topPadding + 32.dp,
                 walletPausedCard = walletPausedCard,
+                walletUnreached = walletUnreached,
                 modifier = Modifier.fillMaxSize()
             )
             uiState.allowances.isEmpty() -> AllowancesEmptyState(

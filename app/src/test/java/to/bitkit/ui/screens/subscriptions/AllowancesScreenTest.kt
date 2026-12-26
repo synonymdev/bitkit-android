@@ -89,6 +89,7 @@ class AllowancesScreenTest {
     private var isHostShown by mutableStateOf(true)
     private var allowanceClicks = 0
     private var pausedCard by mutableStateOf<(@Composable () -> Unit)?>(null)
+    private var unreached by mutableStateOf<(@Composable () -> Unit)?>(null)
     private lateinit var viewModel: AllowancesViewModel
 
     @Before
@@ -132,6 +133,7 @@ class AllowancesScreenTest {
                                 onClickAdd = {},
                                 onClickAllowance = { allowanceClicks++ },
                                 walletPausedCard = pausedCard,
+                                walletUnreached = unreached,
                                 viewModel = viewModel,
                             )
                         }
@@ -291,6 +293,28 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag("WalletPaused").assertExists()
         composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
         composeRule.onNodeWithTag("AllowancesLoading").assertExists()
+    }
+
+    @Test
+    fun `allowances say when the wallet couldn't open only until they were read`() {
+        var asked = 0
+        entries.value = null
+        composeRule.onNodeWithTag("AllowancesLoading").assertExists()
+
+        unreached = { WalletUnreached(isWorking = false, onClickTryAgain = { asked++ }) }
+        composeRule.onNodeWithTag("AllowancesLoading").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowanceAdd").assertExists()
+        click("WalletUnreachedTryAgain")
+        composeRule.runOnIdle { assertEquals(1, asked) }
+
+        entries.value = listOf(entry("01"))
+        composeRule.onNodeWithTag("AllowanceRow-01").assertExists()
+        composeRule.onNodeWithTag("WalletUnreached").assertDoesNotExist()
+
+        entries.value = emptyList()
+        composeRule.onNodeWithTag("AllowancesEmpty").assertExists()
+        composeRule.onNodeWithTag("WalletUnreached").assertDoesNotExist()
     }
 
     @Test

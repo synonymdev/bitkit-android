@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -22,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
+import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.ButtonSize
@@ -67,13 +69,26 @@ internal fun walletPausedCard(viewModel: WalletPausedViewModel = hiltViewModel()
     return { WalletPausedCard(isWorking = isWorking, onClickUseThisPhone = viewModel::onClickUseThisPhone) }
 }
 
-/** What a tab shows until its list is there: a spinner, below the [walletPausedCard] if there is one. */
+/** What takes the place of a list's spinner while the wallet couldn't open for lack of an answer, or null. */
+@Composable
+internal fun walletUnreached(viewModel: WalletUnreachedViewModel = hiltViewModel()): (@Composable () -> Unit)? {
+    val isUnreached by viewModel.isUnreached.collectAsStateWithLifecycle()
+    val isWorking by viewModel.isWorking.collectAsStateWithLifecycle()
+    if (!isUnreached) return null
+    return { WalletUnreached(isWorking = isWorking, onClickTryAgain = viewModel::onClickTryAgain) }
+}
+
+/**
+ * What a tab shows until its list is there: a spinner, or [walletUnreached] in its place, below the [walletPausedCard]
+ * if there is one.
+ */
 @Composable
 internal fun ListLoading(
     testTag: String,
     topPadding: Dp,
     modifier: Modifier = Modifier,
     walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = modifier.padding(start = 16.dp, top = topPadding, end = 16.dp)) {
         walletPausedCard?.invoke()
@@ -82,9 +97,12 @@ internal fun ListLoading(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .testTag(testTag)
         ) {
-            GradientCircularProgressIndicator(modifier = Modifier.size(24.dp))
+            if (walletUnreached == null) {
+                GradientCircularProgressIndicator(modifier = Modifier.size(24.dp).testTag(testTag))
+            } else {
+                walletUnreached()
+            }
         }
     }
 }
@@ -106,10 +124,45 @@ internal fun WalletPausedCard(isWorking: Boolean, onClickUseThisPhone: () -> Uni
     }
 }
 
+@Composable
+internal fun WalletUnreached(isWorking: Boolean, onClickTryAgain: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .testTag("WalletUnreached")
+    ) {
+        BodyM(
+            text = stringResource(R.string.pubky_auth__identity_unavailable_desc),
+            color = Colors.White64,
+            textAlign = TextAlign.Center,
+        )
+        VerticalSpacer(16.dp)
+        SecondaryButton(
+            text = stringResource(R.string.common__try_again),
+            onClick = onClickTryAgain,
+            isLoading = isWorking,
+            testTag = "WalletUnreachedTryAgain",
+        )
+    }
+}
+
 @Preview
 @Composable
 private fun Preview() {
     AppThemeSurface {
         WalletPausedCard(isWorking = false, onClickUseThisPhone = {})
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun Preview2() {
+    AppThemeSurface {
+        ListLoading(
+            testTag = "",
+            topPadding = 0.dp,
+            walletUnreached = { WalletUnreached(isWorking = false, onClickTryAgain = {}) },
+        )
     }
 }
