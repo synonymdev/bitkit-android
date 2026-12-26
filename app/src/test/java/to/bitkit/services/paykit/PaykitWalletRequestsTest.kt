@@ -5284,6 +5284,23 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // Paykit's records on a restored wallet can be older than the wallet backup.
+    @Test
+    fun `a request restored as paid stays paid while its record doesn't say so`() = runTest {
+        stubSending()
+        val paid = sendCoffee().copy(status = PaykitSentRequest.Status.PAID)
+        val copy = checkNotNull(PaykitBackedUpRequest.of(paid)?.toOrder("backup"))
+        for (status in listOf(PayeeStatus.REQUESTED, PayeeStatus.ACCEPTED, PayeeStatus.PROOF_RECEIVED)) {
+            whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent(status)))
+            orders.save(emptyList())
+            sut.restore(listOf(copy), wallet)
+
+            repeat(2) { followFeedRead() }
+
+            assertEquals(listOf(paid.status), orders.load().map { it.status }, "$status")
+        }
+    }
+
     // Its record reads requested on every phone, though nobody can pay it any more.
     @Test
     fun `a request that ended with its app is canceled after a restore, whichever comes first`() = runTest {
