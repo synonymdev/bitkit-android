@@ -199,6 +199,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     fun send() {
         if (_uiState.value.isSending) return
+        // The ways to be paid as the screen shows them: Send may leave one out, never add one.
+        val shown = _uiState.value.selectedMethods
         // Read again as the request is built: the rate and its age decide which ways are offered and at what price.
         val pricedAt = clock.now()
         _uiState.update {
@@ -206,7 +208,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
         }
         val state = _uiState.value
         val payer = state.payer ?: return
-        if (!state.canSend) return
+        val methods = state.selectedMethods.filter { it in shown }.toImmutableList()
+        if (!state.canSend || methods.isEmpty()) return
         // The user asks for it as the identity signed in now, never as one that signs in meanwhile.
         val signIn = pubkyRepo.signIn.value
         if (sender.isOffline) {
@@ -218,7 +221,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
         _uiState.update { it.copy(isSending = true) }
         sender.start(
             started = started,
-            send = { watch -> sendRequest(state, payer, signIn, pricedAt, watch) },
+            send = { watch -> sendRequest(state, methods, payer, signIn, pricedAt, watch) },
             onQueued = { show(it, started, signIn) },
             onEnd = { result ->
                 result.onSuccess { show(it, started, signIn) }.onFailure {
@@ -257,6 +260,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     private suspend fun sendRequest(
         state: CreatePaymentRequestUiState,
+        methods: ImmutableList<String>,
         payer: String,
         signIn: PubkySignIn?,
         pricedAt: Instant,
@@ -265,13 +269,13 @@ class CreatePaymentRequestViewModel @Inject constructor(
         val note = state.note.trim()
         val now = clock.now()
         val lifetime = state.expiration.duration
-        val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, pricedAt)
+        val price = PaykitRequestPrice.at(state.amount, methods, state.rate, pricedAt)
         return requests.sendRequest(
             payer = payer,
             price = price,
             note = note,
             expiresAtMs = (now + lifetime).toEpochMilliseconds(),
-            endpoints = runSuspendCatching { endpoints(payer, price, note, lifetime, state.selectedMethods) }
+            endpoints = runSuspendCatching { endpoints(payer, price, note, lifetime, methods) }
                 .getOrElse { throw EndpointUnavailableError(it) },
             watch = watch,
             isCurrent = { isCurrent(signIn) },
