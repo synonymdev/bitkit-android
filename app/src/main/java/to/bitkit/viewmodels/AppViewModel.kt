@@ -1698,15 +1698,15 @@ class AppViewModel @Inject constructor(
 
     /**
      * Whether the payment Send shows can't be the Lightning one of [paymentHash]. The hash isn't known here for a
-     * contact's LNURL or swap, so it can be any of them. QuickPay tells its own by its request, [quickPayId].
+     * contact's LNURL or swap, so it can be any of them. QuickPay tells its own by its request, [quickPay].
      */
-    private fun isOfAnotherSend(paymentHash: String, quickPayId: Long?): Boolean {
+    private fun isOfAnotherSend(paymentHash: String, quickPay: QuickPayRequest?): Boolean {
         if (_currentSheet.value !is Sheet.Send) return false
         val send = _sendUiState.value
         val isContactPayment = activeContactPayment != null
         if (isContactPayment && (!isContactPaymentUnderWay || !send.paysOverLightning())) return true
         val shown = send.lightningPaymentHash()
-            ?: return !isContactPayment && (quickPayId == null || quickPayId != _quickPayData.value?.id)
+            ?: return !isContactPayment && (quickPay == null || quickPay.id != _quickPayData.value?.id)
         return !shown.equals(paymentHash, ignoreCase = true)
     }
 
@@ -1762,7 +1762,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
-        val quickPayId = _quickPayData.value?.id
+        val quickPayRequest = _quickPayData.value
         val quickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,
@@ -1772,7 +1772,7 @@ class AppViewModel @Inject constructor(
         refreshPaymentActivity(paymentHash)
         if (!pendingPaymentRepo.isPending(paymentHash)) {
             if (!pendingPaymentRepo.isEndTold(paymentHash, isPaid = true)) {
-                notifyPaymentSentOnLightning(event, quickPayId.takeIf { quickPay.sessionNotified })
+                notifyPaymentSentOnLightning(event, quickPayRequest.takeIf { quickPay.sessionNotified })
             }
             return
         }
@@ -1993,7 +1993,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun notifyPaymentSentOnLightning(
         event: Event.PaymentSuccessful,
-        quickPayId: Long?,
+        quickPay: QuickPayRequest?,
     ): Result<Activity> {
         val paymentHash = event.paymentHash
         // TODO Temporary solution while LDK node doesn't return the sent value in the event
@@ -2011,7 +2011,7 @@ class AppViewModel @Inject constructor(
                     // A payment made for Paykit shows what was paid, as the answer to it does, without the routing fee.
                     sats = (paykitRequests.lightningAmountSats(paymentHash) ?: activity.totalValue()).toLong(),
                 ),
-                isReplaced = isOfAnotherSend(paymentHash, quickPayId),
+                isReplaced = isOfAnotherSend(paymentHash, quickPay),
             )
         }.onFailure {
             Logger.warn("Failed displaying sheet for event: $event", it, context = TAG)
