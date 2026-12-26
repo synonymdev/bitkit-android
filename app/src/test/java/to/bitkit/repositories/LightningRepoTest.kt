@@ -5154,6 +5154,27 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refreshChannelsAndPeers publishes the channels of a node whose start still lists its payments`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(coreService.blocktank).thenReturn(mock())
+        val usable = createChannelDetails().copy(isUsable = true, nextOutboundHtlcLimitMsat = 2_000_000u)
+        whenever(lightningService.channels).thenReturn(listOf(usable))
+        val payments = CompletableDeferred<List<PaymentDetails>?>()
+        whenever(lightningService.listPayments()).doSuspendableAnswer { payments.await() }
+        val start = async { sut.start() }
+        runCurrent()
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertFalse(sut.canSend(1_000u), "The start publishes them only after that")
+
+        sut.refreshChannelsAndPeers()
+
+        assertTrue(sut.canSend(1_000u))
+        payments.complete(emptyList())
+        assertTrue(start.await().isSuccess)
+    }
+
+    @Test
     fun `refreshChannelsAndPeers returns a failure and keeps the last channels when a read fails`() = test {
         val channel = createChannelDetails().copy(isChannelReady = true, isUsable = true)
         whenever(lightningService.channels).thenReturn(listOf(channel))
