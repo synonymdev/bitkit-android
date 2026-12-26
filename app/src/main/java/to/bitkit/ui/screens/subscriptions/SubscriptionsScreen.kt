@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,6 +89,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
@@ -848,6 +850,13 @@ fun SubscriptionSheet(
         }
         leave()
     }
+    CloseUnanswered(
+        awaited = subject.takeIf {
+            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && it in underWay
+        },
+        isUnderWay = { it in viewModel.underWay.value },
+        onClose = leave,
+    )
 
     Box(
         modifier = Modifier
@@ -950,6 +959,21 @@ private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, c
         else -> awaitCancellation()
     }
     wentThrough.first { it == Done(action, Subject.Subscription(route.id)) && closes() }
+}
+
+/**
+ * Closes a sheet that shows [awaited] as under way for [ANSWER_WAIT], as if the user had closed it: Paykit's call takes
+ * 40 seconds and more while its server doesn't answer. The call goes on, and the list shows what it is about as it is.
+ */
+@Composable
+internal fun CloseUnanswered(awaited: Subject?, isUnderWay: (Subject) -> Boolean, onClose: () -> Unit) {
+    val close by rememberUpdatedState(onClose)
+    LaunchedEffect(awaited) {
+        if (awaited == null) return@LaunchedEffect
+        delay(ANSWER_WAIT)
+        // The answer can have come just now.
+        if (isUnderWay(awaited)) close()
+    }
 }
 
 @Composable
@@ -1313,6 +1337,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 /** The string and date behind the row subtitle, or null when it shows the frequency. */
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     isProposalVisible(now) || !isRecurrenceSupported -> null
+    wasNeverSent -> R.string.settings__support__title_unsuccess to null
     hasFailed -> R.string.wallet__payment_request_status_unavailable to null
     runsUntilPaidThrough(now) -> when {
         isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
@@ -1370,6 +1395,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     isProposalVisible(now) -> R.string.subscriptions__pending
+    wasNeverSent -> R.string.settings__support__title_unsuccess
     hasFailed || isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired

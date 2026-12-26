@@ -74,6 +74,47 @@ class PaykitAccountLossTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a signer that stopped can be started again, though nothing is lost, until it signs again`() = test {
+        sut.signerFound(State.Lost(null), sut.version)
+        sut.found(State.None, sut.version)
+        assertEquals(State.None, sut.state.value)
+        assertEquals<State>(State.Lost(null), sut.offered.value)
+        assertFalse(sut.asksUser())
+
+        // A start that failed leaves it as it was.
+        val failed = assertNotNull(sut.begin())
+        assertEquals<State>(failed, sut.offered.value)
+        assertNull(failed.loss)
+        assertTrue(sut.ended(failed, failed.before, hasFailed = true))
+        assertEquals(State.None, sut.state.value)
+        assertEquals<State>(State.Lost(null), sut.offered.value)
+
+        val before = sut.version
+        sut.ended(assertNotNull(sut.begin()), State.None)
+        sut.signerFound(State.Lost(null), before)
+        assertEquals(State.None, sut.offered.value, "It stopped before the start")
+
+        sut.signerFound(State.Lost(null), sut.version)
+        sut.signerFound(State.None, sut.version)
+        assertEquals(State.None, sut.offered.value)
+        assertNull(sut.begin())
+    }
+
+    @Test
+    fun `a lost account is offered before a signer that stopped, which goes with the sign-in too`() {
+        sut.signerFound(State.InRing(null), sut.version)
+        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertNull(sut.begin())
+
+        sut.found(State.Lost(loss), sut.version)
+        assertEquals<State>(State.Lost(loss), sut.offered.value)
+        assertEquals(State.Running(loss), sut.begin())
+
+        sut.reset()
+        assertEquals(State.None, sut.offered.value)
+    }
+
+    @Test
     fun `a sign-in that ends takes the loss with it, also while a start runs`() {
         sut.found(State.Lost(loss), sut.version)
         val begun = assertNotNull(sut.begin())

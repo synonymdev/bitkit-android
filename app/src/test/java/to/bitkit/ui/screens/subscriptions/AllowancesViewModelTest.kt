@@ -13,15 +13,18 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -49,12 +52,14 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitPausedAllowances
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import java.io.IOException
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -62,6 +67,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -333,6 +339,24 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save that finds an earlier allowance tells the sheet of it, and says nothing went wrong`() = test {
+        whenever(walletAllowances.propose(any(), any(), any(), any()))
+            .thenReturn(Result.failure(PaykitAllowanceError.AlreadySet("entry-1")))
+        val wentThrough = wentThrough()
+
+        actions.foundEarlier.test {
+            ToastEventBus.events.test {
+                sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+                runCurrent()
+                expectNoEvents()
+            }
+            assertEquals(PaykitActionsUnderWay.Earlier(Subject.Contact(LEO_KEY), "entry-1"), awaitItem())
+        }
+        assertTrue(wentThrough.isEmpty(), "The limits just picked aren't set")
+        assertTrue(loadedState().underWay.isEmpty())
+    }
+
+    @Test
     fun `an answer refused as another phone goes on with the wallet says so`() = test {
         whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
         whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
@@ -403,23 +427,20 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `a contact gets no second allowance before the first is listed`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         val leo = profile(LEO_KEY, "Leo")
-        // Null while nothing says whether it went out, and else the record of one that Paykit kept.
-        for (record in listOf(null, "entry-1")) {
-            entries.value = emptyList()
-            whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success(record))
-            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
-            sut.onAuthorized()
+        entries.value = emptyList()
+        whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success("entry-1"))
+        sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+        sut.onAuthorized()
 
-            // Also from a sheet opened again, and before it asks for the PIN.
-            sut = createSut()
-            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
-            assertNull(loadedState().authorization)
-            assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
+        // Also from a sheet opened again, and before it asks for the PIN.
+        sut = createSut()
+        sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+        assertNull(loadedState().authorization)
+        assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
 
-            actions.feedWasRead(actions.feedReadBegins())
-            assertTrue(loadedState().underWay.isEmpty())
-        }
-        verify(walletAllowances, times(2)).propose(eq(LEO_KEY), any(), any(), any())
+        actions.feedWasRead(actions.feedReadBegins())
+        assertTrue(loadedState().underWay.isEmpty())
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any(), any())
 
         whenever(walletAllowances.propose(any(), any(), any(), any())).doSuspendableAnswer {
             entries.value = listOf(entry())
@@ -428,6 +449,26 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
         sut.onAuthorized()
         assertTrue(loadedState().underWay.isEmpty(), "It is listed")
+    }
+
+    @Test
+    fun `a new allowance whose sheet was closed is under way in the next one and still tells its error`() = test {
+        val answered = CompletableDeferred<Result<String>>()
+        whenever(walletAllowances.propose(any(), any(), any(), any())).doSuspendableAnswer { answered.await() }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+        sut.viewModelScope.cancel()
+        sut = createSut()
+        val wentThrough = wentThrough()
+        assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
+
+        ToastEventBus.events.test {
+            answered.complete(Result.failure(WalletException.OutcomeUnknown(mock())))
+            runCurrent()
+
+            assertEquals("Not available right now.", awaitItem().description)
+        }
+        assertTrue(loadedState().underWay.isEmpty(), "The user can try again")
+        assertTrue(wentThrough.isEmpty(), "The sheet stays open")
     }
 
     @Test
@@ -492,6 +533,34 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         verify(walletAllowances).resumeAutomaticPayments(shown.allowances)
         assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `a resume that takes long stops showing it and can't be asked for again until its answer`() = test {
+        val shown = pauseOf(PaykitAllowancePause.RESTORED, mock())
+        pause.value = shown
+        for (result in listOf(Result.failure(IOException()), Result.success(Unit))) {
+            clearInvocations(walletAllowances)
+            val answer = CompletableDeferred<Unit>()
+            walletAllowances.stub {
+                onBlocking { resumeAutomaticPayments(any()) } doSuspendableAnswer {
+                    answer.await()
+                    result
+                }
+            }
+
+            sut.resumeAutomaticPayments(shown)
+            advanceTimeBy(ANSWER_WAIT - 1.seconds)
+            assertTrue(loadedState().run { isResuming && !isResumingLong }, "Its button shows it first")
+            advanceTimeBy(1.seconds)
+            assertTrue(loadedState().run { isResuming && isResumingLong })
+            sut.resumeAutomaticPayments(shown)
+            verify(walletAllowances).resumeAutomaticPayments(any())
+
+            answer.complete(Unit)
+            runCurrent()
+            assertFalse(loadedState().run { isResuming || isResumingLong }, "It can be asked for again")
+        }
     }
 
     @Test

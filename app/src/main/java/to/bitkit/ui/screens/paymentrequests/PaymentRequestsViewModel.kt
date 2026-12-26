@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -127,9 +128,10 @@ class PaymentRequestsViewModel @Inject constructor(
             allowances.changes.conflate().collect { receivedPart.load() }
         }
         viewModelScope.launch {
-            // A load started now would wait for the payment to end, so its request changes here.
-            requests.paying.collect { paying ->
-                _uiState.update { it.copy(incoming = it.incoming.withPaying(paying).toImmutableList()) }
+            // A load started now would wait for the payment to end, so its request changes here. So does one that just
+            // expired, as the load can wait for what a payment left under way.
+            merge(requests.paying, requests.changes).collect {
+                _uiState.update { it.copy(incoming = it.incoming.asOfNow().toImmutableList()) }
             }
         }
     }
@@ -196,17 +198,27 @@ class PaymentRequestsViewModel @Inject constructor(
     )
 
     private fun incoming(received: List<PaykitIncomingRequest>, periods: List<PaykitIncomingRequest>) =
-        (received + periods).withPaying(requests.paying.value).toImmutableList()
+        (received + periods).asOfNow().toImmutableList()
 
-    // Paid from the tap on: neither paid again nor dismissed.
-    private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isOpen && it.key in paying) {
-            it.copy(
-                status = PaykitIncomingRequest.Status.BEING_PAID,
-                awaitsAutomaticPayment = requests.isPayingAutomatically(it.key),
-            )
-        } else {
-            it
+    // Paid from the tap on: neither paid again nor dismissed, unless Paykit was never told to pay it. Nor is one that
+    // expired.
+    private fun List<PaykitIncomingRequest>.asOfNow(): List<PaykitIncomingRequest> {
+        val paying = requests.paying.value
+        val nowMs = clock.nowMs()
+        return map {
+            val before = it.statusBeforePayment
+            when {
+                it.isOpen && it.key in paying -> it.copy(
+                    status = PaykitIncomingRequest.Status.BEING_PAID,
+                    awaitsAutomaticPayment = requests.isPayingAutomatically(it.key),
+                    statusBeforePayment = it.status,
+                )
+
+                before != null && it.key !in paying && requests.wasNeverMade(it.key) ->
+                    it.copy(status = before, statusBeforePayment = null).shown(nowMs, isBeingPaid = false)
+
+                else -> it.shown(nowMs, isBeingPaid = false)
+            }
         }
     }
 

@@ -24,4 +24,6 @@ internal val doubtSinceLoss = PriorPaymentDoubt(
         payment = null,
     ),
     unverifiedHistory = false,
+    mayBeMoved = false,
+    claimDeletedByAge = false,
 )

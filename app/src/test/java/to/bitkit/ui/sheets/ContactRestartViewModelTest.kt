@@ -23,6 +23,7 @@ import to.bitkit.R
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAccountLoss.State
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -38,10 +39,13 @@ class ContactRestartViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context> { on { getString(any()) } doAnswer { "${it.getArgument<Int>(0)}" } }
     private val state = MutableStateFlow<State>(State.Lost(LOSS))
-    private val accountLoss = mock<PaykitAccountLoss> { on { state } doReturn state }
+    private val accountLoss = mock<PaykitAccountLoss> { on { offered } doReturn state }
     private val walletService = mock<PaykitWalletService>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
-    private val sut by lazy { ContactRestartViewModel(context, accountLoss, walletService, sharedPubkyClient) }
+    private val paykitAppsRepo = mock<PaykitAppsRepo>()
+    private val sut by lazy {
+        ContactRestartViewModel(context, accountLoss, walletService, sharedPubkyClient, paykitAppsRepo)
+    }
 
     @Test
     fun `the settings offer the start for as long as there is something to start again`() = test {
@@ -79,6 +83,21 @@ class ContactRestartViewModelTest : BaseUnitTest() {
 
         verifyBlocking(walletService, times(2)) { startAccountAgain() }
         assertEquals(listOf(Toast.ToastType.SUCCESS to R.string.other__contact_restart__success), toasts)
+    }
+
+    @Test
+    fun `apps the start left out are disconnected right after it, and nothing is after one that didn't work`() = test {
+        whenever(walletService.startAccountAgain()).thenReturn(false).doSuspendableAnswer {
+            throw PaykitWalletClosedError()
+        }.thenReturn(true)
+
+        repeat(2) { sut.onClickRestart() }
+        testScheduler.runCurrent()
+        verify(paykitAppsRepo, never()).resume()
+
+        sut.onClickRestart()
+        testScheduler.runCurrent()
+        verify(paykitAppsRepo).resume()
     }
 
     @Test

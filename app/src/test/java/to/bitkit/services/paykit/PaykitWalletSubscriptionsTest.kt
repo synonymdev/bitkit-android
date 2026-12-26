@@ -48,6 +48,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -634,6 +635,19 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status, "$error")
             assertEquals(listOf(true).takeIf { isLeft }.orEmpty(), messagesLeft, "$error")
         }
+    }
+
+    @Test
+    fun `a subscription without a record can't be canceled, as it may be on its way, and stays as it was`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        for (order in listOf(created(), created().copy(requestHash = null))) {
+            orders.save(listOf(order))
+
+            assertFailsWith<PaykitRequestsError.UnknownRequest> { sut.cancelSubscription("id") }
+
+            assertEquals(listOf(order), orders.load())
+        }
+        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
     }
 
     @Test
@@ -1231,6 +1245,40 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period in doubt only since the loss is held again if its payment is never made`() = runTest {
+        withDays {
+            nowMs = 1_001
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val subscription = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().single().status)
+
+            whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+            val paying = launch { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
+            runCurrent()
+            assertEquals(setOf(duePeriod().key), sut.paying.value)
+            val lists = mapOf(
+                subscription to PaykitIncomingRequest.Status.HELD,
+                // Paykit was told to pay this one.
+                subscription.copy(periods = listOf(unclear.copy(beingPaidHere = true))) to null,
+                // Nobody pays this one any more.
+                subscription.copy(periodDeadlineS = 1uL) to null,
+            )
+            for ((listed, before) in lists) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(listed))
+                sut.notifyChanged()
+
+                val payment = sut.duePayments().single()
+
+                assertEquals(PaykitIncomingRequest.Status.BEING_PAID, payment.status)
+                assertEquals(before, payment.statusBeforePayment)
+            }
+            paying.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `subscribing to one from before the loss approves no payment that may be made already`() = runTest {
         withDays {
             nowMs = 2 * DAY + 1
@@ -1685,6 +1733,23 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(listOf(false), confirmed, code)
         }
         verify(wallet, never()).payPeriod(any(), any(), any())
+    }
+
+    @Test
+    fun `a period's payment and its review end soon while Paykit's server gives no answer`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+
+        val paid = withTimeout(10.seconds) { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
+        val review = assertFailsWith<PaykitRequestsError> {
+            withTimeout(10.seconds) { sut.destinationsOf(duePeriod()) }
+        }
+
+        assertEquals(PaykitPayResult.Refused("transport_no_answer"), paid.result)
+        assertNull(paid.attempt)
+        assertEquals("transport_no_answer", sut.refusalCode(review))
+        verify(wallet, never()).payPeriod(any(), any(), any())
+        verify(wallet, never()).periodDestinationPreview(any(), any(), any())
     }
 
     @Test
@@ -2422,6 +2487,7 @@ class PaykitWalletSubscriptionsTest {
             billingPeriod = period,
             details = emptyList(),
             paid = true,
+            recordUnread = false,
             mayBePaid = false,
             beingPaidHere = false,
             credited = isCredited,

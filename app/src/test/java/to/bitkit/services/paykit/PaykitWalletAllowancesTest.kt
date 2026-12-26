@@ -65,6 +65,7 @@ class PaykitWalletAllowancesTest {
         private val IDENTITY = ByteArray(32) { 5 }
         private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
         private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+        private val ALREADY_SET = PaykitAllowanceError.AlreadySet(RECORD.toHex())
     }
 
     @get:Rule
@@ -112,6 +113,7 @@ class PaykitWalletAllowancesTest {
                 wasReadWhole = wasReadWhole || readsWhole
             },
             wasReadWhole = { wasReadWhole },
+            onUnlisted = { wasReadWhole = false },
             requestsOf = { requestsOf(it) },
             onStoreChanged = { storeChanges++ },
             onMessageLeft = { messagesLeft += it },
@@ -215,45 +217,122 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `a proposal that may have gone out isn't sent again, and shows once the feed was read`() = runTest {
+    fun `a proposal without an answer fails at once, and the next try finds the one that went out`() = runTest {
         val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        val noAnswer = noAnswer()
+        var reads = 0
         whenever(wallet.allowances()).thenReturn(allowanceList())
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenThrow(WalletException.OutcomeUnknown(mock()))
-        onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(proposed)) }
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        readsWhole = true
+        onReceive = {
+            reads++
+            whenever(wallet.allowances()).thenReturn(allowanceList(proposed))
+        }
 
-        assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes")
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet stays open")
+        assertEquals(0, reads, "Another read would wait as long for the server again")
+        assertEquals(listOf(false), messagesLeft, "The feed isn't read at once either")
 
-        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows that one")
+
+        assertEquals(1, reads)
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
+        assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
+    }
+
+    // The first one came with a regular read. The list has it by the next try, but nothing says that the user looked
+    // at it.
+    @Test
+    fun `a try after one that may have gone out finds that one, also when it is listed and the limits differ`() =
+        runTest {
+            val first = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+            val other = allowance(AllowanceStatus.ACCEPTED).copy(record = ByteArray(8) { 5 })
+            val lower = PaykitWalletAllowances.terms(perPaymentSats = 1_000uL, monthlySats = 10_000uL)
+            val lowerLimits = PaykitAllowanceLimits(perPaymentUsd = 1, monthlyUsd = 10)
+            val seen = listOf(other.record.toHex())
+            readsWhole = true
+            for (error in listOf(noAnswer(), WalletException.Storage(StorageException.Full()))) {
+                clearInvocations(wallet)
+                whenever(wallet.allowances()).thenReturn(allowanceList(other))
+                whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+                assertEquals(error, sut.propose(CONTACT, TERMS, LIMITS, seen).exceptionOrNull())
+
+                whenever(wallet.allowances()).thenReturn(allowanceList(other, first))
+                doReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
+                    .whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+                sut.refresh()
+                val listed = seen + RECORD.toHex()
+                // The second time as after a sheet that was closed before it could show the first one.
+                repeat(2) {
+                    val result = sut.propose(CONTACT, lower, lowerLimits, listed)
+                    assertEquals(ALREADY_SET, result.exceptionOrNull(), "$error")
+                }
+                verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+                sut.onEarlierShown(CONTACT)
+                assertTrue(sut.propose(CONTACT, lower, lowerLimits, listed).isSuccess, "The user wants another: $error")
+                verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+            }
+        }
+
+    @Test
+    fun `a proposal that failed says so before the list is read again, which can wait for another call`() = runTest {
+        val listed = CompletableDeferred<Unit>()
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).doSuspendableAnswer {
+            whenever(wallet.allowances()).doSuspendableAnswer {
+                listed.await()
+                allowanceList(allowance(AllowanceStatus.ACCEPTED))
+            }
+            throw noAnswer()
+        }
+
+        val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
+        runCurrent()
+        assertTrue(proposal.isCompleted, "The user would wait for that call too")
+        assertTrue(proposal.await().isFailure)
+
+        listed.complete(Unit)
+        runCurrent()
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
     }
 
     @Test
-    fun `a proposal that may have gone out isn't sent again when the feed can't be read either`() = runTest {
-        whenever(wallet.allowances()).thenReturn(allowanceList())
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenThrow(WalletException.OutcomeUnknown(mock()))
-        onReceive = { throw WalletException.RetryLater(mock()) }
-
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
-
-        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
-    }
-
-    @Test
-    fun `a proposal Paykit may have kept before the call failed isn't sent again`() = runTest {
-        whenever(wallet.allowances()).thenReturn(allowanceList())
+    fun `a proposal Paykit may have kept is looked for, and fails unless it is there`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
         val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
-        val storeFailed = WalletException.Storage(StorageException.Full())
-        for (error in listOf(WalletException.Recovery(keptBatch), storeFailed)) {
-            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+        val errors = listOf(
+            WalletException.OutcomeUnknown(mock()),
+            WalletException.Recovery(keptBatch),
+            WalletException.Storage(StorageException.Full()),
+        )
+        for (error in errors) {
+            val looks = mapOf<String, suspend () -> Unit>(
+                "there" to { whenever(wallet.allowances()).thenReturn(allowanceList(proposed)) },
+                "not there" to {},
+                "not readable" to { throw WalletException.RetryLater(mock()) },
+            )
+            for ((name, look) in looks) {
+                clearInvocations(wallet)
+                whenever(wallet.allowances()).thenReturn(allowanceList())
+                whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+                wasReadWhole = true
+                readsWhole = true
+                onReceive = look
 
-            assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes: $error")
+                val result = sut.propose(CONTACT, TERMS, LIMITS)
+
+                val expected = if (name == "there") Result.success(RECORD.toHex()) else Result.failure(error)
+                assertEquals(expected, result, "$name: $error")
+                verify(wallet).proposeExecutableAllowance(any(), any(), any())
+            }
         }
 
+        onReceive = {}
         for (error in listOf(WalletException.Recovery(mock()), WalletException.Closed())) {
+            wasReadWhole = true
             whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
-            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing of it is kept: $error")
+            assertEquals(error, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "Nothing of it is kept")
         }
         openWallet = null
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing was sent without a wallet")
@@ -272,7 +351,7 @@ class PaykitWalletAllowancesTest {
             sut.refresh()
             onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(earlier)) }
 
-            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+            assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows it")
 
             assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id }, "The list shows it")
         }
@@ -291,7 +370,7 @@ class PaykitWalletAllowancesTest {
                 failure?.let { throw it }
             }
 
-            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "$failure")
+            assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "$failure")
         }
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
     }
@@ -330,7 +409,7 @@ class PaykitWalletAllowancesTest {
         // As after a save for another contact failed.
         sut.refresh()
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows it")
 
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
     }
@@ -441,6 +520,24 @@ class PaykitWalletAllowancesTest {
         assertTrue(sut.accept(RECORD.toHex()).isSuccess)
 
         assertEquals(setOf("open"), journal.load().manualRequests)
+    }
+
+    @Test
+    fun `accepting an allowance that Paykit has as accepted already is no error`() = runTest {
+        val failure = mock<WalletFailure> { on { code() } doReturn "already_accepted" }
+        whenever(wallet.acceptExecutableAllowance(any(), any())).thenAnswer { throw WalletException.NotSent(failure) }
+        whenever(wallet.acceptAllowance(any())).thenAnswer { throw WalletException.NotSent(failure) }
+        for (view in listOf(allowance(AllowanceStatus.PROPOSED), offer())) {
+            whenever(wallet.allowances()).thenReturn(allowanceList(view))
+            sut.refresh()
+            storeChanges = 0
+
+            assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+
+            assertEquals(1, storeChanges)
+        }
+        verify(wallet).acceptExecutableAllowance(any(), any())
+        verify(wallet).acceptAllowance(any())
     }
 
     @Test
@@ -1023,7 +1120,7 @@ class PaykitWalletAllowancesTest {
 
         val meanwhile = sut.onReading()
         answer.completeExceptionally(WalletException.OutcomeUnknown(mock()))
-        assertTrue(proposal.await().isSuccess)
+        assertTrue(proposal.await().isFailure)
         // What follows a read can run once the next one began, which brings the proposal if it went out.
         val next = sut.onReading()
         for (read in listOf(before, meanwhile)) {
@@ -1343,6 +1440,19 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `no allowance resumes while which ones the user ended can't be read`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        val unreadable = File(folder.root, "allowances.json").apply { writeText("not a state") }
+
+        sut.afterReceive(wallet)
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+
+        assertTrue(unreadable.delete())
+        sut.afterReceive(wallet)
+        verify(wallet).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
     fun `an allowance the user ended isn't taken for a new one with its contact`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
@@ -1420,6 +1530,7 @@ class PaykitWalletAllowancesTest {
                 "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
                 "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
             )
+            readsWhole = true
             val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
             val errors = mapOf(
                 WalletException.OutcomeUnknown(mock()) to true,
@@ -1495,6 +1606,9 @@ class PaykitWalletAllowancesTest {
     }
 
     /** Nothing can be saved any more, as on a full disk. */
+    private fun noAnswer() =
+        WalletException.OutcomeUnknown(mock<WalletFailure> { on { code() } doReturn "transport_no_answer" })
+
     private fun failWrites() = assertTrue(File(folder.root, "allowances.json.tmp").mkdir())
 
     private fun shownPause(): List<PaykitPausedAllowance> = sut.automaticPaymentPause.value?.allowances.orEmpty()
@@ -1516,6 +1630,7 @@ class PaykitWalletAllowancesTest {
         terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL),
         acceptanceCreatedAtMs = null,
         status = status,
+        endNotRecorded = false,
         executorAppId = null,
         consented = consented,
         confirmationNeeded = needsConfirmation,

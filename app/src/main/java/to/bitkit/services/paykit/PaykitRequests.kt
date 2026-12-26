@@ -93,6 +93,8 @@ data class PaykitIncomingRequest(
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
+    /** Those of [attemptedPeriods] that Paykit still lists as open, or that are among [periodsBeforeLoss]. */
+    val openAttemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] in doubt only since the server lost the account, which the user can pay. */
     val periodsBeforeLoss: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
@@ -110,6 +112,8 @@ data class PaykitIncomingRequest(
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
     val isContradictory: Boolean = false,
+    /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
+    val statusBeforePayment: Status? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -224,8 +228,10 @@ data class PaykitIncomingRequest(
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
-            val beingPaid = attempted + request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
-            val unclear = beingPaid + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaidHere = request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
+            val mayBePaid = request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaid = attempted + beingPaidHere
+            val unclear = beingPaid + mayBePaid
             val isCanceled = request.status == RecurringRequestStatus.CANCELLED
             val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
@@ -275,6 +281,9 @@ data class PaykitIncomingRequest(
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
                 attemptedPeriods = open.filterTo(mutableSetOf()) { it in beingPaid },
+                openAttemptedPeriods = open.filterTo(mutableSetOf()) {
+                    !isOver && it in attempted && it !in beingPaidHere && it !in mayBePaid
+                },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,
@@ -371,10 +380,11 @@ data class PaykitIncomingRequest(
     fun beforeLoss(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest =
         copy(status = Status.HELD).shown(nowMs, isBeingPaid)
 
-    private fun shown(nowMs: Long, isBeingPaid: Boolean) = when {
+    /** As it is at [nowMs]: one that can be paid is over once it expired, unless it [isBeingPaid]. */
+    fun shown(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest = when {
         !isPayable -> this
-        isBeingPaid -> copy(status = Status.BEING_PAID)
-        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED)
+        isBeingPaid -> copy(status = Status.BEING_PAID, statusBeforePayment = status)
+        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
         else -> this
     }
 
@@ -418,16 +428,23 @@ data class PaykitIncomingRequest(
      * of an ended one whose record contradicts itself, only those that may have been paid are left.
      */
     fun duePayments(): List<PaykitIncomingRequest> = duePeriods.map {
+        val open = if (status == Status.HELD || status == Status.UNAVAILABLE) status else Status.PAYABLE
         payment(
             of = it,
             status = when {
                 it in attemptedPeriods -> Status.BEING_PAID
                 it in periodsBeforeLoss -> Status.HELD
                 it in unclearPeriods -> Status.MAY_BE_PAID
-                status == Status.HELD || status == Status.UNAVAILABLE -> status
-                else -> Status.PAYABLE
+                else -> open
             },
-        ).copy(isSubscribed = true)
+        ).copy(
+            isSubscribed = true,
+            statusBeforePayment = when {
+                it !in openAttemptedPeriods -> null
+                it in periodsBeforeLoss -> Status.HELD
+                else -> open
+            },
+        )
     }
 
     /** One payment per period paid already, also of a subscription that was canceled since. */
@@ -442,6 +459,7 @@ data class PaykitIncomingRequest(
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
         attemptedPeriods = emptySet(),
+        openAttemptedPeriods = emptySet(),
         periodsBeforeLoss = emptySet(),
         status = status,
     )
@@ -586,9 +604,9 @@ enum class PaykitFeedReadEnd {
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
             return when {
-                // Entries a refused certificate or a missing key holds back aren't in the records either.
-                report.stopped || report.certificateRefused != null -> INCOMPLETE
+                report.stopped -> INCOMPLETE
                 report.more -> MORE
+                // Entries a missing key holds back aren't in the records either.
                 report.recordsUnlisted != null || report.scopeKeysAwaited || keepsBatches(report) -> INCOMPLETE
                 report.hasDeferred() -> DEFERRED
                 else -> COMPLETE
@@ -602,8 +620,7 @@ enum class PaykitFeedReadEnd {
          */
         fun hasAllOwn(report: WalletReceiveReport): Boolean {
             val isAtEnd = !report.stopped && !report.more && !report.accountGone
-            val isListed = report.certificateRefused == null && report.recordsUnlisted == null
-            return isAtEnd && isListed && !keepsBatches(report)
+            return isAtEnd && report.recordsUnlisted == null && !keepsBatches(report)
         }
 
         private fun keepsBatches(report: WalletReceiveReport): Boolean = report.events.map { it.data }
@@ -748,6 +765,9 @@ data class PaykitSentRequest(
 
     /** Whether its send ended, or the app was closed, before anything said that the request went out. */
     val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
+
+    /** Whether it never went out. One Paykit has a record of may have reached the payer though its delivery failed. */
+    val wasNeverSent: Boolean get() = requestHash == null && status == Status.FAILED
 
     /** The request as it went out, which [record] shows. */
     fun linkedTo(record: PayeeRequest) = copy(

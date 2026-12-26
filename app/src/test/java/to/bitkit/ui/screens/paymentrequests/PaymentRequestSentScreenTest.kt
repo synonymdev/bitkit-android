@@ -77,8 +77,9 @@ class PaymentRequestSentScreenTest {
 
         composeRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.FAILED) }
 
-        composeRule.onNodeWithText("Failed To Send", ignoreCase = true).assertExists()
-        composeRule.onNodeWithText("Unavailable").assertExists()
+        composeRule.onNodeWithText("FAILED TO SEND").assertExists()
+        composeRule.onNodeWithText("Failed To Send").assertExists()
+        composeRule.onNodeWithText("Unavailable").assertDoesNotExist()
         composeRule.onNodeWithText("Queued").assertDoesNotExist()
         composeRule.onNodeWithText("Sent").assertDoesNotExist()
         composeRule.onNodeWithTag("PaymentRequestSentCheck").assertDoesNotExist()

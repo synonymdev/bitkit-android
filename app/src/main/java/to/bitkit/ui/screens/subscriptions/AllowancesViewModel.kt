@@ -46,12 +46,14 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Earlier
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitPausedAllowances
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -91,12 +93,16 @@ class AllowancesViewModel @Inject constructor(
     }
 
     private val isResuming = MutableStateFlow(false)
+    private val isResumingLong = MutableStateFlow(false)
     private val failures = MutableStateFlow(0)
     private val authorization = MutableStateFlow<AllowanceAuthorization?>(null)
     private var authorizedAction: (() -> Unit)? = null
 
     /** Tells of an action that went through: the sheet for the same closes then. */
     val wentThrough: SharedFlow<Done> = actions.wentThrough
+
+    /** Tells of the Allowance a contact had already: the sheet for a new one shows it instead. */
+    val foundEarlier: SharedFlow<Earlier> = actions.foundEarlier
 
     private val now: Flow<Instant> = flow {
         while (true) {
@@ -128,23 +134,24 @@ class AllowancesViewModel @Inject constructor(
     val uiState: StateFlow<AllowancesUiState> = combine(
         allowances,
         contactChoices,
-        combine(actions.actions, isResuming, failures, ::Triple),
+        combine(actions.actions, isResuming, isResumingLong, failures, ::Progress),
         authorization,
         combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
             if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
-    ) { allowances, contacts, (underWay, isResuming, failures), authorization, pause ->
+    ) { allowances, contacts, progress, authorization, pause ->
         val listed = allowances ?: persistentListOf()
         AllowancesUiState(
             isLoaded = allowances != null,
             allowances = listed,
             contacts = contacts,
-            underWay = underWay,
-            isResuming = isResuming,
+            underWay = progress.underWay,
+            isResuming = progress.isResuming,
+            isResumingLong = progress.isResumingLong,
             authorization = authorization,
             automaticPaymentPause = pause?.among(listed),
-            failures = failures,
+            failures = progress.failures,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -161,7 +168,7 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    /** Sets a new Allowance beside those the user has [seen], by ID. */
+    /** Sets a new Allowance beside those the user has [seen], by ID, or tells of another one in [foundEarlier]. */
     fun propose(
         contact: PubkyProfile,
         perPaymentUsd: Int,
@@ -177,12 +184,14 @@ class AllowancesViewModel @Inject constructor(
         val subject = Subject.Contact(contact.publicKey)
         authorizeThen(isGated = true, isBusy = { isUnderWay(subject) }) {
             // One sent again before it is listed would let the contact take up to twice the limits.
-            val isListed: (String?) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
+            val isListed: (String) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
             runAction(Action.PROPOSE, subject, isListed) {
                 walletAllowances.propose(contact.publicKey, terms, limits, seen)
             }
         }
     }
+
+    fun onEarlierShown(contact: Subject.Contact) = walletAllowances.onEarlierShown(contact.publicKey)
 
     fun accept(entryId: String) {
         val subject = Subject.Allowance(entryId)
@@ -223,7 +232,7 @@ class AllowancesViewModel @Inject constructor(
         authorization.update { null }
     }
 
-    private fun isUnderWay(subject: Subject): Boolean = subject in actions.actions.value
+    fun isUnderWay(subject: Subject): Boolean = subject in actions.actions.value
 
     /** Whether the Allowances were read and hold none with [entryId] for which [stands]. */
     private fun isGone(entryId: String, stands: (PaykitAllowance) -> Boolean): Boolean =
@@ -259,10 +268,18 @@ class AllowancesViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
-            val result = actions.run(action, subject, { isListed(it) }, onFailed = { toastFailure(it) }) {
+            val result = actions.run(action, subject, { isListed(it) }, onFailed = { onFailed(subject, it) }) {
                 call().getOrThrow()
             }
             if (result?.isSuccess != true) failures.update { it + 1 }
+        }
+    }
+
+    private suspend fun onFailed(subject: Subject, error: Throwable) {
+        if (error is PaykitAllowanceError.AlreadySet && subject is Subject.Contact) {
+            actions.onFoundEarlier(Earlier(subject, error.id))
+        } else {
+            toastFailure(error)
         }
     }
 
@@ -270,9 +287,15 @@ class AllowancesViewModel @Inject constructor(
         if (isResuming.value) return
         isResuming.update { true }
         viewModelScope.launch {
+            val limit = launch {
+                delay(ANSWER_WAIT)
+                isResumingLong.update { true }
+            }
             withContext(NonCancellable) {
                 walletAllowances.resumeAutomaticPayments(paused).onFailure { toastFailure(it) }
             }
+            limit.cancel()
+            isResumingLong.update { false }
             isResuming.update { false }
         }
     }
@@ -421,6 +444,13 @@ class AllowancesViewModel @Inject constructor(
 
     private fun usdValue(sats: ULong): BigDecimal? =
         currencyRepo.convertSatsToFiat(sats.toDisplaySats(), USD).getOrNull()?.value
+
+    private class Progress(
+        val underWay: ImmutableMap<Subject, Action>,
+        val isResuming: Boolean,
+        val isResumingLong: Boolean,
+        val failures: Int,
+    )
 }
 
 @Stable
@@ -430,7 +460,10 @@ data class AllowancesUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     /** The answers and changes that aren't over yet, by what each is about. */
     val underWay: ImmutableMap<Subject, Action> = persistentMapOf(),
+    /** Automatic payments are being resumed, which can't be asked for again meanwhile. */
     val isResuming: Boolean = false,
+    /** Paykit takes long to answer that, so its button no longer shows it. */
+    val isResumingLong: Boolean = false,
     val authorization: AllowanceAuthorization? = null,
     val automaticPaymentPause: PaykitPausedAllowances? = null,
     /** Failed actions so far: a swipe starts over on each. */

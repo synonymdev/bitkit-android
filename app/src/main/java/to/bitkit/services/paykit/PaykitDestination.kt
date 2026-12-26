@@ -83,7 +83,7 @@ val PaymentRefusal.isOnlyBeforeLoss: Boolean
         val doubt = (kind() as? RefusalKind.MayBePaid)?.doubt ?: return false
         val attempts = doubt.restored + doubt.unknown + doubt.orphaned + doubt.pendingAtMethod + doubt.otherAppFailed
         val hasOther = doubt.nextPossiblyDuplicate || doubt.divergent || doubt.afterDistrust || doubt.earlyPin ||
-            doubt.unverifiedHistory
+            doubt.unverifiedHistory || doubt.mayBeMoved || doubt.claimDeletedByAge
         return doubt.beforeLoss != null && attempts.isEmpty() && !hasOther
     }
 

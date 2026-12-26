@@ -7,14 +7,18 @@ import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
@@ -25,6 +29,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
@@ -78,6 +86,27 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
     }
 
     @Test
+    fun `after a failed submission only the stored history tells whether a transfer went out`() = test {
+        val kept = mock<UsdtTransfer> { on { id } doReturn "quote" }
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(service.send("quote", DEADLINE)).thenAnswer { throw UsdtException.NetworkUnavailable() }
+        whenever { wallet.checkRecentExecution("quote") }.doSuspendableAnswer { awaitCancellation() }
+
+        whenever(wallet.history()).thenReturn(listOf(kept))
+        assertFailsWith<UsdtException.NetworkUnavailable> { sendWithin(1.minutes) }
+
+        whenever(wallet.history()).thenReturn(emptyList())
+        assertFailsWith<PaykitRailNotSent> { sendWithin(1.minutes) }
+
+        whenever(wallet.history()).thenAnswer { throw UsdtException.InvalidBackup() }
+        assertFailsWith<UsdtException.NetworkUnavailable> { sendWithin(1.minutes) }
+
+        verify(wallet, never()).checkRecentExecution(any())
+    }
+
+    private suspend fun sendWithin(time: Duration) = withTimeout(time) { sut.send("quote", DEADLINE) {} }
+
+    @Test
     fun `a transfer read for Paykit shows in the wallet as it is then`() = test {
         val pending = transfer(UsdtTransferStatus.PENDING)
         val confirmed = transfer(UsdtTransferStatus.CONFIRMED)
@@ -114,6 +143,25 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
         whenever(service.paymentProof("transfer", BINDING)).thenReturn(signed)
 
         assertEquals(PROOF, sut.proof("transfer", PAYER, PAYEE))
+    }
+
+    @Test
+    fun `a server that limits the requests for a proof is asked again only after a minute`() = test {
+        var now = DEADLINE
+        val clock = object : Clock {
+            override fun now() = now
+        }
+        val sut = PaykitUsdtLiveRail(UsdtRepo(service, mock<CacheStore>(), testDispatcher, clock))
+        whenever(service.paymentProof("transfer", BINDING)).thenAnswer { throw UsdtException.RateLimited() }
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+
+        now += 59.seconds
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+        verify(service, times(1)).paymentProof(any(), any())
+
+        now += 1.seconds
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+        verify(service, times(2)).paymentProof(any(), any())
     }
 
     @Test

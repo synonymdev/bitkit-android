@@ -304,19 +304,29 @@ class SubscriptionsScreenTest {
 
     // It was told to be sent once possible, so nothing else says that it never was.
     @Test
-    fun `a created proposal that never went out stays under expired as unavailable`() {
+    fun `a created proposal that never went out stays under expired as failed to send`() {
         val failed = subscription(RecurrenceUnit.MONTH)
-            .copy(role = PaykitSubscriptionRole.Payee, state = State.REJECTED, isDelivered = false)
-        val declined = failed.copy(id = "declined", isDelivered = true)
+            .copy(role = PaykitSubscriptionRole.Payee, state = State.REJECTED, isDelivered = false, wasNeverSent = true)
+        val declined = failed.copy(id = "declined", isDelivered = true, wasNeverSent = false)
         val sections = subscriptionSections(listOf(failed, declined), now)
 
         assertEquals(listOf(failed), sections.expired)
         assertEquals(emptyList(), sections.created)
-        assertEquals(R.string.wallet__payment_request_status_unavailable, failed.statusRes(now))
-        assertEquals(R.string.wallet__payment_request_status_unavailable to null, failed.rowSubtitleSpec(now))
+        assertEquals(R.string.settings__support__title_unsuccess, failed.statusRes(now))
+        assertEquals(R.string.settings__support__title_unsuccess to null, failed.rowSubtitleSpec(now))
         assertTrue(failed.hasEnded(now))
         assertFalse(failed.shouldShowTiming(now))
         assertFalse(failed.canCancel(now))
+    }
+
+    @Test
+    fun `a created proposal whose delivery failed is unavailable under expired, as it may have reached the payer`() {
+        val failed = subscription(RecurrenceUnit.MONTH)
+            .copy(role = PaykitSubscriptionRole.Payee, state = State.REJECTED, isDelivered = false)
+
+        assertEquals(listOf(failed), subscriptionSections(listOf(failed), now).expired)
+        assertEquals(R.string.wallet__payment_request_status_unavailable, failed.statusRes(now))
+        assertEquals(R.string.wallet__payment_request_status_unavailable to null, failed.rowSubtitleSpec(now))
     }
 
     @Test

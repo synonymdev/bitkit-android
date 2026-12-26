@@ -124,6 +124,8 @@ class UsdtRepo @Inject constructor(
                         seedAnnouncedReceipts = false
                     }
                     _state.update { it.copy(receiveUri = wallet.receiveUri(), transfers = saved) }
+                    // A sync that was cut short can have stored some, and the next one may have to wait.
+                    announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
                         val balance = wallet.balance()
                         _state.update { it.copy(balance = balance, balanceIsStale = false) }
@@ -136,7 +138,8 @@ class UsdtRepo @Inject constructor(
                         _state.update { it.copy(transfers = transfers) }
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
-                    if (history && !isSendPresented) {
+                    // With those from before the refresh, as the block that just confirmed one can be dated after now.
+                    if (history && !isSendPresented && !(saved + _state.value.transfers).hasJustSent()) {
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
@@ -165,6 +168,14 @@ class UsdtRepo @Inject constructor(
         restoreReceiptsSince = null
         announcedReceiptIds.clear()
         seedAnnouncedReceipts = true
+    }
+
+    /**
+     * Whether a payment was made in the last minute. The history sync can take longer than 20 seconds, and until it
+     * ends the payment can't be looked up and gets no proof, also once it is confirmed.
+     */
+    private fun List<UsdtTransfer>.hasJustSent() = any {
+        !it.isIncoming && clock.now().epochSeconds - it.timestamp.toLong() in 0L until 60L
     }
 
     private fun List<UsdtTransfer>.receiptIds() =
@@ -290,10 +301,14 @@ class UsdtRepo @Inject constructor(
         wallet().history().hasPendingSend(recipient)
     }
 
-    /** Transfer [id] as it is now, which the wallet shows from then on too, or null when it never was sent. */
+    /**
+     * Transfer [id] as it is now, which the wallet shows from then on too, or null when it never was sent. While the
+     * servers limit the requests it is as the wallet keeps it.
+     */
     internal suspend fun transfer(id: String): UsdtTransfer? = operation {
         val wallet = wallet()
-        val transfer = wallet.checkRecentExecution(id) ?: wallet.history().firstOrNull { it.id == id }
+        val checked = if (isRateLimited()) null else notingRateLimit { wallet.checkRecentExecution(id) }
+        val transfer = checked ?: wallet.history().firstOrNull { it.id == id }
         _state.update { state ->
             val transfers = state.transfers.map { saved -> transfer?.takeIf { it.id == saved.id } ?: saved }
             state.copy(transfers = transfers.toImmutableList())
@@ -306,13 +321,17 @@ class UsdtRepo @Inject constructor(
     }
 
     internal suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
-        if (clock.now().toEpochMilliseconds() < rateLimitedUntil) throw UsdtException.RateLimited()
-        runSuspendCatching { block(this) }.onFailure {
-            if (it is UsdtException.RateLimited) {
-                rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
-            }
-        }.getOrThrow()
+        if (isRateLimited()) throw UsdtException.RateLimited()
+        notingRateLimit { block(this) }
     }
+
+    private fun isRateLimited() = clock.now().toEpochMilliseconds() < rateLimitedUntil
+
+    private suspend fun <T> notingRateLimit(block: suspend () -> T): T = runSuspendCatching { block() }.onFailure {
+        if (it is UsdtException.RateLimited) {
+            rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+        }
+    }.getOrThrow()
 
     suspend fun wipe(clearCredentials: suspend () -> Unit = {}) = withContext(ioDispatcher) {
         mutex.withLock {

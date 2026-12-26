@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -31,6 +32,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -357,6 +359,93 @@ class UsdtRepoTest : BaseUnitTest() {
         repo.refresh(true, force = true).getOrThrow()
         verify(wallet).syncHistory()
         assertTrue(repo.state.value.historyComplete)
+    }
+
+    @Test
+    fun `history waits while a payment that began during the refresh is pending for less than a minute`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        val sent = outgoing(timestamp = 1_800_000_000uL)
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(sent))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        now += 59.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+        assertEquals(listOf(sent), repo.state.value.transfers)
+
+        now += 1.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+    }
+
+    @Test
+    fun `history syncs beside a pending payment dated after now, as once the clock was set back`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(listOf(outgoing(timestamp = 1_800_000_001uL)))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(outgoing(timestamp = 1_800_000_001uL)))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+
+        now += 1.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+    }
+
+    @Test
+    fun `history waits for a minute after a payment also once it is confirmed`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_010)
+        val clock = object : Clock { override fun now() = now }
+        val sent = outgoing(timestamp = 1_800_000_000uL)
+        // The block that confirms it is dated a second after the phone's time.
+        val confirmed = sent.copy(status = UsdtTransferStatus.CONFIRMED, timestamp = 1_800_000_011uL)
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(listOf(sent))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+        assertEquals(listOf(confirmed), repo.state.value.transfers)
+
+        whenever(wallet.history()).thenReturn(listOf(confirmed))
+        now += 60.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+
+        now += 1.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+        assertTrue(repo.state.value.historyComplete)
+    }
+
+    @Test
+    fun `receipt stored before the history has to wait celebrates once`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        repo.refresh(true, force = true).getOrThrow()
+        assertTrue(repo.state.value.historyComplete)
+
+        val received = incoming("received")
+        val history = listOf(received, outgoing(timestamp = 1_800_000_000uL))
+        whenever(wallet.history()).thenReturn(history)
+        whenever(wallet.refreshTransfers()).thenReturn(history)
+        for (syncs in 1..2) {
+            repo.refresh(true, force = true).getOrThrow()
+            verify(wallet, times(syncs)).syncHistory()
+            assertEquals(listOf(received), repo.state.value.pendingReceipts)
+            now += 60.seconds
+        }
     }
 
     @Test
@@ -735,6 +824,28 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transfer is read from the wallet alone while the servers limit the requests`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        val sent = incoming("sent").copy(isIncoming = false, status = UsdtTransferStatus.PENDING)
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.history()).thenReturn(listOf(sent))
+        whenever(wallet.checkRecentExecution("sent")).thenThrow(UsdtException.RateLimited())
+            .thenReturn(sent.copy(status = UsdtTransferStatus.CONFIRMED))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        assertFailsWith<UsdtException.RateLimited> { repo.transfer("sent") }
+
+        now += 59.seconds
+        assertEquals(sent, repo.transfer("sent"))
+        assertNull(repo.transfer("unsent"))
+        assertTrue(repo.retryTransfer("sent").exceptionOrNull() is UsdtException.RateLimited)
+        verify(wallet, times(1)).checkRecentExecution(any())
+
+        now += 1.seconds
+        assertEquals(UsdtTransferStatus.CONFIRMED, repo.transfer("sent")?.status)
+    }
+
+    @Test
     fun `a pending usdt send to the recipient is found in the history`() {
         fun sent(status: UsdtTransferStatus, recipient: String = "0xabc") =
             incoming("t").copy(isIncoming = false, status = status, recipient = recipient)
@@ -747,6 +858,17 @@ class UsdtRepoTest : BaseUnitTest() {
         assertFalse(listOf(received).hasPendingSend("0xabc"))
         assertFalse(listOf(sent(UsdtTransferStatus.PENDING, recipient = "0xdef")).hasPendingSend("0xabc"))
     }
+
+    private suspend fun stubHistorySync() {
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.balance()).thenReturn(1_000_000uL)
+        whenever(wallet.syncHistory()).thenReturn(true)
+    }
+
+    private fun outgoing(timestamp: ULong) =
+        incoming("sent").copy(isIncoming = false, status = UsdtTransferStatus.PENDING, timestamp = timestamp)
 
     private fun incoming(id: String) = UsdtTransfer(
         sender = null,

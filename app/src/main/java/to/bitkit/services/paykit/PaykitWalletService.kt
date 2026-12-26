@@ -28,6 +28,7 @@ import com.synonym.paykit.WalletStore
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -144,6 +146,7 @@ class PaykitWalletService @Inject constructor(
         private const val FEED_WAIT_SECONDS = 60u
         private const val REMOVED_CODE = "app_removed"
         private const val PAUSED_CODE = "paused"
+        private const val STOPPED_CODE = "stopped"
         private const val ACCOUNT_UNKNOWN_CODE = "dispatch_not_found"
         private const val NO_ANSWER_CODE = "transport_no_answer"
         private const val READ_OWED_CODE = "record_read_owed"
@@ -223,6 +226,10 @@ class PaykitWalletService @Inject constructor(
         fun isPaused(error: Throwable): Boolean =
             error is WalletException.Recovery && error.failure.code() == PAUSED_CODE
 
+        /** Whether [error] is the refusal of a signer that stopped, which no other call gets over. */
+        fun isSignerStopped(error: Throwable): Boolean =
+            error is WalletException.Recovery && error.failure.code() == STOPPED_CODE
+
         /** Whether [error] comes from a refusal of Paykit or this app because another phone goes on with the wallet. */
         fun isFromPause(error: Throwable): Boolean =
             generateSequence(error) { it.cause }.any { it is PaykitRequestsError.WalletPaused || isPaused(it) }
@@ -232,9 +239,12 @@ class PaykitWalletService @Inject constructor(
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
 
         /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
-        fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater ||
-            error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE ||
+        fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
             error is RingApprovalUnanswered || error.isTemporaryBackupFailure()
+
+        /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
+        fun hadNoAnswer(error: Throwable): Boolean =
+            error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
@@ -305,6 +315,7 @@ class PaykitWalletService @Inject constructor(
             WalletNoticeKind.SETTLEMENT_MARKS_CHANGED -> "settlement_marks_changed"
             WalletNoticeKind.SETTLEMENT_CREDITED_TWICE -> "settlement_credited_twice"
             WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE -> "settlement_credited_elsewhere"
+            WalletNoticeKind.DUPLICATE_PAYMENT_PROOF -> "duplicate_payment_proof"
             WalletNoticeKind.DROPPED_MESSAGES_LOST -> "dropped_messages_lost"
             WalletNoticeKind.FLOOR_RAISE_WAITING -> "floor_raise_waiting"
             WalletNoticeKind.STOP_NOT_RECORDED -> "stop_not_recorded"
@@ -321,6 +332,7 @@ class PaykitWalletService @Inject constructor(
             is NoticeSubject.Tag -> "tag"
             is NoticeSubject.RequestedProof -> "requested_proof"
             is NoticeSubject.CreditedElsewhere -> "credited_elsewhere"
+            is NoticeSubject.DuplicateProof -> "duplicate_proof"
             is NoticeSubject.Other -> "other"
         }
 
@@ -1270,11 +1282,13 @@ class PaykitWalletService @Inject constructor(
             if (!PubkyPublicKeyFormat.matches(publicKey, wallet.publicKey)) throw PaykitWalletClosedError()
             val identitySecret = secretKeyHex.fromHex()
             try {
-                block(
-                    PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex)) { path ->
-                        pubkyService.endAppGrants(path, secretKeyHex)
-                    }
-                )
+                notingSigner { note ->
+                    block(
+                        PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex), note) { path ->
+                            pubkyService.endAppGrants(path, secretKeyHex)
+                        }
+                    )
+                }
             } catch (error: WalletException.NotSigner) {
                 key.ringPubky?.let { noteSignedElsewhere(it) }
                 throw error
@@ -1283,6 +1297,25 @@ class PaykitWalletService @Inject constructor(
             }
         }
     }.await()
+
+    // Notes whether the signer stopped. It signs again only once the user starts the account again, though the wallet
+    // itself goes on. That it does sign only its periodic work tells, as some calls work for a stopped one too. Any
+    // other failure, as without a connection, tells nothing of it.
+    private suspend fun <T> notingSigner(call: suspend (note: (WalletException?) -> Unit) -> T): T {
+        val lossVersion = accountLoss.version
+        val note: (WalletException?) -> Unit = { error ->
+            when {
+                error == null || error is WalletException.NotSigner -> accountLoss.signerFound(State.None, lossVersion)
+                isSignerStopped(error) -> accountLoss.signerFound(lossState(null), lossVersion)
+            }
+        }
+        return try {
+            call(note)
+        } catch (error: WalletException) {
+            note(error)
+            throw error
+        }
+    }
 
     /**
      * Restores the signer of [wallet]'s identity after a call failed with [WalletException.SignerRestoreRequired],
@@ -1294,8 +1327,10 @@ class PaykitWalletService @Inject constructor(
         wallet.run { host ->
             if (isPaused.value) throw WalletException.SignerRestoreRequired()
             withOwnKey(wallet.publicKey) { identity, identitySecret ->
-                enrollmentFlow(host, store).repairSigner(identity, identitySecret, ::allowSignerRestore) {
-                    mayRestoreSigner { openSigningWallet === wallet }
+                notingSigner {
+                    enrollmentFlow(host, store).repairSigner(identity, identitySecret, ::allowSignerRestore) {
+                        mayRestoreSigner { openSigningWallet === wallet }
+                    }
                 }
             } ?: throw WalletException.SignerRestoreRequired()
         }
@@ -1303,10 +1338,11 @@ class PaykitWalletService @Inject constructor(
     }.await()
 
     /**
-     * Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start
-     * that had begun when it is asked for the same loss again, so one that failed is made again as it was. It runs to
-     * its end without its caller too. False without one to begin, as while another one runs, and for one that ended
-     * after the user signed out, wiped the wallet or turned Paykit off, or after another phone went on with the wallet.
+     * Starts the account again at its server, which lost it, or for this device's signer, which stopped. Only the
+     * user's tap calls it. Paykit goes on with a start that had begun when it is asked for the same loss again, so one
+     * that failed is made again as it was. It runs to its end without its caller too. False without one to begin, as
+     * while another one runs, and for one that ended after the user signed out, wiped the wallet or turned Paykit off,
+     * or after another phone went on with the wallet.
      */
     suspend fun startAccountAgain(): Boolean {
         val begun = accountLoss.begin() ?: return false
@@ -1320,12 +1356,17 @@ class PaykitWalletService @Inject constructor(
             }.onFailure {
                 Logger.warn("Failed to start the Paykit account again: '${describe(it)}'", context = TAG)
             }
-            val end = start.fold({ State.None }) {
-                if (isManagedElsewhere(it)) State.InRing(begun.loss) else State.Lost(begun.loss)
+            val error = start.exceptionOrNull()
+            val hasFailed = error != null && !isManagedElsewhere(error)
+            val end = when {
+                error == null -> State.None
+                hasFailed -> begun.before
+                else -> State.InRing(begun.loss)
             }
             // What ends the identity's use of Paykit forgets the loss as it begins. Another phone that goes on with the
             // wallet makes this one forget it only once the wallet stands still.
-            val isCurrent = accountLoss.ended(begun, end) && identityEnds.get() == endsBefore && !isPaused.value
+            val isCurrent = accountLoss.ended(begun, end, hasFailed) &&
+                identityEnds.get() == endsBefore && !isPaused.value
             // It tells how the account stands, also after a start whose answer was lost.
             feedReads.trySend(Unit)
             if (!isCurrent) return@async false
@@ -2092,6 +2133,8 @@ class PaykitWalletService @Inject constructor(
         // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
         allowances.get().awaitLimits()
         feed?.join()
+        // A payment can have left a read behind, which notes what it brought: soon over, as the wallet answers no more.
+        requests.get().awaitReadToPay()
         endingWallet = null
         return hasLeft
     }
@@ -2197,20 +2240,25 @@ class PaykitWalletService @Inject constructor(
         )
     }
 
-    /** The payment method of the wallet opened next, which lets that one pay until a stop. */
+    /**
+     * The payment method of the wallet opened next, which lets that one pay until a stop. [usdt] follows the build: the
+     * user's USDT setting is checked when paying, so a toggle never reopens it.
+     */
     @VisibleForTesting
-    internal fun paymentMethod(): PaykitWalletPaymentMethod {
+    internal fun paymentMethod(
+        usdt: PaykitUsdtRail? = usdtRail.get().takeIf { Env.isUsdtEnabled },
+    ): PaykitWalletPaymentMethod {
         val closesBefore = closes.get()
         return PaykitWalletPaymentMethod(
             rails = rails.get(),
-            // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
-            usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
+            usdt = usdt,
             journal = requests.get().journal,
             scope = scope,
             isUsdtEnabled = requests.get().isUsdtEnabled,
-            onUsdtReceived = { attemptId, payer, received ->
+            onUsdtReceived = { attemptId, proof, received ->
                 attemptId?.let { requests.get().onUsdtReceived(it, received) }
-                PubkyPublicKeyFormat.fromBytes(payer)?.let { usdtContacts.get().set(received.transfer, it) }
+                PubkyPublicKeyFormat.fromBytes(proof.payer)
+                    ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
             isWalletOpen = { closes.get() == closesBefore },
@@ -2457,8 +2505,10 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun restoreSigner(wallet: NativeWallet, publicKey: String, host: WalletHost) {
         withOwnKey(publicKey) { identity, identitySecret ->
-            enrollmentFlow(host, store).restoreMissingSigner(identity, identitySecret, ::allowSignerRestore) {
-                mayRestoreSigner { nativeWallet === wallet }
+            notingSigner {
+                enrollmentFlow(host, store).restoreMissingSigner(identity, identitySecret, ::allowSignerRestore) {
+                    mayRestoreSigner { nativeWallet === wallet }
+                }
             }
         }
     }
@@ -2529,6 +2579,11 @@ class PaykitWalletService @Inject constructor(
             pubkyRepo.get().awaitRingAdoption()
             launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
+                reads.filterNotNull().filter { it.isAtEnd }.collect {
+                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, it) }
+                }
+            }
+            launch {
                 besideFeed(wallet, "follow whether public endpoints are shared") {
                     publicEndpoints.get().followSharing(wallet)
                 }
@@ -2595,13 +2650,28 @@ class PaykitWalletService @Inject constructor(
             besideFeed(wallet, "reconcile a new Paykit app") {
                 isOwed = unreconciledEnrollment(wallet) != null
                 if (!isOwed) return@besideFeed
-                followedRead.first { it >= read.number }
-                letListsBeRead(wallet)
-                storeBackups.awaitPayScreenClosed()
-                requests.get().paymentNews.first { !it.isPaying }
+                awaitIdle(wallet, read)
                 reconciling.withLock { if (unreconciledEnrollment(wallet) != null) reconcile(wallet, read) }
             }
         }
+    }
+
+    // Until nobody waits for the wallet any more, neither the lists after [read] nor a payment.
+    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead) {
+        followedRead.first { it >= read.number }
+        letListsBeRead(wallet)
+        storeBackups.awaitPayScreenClosed()
+        requests.get().paymentNews.first { !it.isPaying }
+    }
+
+    /**
+     * Keeps what the wallet knows of the records of old payments at the user's homeserver current, after a [read] that
+     * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
+     */
+    private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
+        do {
+            awaitIdle(wallet, read)
+        } while (wallet.updateHistory())
     }
 
     /**
@@ -2705,6 +2775,30 @@ class PaykitWalletService @Inject constructor(
             if (isRemoved(it)) feedReads.trySend(Unit)
         }
     }
+
+    /**
+     * Returns once the proof of a USDT payment just made went out, for an app that left the screen before the network
+     * confirmed it. At once without such a payment, and when the wallet closes, stands still or its sign-in ends. It
+     * only waits: the lookups and resumes beside the feed settle the payment.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun finishRecentPayments() = withContext(ioDispatcher) {
+        val open = openToken.value to signInId.value
+        val wallet = payingWallet ?: return@withContext
+        combine(openToken, signInId, isPaused) { token, signIn, isPaused -> token to signIn == open && !isPaused }
+            .distinctUntilChanged()
+            .mapLatest { isOpen -> if (isOpen) sendRecentProofs(wallet) }
+            .first()
+    }
+
+    private suspend fun sendRecentProofs(wallet: NativeWallet) =
+        besideFeed(wallet, "send the proof of a payment just made") {
+            if (!requests.get().hasRecentUsdt()) return@besideFeed
+            sendQueued()
+            requests.get().awaitRecentUsdt(wallet)
+            // It also waits for what a pass is sending.
+            flush(wallet)
+        }
 
     // While the node is off the payment method can tell nothing, so the resumes start anew each time it runs. Only a
     // payment Paykit still has open doesn't wait for that: it can finish some without the method, and until then it
@@ -2868,11 +2962,17 @@ class PaykitWalletService @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) startIfInUse()
     }
 
-    /** Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing. */
-    private suspend fun <T> settling(call: suspend () -> T): T = try {
-        call()
-    } finally {
-        requests.get().expireReads()
+    /**
+     * Runs a [call] that settles payments. It can change what is listed, also when it fails or tells nothing, unless it
+     * answers that it had nothing to do, see [hadNothing].
+     */
+    private suspend fun <T> settling(hadNothing: (T) -> Boolean = { false }, call: suspend () -> T): T {
+        var mayHaveChanged = true
+        return try {
+            call().also { mayHaveChanged = !hadNothing(it) }
+        } finally {
+            if (mayHaveChanged) requests.get().expireReads()
+        }
     }
 
     /**
@@ -2916,12 +3016,16 @@ class PaykitWalletService @Inject constructor(
     /**
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
      * Where nothing was restored it is done at once. An account that started again needs it anew, at its new
-     * [generation]. Null once it was done before, while the account is lost, and when it failed.
+     * [generation]. Paykit is asked after every read, also once it was done: a payment record whose key comes later is
+     * reconciled only then. An answer without anything in it changes nothing any more. Null while the account is lost,
+     * and when it failed.
      */
     private suspend fun finishReconciliation(wallet: NativeWallet, generation: ULong): ReconciliationFinish? {
-        if (isReconciled(wallet) || accountLoss.state.value != State.None) return null
+        if (accountLoss.state.value != State.None) return null
+        val wasReconciled = isReconciled(wallet)
         return runSuspendCatching {
-            val finish = settling { wallet.finishReconciliation() }
+            val finish = settling({ wasReconciled && it.hadNothing }) { wallet.finishReconciliation() }
+            if (wasReconciled && finish.hadNothing) return@runSuspendCatching finish
             when (finish) {
                 is ReconciliationFinish.Done -> {
                     requests.get().onReconciled()
@@ -3032,6 +3136,8 @@ class PaykitWalletService @Inject constructor(
         // A read that began before the account started again accounts for nothing after it. The next one does.
         val isCurrent = accountLoss.version == lossVersion
         val reconciliation = if (isCurrent) finishReconciliation(wallet, report.generation) else null
+        // What it reconciled can leave messages to send, also when it isn't done or failed.
+        val mayHaveSettled = !wasReconciled || isCurrent && reconciliation?.hadNothing != true
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
@@ -3046,7 +3152,7 @@ class PaykitWalletService @Inject constructor(
         val isRead = isListed && (report.stopped || !report.more)
         val read = FeedRead(number, end, isListed, isRead, isAtEnd, hasAllOwn, wholeRead, report.generation, gone)
         wasRead(read)
-        passes.onRead(report, mayHaveSettled = !wasReconciled)
+        passes.onRead(report, mayHaveSettled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
@@ -3188,3 +3294,7 @@ class PaykitNotTakenBack : AppError("Paykit is still paused on this phone")
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")
+
+/** Whether Paykit had nothing to reconcile. */
+private val ReconciliationFinish.hadNothing: Boolean
+    get() = this is ReconciliationFinish.Done && report == null
