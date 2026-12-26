@@ -1279,6 +1279,11 @@ class PaykitWalletRequests internal constructor(
     private fun readToPayOf(wallet: NativeWallet): Deferred<Result<PaykitFeedReadEnd>>? =
         synchronized(readToPayLock) { readToPay?.takeIf { it.wallet === wallet && it.end.isActive }?.end }
 
+    /** Waits until the read a payment by hand began is over, also one left behind. */
+    suspend fun awaitReadToPay() {
+        synchronized(readToPayLock) { readToPay }?.end?.join()
+    }
+
     // A request its payee cancelled meanwhile is then not paid.
     private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Result<PaykitFeedReadEnd> {
         val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
@@ -1483,6 +1488,7 @@ class PaykitWalletRequests internal constructor(
             sentOut.clear()
             failedAttempts.clear()
         }
+        synchronized(payingLock) { neverMade.clear() }
         synchronized(keptEndsLock) {
             keptEnds = emptySet()
             keptCancels = emptySet()

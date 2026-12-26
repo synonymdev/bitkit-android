@@ -742,6 +742,43 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a read left behind by a payment can be waited for until all it brought is noted`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        sut.awaitReadToPay()
+        val answer = CompletableDeferred<WalletReceiveReport>()
+        val outcomes = CompletableDeferred<List<PaymentOutcome>>()
+        val report = receiveReport()
+        whenever(wallet.receive()).doSuspendableAnswer { answer.await() }
+        whenever(wallet.paymentOutcomes()).doSuspendableAnswer { outcomes.await() }
+        assertEquals(unanswered, sut.pay(RequestId(PAYER_BYTES, HASH), byHand))
+
+        val wait = launch { sut.awaitReadToPay() }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+        answer.complete(report)
+        runCurrent()
+        assertEquals(listOf(wallet to report), storeReads)
+        assertFalse(wait.isCompleted, "its outcomes are still read")
+
+        outcomes.complete(emptyList())
+        runCurrent()
+        assertTrue(wait.isCompleted)
+    }
+
+    @Test
+    fun `another store knows nothing of a payment that was never made`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        assertEquals(unanswered, sut.pay(id, byHand))
+        assertTrue(sut.wasNeverMade(PaykitIncomingRequest.key(id)))
+
+        sut.forgetPayments()
+
+        assertFalse(sut.wasNeverMade(PaykitIncomingRequest.key(id)))
+    }
+
+    @Test
     fun `a wallet was read whole once a read brought all it did itself, until it closes or opens again`() =
         runTest {
             for (report in listOf(
