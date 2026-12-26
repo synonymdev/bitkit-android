@@ -37,6 +37,9 @@ fun LnurlPayData.supportPaymentRequest(): String = "LNURL: $uri"
 fun LnurlWithdrawData.minWithdrawableSat(): ULong = msatCeilOf(minWithdrawable ?: 0u)
 fun LnurlWithdrawData.maxWithdrawableSat(): ULong = msatFloorOf(maxWithdrawable)
 
+/** True when only one amount in whole sats can be received: a fixed one, or a range that rounds to it. */
+fun LnurlWithdrawData.hasOneAmount(): Boolean = minWithdrawableSat() >= maxWithdrawableSat()
+
 /**
  * True when the LNURL-withdraw endpoint specifies a single exact amount,
  * including the sub-sat edge case where rounding causes `min > max` in whole sats.

@@ -130,6 +130,7 @@ import to.bitkit.ext.debitSat
 import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
 import to.bitkit.ext.isPaykitError
@@ -7379,7 +7380,7 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        if (isFixed || minWithdrawable == maxWithdrawable) {
+        if (data.hasOneAmount()) {
             delay(TRANSITION_SCREEN_MS)
             navigateToSendRoute(
                 fromMainScanner,
@@ -7573,6 +7574,7 @@ class AppViewModel @Inject constructor(
 
     private fun resetAmountInput() {
         _sendUiState.update { state ->
+            if (!state.isAmountEditable) return@update state
             state.copy(
                 amount = 0u,
                 isAmountInputValid = false,
@@ -12069,7 +12071,7 @@ data class SendUiState(
     private val fixedLnurlAmount: ULong?
         get() = when (lnurl) {
             is LnurlParams.LnurlPay -> lnurl.data.takeIf { paykitRoute == null && it.isFixedAmount() }?.minSendableSat()
-            is LnurlParams.LnurlWithdraw -> lnurl.data.takeIf { it.isFixedAmount() }?.minWithdrawableSat()
+            is LnurlParams.LnurlWithdraw -> lnurl.data.takeIf { it.hasOneAmount() }?.minWithdrawableSat()
             null -> null
         }
 
