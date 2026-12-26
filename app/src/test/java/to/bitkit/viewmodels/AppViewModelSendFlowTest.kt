@@ -12340,7 +12340,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a fixed LNURL reviewed at another amount fetches no invoice`() = test {
         val data = LnurlPayData(
-            "lnurl1fixedreview", "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null,
+            uri = "lnurl1fixedreview",
+            callback = "https://example.com/callback",
+            minSendable = 1_000_000uL,
+            maxSendable = 1_000_000uL,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
         )
         whenever(context.getString(any())).thenReturn("text")
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
