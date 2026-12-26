@@ -447,8 +447,9 @@ class PaykitWalletAllowances internal constructor(
                 noteTry(key, wallet) { open }
                 throw it
             }
-            // After no answer a read would wait as long for the server again, so the next try makes it.
-            if (PaykitWalletService.hadNoAnswer(it)) throw it
+            // After no answer a read would wait as long for the server again, and a closed wallet reads nothing, so the
+            // next try makes it.
+            if (PaykitWalletService.hadNoAnswer(it) || it is WalletException.Closed) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
             // Any other one leaves open whether this one went out.
@@ -527,9 +528,10 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * Whether a call that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the
-     * call there. A closed wallet never began it: it finishes the one under way before it closes.
+     * call there, nor how far one got that its closing wallet cut off.
      */
-    private fun mayGoOut(error: Throwable): Boolean = error.leavesMessage() || error is WalletException.Storage
+    private fun mayGoOut(error: Throwable): Boolean =
+        error.leavesMessage() || error is WalletException.Storage || error is WalletException.Closed
 
     /**
      * An Allowance for the contact with [publicKey] that this wallet proposed before and that isn't among those the
@@ -608,8 +610,7 @@ class PaykitWalletAllowances internal constructor(
         keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
         onEnding(id)
         runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
-            // One that a closing wallet didn't begin is made again too.
-            if (mayGoOut(error) || error is WalletException.Closed) return@onFailure
+            if (mayGoOut(error)) return@onFailure
             keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
         }.getOrThrow()
         // Paykit can have kept it, and sends it with the next read of the feed.
