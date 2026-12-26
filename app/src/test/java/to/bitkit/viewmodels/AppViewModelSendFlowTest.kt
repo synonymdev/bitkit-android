@@ -12304,6 +12304,65 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fixed LNURL is paid at the amount its review shows`() = test {
+        val lnurl = "lnurl1fixedamount"
+        val data =
+            LnurlPayData(lnurl, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val decided = CompletableDeferred<Unit>()
+        enableQuickPay()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .thenReturn(Result.success(lightningInvoice("lnbcrt1fixedamount", 1_000u)))
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("paid"))
+        whenever { quickPayRepo.canApply(any<ULong>()) }.doSuspendableAnswer {
+            decided.await()
+            Result.success(false)
+        }
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        advanceUntilIdle()
+        sut.onScanResult(lnurl)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountChange(10u))
+        advanceUntilIdle()
+        decided.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        val reviewedMsats = sut.sendUiState.value.amount * 1_000uL
+        confirmCurrentPayment()
+        verify(lightningRepo).fetchLnurlInvoice(any(), eq(reviewedMsats), anyOrNull())
+        verify(lightningRepo).payInvoice(eq("lnbcrt1fixedamount"), anyOrNull(), anyOrNull(), any())
+        assertEquals(1_000_000uL, reviewedMsats)
+    }
+
+    @Test
+    fun `a fixed LNURL reviewed at another amount fetches no invoice`() = test {
+        val data = LnurlPayData(
+            "lnurl1fixedreview", "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null,
+        )
+        whenever(context.getString(any())).thenReturn("text")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("No invoice")))
+        for (amount in listOf(10uL, 1_000uL)) {
+            setSendState(
+                SendUiState(
+                    amount = amount,
+                    isAmountInputValid = true,
+                    payMethod = SendMethod.LIGHTNING,
+                    lnurl = LnurlParams.LnurlPay(data),
+                ),
+            )
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            verify(lightningRepo, times(if (amount == 1_000uL) 1 else 0)).fetchLnurlInvoice(any(), any(), anyOrNull())
+        }
+    }
+
+    @Test
     fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
