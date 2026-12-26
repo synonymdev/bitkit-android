@@ -7241,6 +7241,9 @@ class AppViewModel @Inject constructor(
 
     fun resetQuickPay() = _quickPayData.update { null }
 
+    /** Makes a failed QuickPay a request of its own again, which gets a new payment. */
+    fun retryQuickPay() = _quickPayData.update { it?.copy(id = UUID.randomUUID().toString()) }
+
     /**
      * Starts an empty send for the Send sheet on screen. The same sheet built anew with its activity, as after a change
      * of the font size, keeps the send it shows. False when no send can start now.
