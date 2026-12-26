@@ -2303,13 +2303,46 @@ class TrezorRepoTest : BaseUnitTest() {
         assertNull(sut.state.value.connected)
         verify(trezorTransport).disconnectDevice("/other")
 
-        // The disconnect is still running in bitkit-core and would cancel a connect that reaches it now
-        val newer = async { sut.connectKnownDevice(otherDeviceId) }
-        runCurrent()
-        verify(trezorService, times(1)).connect(eq(otherDeviceId), any())
+        // The time that ran out is not waited again, and the late end of the disconnect leaves the new session alone
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
         disconnected.complete(Unit)
-        assertTrue(newer.await().isSuccess)
-        verify(trezorService, times(2)).connect(eq(otherDeviceId), any())
+        runCurrent()
+        assertNotNull(sut.state.value.connected)
+        verify(trezorTransport, times(1)).disconnectDevice("/other")
+    }
+
+    @Test(timeout = 30_000)
+    fun `connect that waits for a disconnect should start after the transport is closed and the state reset`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
+        val disconnect = launch { sut.disconnect() }
+        disconnecting.await()
+        val waiting = async { sut.connectKnownDevice(otherDeviceId) }
+        runCurrent()
+
+        disconnected.complete(Unit)
+        disconnect.join()
+
+        assertTrue(waiting.await().isSuccess)
+        inOrder(trezorService, trezorTransport) {
+            verify(trezorService).connect(eq(otherDeviceId), any())
+            verify(trezorTransport).disconnectDevice("/other")
+            verify(trezorService).connect(eq(otherDeviceId), any())
+        }
         assertNotNull(sut.state.value.connected)
     }
 
