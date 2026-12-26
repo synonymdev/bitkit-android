@@ -5693,7 +5693,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `whom the user blocked is told without asking a server, after an enrollment once its feed was read whole`() =
+    fun `whom the user blocked is told at once, after an enrollment only with a whole read and the server's list`() =
         feedTest {
             val service = createSut(StandardTestDispatcher(testScheduler))
             assertNull(service.blockedPeers())
@@ -5701,29 +5701,67 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
             stubReads(wallet) { reports.receive() }
             whenever(wallet.resumePayments()).thenReturn(emptyList())
-            whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
             whenever(wallet.blockedCounterparties()).thenReturn(listOf(BOB_BYTES.copyOf()))
             service.runWallet(wallet)
             assertEquals(setOf(BOB), service.blockedPeers(), "An app read before knows it at once, also offline")
 
-            var saved = Json.encodeToString(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
-            whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
-            whenever { keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
-                .thenAnswer { saved = it.getArgument(1) }
-            assertNull(service.blockedPeers())
-
-            for (part in listOf(report(more = true), report(recordsUnlisted = "retry"))) {
-                reports.send(part)
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            suspend fun read(report: WalletReceiveReport) {
+                reports.send(report)
                 advanceTimeBy(5.seconds)
+            }
+            val unfinished = listOf(
+                report(more = true),
+                report(recordsUnlisted = "retry"),
+                report(certificateRefused = mock()),
+            )
+            for (part in unfinished) {
+                read(part)
                 assertNull(service.blockedPeers())
             }
-            reports.send(report())
-            advanceTimeBy(5.seconds)
-
-            assertEquals(setOf(BOB), service.blockedPeers())
-            assertFalse(Json.decodeFromString<PaykitEnrollmentState>(saved).isEnrolledUnread)
             verifyBlocking(wallet, never()) { allowList() }
+
+            // The wallet's own list is empty then, whomever the user blocked. Keys can take weeks to come.
+            whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+            read(report(scopeKeysAwaited = true))
+            assertNull(service.blockedPeers())
+            assertEquals(true, savedEnrollment()?.isEnrolledUnread)
+
+            whenever(wallet.allowList()).thenAnswer { allowList() }
+            clearInvocations(requests)
+            read(report(scopeKeysAwaited = true))
+            assertEquals(setOf(BOB), service.blockedPeers())
+            assertEquals(false, savedEnrollment()?.isEnrolledUnread)
+            verify(requests).notifyChanged()
+
+            read(report())
+            verifyBlocking(wallet, times(2)) { allowList() }
         }
+
+    @Test
+    fun `nothing a new app's first read brought waits for the list of whom the user blocked`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val reads = ArrayDeque(listOf(report(), report()))
+        stubReads(wallet, reads)
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        val list = CompletableDeferred<AllowList>()
+        whenever(wallet.allowList()).doSuspendableAnswer { list.await() }
+
+        service.runWallet(wallet)
+        advanceTimeBy(30.seconds)
+
+        verifyBlocking(wallet) { allowList() }
+        verifyBlocking(wallet, times(3)) { receive() }
+        verifyBlocking(wallet) { resumePayments() }
+        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
+        assertEquals(true, savedEnrollment()?.isEnrolledUnread)
+
+        list.complete(allowList())
+        advanceTimeBy(5.seconds)
+        assertEquals(false, savedEnrollment()?.isEnrolledUnread)
+    }
 
     @Test
     fun `an app whose sign-in ring ends while its first whole read is saved stays out`() = feedTest {
@@ -5736,10 +5774,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubReads(wallet) { report().also { isRead = true } }
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
-        // What the save asks between reading the marker and writing it.
-        whenever(wallet.appId()).doSuspendableAnswer {
+        // What is asked between reading the marker and writing it.
+        whenever(wallet.allowList()).doSuspendableAnswer {
             if (isRead && savedEnrollment()?.isRemoved == false) service.onSignInRevoked(RING_PUBKY)
-            byteArrayOf(1, 2)
+            allowList()
         }
 
         service.runWallet(wallet)
