@@ -692,8 +692,8 @@ data class PaykitSentRequest(
 
         /**
          * The one-time request this wallet sent as Paykit's [record] has it, for a wallet that lost its own order of
-         * it, as at a restore. Null for one Bitkit doesn't make: without its own endpoints, or for a price it can't
-         * show.
+         * it, as at a restore. Null for one Bitkit doesn't make: without its own endpoints, for a price it can't show,
+         * or with a payment deadline that Bitkit wouldn't give it, by which Paykit then judges its payments.
          */
         fun ofOwn(record: PayeeRequest): PaykitSentRequest? {
             val order = ofService(record)?.takeIf { !record.recurring && record.label == null } ?: return null
@@ -701,6 +701,7 @@ data class PaykitSentRequest(
             val rates = (record.conversion as? RequestConversion.Fixed)?.rates.orEmpty()
             // Without a price in bitcoin any payment to its address or invoice would count as all of it.
             if (order.sats == 0uL && (order.address ?: order.invoice) != null) return null
+            if ((record.destination as? RequestDestination.Endpoints)?.endpoints.isNullOrEmpty()) return null
             return order.copy(
                 id = UUID.randomUUID().toString(),
                 note = payeeNote(record.metadataJson, record.label, record.paymentReference.orEmpty()),
@@ -708,7 +709,7 @@ data class PaykitSentRequest(
                 status = Status.REQUESTED,
                 usdCents = amount.atomic.takeIf { amount.asset == PaykitAsset.USD },
                 usdtUnits = runCatching { PaykitRequestPrice(amount, rates).usdtUnits }.getOrNull(),
-            )
+            ).takeIf { it.paymentDeadlineMs == record.paymentDeadlineMs?.toLong() }
         }
 
         // Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.

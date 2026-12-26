@@ -5337,6 +5337,13 @@ class PaykitWalletRequestsTest {
             own.copy(destination = RequestDestination.Any),
             own.copy(amount = Amount("doge", "1")),
             own.copy(conversion = null),
+            own.copy(destination = RequestDestination.Endpoints(emptyList())),
+            own.copy(paymentDeadlineMs = 1_800_000_000_000uL),
+            own.copy(
+                amount = PaykitBitcoin.amount(1_500uL),
+                proposalExpiresAtMs = 1_800_000_000_000uL,
+                paymentDeadlineMs = 1_800_086_400_000uL,
+            ),
         )
         others.forEachIndexed { index, record ->
             orders.save(emptyList())
@@ -5383,7 +5390,10 @@ class PaykitWalletRequestsTest {
             null to false,
         )
         for ((expiry, isIts) in expiries) {
-            val record = recordOfLastSent().copy(proposalExpiresAtMs = expiry?.toULong())
+            val record = recordOfLastSent().copy(
+                proposalExpiresAtMs = expiry?.toULong(),
+                paymentDeadlineMs = expiry?.let { it.toULong() + 86_400_000uL },
+            )
             whenever(wallet.payeeActivity()).thenReturn(activityList(record))
             orders.save(listOf(unclear))
 
