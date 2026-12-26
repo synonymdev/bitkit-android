@@ -5197,19 +5197,28 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment without a proof shows on a request listed from its record`() = runTest {
         stubSending()
-        sendCoffee()
+        val onchain = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
+        sut.sendRequest(PAYER, bitcoin(1uL), "coffee", null, listOf(onchain))
         whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
         val payment = PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs = 1_000L)
         whenever(orderPayments.find(any())).thenAnswer { call ->
             call.getArgument<List<PaykitSentRequest>>(0).associate { it.id to payment }
         }
         orders.save(emptyList())
-
+        sut = createSut()
         followFeedRead(more = true)
+        assertEquals(emptySet(), sut.receivedPaymentContacts().contactsForAddresses(listOf("bc1")))
+        var changes = 0
+        val told = launch(UnconfinedTestDispatcher(testScheduler)) { sut.changes.collect { changes++ } }
+
         followFeedRead()
 
         assertEquals(listOf<Long?>(1_000L), orders.load().map { it.paidAtMs })
         assertEquals(listOf(PaykitSentRequest.Status.PAID), orders.load().map { it.status })
+        // Each change has the Activity rows of received payments looked at for their payers.
+        assertEquals(setOf(PAYER), sut.receivedPaymentContacts().contactsForAddresses(listOf("bc1")))
+        assertTrue(changes > 0)
+        told.cancel()
     }
 
     @Test
