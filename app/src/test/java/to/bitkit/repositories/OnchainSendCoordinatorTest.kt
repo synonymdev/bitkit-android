@@ -349,8 +349,11 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         entered.await()
         // The wallet learns of the older payment while the retry broadcasts. Nothing is written meanwhile.
         f.wallet.status = { OnchainBroadcastStatus.Accepted(firstTxid, 50uL) }
-        // The store is not read here: the retry holds its lock over the broadcast, and a settle returns before it.
+        // Read from what is stored: the retry holds the store's lock over the broadcast.
+        val duringBroadcast = requireNotNull(f.saved)
         assertNull(coordinator.settle())
+        assertEquals(duringBroadcast, f.saved)
+        assertFalse(Json.decodeFromString<OnchainSendAttempt>(duringBroadcast).hasPositiveEvidence)
         finish.complete(Unit)
         // It is read once the retry ended with an outcome that is not known.
         assertEquals(OnchainSendOutcome.Accepted(firstTxid), retry.await().getOrThrow())

@@ -398,7 +398,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                 assertTrue(
                     f.store.closeSpentElsewhere(f.attempt) {
                         removedFor = it
-                        assertEquals(f.attempt, f.store.current())
+                        // Read from what is stored: the store holds its lock while it asks.
+                        assertEquals(f.attempt, Json.decodeFromString<OnchainSendAttempt>(requireNotNull(f.saved)))
                         true
                     },
                     "$kind in $state",
