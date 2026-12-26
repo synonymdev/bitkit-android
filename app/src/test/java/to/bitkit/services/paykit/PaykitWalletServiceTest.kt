@@ -2727,6 +2727,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app that is installed needs no approval, also while its signer or its store is missing`() = test {
+        stubRingIdentity()
+        val elsewhere = PaykitEnrollmentState.fresh(ALICE).signedElsewhere()
+        val installed = listOf(
+            ringEnrollment(),
+            ringEnrollment().refused("aside"),
+            elsewhere.restored(byteArrayOf(1, 2), missingSignerId = byteArrayOf(5, 6)),
+        )
+
+        keepEnrollment(elsewhere)
+        assertTrue(sut.needsApproval(RING_PUBKY))
+        for (state in installed) {
+            keepEnrollment(state)
+            assertFalse(sut.needsApproval(RING_PUBKY), "$state")
+        }
+    }
+
+    @Test
     fun `an outage doesn't say who signs, and an identity made in bitkit is never one of ring's`() = test {
         stubRingIdentity()
         keepEnrollment(PaykitEnrollmentState.fresh(ALICE))
