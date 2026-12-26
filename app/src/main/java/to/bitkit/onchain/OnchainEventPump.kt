@@ -1,0 +1,670 @@
+package to.bitkit.onchain
+
+import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainEventTransaction
+import com.synonym.bitkitcore.OnchainWalletEvent
+import com.synonym.bitkitcore.OnchainWalletEventKind
+import com.synonym.bitkitcore.OnchainWalletInterface
+import com.synonym.bitkitcore.PaymentType
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import to.bitkit.di.IoDispatcher
+import to.bitkit.di.json
+import to.bitkit.ext.nowMs
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.WalletScope
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.services.CoreService
+import to.bitkit.utils.Logger
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Provider
+import javax.inject.Singleton
+import kotlin.math.abs
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.ExperimentalTime
+
+/** What the app tells the user about an on-chain event. The pump decides it, the wiring shows it. */
+sealed interface OnchainEventNotice {
+    val txid: String
+
+    /** An incoming payment that the user was not told about yet. */
+    data class Received(override val txid: String, val sats: ULong) : OnchainEventNotice
+
+    /** An incoming payment was replaced by its sender. */
+    data class ReceivedReplaced(override val txid: String) : OnchainEventNotice
+
+    /** A payment of this wallet was replaced by a transaction this wallet did not make. */
+    data class SentReplaced(override val txid: String) : OnchainEventNotice
+
+    /** A confirmed transaction lost its block. */
+    data class Unconfirmed(override val txid: String) : OnchainEventNotice
+
+    /** A transaction left the mempool and nothing replaced it. */
+    data class Removed(override val txid: String) : OnchainEventNotice
+}
+
+/** The rule for announcing an incoming payment. It has no state: everything it looks at is in [Receive]. */
+object OnchainEventRules {
+    /**
+     * How far a block's time may be from the device clock for a payment told as confirmed to count as new, as in the
+     * released app. A sync that reaches addresses it did not ask about before, or an address type that is shown again,
+     * tells old payments without `history`, and those stay silent.
+     */
+    val MAX_CONFIRMED_AGE = 1.hours
+
+    /**
+     * @property amountSats Received minus sent, as the event has it.
+     * @property blockTime The block's time in seconds, for a `Confirmed` event.
+     * @property activity The activity as it is after the events were applied. Null when there is none.
+     * @property replacesAnnounced The payment replaces one of the same value that was announced.
+     */
+    data class Receive(
+        val amountSats: Long,
+        val own: Boolean,
+        val history: Boolean,
+        val blockTime: ULong? = null,
+        val activity: ActivityFacts? = ActivityFacts(),
+        val replacesAnnounced: Boolean = false,
+    )
+
+    data class ActivityFacts(
+        val isReceived: Boolean = true,
+        val isTransfer: Boolean = false,
+        val hasChannel: Boolean = false,
+        val isSeen: Boolean = false,
+        val doesExist: Boolean = true,
+    )
+
+    /**
+     * Whether the user is told "payment received" now. `seenAt` of the activity is the one record that a payment was
+     * announced, so the answer for an announced payment is no, whoever announced it. Every input is the same when an
+     * event is read a second time.
+     */
+    fun announces(receive: Receive, nowSecs: Long): Boolean {
+        val activity = receive.activity ?: return false
+        if (receive.amountSats <= 0 || receive.own || receive.history || receive.replacesAnnounced) return false
+        if (!activity.isReceived || !activity.doesExist || activity.isSeen) return false
+        if (activity.isTransfer || activity.hasChannel) return false
+        val blockTime = receive.blockTime ?: return true
+        return abs(nowSecs - blockTime.toLong()) <= MAX_CONFIRMED_AGE.inWholeSeconds
+    }
+}
+
+/** A transaction the wallet lists, unconfirmed or in a block, as an event told it. */
+data class OnchainListedTransaction(
+    val txid: String,
+    val isConfirmed: Boolean,
+    /** Found by a full scan: work that must not run once per transaction of a first scan looks at this. */
+    val isHistory: Boolean,
+    val outputAddresses: List<String>,
+)
+
+/**
+ * What the rest of the app does when the wallet's list of transactions changes. The switch to the bitkit-core wallet
+ * sets these; until then they do nothing.
+ *
+ * They are called in the pump's turn and are plain functions, so none of them can wait there: each hands its work on,
+ * to a channel or a coroutine of its own.
+ *
+ * @property listed The transactions one read of events lists. Called at least once per event, so it must hold when
+ * repeated: the send attempt that made a transaction and the address reservations follow it.
+ * @property unlisted The transactions that left the list or lost their block. Called at least once per event.
+ * @property notice Called at most once per notice.
+ * @property activitiesChanged The stored activities changed; true when tags may have changed with them.
+ * @property incomingApplied A drain applied incoming payments, which may be from contacts. Called once per drain,
+ * for the look that gives received activities their contacts: it waits for other work, so it never runs in the turn.
+ */
+class OnchainEventEffects(
+    val listed: (List<OnchainListedTransaction>) -> Unit = {},
+    val unlisted: (List<String>) -> Unit = {},
+    val notice: (OnchainEventNotice) -> Unit = {},
+    val activitiesChanged: (tagsChanged: Boolean) -> Unit = {},
+    val incomingApplied: () -> Unit = {},
+)
+
+/** An event that could not be applied, kept on disk so that it is counted across restarts and not dropped unseen. */
+@Serializable
+data class OnchainEventFailures(
+    /** The oldest pending event, while it fails on its own. */
+    val failing: Failing? = null,
+    /** The last events that were given up, newest last. */
+    val skipped: List<Skipped> = emptyList(),
+) {
+    @Serializable
+    data class Failing(val id: ULong, val txid: String, val attempts: Int)
+
+    @Serializable
+    data class Skipped(val id: ULong, val txid: String, val kind: String, val at: Long, val error: String)
+}
+
+/** The file of [OnchainEventFailures], beside the wallet's store. One that is missing or unreadable is no failure. */
+@Singleton
+class OnchainEventFailureStore internal constructor(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val file: (walletIndex: Int) -> File,
+) {
+    private companion object {
+        const val TAG = "OnchainEventFailureStore"
+        const val FILE_PATH = "onchain-events/failures.json"
+    }
+
+    @Inject
+    constructor(@IoDispatcher ioDispatcher: CoroutineDispatcher, core: OnchainWalletCore) :
+        this(ioDispatcher, { File(core.storagePath(it), FILE_PATH) })
+
+    suspend fun load(walletIndex: Int): OnchainEventFailures = withContext(ioDispatcher) {
+        runCatching { json.decodeFromString<OnchainEventFailures>(file(walletIndex).readText()) }
+            .getOrDefault(OnchainEventFailures())
+    }
+
+    suspend fun save(walletIndex: Int, failures: OnchainEventFailures) {
+        withContext(ioDispatcher) {
+            runCatching {
+                val target = file(walletIndex)
+                if (failures == OnchainEventFailures()) {
+                    target.delete()
+                } else {
+                    target.parentFile?.mkdirs()
+                    val pending = File(target.path + ".tmp")
+                    pending.writeText(json.encodeToString(failures))
+                    check(pending.renameTo(target)) { "Failed to replace the on-chain event failures" }
+                }
+            }.onFailure { Logger.error("Failed to store the on-chain event failures", it, context = TAG) }
+        }
+    }
+}
+
+/**
+ * @property applied Events applied and acknowledged.
+ * @property skippedTxids The transactions of events that were given up after [OnchainEventPump.MAX_ATTEMPTS].
+ */
+data class OnchainEventDrainResult(val applied: Int = 0, val skippedTxids: List<String> = emptyList())
+
+/**
+ * The activities as the pump needs them, behind an interface so that a test can stand in for the database. Each call
+ * is one turn on the queue of the activity database, however many activities it is about.
+ */
+interface OnchainEventActivities {
+    /** The wallet id the activities of the app's own wallet have. */
+    val walletId: String
+
+    /** bitkit-core's `applyOnchainWalletEvents`: one database transaction. */
+    suspend fun apply(events: List<OnchainWalletEvent>)
+
+    /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
+    suspend fun byTxid(txids: Collection<String>): Map<String, OnchainActivity>
+
+    /** Stores that the payments were announced, or never will be. A notice is given only after this succeeded. */
+    suspend fun markSeen(activities: List<OnchainActivity>)
+
+    /** Marks incoming payments as transfers, with the id of the channel a payment closes, by txid. */
+    suspend fun markTransfers(channelIdByTxid: Map<String, String?>)
+
+    /** The funding outputs of the closed channels on record, with their channel ids. */
+    suspend fun closedChannelFundings(): Map<OnchainOutpoint, String>
+
+    /** The transactions Spark made to pay out of Spending, as far as the app knows them now. */
+    suspend fun sparkWithdrawalTxids(): Set<String>
+
+    /** The deposits to Spending this app sent that Spark has not claimed. */
+    suspend fun sparkDepositTxids(): Set<String>
+
+    /** The on-chain activities of the wallet that are unconfirmed and exist. */
+    suspend fun unconfirmed(): List<OnchainActivity>
+
+    /** Sets `doesExist` to false and leaves the rest of each activity as it is. Returns the txids it changed. */
+    suspend fun markRemoved(activities: List<OnchainActivity>): List<String>
+}
+
+/** [OnchainEventActivities] on the activity database of bitkit-core and on what Spark knows. */
+@Singleton
+class CoreOnchainEventActivities @Inject constructor(
+    private val coreService: Provider<CoreService>,
+    private val sparkRepo: Provider<SparkRepo>,
+) : OnchainEventActivities {
+    private val activity get() = coreService.get().activity
+
+    override val walletId: String get() = WalletScope.default
+
+    override suspend fun apply(events: List<OnchainWalletEvent>) = activity.applyOnchainWalletEvents(events, walletId)
+
+    override suspend fun byTxid(txids: Collection<String>) = activity.onchainActivitiesByTxId(txids, walletId)
+
+    override suspend fun markSeen(activities: List<OnchainActivity>) = activity.markOnchainActivitiesSeen(activities)
+
+    override suspend fun markTransfers(channelIdByTxid: Map<String, String?>) =
+        activity.markOnchainTransfers(channelIdByTxid, walletId)
+
+    override suspend fun closedChannelFundings() = activity.closedChannelFundings()
+
+    override suspend fun sparkWithdrawalTxids() = sparkRepo.get().knownWithdrawalTxids()
+
+    override suspend fun sparkDepositTxids() = sparkRepo.get().sentDepositTxids()
+
+    override suspend fun unconfirmed() = activity.unconfirmedOnchainActivities(walletId)
+
+    override suspend fun markRemoved(activities: List<OnchainActivity>) =
+        activity.markOnchainActivitiesRemoved(activities)
+}
+
+/**
+ * Turns the events of the bitkit-core wallet into activities and notices. The only code that reads, applies and
+ * acknowledges them, one batch at a time and in the order they were read.
+ *
+ * bitkit-core decides what an event means for an activity: id, amount, fee, state, the link from a replacement to
+ * what it replaced, and the tags and contact that go with it. The pump adds what core cannot know: the mark of a
+ * transfer, and whether the user is told.
+ *
+ * Dying anywhere repeats the events that were not acknowledged. Applying them again changes nothing, a payment that
+ * was announced has `seenAt` and is not announced again, and the other notices are given after the acknowledgement.
+ * A batch is not given up half way when its caller is cancelled, which happens far more often than dying.
+ *
+ * Its turn waits for no network and for nothing on the main thread: it reads the wallet's store and the activity
+ * database, and the effects cannot wait.
+ */
+@OptIn(ExperimentalTime::class)
+@Singleton
+class OnchainEventPump @Inject constructor(
+    private val activities: OnchainEventActivities,
+    private val failureStore: OnchainEventFailureStore,
+    private val clock: Clock,
+) {
+    companion object {
+        private const val TAG = "OnchainEventPump"
+
+        /** The most events bitkit-core returns in one read. */
+        const val BATCH_SIZE = 1_000u
+
+        /** Reads per drain. A drain that still finds events after this many leaves them to the next one. */
+        const val MAX_BATCHES = 100
+
+        /** How often an event may fail on its own, while the database takes other writes, before it is given up. */
+        const val MAX_ATTEMPTS = 3
+
+        /** How many given-up events the failure record keeps. */
+        const val MAX_SKIPPED_KEPT = 50
+
+        private const val MAX_ERROR_LENGTH = 200
+    }
+
+    // One drain at a time, and no drain beside the look for unlisted activities or the end of a failure record
+    private val turn = Mutex()
+
+    @Volatile
+    private var effects = OnchainEventEffects()
+
+    // Whether the failure record of a wallet can name an event. Unknown until it was read once, so that a drain
+    // without a failure does not read the file. Guarded by turn.
+    private val mayHaveFailing = mutableMapOf<Int, Boolean>()
+
+    fun setEffects(effects: OnchainEventEffects) {
+        this.effects = effects
+    }
+
+    /**
+     * For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a drain
+     * that is running, which could otherwise write the record back.
+     */
+    suspend fun forgetFailures(walletIndex: Int) = turn.withLock {
+        failureStore.save(walletIndex, OnchainEventFailures())
+        mayHaveFailing[walletIndex] = false
+    }
+
+    /**
+     * Applies every pending event of [wallet] and acknowledges it. Needs no network.
+     *
+     * Throws when the wallet cannot be read or acknowledged, and when an event cannot be applied yet. What was
+     * acknowledged before stays done, and the next drain goes on from there.
+     */
+    suspend fun drain(wallet: OnchainWalletInterface, walletIndex: Int): OnchainEventDrainResult = turn.withLock {
+        val drain = Drain(wallet, walletIndex)
+        try {
+            repeat(MAX_BATCHES) {
+                currentCoroutineContext().ensureActive()
+                val events = wallet.listPendingEvents(BATCH_SIZE)
+                if (events.isEmpty()) return@withLock drain.result()
+                // Local work with an end, so it is finished also when the caller stops waiting: a batch cut off
+                // between the record of an announcement and its notice would lose the notice
+                withContext(NonCancellable) { applyBatch(drain, events) }
+            }
+            drain.result()
+        } finally {
+            if (drain.hasIncoming) tell { it.incomingApplied() }
+        }
+    }
+
+    /**
+     * Hides the unconfirmed activities whose transactions [wallet] does not list, for after the first full scan of a
+     * store of a seed that was used before. An activity a released version made for a transaction that was replaced
+     * or dropped before this store existed gets no event, and would stay pending beside its replacement.
+     *
+     * Only activities made before the list was read, no transfer and nothing Spark sent or pays out: those have
+     * records of their own, and a payout may not have reached the server yet. Nothing but `doesExist` changes, and an
+     * event that lists the transaction later sets it back. No drain runs between the read of the list and the last
+     * write. Returns the transactions it hid.
+     */
+    suspend fun hideUnlisted(wallet: OnchainWalletInterface): List<String> = turn.withLock {
+        val walletId = activities.walletId
+        val readAtSecs = (clock.nowMs() / MS_PER_SECOND).toULong()
+        // Matched on the txid, never on the id: ldk-node's ids were not txids
+        val listed = wallet.listTransactions().mapTo(mutableSetOf()) { it.txid }
+        val candidates = activities.unconfirmed().filter {
+            it.walletId == walletId && !it.confirmed && it.doesExist && !it.isTransfer &&
+                (it.createdAt ?: it.timestamp) < readAtSecs
+        }
+        if (candidates.isEmpty()) return@withLock emptyList()
+        val spark = activities.sparkWithdrawalTxids() + activities.sparkDepositTxids()
+        val unlisted = candidates.filter { it.txId !in listed && it.txId !in spark }
+        if (unlisted.isEmpty()) return@withLock emptyList()
+        val hidden = withContext(NonCancellable) { activities.markRemoved(unlisted) }
+        if (hidden.isNotEmpty()) {
+            Logger.info("Hid '${hidden.size}' unconfirmed activities the wallet does not list", context = TAG)
+            tell { it.unlisted(hidden) }
+            tell { it.activitiesChanged(false) }
+        }
+        hidden
+    }
+
+    /**
+     * Marks the incoming payments of [txids] as transfers from Spending, for the withdrawals Spark told after their
+     * events were applied. A payment that was announced meanwhile still leaves the payments.
+     */
+    suspend fun markSparkWithdrawals(txids: Collection<String>) = turn.withLock {
+        if (txids.isEmpty()) return@withLock
+        withContext(NonCancellable) { activities.markTransfers(txids.associateWith { null }) }
+        tell { it.activitiesChanged(false) }
+    }
+
+    private suspend fun applyBatch(drain: Drain, events: List<OnchainWalletEvent>) {
+        val failure = runSuspendCatching { activities.apply(events) }.exceptionOrNull()
+        if (failure != null) {
+            Logger.warn("Failed to apply '${events.size}' events, applying them one by one", failure, context = TAG)
+            applyOneByOne(drain, events)
+            return
+        }
+        afterApply(drain, events, read = events)
+        acknowledge(drain, events)
+    }
+
+    // One event per database transaction, so that the one that fails is known and the ones before it are done. The
+    // first event that cannot be applied stops the drain, because a later event of the same transaction must not be
+    // applied before it. After MAX_ATTEMPTS drains it is written down, logged and acknowledged unapplied.
+    private suspend fun applyOneByOne(drain: Drain, events: List<OnchainWalletEvent>) {
+        events.forEach { event ->
+            val failure = runSuspendCatching { activities.apply(listOf(event)) }.exceptionOrNull()
+            if (failure == null) {
+                afterApply(drain, listOf(event), read = events)
+                acknowledge(drain, listOf(event))
+            } else {
+                if (!giveUp(drain.walletIndex, event, failure)) throw failure
+                drain.wallet.acknowledgeEvents(event.id)
+                drain.skippedTxids += event.txid
+            }
+        }
+    }
+
+    private suspend fun acknowledge(drain: Drain, events: List<OnchainWalletEvent>) {
+        val lastId = events.last().id
+        drain.wallet.acknowledgeEvents(lastId)
+        drain.applied += events.size
+        forgetFailure(drain.walletIndex, lastId)
+        giveNotices(events)
+    }
+
+    // Counts a failure of `event` and says whether it is given up now
+    private suspend fun giveUp(walletIndex: Int, event: OnchainWalletEvent, error: Throwable): Boolean {
+        // An empty batch is one write. When that fails too the database is at fault, not the event, and nothing is
+        // counted: no event is given up for a full disk.
+        if (runSuspendCatching { activities.apply(emptyList()) }.isFailure) return false
+        val failures = failureStore.load(walletIndex)
+        val attempts = 1 + (failures.failing?.takeIf { it.id == event.id && it.txid == event.txid }?.attempts ?: 0)
+        if (attempts < MAX_ATTEMPTS) {
+            val failing = OnchainEventFailures.Failing(event.id, event.txid, attempts)
+            failureStore.save(walletIndex, failures.copy(failing = failing))
+            mayHaveFailing[walletIndex] = true
+            Logger.warn("Failed to apply event '${event.id}', attempt '$attempts'", error, context = TAG)
+            return false
+        }
+        val skipped = OnchainEventFailures.Skipped(
+            id = event.id,
+            txid = event.txid,
+            kind = event.kind.name(),
+            at = clock.nowMs() / MS_PER_SECOND,
+            error = redacted(error).take(MAX_ERROR_LENGTH),
+        )
+        failureStore.save(
+            walletIndex,
+            failures.copy(failing = null, skipped = (failures.skipped + skipped).takeLast(MAX_SKIPPED_KEPT)),
+        )
+        Logger.error(
+            "Gave up event '${event.id}' of kind '${skipped.kind}' after '$attempts' attempts",
+            error,
+            context = TAG,
+        )
+        return true
+    }
+
+    // An event that was applied after all is not counted any more
+    private suspend fun forgetFailure(walletIndex: Int, upToId: ULong) {
+        if (mayHaveFailing[walletIndex] == false) return
+        val failures = failureStore.load(walletIndex)
+        val failing = failures.failing
+        if (failing == null || failing.id > upToId) {
+            mayHaveFailing[walletIndex] = failing != null
+            return
+        }
+        failureStore.save(walletIndex, failures.copy(failing = null))
+        mayHaveFailing[walletIndex] = false
+    }
+
+    // The app's own part. It runs before the acknowledgement, so it runs again when the app dies in between: every
+    // step reads the state it would write and leaves it alone when it is there.
+    //
+    // `read` is everything read with `events`. It differs when the events are applied one by one: a replacement is
+    // told before the event that links it to what it replaced, and the link is taken from there.
+    private suspend fun afterApply(drain: Drain, events: List<OnchainWalletEvent>, read: List<OnchainWalletEvent>) {
+        val found = events.mapNotNull { it.found() }
+        val unlisted = events.filter { it.found() == null }.map { it.txid }
+        if (found.isNotEmpty()) tell { it.listed(found.map(Found::listed)) }
+        if (unlisted.isNotEmpty()) tell { it.unlisted(unlisted) }
+        val incoming = found.filter { it.transaction.amountSats >= 0 }
+        if (incoming.isNotEmpty()) {
+            drain.hasIncoming = true
+            runSuspendCatching { followIncoming(incoming, read) }
+                .onFailure { Logger.error("Failed to follow up '${incoming.size}' incoming events", it, context = TAG) }
+        }
+        // A replacement takes over the tags of what it replaced
+        val tagsChanged = events.any { it.kind is OnchainWalletEventKind.Replaced }
+        tell { it.activitiesChanged(tagsChanged) }
+    }
+
+    private suspend fun followIncoming(incoming: List<Found>, read: List<OnchainWalletEvent>) {
+        val transfers = markTransfers(incoming)
+        // Without a block and without news there is nothing to decide, which is most of a first scan
+        val candidates = incoming.filter { it.isNews || it.blockTime != null }
+        if (candidates.isEmpty()) return
+        val batch = Batch(
+            transfers = transfers,
+            replaces = replacements(read),
+            byTxid = activities.byTxid(candidates.map { it.event.txid }),
+        )
+        candidates.forEach { announce(it, batch) }
+        if (batch.neverNews.isEmpty()) return
+        runSuspendCatching { activities.markSeen(batch.neverNews.values.toList()) }.onFailure {
+            Logger.error("Failed to mark '${batch.neverNews.size}' confirmed payments as seen", it, context = TAG)
+        }
+    }
+
+    // A withdrawal from Spending and the close of a channel on record are transfers. Both lists are read once per
+    // read of events, and only an event that matches one costs a look at its activity. Returns the txids it matched.
+    private suspend fun markTransfers(incoming: List<Found>): Set<String> {
+        val spark = runSuspendCatching { activities.sparkWithdrawalTxids() }
+            .onFailure { Logger.warn("Failed to read the withdrawals from Spending", it, context = TAG) }
+            .getOrDefault(emptySet())
+        val closed = if (incoming.any { it.transaction.inputs.isNotEmpty() }) {
+            runSuspendCatching { activities.closedChannelFundings() }
+                .onFailure { Logger.warn("Failed to read the closed channels", it, context = TAG) }
+                .getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+        val marks = mutableMapOf<String, String?>()
+        incoming.forEach { found ->
+            val txid = found.event.txid
+            val channelId = found.transaction.inputs.firstNotNullOfOrNull { closed[OnchainOutpoint(it.txid, it.vout)] }
+            if (txid in spark || channelId != null) marks[txid] = channelId
+        }
+        if (marks.isEmpty()) return emptySet()
+        runSuspendCatching { activities.markTransfers(marks) }
+            .onFailure { Logger.error("Failed to mark '${marks.size}' transfers", it, context = TAG) }
+        return marks.keys.toSet()
+    }
+
+    private fun replacements(read: List<OnchainWalletEvent>): Map<String, List<String>> {
+        val replaces = mutableMapOf<String, MutableList<String>>()
+        read.forEach { event ->
+            (event.kind as? OnchainWalletEventKind.Replaced)?.conflicts?.forEach {
+                replaces.getOrPut(it) { mutableListOf() } += event.txid
+            }
+        }
+        return replaces
+    }
+
+    private suspend fun announce(found: Found, batch: Batch) {
+        val txid = found.event.txid
+        // A payment whose own inputs were turned off since stays a payment, and the entry React Native made for the
+        // CPFP of an incoming payment stays incoming: core decided, so the activity says which it is
+        val activity = batch.byTxid[txid]?.takeIf { it.txType == PaymentType.RECEIVED } ?: return
+        if (activity.seenAt != null || activity.id in batch.seen) return
+        val replacesAnnounced = found.isNews && replacesAnnounced(activity, batch.replaces[txid].orEmpty())
+        val receive = OnchainEventRules.Receive(
+            amountSats = found.transaction.amountSats,
+            own = found.event.own,
+            history = found.event.history,
+            blockTime = found.blockTime,
+            activity = OnchainEventRules.ActivityFacts(
+                isTransfer = activity.isTransfer || txid in batch.transfers,
+                hasChannel = activity.channelId != null,
+                doesExist = activity.doesExist,
+            ),
+            replacesAnnounced = replacesAnnounced,
+        )
+        val announces = OnchainEventRules.announces(receive, nowSecs = clock.nowMs() / MS_PER_SECOND)
+        if (!announces && !replacesAnnounced) {
+            // A payment in a block was either announced or is never news: without the record a later block of the
+            // same payment would announce it
+            if (found.blockTime != null) batch.neverNews[activity.id] = activity
+            return
+        }
+        // First the record, then the notice: dying between the two loses the notice and never gives it twice. The
+        // user was told about a replacement of the same value under its first txid.
+        val marked = runSuspendCatching { activities.markSeen(listOf(activity)) }
+            .onFailure { Logger.error("Failed to mark a payment as seen", it, context = TAG) }
+        if (marked.isFailure) return
+        batch.seen += activity.id
+        batch.neverNews -= activity.id
+        if (announces) {
+            val notice = OnchainEventNotice.Received(txid, found.transaction.amountSats.toULong())
+            tell { it.notice(notice) }
+        }
+    }
+
+    private suspend fun replacesAnnounced(activity: OnchainActivity, replacedInRead: List<String>): Boolean {
+        val replacedTxids = activity.boostTxIds + replacedInRead
+        if (replacedTxids.isEmpty()) return false
+        return activities.byTxid(replacedTxids).values.any { it.seenAt != null && it.value == activity.value }
+    }
+
+    // The notices that have no record of their own. They are given after the acknowledgement, so a repeated event
+    // cannot give one twice, and they tell the state the activity is in now, not one a later event already undid.
+    private suspend fun giveNotices(events: List<OnchainWalletEvent>) {
+        val told = events.filter { !it.own && !it.history && it.found() == null }
+        if (told.isEmpty()) return
+        val byTxid = runSuspendCatching { activities.byTxid(told.map { it.txid }) }
+            .onFailure { Logger.warn("Failed to read the activities of '${told.size}' events", it, context = TAG) }
+            .getOrDefault(emptyMap())
+        told.forEach { event ->
+            val activity = byTxid[event.txid] ?: return@forEach
+            val kind = event.kind
+            val txid = event.txid
+            val isReceived = activity.txType == PaymentType.RECEIVED
+            val notice = when {
+                kind is OnchainWalletEventKind.Replaced && activity.doesExist -> null
+                kind is OnchainWalletEventKind.Replaced && isReceived -> OnchainEventNotice.ReceivedReplaced(txid)
+                kind is OnchainWalletEventKind.Replaced -> OnchainEventNotice.SentReplaced(txid)
+                kind is OnchainWalletEventKind.Reorged && !activity.confirmed -> OnchainEventNotice.Unconfirmed(txid)
+                kind is OnchainWalletEventKind.Evicted && !activity.doesExist -> OnchainEventNotice.Removed(txid)
+                else -> null
+            }
+            if (notice != null) tell { it.notice(notice) }
+        }
+    }
+
+    private fun tell(effect: (OnchainEventEffects) -> Unit) {
+        runCatching { effect(effects) }.onFailure { Logger.error("Failed to run an event effect", it, context = TAG) }
+    }
+}
+
+internal const val MS_PER_SECOND = 1_000L
+
+private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
+    var applied = 0
+    var hasIncoming = false
+    val skippedTxids = mutableListOf<String>()
+
+    fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())
+}
+
+/** A `Received` or `Confirmed` event with its transaction. */
+private class Found(val event: OnchainWalletEvent, val transaction: OnchainEventTransaction, val blockTime: ULong?) {
+    /** Passes the lines of the rule that need no activity. */
+    val isNews get() = transaction.amountSats > 0 && !event.own && !event.history
+
+    fun listed() = OnchainListedTransaction(
+        txid = event.txid,
+        isConfirmed = blockTime != null,
+        isHistory = event.history,
+        outputAddresses = transaction.outputs.mapNotNull { it.scriptpubkeyAddress },
+    )
+}
+
+/**
+ * What one read of events shares between its events.
+ *
+ * @property transfers The transactions of the read that were matched as transfers.
+ * @property replaces The transactions each transaction replaced, by the `Replaced` events of the read.
+ * @property byTxid The activities of the incoming payments, as they are after the read was applied.
+ */
+private class Batch(
+    val transfers: Set<String>,
+    val replaces: Map<String, List<String>>,
+    val byTxid: Map<String, OnchainActivity>,
+) {
+    /** The ids of the activities marked as seen in this read. */
+    val seen = mutableSetOf<String>()
+
+    /** Incoming payments that are in a block and were not announced, by activity id. */
+    val neverNews = mutableMapOf<String, OnchainActivity>()
+}
+
+private fun OnchainWalletEvent.found(): Found? = when (val kind = kind) {
+    is OnchainWalletEventKind.Received -> Found(this, kind.transaction, blockTime = null)
+    is OnchainWalletEventKind.Confirmed -> Found(this, kind.transaction, blockTime = kind.blockTime)
+    is OnchainWalletEventKind.Replaced, OnchainWalletEventKind.Reorged, OnchainWalletEventKind.Evicted -> null
+}
+
+private fun OnchainWalletEventKind.name(): String = when (this) {
+    is OnchainWalletEventKind.Received -> "received"
+    is OnchainWalletEventKind.Confirmed -> "confirmed"
+    is OnchainWalletEventKind.Replaced -> "replaced"
+    OnchainWalletEventKind.Reorged -> "reorged"
+    OnchainWalletEventKind.Evicted -> "evicted"
+}

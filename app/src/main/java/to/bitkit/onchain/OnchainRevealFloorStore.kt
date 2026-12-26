@@ -124,6 +124,8 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * of, so an account hands out none until the indexes ldk-node revealed are in [floors]. Only a wipe removes it.
  * @property imported The accounts whose ldk-node indexes are in [floors], or were found to be none, or could not
  * become a floor and are left to the recovery scan. Without [importOwed] this is not read.
+ * @property unlistedHidden The one look for unconfirmed activities the store does not list was taken, see
+ * [OnchainEventPump.hideUnlisted]. A store with a [requiredGap] owes it once; a lost store owes it again.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -135,12 +137,13 @@ data class OnchainWalletFloors(
     val walletTag: String? = null,
     val importOwed: Boolean = false,
     val imported: Set<String> = emptySet(),
+    val unlistedHidden: Boolean = false,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
     /** What is left of this record once its store is lost: no account was scanned, and the widest gap is required. */
     fun withLostStore(): OnchainWalletFloors =
-        copy(isStoreCreated = true, scanned = emptySet()).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
+        copy(isStoreCreated = true, scanned = emptySet(), unlistedHidden = false).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
     fun withGapsInRange(): OnchainWalletFloors {
@@ -175,6 +178,9 @@ data class OnchainWalletFloors(
 
     fun requestGap(stopGap: UInt?): OnchainWalletFloors =
         if (stopGap == null) this else copy(requestedGap = maxOf(requestedGap ?: 0u, stopGap))
+
+    /** True until the look for unlisted activities was taken, for a store of a seed that was used before. */
+    fun isUnlistedOwed(): Boolean = requiredGap != null && !unlistedHidden
 
     /** True while [account] must not hand out an address. */
     fun isScanOwed(account: OnchainAccount): Boolean = requiredGap != null && account.floorKey() !in scanned

@@ -2299,6 +2299,16 @@ class SparkRepo @Inject constructor(
         (activityRepo.get().getActivity(txid).getOrNull() as? Activity.Onchain)?.v1?.txType == PaymentType.SENT
 
     /**
+     * The txids of the withdrawals this app knows now, to Savings or to a contact: sent in this process, listed by
+     * Spark, or recorded as sent. Spark makes these transactions, so the on-chain wallet may not list one yet.
+     */
+    suspend fun knownWithdrawalTxids(): Set<String> = withdrawalTxids + _state.value.withdrawals.map { it.txid } +
+        cacheStore.data.first().sentSparkWithdrawals.map { it.txid }
+
+    /** The txids of the deposits the transfer flow sent that Spark has not claimed, also from an earlier process. */
+    suspend fun sentDepositTxids(): Set<String> = sentDeposits.keys + cacheStore.data.first().sparkSentDeposits.keys
+
+    /**
      * Marks the on-chain receive [txid] as a transfer from Spending when it is a Spark withdrawal, so it shows no
      * Received sheet and reads as a transfer in Activity. Returns whether it is one.
      */
