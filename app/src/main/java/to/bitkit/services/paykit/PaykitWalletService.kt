@@ -251,8 +251,12 @@ class PaykitWalletService @Inject constructor(
             error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE
 
         /** Whether the call's server couldn't be connected to, or gave no answer in time. */
-        fun isUnreachable(error: Throwable): Boolean = hadNoAnswer(error) ||
-            error is WalletException.RetryLater && error.failure.code() == NO_CONNECTION_CODE
+        fun isUnreachable(error: Throwable): Boolean = when (error) {
+            is WalletException.RetryLater, is WalletException.OutcomeUnknown, is WalletException.NotSent ->
+                error.walletFailure()?.code().let { it == NO_CONNECTION_CODE || it == NO_ANSWER_CODE }
+
+            else -> false
+        }
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
