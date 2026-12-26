@@ -432,8 +432,6 @@
     <string name="other__pay_insufficient_spending">Недостаточно Средств на Балансе Расходов</string>
     <string name="other__pay_insufficient_spending_amount_description">Для оплаты этого Лайтнинг-счёта нужно ещё ₿ {amount}.</string>
     <string name="other__qr_error_header">Не удалось прочитать QR-код</string>
-    <string name="other__qr_error_network_header">Неправильная Сеть</string>
-    <string name="other__qr_error_network_text">В настройках Bitkit в данный момент выбрана {selectedNetwork}, а данные предназначены для {dataNetwork}.</string>
     <string name="other__qr_error_text">Bitkit не может прочитать этот QR-код.</string>
     <string name="other__qr_paste">Вставить QR-код</string>
     <string name="other__qr_scan">Сканировать QR-код</string>

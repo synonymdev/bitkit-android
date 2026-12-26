@@ -421,8 +421,6 @@
     <string name="other__pay_insufficient_spending">Nedostatečný disponibilní zůstatek</string>
     <string name="other__pay_insufficient_spending_amount_description">Potřeba ₿ {amount} více k zaplacení této lightningové faktury.</string>
     <string name="other__qr_error_header">Nelze přečíst QR</string>
-    <string name="other__qr_error_network_header">Nesprávná síť</string>
-    <string name="other__qr_error_network_text">Bitkit je aktuálně nastaven na {selectedNetwork}, ale data jsou pro {dataNetwork}.</string>
     <string name="other__qr_error_text">Bitkit není schopen tento QR kód přečíst.</string>
     <string name="other__qr_paste">Vložit QR kód</string>
     <string name="other__qr_scan">Naskenujte QR kód</string>

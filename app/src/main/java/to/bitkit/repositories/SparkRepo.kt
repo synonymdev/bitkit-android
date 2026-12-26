@@ -355,6 +355,11 @@ class SparkRepo @Inject constructor(
         }
     }
 
+    /** Starts Spark again from a screen. On the repo's scope, so leaving the screen never cuts a connect short. */
+    fun retryStart() {
+        scope.launch { start(walletIndex) }
+    }
+
     /** Holds Spark's start off for the whole wallet wipe. */
     fun setWiping(isWiping: Boolean) = run { sparkService.isWiping = isWiping }
 

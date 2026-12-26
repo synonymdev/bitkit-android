@@ -418,8 +418,6 @@
     <string name="other__pay_insufficient_spending">Onvoldoende bestedingssaldo</string>
     <string name="other__pay_insufficient_spending_amount_description">₿ {amount} meer nodig om deze Lightning-factuur te betalen.</string>
     <string name="other__qr_error_header">Kan QR niet lezen</string>
-    <string name="other__qr_error_network_header">Verkeerd netwerk</string>
-    <string name="other__qr_error_network_text">Bitkit staat momenteel ingesteld op {selectedNetwork} maar de gegevens zijn voor {dataNetwork}.</string>
     <string name="other__qr_error_text">Bitkit kan deze QR-code niet lezen.</string>
     <string name="other__qr_paste">QR-code plakken</string>
     <string name="other__qr_scan">QR-code scannen</string>

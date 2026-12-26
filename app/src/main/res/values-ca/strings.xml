@@ -418,8 +418,6 @@
     <string name="other__pay_insufficient_spending">Saldo de despesa insuficient</string>
     <string name="other__pay_insufficient_spending_amount_description">₿ {amount} més necessaris per pagar aquesta factura Lightning.</string>
     <string name="other__qr_error_header">No es pot llegir el codi QR</string>
-    <string name="other__qr_error_network_header">Xarxa incorrecta</string>
-    <string name="other__qr_error_network_text">Bitkit està configurat per a {selectedNetwork} però les dades són per a {dataNetwork}.</string>
     <string name="other__qr_error_text">Bitkit no pot llegir aquest codi QR.</string>
     <string name="other__qr_paste">Enganxa el codi QR</string>
     <string name="other__qr_scan">Escaneja el codi QR</string>

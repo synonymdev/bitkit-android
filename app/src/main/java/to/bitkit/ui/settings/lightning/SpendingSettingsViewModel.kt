@@ -95,7 +95,10 @@ class SpendingSettingsViewModel @Inject constructor(
         }
     }
 
+    fun onRetry() = sparkRepo.retryStart()
+
     fun onPullToRefresh() {
+        if (_uiState.value.status == SpendingStatus.UNREACHABLE) sparkRepo.retryStart()
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             refreshObservedState()

@@ -613,8 +613,6 @@
     <string name="other__pay_self_invoice_description">This invoice was created by your own wallet. Share it with someone else to receive a payment.</string>
     <string name="other__pay_self_invoice_title">Cannot Pay Own Invoice</string>
     <string name="other__qr_error_header">Unable To Read QR</string>
-    <string name="other__qr_error_network_header" tools:ignore="UnusedResources">Incorrect Network</string>
-    <string name="other__qr_error_network_text" tools:ignore="UnusedResources">Bitkit is currently set to {selectedNetwork} but data is for {dataNetwork}.</string>
     <string name="other__qr_error_text">Bitkit is not able to read this QR code.</string>
     <string name="other__qr_paste">Paste QR Code</string>
     <string name="other__qr_scan">Scan QR Code</string>

@@ -422,8 +422,6 @@
     <string name="other__pay_insufficient_spending">Saldo de Gastos Insuficiente</string>
     <string name="other__pay_insufficient_spending_amount_description">Você precisa de mais ₿ {amount} para pagar este invoice</string>
     <string name="other__qr_error_header">Incapaz de Ler o QR</string>
-    <string name="other__qr_error_network_header">Rede Incorreta</string>
-    <string name="other__qr_error_network_text">A Bitkit está atualmente configurada para {selectedNetwork} mas os dados são para {dataNetwork}.</string>
     <string name="other__qr_error_text">A Bitkit não consegue ler este código QR.</string>
     <string name="other__qr_paste">Colar código QR</string>
     <string name="other__qr_scan">Escanear o Código QR</string>

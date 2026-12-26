@@ -383,8 +383,6 @@
     <string name="other__qr_scan">Scannez le QR code </string>
     <string name="other__qr_error_header">Impossible de lire les QR codes</string>
     <string name="other__qr_error_text">Bitkit n\'est pas en mesure de lire ce QR code.</string>
-    <string name="other__qr_error_network_header">Réseau incorrect</string>
-    <string name="other__qr_error_network_text">Bitkit est actuellement réglé sur {selectedNetwork} mais les données sont pour {dataNetwork}.</string>
     <string name="other__qr_paste">Collez le QR code </string>
     <string name="other__buy_header">Achetez des \n&lt;accent&gt;Bitcoin&lt;/accent&gt;</string>
     <string name="other__buy_text">Vous n\'avez pas de bitcoin ou vous avez besoin de plus d\'informations ?</string>

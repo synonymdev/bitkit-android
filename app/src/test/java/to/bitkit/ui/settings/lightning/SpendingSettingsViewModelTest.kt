@@ -8,6 +8,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.BalanceState
@@ -95,6 +96,21 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
 
         assertEquals(SpendingStatus.LISTED, sut.uiState.value.status)
         assertEquals(21_000uL, sut.uiState.value.spark?.balanceSats)
+    }
+
+    @Test
+    fun `retry and pull to refresh start an unreachable spark again, also offline`() = test {
+        healthState.value = AppHealthState(internet = HealthState.ERROR)
+        sparkState.value = SparkState(isSupported = true, hasStartFailed = true)
+        val sut = createViewModel()
+        advanceUntilIdle()
+
+        sut.onRetry()
+        verify(sparkRepo).retryStart()
+
+        sut.onPullToRefresh()
+        advanceUntilIdle()
+        verify(sparkRepo, times(2)).retryStart()
     }
 
     @Test

@@ -384,8 +384,6 @@
     <string name="other__qr_scan">QR-Code scannen</string>
     <string name="other__qr_error_header">QR-Code kann nicht gelesen werden</string>
     <string name="other__qr_error_text">Bitkit kann diesen QR-Code nicht lesen.</string>
-    <string name="other__qr_error_network_header">Falsches Netzwerk</string>
-    <string name="other__qr_error_network_text">Bitkit ist derzeit auf {selectedNetwork} eingestellt, aber die Daten sind für {dataNetwork}.</string>
     <string name="other__qr_paste">QR-Code einfügen</string>
     <string name="other__buy_header">Kaufe etwas\n&lt;accent&gt;Bitcoin&lt;/accent&gt;</string>
     <string name="other__buy_text">Du hast keine Bitcoin oder brauchst mehr?</string>

@@ -414,8 +414,6 @@
     <string name="other__pay_insufficient_spending">Ανεπαρκές υπόλοιπο δαπανών</string>
     <string name="other__pay_insufficient_spending_amount_description">Χρειάζονται ₿ {amount} ακόμα για να πληρώσεις αυτό το τιμολόγιο Lightning.</string>
     <string name="other__qr_error_header">Αδυναμία ανάγνωσης QR</string>
-    <string name="other__qr_error_network_header">Λανθασμένο δίκτυο</string>
-    <string name="other__qr_error_network_text">Το Bitkit είναι ρυθμισμένο για {selectedNetwork} αλλά τα δεδομένα είναι για {dataNetwork}.</string>
     <string name="other__qr_error_text">Το Bitkit δεν μπορεί να διαβάσει αυτόν τον κωδικό QR.</string>
     <string name="other__qr_paste">Επικόλληση κωδικού QR</string>
     <string name="other__qr_scan">Σάρωση κωδικού QR</string>

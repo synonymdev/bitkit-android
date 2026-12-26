@@ -414,8 +414,6 @@
     <string name="other__pay_insufficient_spending">رصيد إنفاق غير كافٍ</string>
     <string name="other__pay_insufficient_spending_amount_description">مطلوب ₿ {amount} إضافية لدفع فاتورة Lightning هذه.</string>
     <string name="other__qr_error_header">تعذر قراءة رمز QR</string>
-    <string name="other__qr_error_network_header">شبكة غير صحيحة</string>
-    <string name="other__qr_error_network_text">Bitkit مضبوط حاليًا على {selectedNetwork} لكن البيانات لشبكة {dataNetwork}.</string>
     <string name="other__qr_error_text">لا يستطيع Bitkit قراءة رمز QR هذا.</string>
     <string name="other__qr_paste">لصق رمز QR</string>
     <string name="other__qr_scan">مسح رمز QR</string>

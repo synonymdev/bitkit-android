@@ -56,7 +56,6 @@ import to.bitkit.ui.shared.util.shareZipFile
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
-import to.bitkit.ui.walletViewModel
 
 @Composable
 fun SpendingSettingsScreen(
@@ -64,7 +63,6 @@ fun SpendingSettingsScreen(
     viewModel: SpendingSettingsViewModel,
 ) {
     val context = LocalContext.current
-    val wallet = walletViewModel
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
@@ -79,12 +77,8 @@ fun SpendingSettingsScreen(
             viewModel.zipLogsForSharing { uri -> context.shareZipFile(uri) }
         },
         onClickSpark = { navController.navigateTo(Routes.SparkDetail) },
-        // Starts Spark again, also with the node running.
-        onRetry = { wallet?.start() },
-        onRefresh = {
-            if (uiState.status == SpendingStatus.UNREACHABLE) wallet?.start()
-            viewModel.onPullToRefresh()
-        },
+        onRetry = viewModel::onRetry,
+        onRefresh = viewModel::onPullToRefresh,
     )
 }
 
