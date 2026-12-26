@@ -1094,16 +1094,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a payment one wallet prepares is not sent once that wallet closes, and the next wallet pays again`() = test {
-        val journal = PaykitMethodJournal(
-            PaykitJsonFile(File(folder.root, "attempts.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
-                emptyList()
-            },
-        )
-        whenever(requests.journal).thenReturn(journal)
-        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
-        whenever(rails.isNodeRunning()).thenReturn(true)
-        whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
-        whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
+        val journal = stubInvoice()
         var prepare: suspend () -> Unit = {}
         var sends = 0
         whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
@@ -1114,16 +1105,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             sends++
             throw PaykitRailNotSent("no route")
         }
-        fun payment(attemptId: String) = MethodPayment(
-            BOB_BYTES,
-            ALICE_BYTES,
-            PaykitBitcoin.LIGHTNING_BOLT11,
-            "bolt11",
-            PaykitBitcoin.amount(1_000uL),
-            attemptId,
-            "",
-            userStarted = true,
-        )
         val admitted = sut.paymentMethod()
         runningWallet()
 
@@ -1138,6 +1119,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(MethodOutcome.Failed, sut.paymentMethod().pay(payment("third")))
         assertEquals(1, sends)
     }
+
+    /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
+    private suspend fun stubInvoice(): PaykitMethodJournal {
+        val journal = PaykitMethodJournal(
+            PaykitJsonFile(File(folder.root, "attempts.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                emptyList()
+            },
+        )
+        whenever(requests.journal).thenReturn(journal)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        whenever(rails.isNodeRunning()).thenReturn(true)
+        whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+        whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
+        return journal
+    }
+
+    private fun payment(attemptId: String) = MethodPayment(
+        BOB_BYTES,
+        ALICE_BYTES,
+        PaykitBitcoin.LIGHTNING_BOLT11,
+        "bolt11",
+        PaykitBitcoin.amount(1_000uL),
+        attemptId,
+        "",
+        userStarted = true,
+    )
 
     @Test
     fun `the payment lists are withdrawn also when the ended sign-in closes the wallet before sign-out`() = feedTest {
@@ -2893,6 +2900,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests, never()).onAppRemoved("0102", wallet = null, endsSent = false)
     }
 
+    // That one can open right as the end still finds the marker of the app before.
+    @Test
+    fun `the end of an app refuses no payment of the wallet that opened for the next one`() = feedTest {
+        stubRingIdentity()
+        stubInvoice()
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+            .doSuspendableAnswer { throw PaykitRailNotSent("no route") }
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment())
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service)
+        runCurrent()
+        service.onSignInRevoked(RING_PUBKY)
+        val removed = checkNotNull(savedEnrollment())
+        val next = PaykitEnrollmentState.fresh(ALICE).withRingSession("new_session").after(removed)
+            .installed(byteArrayOf(3, 4))
+        var marker = removed
+        var method: PaykitWalletPaymentMethod? = null
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer {
+            val found = marker
+            if (found == removed) {
+                marker = next
+                launch { service.shutdown() }
+                runCurrent()
+                method = service.paymentMethod()
+            }
+            Json.encodeToString(found)
+        }
+        runCurrent()
+
+        assertEquals(MethodOutcome.Failed, checkNotNull(method).pay(payment("first")))
+    }
+
     @Test
     fun `the end of an app overtakes no start, which opens the next one ring approved`() = feedTest {
         stubRingIdentity()
@@ -3025,9 +3065,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubRingSignIn(sessionSecret = "new_session")
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(false)
         val service = createSut(StandardTestDispatcher(testScheduler))
+        val approval = CompletableDeferred<RingApproval?>()
 
         whileClosing(service) {
-            launch { service.checkApproval(RING_PUBKY) }
+            launch { approval.complete(service.checkApproval(RING_PUBKY)) }
             runCurrent()
             stubRingSignIn(sessionSecret = "newer_session", appId = "0506")
             keepEnrollment(
@@ -3035,6 +3076,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
         }
 
+        assertNull(approval.await(), "The caller goes on with the newer one")
         assertEquals("newer_session", savedEnrollment()?.ringSession)
         assertFalse(service.isRemovedByRing(RING_PUBKY))
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
@@ -3095,6 +3137,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(service.isRemovedByRing(RING_PUBKY) && service.needsApproval(RING_PUBKY))
         assertFalse(service.ringSignIn.isOpenFor(RING_PUBKY))
         verifyBlocking(pubkyRepo) { disconnectRemovedIdentity(RING_PUBKY) }
+    }
+
+    @Test
+    fun `an approval found ended during a wipe writes nothing once the keychain is empty`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        keepEnrollment(ringEnrollment())
+        val (answered, deleted) = List(2) { CompletableDeferred<Unit>() }
+        stubRingSignIn(sessionSecret = "new_session", appId = "0102") { deleted.await() }
+        whenever(pubkyService.isAppGrantStanding("new_session", "0102")).doSuspendableAnswer {
+            answered.await()
+            false
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val check = async { service.checkApproval(RING_PUBKY) }
+        runCurrent()
+
+        service.tearingDown {
+            answered.complete(Unit)
+            runCurrent()
+            // As the wipe leaves the keychain.
+            keepEnrollment(null)
+            deleted.complete(Unit)
+            runCurrent()
+        }
+
+        assertNull(savedEnrollment())
+        assertNull(check.await())
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
     }
 
     @Test
@@ -4140,7 +4211,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             .thenReturn(state?.let { Json.encodeToString(it) })
     }
 
-    private suspend fun stubRingSignIn(sessionSecret: String?, appId: String = "0304") {
+    private suspend fun stubRingSignIn(
+        sessionSecret: String?,
+        appId: String = "0304",
+        onDelete: suspend () -> Unit = {},
+    ) {
         val state = PaykitRingSignInState(
             identity = ALICE,
             enrollment = PaykitEnrollmentState("01", "01", "01", null, PaykitEnrollmentState.SCOPES, ALICE),
@@ -4154,7 +4229,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         var saved: String? = Json.encodeToString(state)
         whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved }
-        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).thenAnswer { saved = null }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)).doSuspendableAnswer {
+            onDelete()
+            saved = null
+        }
     }
 
     private suspend fun stubRingIdentity() {

@@ -117,7 +117,7 @@ class RingSignInRepoTest : BaseUnitTest() {
     @Test
     fun `a retry signs an identity ring removed bitkit from in again once ring approved`() = test {
         whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
-        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
         whenever(pubkyRepo.currentSignIn()).thenReturn(null)
 
         val result = async { sut.retryPaykitWallet() }
@@ -439,14 +439,29 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
         assertTrue(sut.needsApproval())
 
-        whenever(paykitWalletService.start()).thenReturn(true)
         whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.failure(AppError("not installed")))
         assertTrue(sut.retryPaykitWallet().isFailure)
 
         assertTrue(sut.needsApproval())
         verify(ringSignIn).cancel()
+        // Without a connection, Ring's key or a session it says no, though only Ring can open the wallet.
+        verify(paykitWalletService, never()).start()
         verify(paykitWalletService, never()).startIfInUse()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
+    }
+
+    @Test
+    fun `a retry opens the wallet with an approval that is here already, without opening ring again`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        whenever(pubkyRepo.ringSignInLink(PUBKY)).thenReturn(Result.success(null))
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
+
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(paykitWalletService, never()).start()
+        verify(paykitWalletService).startIfInUse()
     }
 
     @Test
@@ -458,6 +473,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).start()
 
         whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
         ending = PaykitRingSignInResult.Refused
         assertIs<RingSignInError>(sut.reconnectRemoved().exceptionOrNull())
         ending = PaykitRingSignInResult.Approved("session")

@@ -28,7 +28,7 @@ class ContactsScreenTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `the retry shows below the contacts only while ring has to approve bitkit`() {
+    fun `the retry shows below the contacts only while ring has to approve bitkit, and in no search`() {
         var uiState by mutableStateOf(
             ContactsUiState(
                 contacts = persistentListOf(PubkyProfile.placeholder("pubkyalice").copy(name = "Alice")),
@@ -64,5 +64,10 @@ class ContactsScreenTest {
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithTag("ContactsRetry").performClick()
         assertEquals(1, retries)
+
+        for (found in listOf(uiState.contacts, persistentListOf<PubkyProfile>())) {
+            uiState = uiState.copy(contacts = found, searchText = "Al")
+            composeRule.onNodeWithTag("ContactsRetry").assertDoesNotExist()
+        }
     }
 }
