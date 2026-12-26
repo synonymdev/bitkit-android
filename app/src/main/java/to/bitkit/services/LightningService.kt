@@ -1211,10 +1211,12 @@ class LightningService internal constructor(
         val originalNode = node ?: return OnchainBroadcastStatus.Unlisted
         if (txids.isEmpty()) return OnchainBroadcastStatus.Unlisted
         val confirmed = confirmedOnchainHeights().keys
+        // The node is asked in lower case, as it names its transactions.
+        val asked = txids.map { it.lowercase() }
         return callOnchainSend {
             if (node !== originalNode) return@callOnchainSend OnchainBroadcastStatus.Unlisted
-            val winner = txids.firstOrNull { it.lowercase() in confirmed }
-                ?: txids.singleOrNull()?.takeIf { originalNode.getTransactionDetails(it) != null }
+            val winner = asked.firstOrNull { it in confirmed }
+                ?: asked.singleOrNull()?.takeIf { originalNode.getTransactionDetails(it) != null }
             val details = winner?.let { originalNode.getTransactionDetails(it) }
                 ?: return@callOnchainSend OnchainBroadcastStatus.Unlisted
             val fee = runCatching {
