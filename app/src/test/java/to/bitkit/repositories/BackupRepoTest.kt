@@ -1348,6 +1348,39 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a paykit record changed while nothing observed is uploaded once observing starts, and only once`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        try {
+            repeat(2) {
+                sut.startObservingBackups()
+                runCurrent()
+                advanceTimeBy(61_000)
+                runCurrent()
+                sut.stopObservingBackups()
+                runCurrent()
+            }
+            verify(vssBackupClient, never()).putObject(any(), any())
+
+            // Paykit reads its feed without the node, which the observers wait for.
+            paykitWalletBackupStore.onRecordsChanged()
+            repeat(2) {
+                sut.startObservingBackups()
+                runCurrent()
+                advanceTimeBy(61_000)
+                runCurrent()
+                sut.stopObservingBackups()
+                runCurrent()
+            }
+
+            verify(vssBackupClient, times(1)).putObject(any(), any())
+            verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `an upload of the paykit store that failed stays due and is made again`() =
         testUploadIsMadeAgain(VssMergeException.Unavailable("offline"))
 

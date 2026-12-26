@@ -282,6 +282,10 @@ class BackupRepo @Inject constructor(
     @Volatile
     private var markedPaykitStoreChange = 0L
 
+    /** The last change of Paykit's records marked for the wallet backup, kept as [markedSparkExitGeneration] is. */
+    @Volatile
+    private var markedPaykitRecordsChange = 0L
+
     private val _isRestoring = MutableStateFlow(false)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
 
@@ -645,7 +649,17 @@ class BackupRepo @Inject constructor(
 
         observeBackupChanges(owner, pubkyRepo.backupStateVersion, BackupCategory.METADATA)
         observeBackupChanges(owner, onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET)
-        observeBackupChanges(owner, paykitWalletBackupStore.backupStateVersion, BackupCategory.WALLET)
+
+        // WALLET - Paykit reads its feed without the node too, so a change of its records while nothing was observed is
+        // replayed.
+        owner.scope.launch {
+            paykitWalletBackupStore.backupStateVersion.collect { change ->
+                if (change <= markedPaykitRecordsChange || shouldSkipBackup(BackupCategory.WALLET)) return@collect
+                markedPaykitRecordsChange = change
+                markBackupRequired(owner, BackupCategory.WALLET)
+            }
+        }
+
         observeBackupChanges(
             owner,
             usdtRepo.get().state.map { it.transfers }.distinctUntilChanged(),
