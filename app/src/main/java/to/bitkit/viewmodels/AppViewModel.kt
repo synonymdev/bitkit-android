@@ -3271,11 +3271,16 @@ class AppViewModel @Inject constructor(
      */
     private suspend fun awaitRouteBalances(route: PaykitRouteUi, walletGeneration: Long?) {
         if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
-        // A node that just started runs before its channels are published, and those go stale once a peer drops.
-        lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
+        // Before the channels are read, which finds none while the node only gets to run.
+        val wasRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        // A node that just started runs before its channels are published, and those go stale once a peer drops. What
+        // is paid on-chain only needs none of them.
+        if (wasRunning && route.lightningSats != null) {
+            lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
+        }
         val lightning = lightningRepo.lightningState.value
         val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
-        if (lightning.nodeLifecycleState.isRunning() && !isReconnecting) return
+        if (wasRunning && lightning.nodeLifecycleState.isRunning() && !isReconnecting) return
         waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
     }
 

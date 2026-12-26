@@ -15167,10 +15167,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendRoute.Confirm, sheet.route, "usable: $isUsable")
             assertTrue(sut.sendUiState.value.isAmountInputValid)
             verify(toastManager, never()).enqueue(any())
-            verify(lightningRepo, times(if (isUsable) 0 else 1)).waitForUsableChannels(any())
+            verify(lightningRepo, times(if (isUsable) 0 else 1)).waitForUsableChannels(true)
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a request opened as the node gets to run is weighed against its channels`() = test {
+        val bolt11 = "lnbcrt1runsmeanwhile"
+        val state = stubJustStartedNode(bolt11, justStartedChannel(sats = 5_000u, isUsable = true))
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
+        // It gets to run while they are read, which then found none.
+        whenever(lightningRepo.refreshChannelsAndPeers(any())).doSuspendableAnswer {
+            state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+            Result.success(Unit)
+        }
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+            state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        }
+
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request paid on-chain only waits for no channel whose peer dropped`() = test {
+        val state = stubJustStartedNode("lnbcrt1unused", justStartedChannel(sats = 5_000u, isUsable = false))
+        state.update {
+            it.copy(channels = persistentListOf(justStartedChannel(sats = 5_000u, isUsable = true)))
+        }
+
+        openRequest(incomingRequest(), onchainDestination(2_000u))
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertTrue(state.value.channels.single().isUsable, "The syncing screen would cover the review")
+        verify(lightningRepo, never()).waitForUsableChannels(any())
     }
 
     @Test
@@ -15358,7 +15394,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     // A node that runs, whose [channels] show only once they are read, and then can send once they are waited for.
-    private suspend fun stubJustStartedNode(bolt11: String, vararg channels: ChannelDetails) {
+    private suspend fun stubJustStartedNode(
+        bolt11: String,
+        vararg channels: ChannelDetails,
+    ): MutableStateFlow<LightningState> {
         val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         val usable = channels.map { it.copy(isUsable = true) }.toImmutableList()
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
@@ -15371,13 +15410,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             it.getArgument<() -> Unit>(0).invoke()
             Result.success(Unit)
         }
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(true)).doSuspendableAnswer {
             state.update { it.copy(channels = usable) }
         }
         whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
             val sats = state.value.channels.totalNextOutboundHtlcLimitSats()
             balanceState.update { it.copy(maxSendLightningSats = sats) }
         }
+        return state
     }
 
     private fun justStartedChannel(sats: ULong, isUsable: Boolean) = createChannelDetails().copy(
