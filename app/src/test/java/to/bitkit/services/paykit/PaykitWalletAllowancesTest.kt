@@ -449,6 +449,35 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a save stays open, also once its allowance was shown, until the wallet backup has the dollars`() = runTest {
+        val sent = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        var isFull = true
+        var kept: String? = null
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            if (isFull) throw IOException("full")
+            kept = it.getArgument(1)
+        }
+        whenever(keychain.loadString(any())).thenAnswer { kept }
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        whenever(wallet.allowances()).thenReturn(allowanceList(sent))
+
+        repeat(2) {
+            create().onShown(CONTACT, RECORD.toHex())
+            val next = create().propose(CONTACT, TERMS, OTHER_LIMITS, listed)
+            assertEquals(ALREADY_SET, next.exceptionOrNull(), "The dollars are kept nowhere else")
+        }
+
+        isFull = false
+        create().onShown(CONTACT, RECORD.toHex())
+        assertEquals(mapOf(RECORD.toHex() to LIMITS), walletBackup.load().allowanceLimits(IDENTITY))
+        assertEquals(emptyMap(), journal.read().openTries)
+    }
+
+    @Test
     fun `an open save shows its own allowance before one the contact proposed, which doesn't end it`() = runTest {
         val mine = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
         val theirs = allowance(AllowanceStatus.ACCEPTED).copy(record = OTHER_RECORD, terms = TERMS)

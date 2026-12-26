@@ -493,35 +493,39 @@ class PaykitWalletAllowances internal constructor(
         }
     }
 
-    /** Keeps the dollars picked at [attempt] for [found], unless that has its own or didn't come of that. */
+    /** Keeps the dollars picked at [attempt] for [found], unless that didn't come of that. */
     private suspend fun keepLimits(attempt: PaykitAllowanceTry, found: PaykitAllowance, wallet: NativeWallet) {
         val limits = attempt.limits ?: return
-        if (found.limits == null && attempt.isOf(found)) keepLimits(found.id, limits, wallet)
+        if (attempt.isOf(found)) keepLimits(found.id, limits, wallet)
     }
 
-    // The proposal went out, so a failure to keep its limits never fails it.
-    private suspend fun keepLimits(id: String, limits: PaykitAllowanceLimits, wallet: NativeWallet) {
+    // Returns whether the Allowance has limits now, those it had before these. The proposal went out, so a failure to
+    // keep them never fails it.
+    private suspend fun keepLimits(id: String, limits: PaykitAllowanceLimits, wallet: NativeWallet): Boolean =
         runSuspendCatching {
             limitsMutex.withLock {
                 // A closed wallet names no identity, so its limits never reach the next wallet's backup.
                 val identity = wallet.identity()
-                walletBackup.update { it.withAllowanceLimits(identity, id, limits) }
+                walletBackup.update {
+                    if (id in it.allowanceLimits(identity)) it else it.withAllowanceLimits(identity, id, limits)
+                }
             }
         }.onFailure {
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
-        }
-    }
+        }.isSuccess
 
     /**
      * The user got to see the Allowance with [id] for the contact with [publicKey], a new one or one there was already,
-     * so from now on they can set another one beside it.
+     * so from now on they can set another one beside it. While nothing else has the limits of its try, that one stays.
      */
     fun onShown(publicKey: String, id: String) {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return
         val wallet = wallet() ?: return
         scope.launch {
             val key = runSuspendCatching { tryKey(wallet, peer) }.getOrNull() ?: return@launch
+            val limits = journal.load().openTries[key]?.takeIf { it.allowanceId == id }?.limits
+            if (limits != null && !keepLimits(id, limits, wallet)) return@launch
             noteTry(key, wallet) { it?.afterShown(id) }
         }
     }
