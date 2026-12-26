@@ -168,6 +168,8 @@ fun SheetHost(
     visibilityKey: Any? = null,
     onVisible: () -> Unit = {},
     dismissEnabled: Boolean = true,
+    // Told as the sheet begins to close, before its animation and onDismiss, and when it opens again after all.
+    onClosingChange: (Boolean) -> Unit = {},
     sheetHandlePlacement: SheetHandlePlacement = SheetHandlePlacement.ScaffoldSlot,
     sheetDragHandle: @Composable (() -> Unit)? = { SheetDragHandle() },
     scaffoldContainerColor: Color = MaterialTheme.colorScheme.surface,
@@ -182,6 +184,7 @@ fun SheetHost(
         sheetState = sheetState,
         dismissEnabled = dismissEnabled,
         shouldExpand = shouldExpand,
+        onClosingChange = onClosingChange,
     )
     val scaffoldState = rememberBottomSheetScaffoldState(
         bottomSheetState = resolvedSheetState,
@@ -262,13 +265,16 @@ private fun rememberSheetHostState(
     sheetState: SheetState?,
     dismissEnabled: Boolean,
     shouldExpand: Boolean,
+    onClosingChange: (Boolean) -> Unit,
 ): SheetState {
     val currentDismissEnabled by rememberUpdatedState(dismissEnabled)
     val currentShouldExpand by rememberUpdatedState(shouldExpand)
+    val currentOnClosingChange by rememberUpdatedState(onClosingChange)
     var isHiding by remember { mutableStateOf(false) }
     return sheetState ?: rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = {
+            val wasHiding = isHiding
             when (it) {
                 // Asked as the sheet begins to hide and once more when it is off screen, where a no would keep it open.
                 SheetValue.Hidden -> (isHiding || currentDismissEnabled || !currentShouldExpand)
@@ -276,7 +282,7 @@ private fun rememberSheetHostState(
 
                 SheetValue.Expanded -> true.also { isHiding = false }
                 SheetValue.PartiallyExpanded -> true
-            }
+            }.also { if (isHiding != wasHiding) currentOnClosingChange(isHiding) }
         },
     )
 }

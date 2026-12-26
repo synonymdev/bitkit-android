@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -84,6 +85,9 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
@@ -141,6 +145,7 @@ class PaykitWalletSubscriptionsTest {
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
+    private val underWay = PaykitActionsUnderWay()
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -204,6 +209,7 @@ class PaykitWalletSubscriptionsTest {
             onMessageLeft()
         },
         isReconciledSinceLoss = isReconciledSinceLoss,
+        underWay = underWay,
     )
 
     @Test
@@ -1239,6 +1245,69 @@ class PaykitWalletSubscriptionsTest {
             read()
             assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
         }
+    }
+
+    @Test
+    fun `only a read to the end of the feed that began after a kept acceptance ends it`() = runTest {
+        val subject: Subject = Subject.Subscription(REQUEST_KEY)
+        suspend fun accept() = underWay.run(Action.ACCEPT, subject, isListed = { false }) {}
+        read { accept() }
+        assertTrue(subject in underWay.actions.value, "It began before")
+
+        for (report in listOf(report(more = true), report(stopped = true), report(keptBatches()))) read(report)
+        assertTrue(subject in underWay.actions.value)
+
+        for (report in listOf(report(), report(deferred()))) {
+            accept()
+            read(report)
+            assertTrue(underWay.actions.value.isEmpty())
+        }
+
+        accept()
+        sut.forgetActions()
+        assertTrue(underWay.actions.value.isEmpty())
+    }
+
+    @Test
+    fun `an acceptance Paykit kept and then refused for good never counts as gone through`() = runTest {
+        val subject: Subject = Subject.Subscription(REQUEST_KEY)
+        val done = mutableListOf<Done>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { underWay.wentThrough.collect { done += it } }
+        val refused = DeliveryEvent.BatchRefused(ByteArray(1), "conflict")
+        val refusal = WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(refused))
+        // It is sent again before the feed is read, which can take more than one read.
+        for (reports in listOf(listOf(report(refusal)), listOf(report(refusal, more = true), report()))) {
+            underWay.run(Action.ACCEPT, subject, isListed = { false }) {}
+            done.clear()
+
+            reports.forEach { read(it) }
+
+            assertTrue(underWay.actions.value.isEmpty())
+            assertTrue(done.isEmpty())
+        }
+    }
+
+    @Test
+    fun `the subscriptions read last are there while the wallet doesn't answer, but none of another store`() = runTest {
+        val blocked = ByteArray(32) { 6 }
+        val theirs = created().copy(id = "blocked", payer = checkNotNull(PubkyPublicKeyFormat.fromBytes(blocked)))
+        orders.save(listOf(created(), theirs))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(blocked))
+        val open = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+        assertNull(sut.lastSubscriptions(), "Nothing was read yet")
+        val recurring = sut.recurringRequests()
+        val sent = sut.sentRequests()
+        assertEquals(listOf(REQUEST_KEY), recurring.map { it.key })
+        assertEquals(listOf("id"), sent.map { it.id })
+
+        sut.notifyChanged()
+        whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer { awaitCancellation() }
+        assertEquals(recurring to sent, sut.lastSubscriptions())
+
+        sut.onStoreReplaced()
+        assertNull(sut.lastSubscriptions())
     }
 
     @Test

@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -23,6 +25,7 @@ import to.bitkit.R
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.ButtonSize
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.theme.AppThemeSurface
@@ -64,11 +67,26 @@ internal fun walletPausedCard(viewModel: WalletPausedViewModel = hiltViewModel()
     return { WalletPausedCard(isWorking = isWorking, onClickUseThisPhone = viewModel::onClickUseThisPhone) }
 }
 
-/** What a tab shows until its list is there: nothing but the [card]. */
+/** What a tab shows until its list is there: a spinner, below the [walletPausedCard] if there is one. */
 @Composable
-internal fun WalletPausedOnly(card: (@Composable () -> Unit)?, topPadding: Dp) {
-    if (card == null) return
-    Box(modifier = Modifier.padding(start = 16.dp, top = topPadding + 32.dp, end = 16.dp)) { card() }
+internal fun ListLoading(
+    testTag: String,
+    topPadding: Dp,
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
+    Column(modifier = modifier.padding(start = 16.dp, top = topPadding, end = 16.dp)) {
+        walletPausedCard?.invoke()
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .testTag(testTag)
+        ) {
+            GradientCircularProgressIndicator(modifier = Modifier.size(24.dp))
+        }
+    }
 }
 
 @Composable

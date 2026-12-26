@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.env.Defaults
@@ -224,9 +225,16 @@ class CreatePaymentRequestViewModel @Inject constructor(
         )
     }
 
-    private fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) = _uiState.update {
-        val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
-        if (isItsScreen) it.copy(isSending = false, sent = if (isCurrent(signIn)) sent else it.sent) else it
+    // The sheet shows how the request stands; once it is gone, a notice says so if the request failed.
+    private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
+        _uiState.update {
+            val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
+            if (isItsScreen) it.copy(isSending = false, sent = if (isCurrent(signIn)) sent else it.sent) else it
+        }
+        if (viewModelScope.isActive || !isCurrent(signIn)) return
+        if (sent.status == PaykitSentRequest.Status.FAILED) {
+            toastError(context.getString(R.string.settings__support__title_unsuccess))
+        }
     }
 
     // Whoever signs in while a request is sent has nothing to do with it, so they aren't told how it ended.
@@ -309,12 +317,14 @@ class CreatePaymentRequestViewModel @Inject constructor(
             else -> error.toastDescription(context)?.takeIf { it.isNotBlank() }
                 ?: context.getString(R.string.common__error_body)
         }
-        ToastEventBus.send(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.common__error),
-            description = description,
-        )
+        toastError(description)
     }
+
+    private suspend fun toastError(description: String) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = description,
+    )
 
     private suspend fun refreshSent() {
         val id = _uiState.value.sent?.id ?: return

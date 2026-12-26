@@ -122,13 +122,18 @@ private fun AllowancesContent(
     // While another phone goes on with the wallet nothing can be resumed here.
     val pausedCard: (@Composable () -> Unit)? = walletPausedCard ?: uiState.automaticPaymentPause?.let { pause ->
         @Composable {
-            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isWorking, onClickResume = onClickResume)
+            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isResuming, onClickResume = onClickResume)
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
-            !uiState.isLoaded -> WalletPausedOnly(card = walletPausedCard, topPadding = topPadding)
+            !uiState.isLoaded -> ListLoading(
+                testTag = "AllowancesLoading",
+                topPadding = topPadding + 32.dp,
+                walletPausedCard = walletPausedCard,
+                modifier = Modifier.fillMaxSize()
+            )
             uiState.allowances.isEmpty() -> AllowancesEmptyState(
                 pausedCard = pausedCard,
                 modifier = Modifier

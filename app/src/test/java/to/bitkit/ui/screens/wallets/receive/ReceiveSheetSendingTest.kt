@@ -84,6 +84,7 @@ class ReceiveSheetSendingTest {
 
     private var isOffline by mutableStateOf(false)
     private var isBlocking by mutableStateOf(false)
+    private var isClosing by mutableStateOf(false)
     private var dismissCount = 0
 
     @Test
@@ -109,12 +110,14 @@ class ReceiveSheetSendingTest {
     }
 
     @Test
-    fun `the sheet of a request being sent can be swiped away`() {
+    fun `the sheet of a request being sent can be swiped away, which leaves it as Back does`() {
         showDetails()
+        verify(createRequest, never()).leaveSend()
 
         composeRule.onNodeWithTag("PaymentRequestDetails").performTouchInput { swipeDown() }
         composeRule.waitForIdle()
 
+        verify(createRequest).leaveSend()
         assertEquals(1, dismissCount)
     }
 
@@ -154,6 +157,7 @@ class ReceiveSheetSendingTest {
                         shouldExpand = true,
                         onDismiss = { dismissCount++ },
                         dismissEnabled = !isBlocking,
+                        onClosingChange = { isClosing = it },
                         sheets = {
                             ReceiveSheet(
                                 appViewModel = app,
@@ -165,6 +169,7 @@ class ReceiveSheetSendingTest {
                                 editInvoiceAmountViewModel = amountInput,
                                 hwReceiveViewModel = hardware,
                                 createRequestViewModel = createRequest,
+                                isClosing = isClosing,
                             )
                         },
                         content = { Box(Modifier.fillMaxSize()) },

@@ -9,6 +9,7 @@ import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.DispatchAlarm
+import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.RecurringRequest
@@ -16,6 +17,7 @@ import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.SentAllowance
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
@@ -137,7 +139,7 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances())
             .thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)))
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
 
         verify(wallet).proposeExecutableAllowance(any(), eq(TERMS), eq(true))
         assertEquals(LIMITS, sut.entries.value?.single()?.limits)
@@ -147,6 +149,17 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.identity()).thenReturn(ByteArray(32) { 6 })
         sut.refresh()
         assertNull(sut.entries.value?.single()?.limits, "They are that identity's")
+    }
+
+    @Test
+    fun `a proposal Paykit keeps for later is no failure, and the feed is read at once to send it`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", MessageDelivery.Kept(ByteArray(1))))
+
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
+
+        assertEquals(listOf(true), messagesLeft, "No pass sends it before the feed was read")
     }
 
     @Test
@@ -197,7 +210,7 @@ class PaykitWalletAllowancesTest {
             .thenThrow(WalletException.OutcomeUnknown(mock()))
         onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(proposed)) }
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+        assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes")
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
@@ -213,6 +226,25 @@ class PaykitWalletAllowancesTest {
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
 
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `a proposal Paykit may have kept before the call failed isn't sent again`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val keptBatch = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
+        val storeFailed = WalletException.Storage(StorageException.Full())
+        for (error in listOf(WalletException.Recovery(keptBatch), storeFailed)) {
+            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+
+            assertEquals(Result.success(null), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes: $error")
+        }
+
+        for (error in listOf(WalletException.Recovery(mock()), WalletException.Closed())) {
+            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing of it is kept: $error")
+        }
+        openWallet = null
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure, "Nothing was sent without a wallet")
     }
 
     @Test

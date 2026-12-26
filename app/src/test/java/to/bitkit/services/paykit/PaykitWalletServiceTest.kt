@@ -334,6 +334,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.wipe()
 
         verify(reminders, times(2)).removeAll()
+        verify(requests, times(2)).forgetActions()
         verify(allowances, times(2)).reset()
         verify(automaticPayments, times(2)).reset()
     }
@@ -346,6 +347,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(allowances, never()).reset()
         verify(automaticPayments, never()).reset()
     }
+
+    @Test
+    fun `a close forgets what is under way at once when the sign-in ended, and never with paykit only off`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+            service.close()
+            verify(requests, never()).forgetActions()
+
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { awaitCancellation() }
+            whenever(wallet.shutdown()).doSuspendableAnswer { delay(90.seconds) }
+            service.runWallet(wallet)
+            whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+            val close = launch(start = CoroutineStart.UNDISPATCHED) { service.close() }
+            runCurrent()
+
+            assertFalse(close.isCompleted, "The next identity can sign in meanwhile")
+            verify(requests).forgetActions()
+            close.join()
+        }
 
     @Test
     fun `a shutdown before the revocation forgets none of the identity's state`() = test {
@@ -577,6 +599,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertFalse(service.isPaused.value)
         verify(reminders).removeAll()
+        verify(requests).forgetActions()
         verify(allowances).reset()
         verify(automaticPayments).reset()
         verifyBlocking(publicEndpoints) { forgetOffer() }
@@ -1211,6 +1234,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             runCurrent()
 
             assertNull(service.listedWallet)
+            verify(requests).forgetActions()
             verify(requests, atLeastOnce()).onStoreReplaced()
             verify(requests, atLeastOnce()).notifyChanged()
             verify(allowances, atLeastOnce()).reload()

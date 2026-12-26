@@ -20,6 +20,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
@@ -37,6 +38,10 @@ import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitActionsUnderWay
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
@@ -86,6 +91,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
     private val pause = MutableStateFlow<PaykitAllowancePause?>(null)
     private val hasLedgerAlarm = MutableStateFlow(false)
 
+    private val actions = PaykitActionsUnderWay()
+
     private lateinit var sut: AllowancesViewModel
 
     @Before
@@ -126,17 +133,20 @@ class AllowancesViewModelTest : BaseUnitTest() {
             R.string.subscriptions__allowance_error_not_linked to "This contact is not connected yet.",
             R.string.common__error to "Error",
         ).forEach { (id, text) -> whenever(context.getString(id)).thenReturn(text) }
-        sut = AllowancesViewModel(
-            context = context,
-            walletAllowances = walletAllowances,
-            paykitWalletService = paykitWalletService,
-            pubkyRepo = pubkyRepo,
-            targetsRepo = targetsRepo,
-            currencyRepo = currencyRepo,
-            settingsStore = settingsStore,
-            clock = clock,
-        )
+        sut = createSut()
     }
+
+    private fun createSut() = AllowancesViewModel(
+        context = context,
+        walletAllowances = walletAllowances,
+        paykitWalletService = paykitWalletService,
+        pubkyRepo = pubkyRepo,
+        targetsRepo = targetsRepo,
+        currencyRepo = currencyRepo,
+        settingsStore = settingsStore,
+        actions = actions,
+        clock = clock,
+    )
 
     @Test
     fun `limits known only in sats round back to whole dollars`() = test {
@@ -280,13 +290,13 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `saving converts the chosen dollar stops to sats once`() = test {
         val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
         val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)
-        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success(Unit))
-        var saved = false
+        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success("entry-1"))
+        val wentThrough = wentThrough()
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
         verify(walletAllowances).propose(LEO_KEY, terms, limits)
-        assertTrue(saved)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
     }
 
     @Test
@@ -294,7 +304,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull()))
             .thenReturn(Result.failure(AppError("Currency rate unavailable")))
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
         verify(walletAllowances, never()).propose(any(), any(), any())
     }
@@ -303,13 +313,16 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `a failed save keeps the sheet open and frees the button`() = test {
         whenever(walletAllowances.propose(any(), any(), any()))
             .thenReturn(Result.failure(PaykitAllowanceError.ContactNotLinked))
-        var saved = false
+        val wentThrough = wentThrough()
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
-        assertEquals(false, saved)
-        assertEquals(false, loadedState().isWorking)
+        assertTrue(wentThrough.isEmpty())
+        assertTrue(loadedState().underWay.isEmpty())
         assertEquals(1, loadedState().failures)
+
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+        verify(walletAllowances, times(2)).propose(any(), any(), any())
     }
 
     @Test
@@ -320,45 +333,104 @@ class AllowancesViewModelTest : BaseUnitTest() {
         whenever(walletAllowances.reject(any())).thenReturn(Result.failure(paused))
 
         ToastEventBus.events.test {
-            sut.decline("id") {}
+            sut.decline("id")
 
             assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
         }
     }
 
     @Test
-    fun `an answer outlives its sheet and never closes the next one`() = test {
+    fun `an answer outlives its sheet, also with its error`() = test {
         val answered = CompletableDeferred<Result<Unit>>()
         val finished = CompletableDeferred<Unit>()
         whenever(walletAllowances.reject(any())).doSuspendableAnswer {
             answered.await().also { finished.complete(Unit) }
         }
-        var closed = false
-        sut.decline("entry-1") { closed = true }
+        sut.decline("entry-1")
 
-        sut.viewModelScope.cancel()
+        ToastEventBus.events.test {
+            sut.viewModelScope.cancel()
+            answered.complete(Result.failure(PaykitAllowanceError.ContactNotLinked))
+            runCurrent()
+
+            assertTrue(finished.isCompleted)
+            assertEquals("This contact is not connected yet.", awaitItem().description)
+        }
+        assertTrue(actions.actions.value.isEmpty())
+    }
+
+    @Test
+    fun `a contact gets no second allowance before the first is listed`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        val leo = profile(LEO_KEY, "Leo")
+        // Null while nothing says whether it went out, and else the record of one that Paykit kept.
+        for (record in listOf(null, "entry-1")) {
+            entries.value = emptyList()
+            whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(record))
+            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+            sut.onAuthorized()
+
+            // Also from a sheet opened again, and before it asks for the PIN.
+            sut = createSut()
+            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+            assertNull(loadedState().authorization)
+            assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
+
+            actions.feedWasRead(actions.feedReadBegins())
+            assertTrue(loadedState().underWay.isEmpty())
+        }
+        verify(walletAllowances, times(2)).propose(eq(LEO_KEY), any(), any())
+
+        whenever(walletAllowances.propose(any(), any(), any())).doSuspendableAnswer {
+            entries.value = listOf(entry())
+            Result.success("entry-1")
+        }
+        sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+        sut.onAuthorized()
+        assertTrue(loadedState().underWay.isEmpty(), "It is listed")
+    }
+
+    @Test
+    fun `an answer is under way until the list shows it, and accepting and declining exclude each other`() = test {
+        val asked = entry(state = AllowanceStatus.PROPOSED).copy(isProposedByMe = false)
+        entries.value = listOf(asked)
+        val answered = CompletableDeferred<Result<Unit>>()
+        whenever(walletAllowances.accept(any())).doSuspendableAnswer { answered.await() }
+
+        sut.accept("entry-1")
+        sut.accept("entry-1")
+        sut.decline("entry-1")
+        sut.end("entry-1")
+        assertEquals(mapOf<Subject, Action>(Subject.Allowance("entry-1") to Action.ACCEPT), loadedState().underWay)
+
+        // One Paykit keeps for later isn't listed as accepted yet.
         answered.complete(Result.success(Unit))
-        runCurrent()
+        sut.decline("entry-1")
+        assertEquals(mapOf<Subject, Action>(Subject.Allowance("entry-1") to Action.ACCEPT), loadedState().underWay)
+        verify(walletAllowances).accept("entry-1")
+        verify(walletAllowances, never()).reject(any())
+        verify(walletAllowances, never()).end(any())
 
-        assertTrue(finished.isCompleted)
-        assertFalse(closed)
+        actions.feedWasRead(actions.feedReadBegins())
+        assertTrue(loadedState().underWay.isEmpty())
     }
 
     @Test
     fun `saving asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(Unit))
-        var saved = false
+        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success("entry-1"))
+        val wentThrough = wentThrough()
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
         verify(walletAllowances, never()).propose(any(), any(), any())
+        assertTrue(loadedState().underWay.isEmpty(), "Closing the sheet now sends nothing")
 
         sut.onAuthorized()
 
         verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
-        assertTrue(saved)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
         assertNull(loadedState().authorization)
     }
 
@@ -386,7 +458,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `a yes given after another identity signed in does nothing`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
         assertNotNull(loadedState().authorization)
         signInId.value++
 
@@ -394,7 +466,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         verify(walletAllowances, never()).propose(any(), any(), any())
         assertNull(loadedState().authorization)
-        assertFalse(loadedState().isWorking)
+        assertTrue(loadedState().underWay.isEmpty())
     }
 
     @Test
@@ -402,7 +474,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         entries.value = listOf(entry())
         whenever(walletAllowances.end(any())).thenReturn(Result.success(Unit))
-        sut.end("entry-1") {}
+        sut.end("entry-1")
         assertNotNull(loadedState().authorization)
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
 
@@ -416,7 +488,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         entries.value = listOf(entry())
 
-        sut.end("entry-1") {}
+        sut.end("entry-1")
         assertEquals(AllowanceAuthorization(useBiometrics = false), loadedState().authorization)
         sut.onAuthorizationCancelled()
 
@@ -431,8 +503,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
         whenever(walletAllowances.accept(any())).thenReturn(Result.success(Unit))
         whenever(walletAllowances.reject(any())).thenReturn(Result.success(Unit))
 
-        sut.accept("entry-1") {}
-        sut.decline("entry-1") {}
+        sut.accept("entry-1")
+        sut.decline("entry-1")
 
         verify(walletAllowances).accept("entry-1")
         verify(walletAllowances).reject("entry-1")
@@ -445,10 +517,15 @@ class AllowancesViewModelTest : BaseUnitTest() {
         entries.value = listOf(entry())
         whenever(walletAllowances.end(any())).thenReturn(Result.success(Unit))
 
-        sut.end("entry-1") {}
+        sut.end("entry-1")
 
         verify(walletAllowances).end("entry-1")
         assertNull(loadedState().authorization)
+    }
+
+    private fun TestScope.wentThrough() = mutableSetOf<Done>().also { done ->
+        backgroundScope.launch { sut.wentThrough.collect { done += it } }
+        runCurrent()
     }
 
     private fun TestScope.loadedState(): AllowancesUiState {
