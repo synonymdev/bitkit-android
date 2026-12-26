@@ -206,11 +206,13 @@ class PaykitWalletAllowances internal constructor(
     private val resumedIn = mutableMapOf<String, ULong>()
 
     /**
-     * What the user had seen listed at their last try to set an Allowance for a contact, by its key, while they don't
-     * know how that ended: it may have gone out, or there was one already. They may not have looked at what the list
-     * shows since.
+     * The user's last try to set an Allowance for a contact, by its key, while they don't know how that ended: it may
+     * have gone out, or there was one already.
      */
-    private val seenBefore = mutableMapOf<String, List<String>>()
+    private val lastTries = mutableMapOf<String, Try>()
+
+    /** What the user had [seen] listed then, as they may not have looked at what the list shows since. */
+    private class Try(val seen: List<String>, val terms: AllowanceTerms, val limits: PaykitAllowanceLimits)
 
     // How many proposals began so far, and how many are under way, which Paykit may not list yet. Under [lock].
     private var proposalsBegun = 0L
@@ -424,9 +426,10 @@ class PaykitWalletAllowances internal constructor(
         seen: List<String> = emptyList(),
     ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        val known = synchronized(lock) { seenBefore[publicKey] } ?: seen
-        findEarlierProposal(publicKey, wallet, known)?.let {
-            synchronized(lock) { seenBefore[publicKey] = known }
+        val before = synchronized(lock) { lastTries[publicKey] } ?: Try(seen, terms, limits)
+        findEarlierProposal(publicKey, wallet, before.seen)?.let {
+            synchronized(lock) { lastTries[publicKey] = before }
+            keepLimits(before, it, wallet)
             // Its details show what is listed.
             refresh()
             throw PaykitAllowanceError.AlreadySet(it.id)
@@ -439,30 +442,43 @@ class PaykitWalletAllowances internal constructor(
             }
         }.getOrElse {
             if (!mayGoOut(it)) throw it
-            synchronized(lock) { seenBefore[publicKey] = known }
+            val current = Try(before.seen, terms, limits)
+            synchronized(lock) { lastTries[publicKey] = current }
             // After no answer a read would wait as long for the server again, so the next try makes it.
             if (PaykitWalletService.hadNoAnswer(it)) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
-            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, known) }.getOrNull() ?: throw it
-            synchronized(lock) { seenBefore.remove(publicKey) }
+            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, before.seen) }.getOrNull()
+                ?: throw it
+            synchronized(lock) { lastTries.remove(publicKey) }
+            keepLimits(current, listed, wallet)
             return@act listed.id
         }
-        synchronized(lock) { seenBefore.remove(publicKey) }
+        synchronized(lock) { lastTries.remove(publicKey) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
-        // The proposal went out, so a failure to keep its limits never fails it.
+        sent.record.toHex().also { keepLimits(it, limits, wallet) }
+    }
+
+    /** Keeps what was picked at [attempt] for [found], unless that has other terms and so came from elsewhere. */
+    private suspend fun keepLimits(attempt: Try, found: PaykitAllowance, wallet: NativeWallet) {
+        val perPaymentSats = found.perPaymentMaxSats ?: return
+        val monthlySats = found.monthlyLimitSats ?: return
+        if (terms(perPaymentSats, monthlySats) == attempt.terms) keepLimits(found.id, attempt.limits, wallet)
+    }
+
+    // The proposal went out, so a failure to keep its limits never fails it.
+    private suspend fun keepLimits(id: String, limits: PaykitAllowanceLimits, wallet: NativeWallet) {
         runSuspendCatching {
             limitsMutex.withLock {
                 // A closed wallet names no identity, so its limits never reach the next wallet's backup.
                 val identity = wallet.identity()
-                walletBackup.update { it.withAllowanceLimits(identity, sent.record.toHex(), limits) }
+                walletBackup.update { it.withAllowanceLimits(identity, id, limits) }
             }
         }.onFailure {
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
         }
-        sent.record.toHex()
     }
 
     /**
@@ -470,7 +486,7 @@ class PaykitWalletAllowances internal constructor(
      * one beside it.
      */
     fun onEarlierShown(publicKey: String) {
-        synchronized(lock) { seenBefore.remove(publicKey) }
+        synchronized(lock) { lastTries.remove(publicKey) }
     }
 
     /**
@@ -642,7 +658,7 @@ class PaykitWalletAllowances internal constructor(
         synchronized(lock) {
             notResumed.clear()
             resumedIn.clear()
-            seenBefore.clear()
+            lastTries.clear()
         }
         reload(isExpected = false, keepsEntries = false)
     }
