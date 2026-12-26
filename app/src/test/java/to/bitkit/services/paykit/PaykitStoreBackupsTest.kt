@@ -30,6 +30,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitStoreBackupStore
+import to.bitkit.ext.toBase64
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -352,6 +353,8 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         assertTrue(createSut().isOwn(copy(BYTES)))
         // Another phone that read nothing new since ends at the same place of the feed.
         assertFalse(sut.isOwn(copy(byteArrayOf(4))))
+        assertTrue(sut.isOwn(copy(BYTES.toBase64().encodeToByteArray())), "As version 1 of the backup held it")
+        assertFalse(sut.isOwn(copy(byteArrayOf(4).toBase64().encodeToByteArray())))
 
         upload(byteArrayOf(5)) { true }
         assertTrue(sut.isOwn(copy(byteArrayOf(5))))
