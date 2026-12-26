@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -2163,6 +2164,43 @@ class TrezorRepoTest : BaseUnitTest() {
         assertTrue(connect.await().isSuccess)
         verify(trezorService).connect(eq(otherDeviceId), any())
         assertEquals(otherDeviceId, sut.state.value.connectedDeviceId())
+    }
+
+    // The limit makes a wait on the disconnect that hangs a failure, and not a test that never ends
+    @Test(timeout = 30_000)
+    fun `connect should give up on a disconnect that hangs and let the next connect go ahead`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+        val hungDisconnect = launch { sut.disconnect() }
+        disconnecting.await()
+
+        val blocked = async { sut.connectKnownDevice(otherDeviceId) }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertEquals("Reconnect Hardware Device", blocked.await().exceptionOrNull()?.message)
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
+        // The connect that gave up asks for no disconnect of its own, which would hang too
+        verify(trezorService, times(1)).disconnect()
+        assertFalse(sut.state.value.isConnecting)
+
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
+        disconnected.complete(Unit)
+        hungDisconnect.join()
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
     }
 
     @Test
