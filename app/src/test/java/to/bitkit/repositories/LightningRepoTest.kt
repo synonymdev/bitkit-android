@@ -6298,7 +6298,7 @@ class LightningRepoTest : BaseUnitTest() {
                     attempt.address,
                     attempt.amountSats,
                     fee,
-                    attempt.knownWinningFeeRate,
+                    requireNotNull(attempt.knownWinningFeeRate),
                     false,
                     null,
                     attempt.walletId,
