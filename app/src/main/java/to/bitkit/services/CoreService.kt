@@ -1009,6 +1009,33 @@ class ActivityService(
                 .forEach { txid -> deleteActivityById(walletId = walletId, activityId = txid) }
         }
 
+    /**
+     * Writes the transaction-details row of [event]'s transaction again as it is stored, or from the event when none
+     * is stored and the event lists the transaction. For the pump, which asks with it whether the database takes a
+     * write after an event failed. Returns false when there is no row to write.
+     */
+    suspend fun rewriteOnchainEventDetails(event: OnchainWalletEvent, walletId: String = defaultWalletId): Boolean =
+        ServiceQueue.CORE.background {
+            val listed = when (val kind = event.kind) {
+                is OnchainWalletEventKind.Received -> kind.transaction
+                is OnchainWalletEventKind.Confirmed -> kind.transaction
+                else -> null
+            }
+            val details = getBitkitCoreTransactionDetails(walletId = walletId, txId = event.txid)
+                ?: listed?.let {
+                    BitkitCoreTransactionDetails(
+                        walletId = walletId,
+                        txId = event.txid,
+                        amountSats = it.amountSats,
+                        inputs = it.inputs,
+                        outputs = it.outputs,
+                    )
+                }
+                ?: return@background false
+            upsertTransactionDetails(listOf(details))
+            true
+        }
+
     /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
     suspend fun onchainActivitiesByTxId(
         txids: Collection<String>,
@@ -1018,11 +1045,23 @@ class ActivityService(
             .toMap()
     }
 
-    /** Stores that the user was told about [activities], or never will be. */
-    suspend fun markOnchainActivitiesSeen(activities: List<OnchainActivity>) = ServiceQueue.CORE.background {
-        val seenAt = nowTimestamp().epochSecond.toULong()
-        activities.forEach { coreMarkActivityAsSeen(walletId = it.walletId, activityId = it.id, seenAt = seenAt) }
-    }
+    /**
+     * Stores that the user was told about [activities], or never will be, and returns the ids it marked. bitkit-core
+     * marks one activity per call and fails for one that is gone, so each is written on its own, in one turn of the
+     * queue, and one that fails does not hold back the rest.
+     */
+    suspend fun markOnchainActivitiesSeen(activities: List<OnchainActivity>): Set<String> =
+        ServiceQueue.CORE.background {
+            val seenAt = nowTimestamp().epochSecond.toULong()
+            val marked = activities.filter {
+                runCatching { coreMarkActivityAsSeen(walletId = it.walletId, activityId = it.id, seenAt = seenAt) }
+                    .isSuccess
+            }
+            if (marked.size < activities.size) {
+                Logger.warn("Failed to mark '${activities.size - marked.size}' activities as seen", context = TAG)
+            }
+            marked.mapTo(mutableSetOf()) { it.id }
+        }
 
     /**
      * Marks the incoming payments of [channelIdByTxId] as transfers: the close of the channel given, or a withdrawal

@@ -268,13 +268,20 @@ class OnchainWalletService @Inject constructor(
      * scan with this stop gap has covered it. It is kept until the wallet is wiped. bitkit-core takes 1 to 1000, and
      * anything else is brought into that range.
      */
-    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult =
-        storeTurn.withLock {
-            val result = openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP))
-            // What an earlier process read from the server and did not get to apply
-            opened?.let { drainLocked(it) }
-            result
+    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult {
+        val (result, open) = storeTurn.withLock {
+            openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)) to opened
         }
+        // What an earlier process read from the server and did not get to apply. The wallet is open by now, so
+        // nothing is thrown from here on, not even the caller's cancellation: a caller that got an error would not
+        // know of a wallet it has to stop. A cancelled caller finds out at its next step.
+        try {
+            open?.let { drain(it) }
+        } catch (_: CancellationException) {
+            Logger.debug("Open was cancelled while it applied on-chain events", context = TAG)
+        }
+        return result
+    }
 
     /** Stops the open wallet, if any. After it every wallet call fails until [open]. */
     suspend fun stop() = withContext(NonCancellable) {
@@ -314,7 +321,7 @@ class OnchainWalletService @Inject constructor(
      */
     suspend fun drainEvents(): OnchainEventDrainResult {
         val open = requireOpen()
-        return storeTurn.withLock { drainLocked(open) }.getOrThrow()
+        return drain(open).getOrThrow()
     }
 
     /**
@@ -340,7 +347,7 @@ class OnchainWalletService @Inject constructor(
         // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
         val synced = runSuspendCatching { open.wallet.sync() }
         // Also after a sync that failed: it may have stored events before it did, and earlier ones may be left
-        storeTurn.withLock { drainLocked(open) }
+        drain(open)
         val importing = importDuringSync(open)
         synced.getOrThrow()
         // An import that has ended is covered by the scan that starts now. One that goes on may reveal during it.
@@ -414,7 +421,7 @@ class OnchainWalletService @Inject constructor(
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
             val synced = runSuspendCatching { wallet.sync() }
-            storeTurn.withLock { opened?.takeIf { it.wallet === wallet }?.let { drainLocked(it) } }
+            storeTurn.withLock { opened?.takeIf { it.wallet === wallet } }?.let { drain(it) }
             synced.getOrThrow()
             isSynced = true
         } finally {
@@ -1076,12 +1083,11 @@ class OnchainWalletService @Inject constructor(
             open.changes.toMap() to open.belowFloor.toSet()
         }
         val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }
+        // The record first: dying in the drain then repeats no scan and holds back no address
         withContext(NonCancellable) {
             storeTurn.withLock {
                 // Only for the wallet that was scanned: a store replaced meanwhile needs a scan of its own
                 if (opened !== open) return@withLock
-                // Also after a scan that failed: it may have stored events before it did
-                drainLocked(open)
                 val result = scanned.getOrNull() ?: return@withLock
                 val covered = result.syncedAccounts
                     .filter { it.kind == OnchainSyncKind.FULL_SCAN }
@@ -1089,17 +1095,27 @@ class OnchainWalletService @Inject constructor(
                     .filter { open.changes[it] == changesBefore[it] && it !in belowFloorBefore }
                 updateRecord(open) { it.scanned(stopGap, covered) }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
-                hideUnlistedLocked(open)
             }
         }
+        // Also after a scan that failed: it may have stored events before it did
+        drain(open)
+        if (scanned.isSuccess) storeTurn.withLock { hideUnlistedLocked(open) }
         scanned.getOrThrow()
     }
 
     // Applies the wallet's pending events. A failure is logged and returned: the events stay in the store, and the
-    // sync or scan they came with stands. Guarded by storeTurn.
-    private suspend fun drainLocked(open: OpenedWallet): Result<OnchainEventDrainResult> {
-        if (opened !== open) return Result.failure(OnchainWalletNotOpen())
-        return runSuspendCatching { pump.drain(open.wallet, open.walletIndex) }
+    // sync or scan they came with stands.
+    // The wallet's turn is taken for one read of events at a time, never for the drain: a new address, an open, a
+    // stop and a wipe wait for one read at most, and a drain of a wallet that was stopped meanwhile ends there.
+    // Not to be called with storeTurn held.
+    private suspend fun drain(open: OpenedWallet): Result<OnchainEventDrainResult> {
+        val inTurn = OnchainEventTurn { read ->
+            storeTurn.withLock {
+                if (opened !== open) throw OnchainWalletNotOpen()
+                read()
+            }
+        }
+        return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
