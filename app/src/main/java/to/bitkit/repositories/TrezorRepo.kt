@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -723,9 +724,12 @@ class TrezorRepo @Inject constructor(
         val deviceId = _state.value.connectedDeviceId()
         TrezorDebugLog.log("DISCONNECT", "disconnect() called, connectedDeviceId=$deviceId")
         val result = runCatching {
-            countingDisconnect { trezorService.disconnect() }
-            deviceId?.let { disconnectTransportDevice(it) }
-            Unit
+            try {
+                disconnectCore()
+            } finally {
+                // Also when bitkit-core's disconnect hangs: the device is disconnected for the app
+                deviceId?.let { disconnectTransportDevice(it) }
+            }
         }
         // Mirror the core: trezorService.disconnect() resets the session
         // passphrase to the standard wallet, so reset the UI handler's wallet
@@ -822,7 +826,7 @@ class TrezorRepo @Inject constructor(
                     if (trezorService.isConnected()) {
                         // The transport dropped underneath the session (e.g. bluetooth was
                         // toggled), so reset it before a fresh scan and connect.
-                        runCatching { countingDisconnect { trezorService.disconnect() } }
+                        runCatching { disconnectCore() }.throwIfDisconnectHangs()
                     }
                     val scannedDevices = scan().getOrThrow().filter { it.canAutoReconnect() }
                     val knownIds = knownDevices.map { it.id }.toSet()
@@ -1086,8 +1090,11 @@ class TrezorRepo @Inject constructor(
             val disconnectResult = if (_state.value.connectedDeviceId() == deviceId && sessionIsForgotten) {
                 try {
                     runSuspendCatching {
-                        countingDisconnect { trezorService.disconnect() }
-                        disconnectTransportDevice(deviceId)
+                        try {
+                            disconnectCore()
+                        } finally {
+                            disconnectTransportDevice(deviceId)
+                        }
                     }
                 } finally {
                     // Clear any cached host passphrase so it can't be reused against a different
@@ -1530,12 +1537,7 @@ class TrezorRepo @Inject constructor(
             countingDisconnect {
                 val result = runSuspendCatching {
                     try {
-                        // The connect that asks for this waits for it and cannot be cancelled meanwhile, so it must
-                        // not wait for a disconnect that hangs in bitkit-core
-                        withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) {
-                            trezorService.disconnect()
-                            true
-                        } ?: throw DisconnectHangs()
+                        disconnectCore()
                     } finally {
                         disconnectTransportDevice(deviceId)
                     }
@@ -1549,8 +1551,25 @@ class TrezorRepo @Inject constructor(
         }
     }
 
-    // bitkit-core's disconnect cancels every connect in flight, whoever asked for it, so each one is counted and a
-    // connect waits for them, see connectDevice.
+    // Every disconnect asked of bitkit-core goes through here. It cancels every connect in flight, whoever asked for
+    // it, so each one is counted until it ends and a connect waits for them, see connectDevice. It can hang in
+    // bitkit-core behind the device's running operation, and some callers cannot be cancelled meanwhile, so the caller
+    // waits for it for a limited time only. After that it goes on in the repo's scope, still counted: a connect that
+    // comes before it ends waits or fails, and is not cancelled by it late.
+    private suspend fun disconnectCore() {
+        val id = disconnectIds.incrementAndGet()
+        disconnectsInFlight.update { it + id }
+        val call = scope.async {
+            try {
+                runCatching { trezorService.disconnect() }
+            } finally {
+                disconnectsInFlight.update { it - id }
+            }
+        }
+        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) { call.await() } ?: throw DisconnectHangs()
+        result.getOrThrow()
+    }
+
     // A connect that went ahead while bitkit-core still disconnects could be cancelled by that disconnect late
     private fun Result<Unit>.throwIfDisconnectHangs() {
         exceptionOrNull()?.let { if (it is DisconnectHangs) throw it }
