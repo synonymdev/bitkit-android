@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 
@@ -30,8 +30,8 @@ class PaykitStoreCopy(
  * as it does what an earlier Paykit backed up.
  */
 class PaykitStoreBackup private constructor(
-    /** Whether something is stored that this version can't read, as a later one's. It is never replaced here. */
-    val isUnreadable: Boolean,
+    /** Whether a later version of Bitkit wrote it in a form this one doesn't know, so it is never replaced here. */
+    val isFromLaterVersion: Boolean,
     private val version: Int,
     // As they were stored, so another identity's is written back unchanged.
     private val stores: Map<String, JsonElement>,
@@ -43,12 +43,14 @@ class PaykitStoreBackup private constructor(
         private const val VERSION = 2
         private const val APP_ID_BYTES = 16
 
-        /** What [stored] holds, which is nothing also when it can't be read. */
+        /** What [stored] holds: nothing when there is none or it can't be read. */
         fun decode(stored: ByteArray?): PaykitStoreBackup {
             val root = runCatching { Json.parseToJsonElement(checkNotNull(stored).toText()) }.getOrNull() as? JsonObject
-            val version = (root?.get("version") as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..VERSION }
-            val stores = (root?.get("stores") as? JsonObject)?.takeIf { version != null }
-            return PaykitStoreBackup(stored != null && stores == null, version ?: VERSION, stores.orEmpty())
+            // Read first, as a later version may keep its stores in another form.
+            val version = (root?.get("version") as? JsonPrimitive)?.longOrNull
+            val known = version?.takeIf { it in 1..VERSION }?.toInt()
+            val stores = (root?.get("stores") as? JsonObject)?.takeIf { known != null }
+            return PaykitStoreBackup(version != null && version > VERSION, known ?: VERSION, stores.orEmpty())
         }
 
         // What isn't UTF-8 fails, as it would come back changed otherwise.
@@ -80,13 +82,13 @@ class PaykitStoreBackup private constructor(
 
     /** This, or an empty one in the place of an earlier version's, which an upload replaces as a whole. */
     fun current(): PaykitStoreBackup =
-        if (version == VERSION) this else PaykitStoreBackup(isUnreadable, VERSION, emptyMap())
+        if (version == VERSION) this else PaykitStoreBackup(isFromLaterVersion, VERSION, emptyMap())
 
     /** This with [copy] as [identity]'s, and the other identities' as they were. Fails for one that isn't text. */
     fun with(identity: ByteArray, copy: PaykitStoreCopy): PaykitStoreBackup {
         val entry = Entry(copy.appId.toHex(), copy.generation, copy.sequence, copy.data.toText())
         return PaykitStoreBackup(
-            isUnreadable,
+            isFromLaterVersion,
             version,
             stores + (identity.toHex() to Json.encodeToJsonElement(entry)),
         )
@@ -99,9 +101,9 @@ class PaykitStoreBackup private constructor(
     fun without(identity: ByteArray, appId: ByteArray, generation: ULong, sequence: ULong): PaykitStoreBackup? {
         if (copyOf(identity)?.appId?.contentEquals(appId) != true) return null
         if (isAheadOf(identity, PaykitStoreCopy(appId, generation, sequence, ByteArray(0)))) return null
-        return PaykitStoreBackup(isUnreadable, version, stores - identity.toHex())
+        return PaykitStoreBackup(isFromLaterVersion, version, stores - identity.toHex())
     }
 
-    fun encode(createdAtMs: Long): ByteArray =
-        Json.encodeToString(Stored(version, createdAtMs, stores)).encodeToByteArray()
+    /** Fails when another identity's store isn't text. */
+    fun encode(createdAtMs: Long): ByteArray = Json.encodeToString(Stored(version, createdAtMs, stores)).toBytes()
 }

@@ -156,19 +156,29 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what this version can't read is never replaced and restores nothing`() = test {
-        for (text in listOf("""{"version":3,"stores":[]}""", """{"createdAt":1,"stores":{}}""", "{", "")) {
-            val unreadable = text.encodeToByteArray()
-            store(unreadable)
+    fun `what a later version stored is never replaced and restores nothing`() = test {
+        val later = """{"version":3,"stores":[]}""".encodeToByteArray()
+        store(later)
 
-            assertFalse(sut.save(identity, copy(1uL)), text)
-            sut.remove(identity, appId, 9uL, 9uL)
+        sut.save(identity, copy(1uL))
 
-            assertContentEquals(unreadable, stored?.value)
-            assertNull(sut.load(identity), text)
-            assertFailsWith<WalletException.UpdateRequired>(text) { sut.loadOrRequireUpdate(identity) }
-        }
+        assertContentEquals(later, stored?.value)
+        assertNull(sut.load(identity))
         assertEquals(0, writes)
+    }
+
+    @Test
+    fun `an entry that makes no sense counts as none, and the next upload replaces it`() = test {
+        val stores = """"stores":{"${identity.toHex()}":{}}"""
+        for (text in listOf("", "{", "{$stores}", """{"version":0,$stores}""", """{"version":2}""")) {
+            store(text.encodeToByteArray())
+
+            assertNull(sut.load(identity), text)
+            assertNull(sut.loadOrRequireUpdate(identity), text)
+            assertTrue(sut.save(identity, copy(1uL)), text)
+
+            assertEquals(1uL, sut.load(identity)?.sequence, text)
+        }
     }
 
     @Test

@@ -61,7 +61,7 @@ class PaykitStoreBackupTest {
         assertEquals(ULong.MAX_VALUE, copy.sequence)
         assertContentEquals(sharedData, copy.data)
         assertNull(backup.copyOf(other))
-        assertFalse(backup.isUnreadable)
+        assertFalse(backup.isFromLaterVersion)
     }
 
     @Test
@@ -100,6 +100,13 @@ class PaykitStoreBackupTest {
         stored[stored.indexOf(0xC3.toByte())] = 'a'.code.toByte()
         assertNull(PaykitStoreBackup.decode(stored).copyOf(identity))
         assertNull(decode(shared.replace("é", "\\ud800")).copyOf(identity), "Half of a character")
+    }
+
+    @Test
+    fun `another identity's store that isn't text is never written changed`() {
+        val broken = decode(shared.replace("é", "\\ud800")).with(other, copy(1uL, 1uL))
+
+        assertFailsWith<CharacterCodingException> { broken.encode(createdAtMs = 1) }
     }
 
     @Test
@@ -173,12 +180,9 @@ class PaykitStoreBackupTest {
     }
 
     @Test
-    fun `a stored backup this version can't read is told from none, whatever its stores look like`() {
+    fun `a backup that can't be read counts as none and is replaced`() {
         val version = """"version":2"""
-        assertFalse(decode(shared).isUnreadable)
-        assertFalse(PaykitStoreBackup.decode(null).isUnreadable)
-
-        val unreadable = listOf(
+        val texts = listOf(
             "",
             "no json",
             "[]",
@@ -188,14 +192,28 @@ class PaykitStoreBackupTest {
             shared.replace("$version,", ""),
             shared.replace(version, """"version":"x""""),
             shared.replace(version, """"version":0"""),
-            shared.replace(version, """"version":3"""),
+        )
+        val notText = shared.encodeToByteArray().also { it[it.indexOf(0xC3.toByte())] = 'a'.code.toByte() }
+        for (stored in texts.map { it.encodeToByteArray() } + notText) {
+            val name = stored.decodeToString()
+            val backup = PaykitStoreBackup.decode(stored)
+            assertFalse(backup.isFromLaterVersion, name)
+            assertNull(backup.copyOf(identity), name)
+            val replaced = decode(backup.with(identity, copy(1uL, 1uL)).encode(1).decodeToString())
+            assertNotNull(replaced.copyOf(identity), name)
+        }
+    }
+
+    @Test
+    fun `a later version's backup is told from one that can't be read, whatever its stores look like`() {
+        val stored = listOf(
+            shared.replace(""""version":2""", """"version":3"""),
             """{"version":3,"stores":"elsewhere"}""",
         )
-        for (stored in unreadable) {
-            val backup = decode(stored)
-            assertTrue(backup.isUnreadable, stored)
-            assertNull(backup.copyOf(identity), stored)
-            assertNull(backup.without(identity, appId, ULong.MAX_VALUE, ULong.MAX_VALUE), stored)
+        for (later in stored) {
+            assertTrue(decode(later).isFromLaterVersion, later)
+            assertNull(decode(later).copyOf(identity), later)
+            assertNull(decode(later).without(identity, appId, ULong.MAX_VALUE, ULong.MAX_VALUE), later)
         }
     }
 }

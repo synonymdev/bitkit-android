@@ -55,6 +55,7 @@ import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletReconciliation
 import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssItem
 import dagger.Lazy
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
@@ -122,6 +123,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -130,6 +132,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PaykitStoreBackup
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -168,6 +171,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -4030,10 +4034,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `without a usable copy an identity made in bitkit gets a new app, and what the last one sent stays open`() =
         feedTest {
-            for (copy in listOf(null, OWN_COPY)) {
+            val client = mock<VssBackupClient>()
+            whenever { client.setup(any()) }.thenReturn(Result.success(Unit))
+            val broken = VssItem(PaykitStoreBackup.KEY, "no json".encodeToByteArray(), 1)
+            whenever { client.getObject(PaykitStoreBackup.KEY) }.thenReturn(Result.success(broken))
+            val brokenStore = PaykitStoreBackupStore(client, Clock.System)
+            val copies = listOf<suspend (ByteArray) -> PaykitStoreCopy?>(
+                { null },
+                { OWN_COPY },
+                brokenStore::loadOrRequireUpdate,
+            )
+            for (copy in copies) {
                 installUnreadable()
                 clearInvocations(requests)
-                whenever(storeBackupStore.loadOrRequireUpdate(any())).thenReturn(copy)
+                whenever(storeBackupStore.loadOrRequireUpdate(any())).doSuspendableAnswer { copy(it.getArgument(0)) }
                 whenever(storeBackups.isOwn(OWN_COPY)).thenReturn(true)
                 val service = createSut(StandardTestDispatcher(testScheduler))
                 val enrolled = openWallet()

@@ -118,7 +118,7 @@ class PaykitStoreBackups internal constructor(
     }
 
     /** Whether this phone stored [copy], and none was stored over it since. */
-    fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { hashes(copy).any(sent.load()::contains) }
+    fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { isOwn(copy.data, sent.load()) }
         .onFailure { Logger.warn("Failed to read which Paykit backup is this phone's", it, context = TAG) }
         .getOrDefault(false)
 
@@ -127,9 +127,12 @@ class PaykitStoreBackups internal constructor(
 
     private fun hash(data: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(data).toHex()
 
-    // The second is of what version 1 of the backup held, as Base64.
-    private fun hashes(copy: PaykitStoreCopy): List<String> =
-        listOfNotNull(copy.data, runCatching { copy.data.decodeToString().fromBase64() }.getOrNull()).map(::hash)
+    // A copy of version 1 is of the bytes that it holds as Base64. Decoding a large store takes a lot of memory.
+    private fun isOwn(data: ByteArray, sent: List<String>): Boolean = when {
+        sent.isEmpty() -> false
+        hash(data) in sent -> true
+        else -> runCatching { hash(data.decodeToString().fromBase64()) in sent }.getOrDefault(false)
+    }
 
     // A backup matters more than its note: without one, the user is asked before the phone goes on from it.
     private fun changeSent(change: (List<String>) -> List<String>) {
