@@ -42,6 +42,12 @@ internal val PaymentEntry.isOpen: Boolean
     get() = stage != PaymentStage.FINISHED && stage != PaymentStage.ABANDONED
 
 /**
+ * The payments Paykit couldn't tell of, also before. [wholeReads] are those of its feed there were by that answer, as
+ * what the next one brings can decide them.
+ */
+internal data class PaykitUncertainPayments(val attemptIds: Set<String>, val wholeReads: Long)
+
+/**
  * Tells when Paykit is asked how its payments ended. It asks the payment method only when told to, and goes through
  * every payment the wallet keeps for that, which takes seconds. So that happens once for a wallet just opened and when
  * the user or the network comes back, at once when a payment may have ended without Paykit, once more after the next
@@ -65,16 +71,16 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
     }
 
     /**
-     * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, also before, null
-     * when it couldn't ask. It gets those named last, for when it can't look up the ones from before. [wallet] names
-     * the wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that fails.
+     * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, null when it
+     * couldn't ask. It gets those named last, for when it can't look up the ones from before. [wallet] names the
+     * wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that fails.
      * [wholeReads] counts the reads that got to the end of its feed.
      */
     suspend fun run(
         wallet: Any,
         payments: suspend () -> List<PaymentEntry>?,
         wholeReads: StateFlow<Long>,
-        resume: suspend (named: Set<String>) -> Set<String>?,
+        resume: suspend (named: Set<String>) -> PaykitUncertainPayments?,
     ) {
         val seen = news.first { !it.isPaying }
         Watch(wallet, payments, wholeReads, resume, seen).run()
@@ -84,7 +90,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         private val wallet: Any,
         private val payments: suspend () -> List<PaymentEntry>?,
         private val wholeReads: StateFlow<Long>,
-        private val resume: suspend (named: Set<String>) -> Set<String>?,
+        private val resume: suspend (named: Set<String>) -> PaykitUncertainPayments?,
         private var seen: PaykitPaymentNews,
     ) {
         // The payments still open, null while they aren't known, which counts as open.
@@ -125,18 +131,19 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         // Only with [awaitsRead], or for one that is new among them, the next whole read asks again. A payment can stay
         // uncertain for another reason, and that must not have Paykit go through all of them after every read.
         private suspend fun ask(awaitsRead: Boolean) {
-            val reads = wholeReads.value
+            val readsBefore = wholeReads.value
             val named = resume(uncertain)
             val entries = if (named != null) payments() else null
             open = entries?.open()
             if (named == null) {
                 // A question that failed after a read is made up for after the next one.
-                uncertainSince = reads.takeIf { uncertainSince != null }
+                uncertainSince = readsBefore.takeIf { uncertainSince != null }
                 return
             }
+            val reads = named.wholeReads
             val before = uncertain
             // Each one named counts as open while the payments aren't known, so that it isn't new again after that.
-            uncertain = if (entries == null) named else named intersect open.orEmpty()
+            uncertain = if (entries == null) named.attemptIds else named.attemptIds intersect open.orEmpty()
             uncertainSince = when {
                 uncertain.isEmpty() -> null
                 awaitsRead || !before.containsAll(uncertain) -> reads

@@ -86,7 +86,7 @@ class PaykitPaymentResumesTest {
         for (stage in PaymentStage.entries) {
             payments = listOf(payment("first", stage))
             resumedAt.clear()
-            val following = launch { sut.run(stage, { payments }, wholeReads) { resume() } }
+            val following = launch { sut.run(stage, { payments }, wholeReads) { named(resume()) } }
             advanceTimeBy(90.seconds)
             following.cancel()
 
@@ -279,7 +279,7 @@ class PaykitPaymentResumesTest {
             val run = coroutineContext.job
             sut.run("wallet", { payments.also { run.cancel() } }, wholeReads) {
                 news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
-                resume()
+                named(resume())
             }
         }
         runCurrent()
@@ -307,7 +307,7 @@ class PaykitPaymentResumesTest {
     fun `the same wallet opened again asks only when something was open, or after it was forgotten`() = runTest {
         suspend fun open(wallet: String): Int {
             resumedAt.clear()
-            val following = launch { sut.run(wallet, { payments }, wholeReads) { resume() } }
+            val following = launch { sut.run(wallet, { payments }, wholeReads) { named(resume()) } }
             advanceTimeBy(1.seconds)
             following.cancel()
             return resumedAt.size
@@ -334,7 +334,7 @@ class PaykitPaymentResumesTest {
                 wholeReads = wholeReads,
             ) {
                 resumedAt += currentTime / 1_000
-                resume()
+                resume()?.let { named(it) }
             }
         }
         runCurrent()
@@ -344,6 +344,8 @@ class PaykitPaymentResumesTest {
         resumedAt += 0
         return emptySet()
     }
+
+    private fun named(attemptIds: Set<String>) = PaykitUncertainPayments(attemptIds, wholeReads.value)
 
     private fun resumed() = resumedAt.toList().also { resumedAt.clear() }
 
