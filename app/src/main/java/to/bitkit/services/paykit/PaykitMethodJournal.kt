@@ -12,6 +12,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.OnchainSendInput
 import java.io.File
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * One payment Paykit asked the wallet's method to make, saved before anything is submitted so a lookup answers
@@ -146,6 +147,10 @@ class PaykitJsonFile<T>(
 
 /** The method's attempts by Paykit attempt ID. Every write reaches the file before it returns. */
 class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAttempt>>) {
+    companion object {
+        private val RECENT = 1.minutes
+    }
+
     private val lock = Any()
 
     /** The attempts being paid now. Kept here, as a payment can outlast the wallet that asked for it. */
@@ -167,6 +172,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         synchronized(lock) { load().firstOrNull { it.attemptId == attemptId } }
 
     fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { load() }
+
+    /**
+     * The USDT payments begun within the last minute at [nowMs], without those that failed. One that went out is
+     * confirmed within seconds, and only asking the network tells so.
+     */
+    fun recentUsdt(nowMs: Long): List<PaykitMethodAttempt> = attempts().filter {
+        it.rail == PaykitMethodAttempt.Rail.USDT && it.state != PaykitMethodAttempt.State.FAILED &&
+            nowMs - it.createdAtMs in 0 until RECENT.inWholeMilliseconds
+    }
 
     private fun <T> writing(block: () -> T): T = synchronized(lock) { file.withFile(block) }
 

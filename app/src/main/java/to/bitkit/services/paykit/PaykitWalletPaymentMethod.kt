@@ -425,6 +425,9 @@ class PaykitWalletPaymentMethod(
         private val FIRST_LOOKUP_PAUSE = 5.seconds
         private val LONGEST_LOOKUP_PAUSE = 10.minutes
 
+        /** The pause between the lookups of recent USDT payments, one at a time as the servers limit the requests. */
+        private val RECENT_LOOKUP_PAUSE = 2.seconds
+
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
          * device only.
@@ -885,7 +888,8 @@ class PaykitWalletPaymentMethod(
 
     /**
      * Looks up the [attempts] still open whenever something may have ended one, and else soon at first and then less
-     * and less often, so the journal learns how each ended. Paykit asks only when told to, which costs far more.
+     * and less often, so the journal learns how each ended. Paykit asks only when told to, which costs far more. In
+     * between it looks up the recent USDT payments in turn.
      */
     suspend fun followOpenAttempts(attempts: Flow<Set<String>>) = attempts.collectLatest { open ->
         if (open.isEmpty()) return@collectLatest
@@ -893,14 +897,28 @@ class PaykitWalletPaymentMethod(
         coroutineScope {
             launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
             var pause = FIRST_LOOKUP_PAUSE
+            var untilAll = pause
+            var turn = 0
             while (true) {
-                val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
+                val recent = recentUsdt(open)
+                val wait = if (recent.isEmpty()) untilAll else minOf(untilAll, RECENT_LOOKUP_PAUSE)
+                val hasChanged = withTimeoutOrNull(wait) { changed.receive() } != null
+                untilAll -= wait
+                val isAllDue = hasChanged || untilAll <= Duration.ZERO
+                val due = if (isAllDue) open else listOf(recent[turn++ % recent.size])
                 // One that can't be looked up now stays open.
-                open.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
+                due.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
+                if (!isAllDue) continue
                 pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
+                untilAll = pause
             }
         }
     }
+
+    private suspend fun recentUsdt(open: Set<String>): List<String> =
+        runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrDefault(emptyList())
+            .map { it.attemptId }
+            .filter { it in open }
 
     private suspend fun lookUp(attemptId: String): MethodOutcome? {
         val since = running.events()
