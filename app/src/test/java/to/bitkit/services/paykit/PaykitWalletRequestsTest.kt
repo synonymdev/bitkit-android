@@ -5154,6 +5154,10 @@ class PaykitWalletRequestsTest {
         assertEquals(1, sut.sentRequests().size)
     }
 
+    /** The order of a request that went out, as after the app was closed before it knew that. */
+    private fun PaykitSentRequest.asUnclear() =
+        copy(requestHash = null, msgId = null, status = PaykitSentRequest.Status.SENDING)
+
     // The order of the wallet backup, of another phone, and the one listed from Paykit's record have IDs of their own.
     @Test
     fun `a request is listed once whoever brings its order`() = runTest {
@@ -5174,6 +5178,105 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(HASH.toHex()), listed.map { it.requestHash })
         sut.restore(copies, wallet)
         assertEquals(listed, orders.load(), "The backup came after the record")
+    }
+
+    // Another phone was restored and listed it from its record, under an ID of its own.
+    @Test
+    fun `a backup's copy tells that an unclear send went out`() = runTest {
+        stubSending()
+        val onchain = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
+        for (note in listOf("Coffee", "")) {
+            orders.save(emptyList())
+            val sent = sut.sendRequest(PAYER, bitcoin(1_500uL), note, 1_800_000_000_000L, listOf(invoice, onchain))
+            whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+            val unclear = sent.asUnclear()
+            val copy = checkNotNull(PaykitBackedUpRequest.of(sent)?.toOrder("other phone"))
+
+            orders.save(listOf(unclear))
+            sut.restore(listOf(copy), wallet)
+            val linked = unclear.copy(requestHash = sent.requestHash, status = sent.status)
+            assertEquals(listOf(linked), orders.load(), note)
+            followFeedRead()
+            assertEquals(listOf(sent.id to sent.requestHash), orders.load().map { it.id to it.requestHash }, note)
+            assertEquals(listOf(PaykitSentRequest.Status.REQUESTED), orders.load().map { it.status }, note)
+
+            val others = listOf(
+                "either could be it" to listOf(unclear, unclear.copy(id = "twin")),
+                "another request" to listOf(unclear.copy(note = "Tea")),
+            )
+            for ((name, saved) in others) {
+                orders.save(saved)
+                sut.restore(listOf(copy), wallet)
+                assertEquals(saved + copy, orders.load(), name)
+            }
+        }
+    }
+
+    // One phone listed it from Paykit's record, which doesn't have what the other phone learned besides.
+    @Test
+    fun `a backup's copy adds what only it knows of a request`() = runTest {
+        stubSending()
+        val sent = sendCoffee()
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        val usdt = PaykitUsdtReceived(transfer = "0xab:1", units = 1uL, receivedAtMs = 5L)
+        val failed = sent.copy(status = PaykitSentRequest.Status.FAILED)
+        val paid = sent.copy(
+            status = PaykitSentRequest.Status.PAID,
+            paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
+            paidAtMs = 1_000L,
+        )
+        val credited = sent.copy(
+            status = PaykitSentRequest.Status.PAID,
+            receiptMsgId = "receipt",
+            usdtReceived = usdt,
+        )
+        for (id in listOf(sent.id, "other phone")) {
+            fun restored(known: PaykitSentRequest): PaykitSentRequest {
+                val receipt = known.receiptMsgId
+                    ?.let { PaykitReceipt(listOf(usdt.transfer), it, PaykitReceiptStatus.SENT) }
+                sut.restore(listOf(checkNotNull(PaykitBackedUpRequest.of(known, receipt)?.toOrder(id))), wallet)
+                return orders.load().last()
+            }
+            orders.save(listOf(sent))
+            assertEquals(sent, restored(sent), id)
+            assertEquals(failed, restored(failed), id)
+            followFeedRead()
+            val statuses = orders.load().map { it.status }
+            assertEquals(listOf(PaykitSentRequest.Status.FAILED), statuses, "Its record still reads requested")
+
+            orders.save(listOf(sent))
+            assertEquals(paid, restored(paid), id)
+            val other = paid.copy(paidWith = PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs = 2_000L)
+            assertEquals(paid, restored(other), "What is known here stays")
+
+            orders.save(listOf(sent))
+            assertEquals(usdt, restored(credited).usdtReceived, id)
+            assertEquals("receipt", orders.load().single().receiptMsgId, id)
+
+            orders.save(listOf(failed.copy(id = "holder", requestHash = null, usdtReceived = usdt), sent))
+            assertEquals(null, restored(credited).usdtReceived, "One transfer shows with one request only")
+            assertEquals(2, orders.load().size, id)
+        }
+    }
+
+    // Paykit can answer once and for all that a payment isn't credited, so what it found then is told only then.
+    @Test
+    fun `a request is listed before its payment is looked at`() = runTest {
+        stubSending()
+        val price = PaykitRequestPrice(PaykitAmount(PaykitAsset.USD, 550uL), emptyList())
+        sut.sendRequest(PAYER, price, "", null, listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xab")))
+        val record = recordOfLastSent(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")
+        whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+        var listed: List<PaykitSentRequest>? = null
+        whenever(wallet.confirmPayment(any(), anyOrNull())).doSuspendableAnswer {
+            listed = orders.load()
+            "receipt"
+        }
+        orders.save(emptyList())
+
+        followFeedRead()
+
+        assertEquals(listOf(HASH.toHex()), listed?.map { it.requestHash })
     }
 
     @Test
@@ -5271,8 +5374,7 @@ class PaykitWalletRequestsTest {
         val price = PaykitRequestPrice(PaykitAmount(PaykitAsset.USD, 550uL), emptyList())
         val expiresAtMs = 1_800_000_000_000L
         sut.sendRequest(PAYER, price, "coffee", expiresAtMs, listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xab")))
-        val unclear = orders.load().single()
-            .copy(requestHash = null, msgId = null, status = PaykitSentRequest.Status.SENDING)
+        val unclear = orders.load().single().asUnclear()
         val expiries = listOf(
             expiresAtMs to true,
             // An order from the backup of an iPhone can be a millisecond off.

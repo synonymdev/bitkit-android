@@ -1998,13 +1998,14 @@ class PaykitWalletRequests internal constructor(
     /** Whether a send under way asks for the same as [order], so that nothing in their records tells the two apart. */
     private fun hasTwinInFlight(order: PaykitSentRequest, orders: List<PaykitSentRequest>): Boolean {
         val inFlight = synchronized(ordersLock) { sendsInFlight - order.id }
-        return orders.any {
-            it.id in inFlight && it.amount == order.amount && it.note == order.note && it.invoice == order.invoice &&
-                it.address == order.address && it.recurrence == order.recurrence &&
-                isSameExpiry(it.expiresAtMs?.toULong(), order.expiresAtMs?.toULong()) &&
-                PubkyPublicKeyFormat.matches(it.payer, order.payer)
-        }
+        return orders.any { it.id in inFlight && it.hasTermsOf(order) }
     }
+
+    private fun PaykitSentRequest.hasTermsOf(other: PaykitSentRequest): Boolean =
+        amount == other.amount && note == other.note && invoice == other.invoice && address == other.address &&
+            recurrence == other.recurrence &&
+            isSameExpiry(expiresAtMs?.toULong(), other.expiresAtMs?.toULong()) &&
+            PubkyPublicKeyFormat.matches(payer, other.payer)
 
     // An order from the backup of an iPhone has its time rounded to the millisecond, where its terms have it cut off.
     private fun isSameExpiry(one: ULong?, other: ULong?): Boolean =
@@ -2088,17 +2089,26 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Adds a backup's [requests] missing here. The feed finds their records by request hash. [wallet] is the open one,
-     * null while none is.
+     * Adds a backup's [requests] missing here, and to the others what only the backup knows. The feed finds their
+     * records by request hash. [wallet] is the open one, null while none is.
      */
     fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
-        val isChanged = mutateOrders(wallet) { orders ->
-            val known = orders.mapTo(mutableSetOf()) { it.id }
-            // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
-            val listed = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
-            orders + requests.filter { known.add(it.id) && it.requestHash?.let(listed::add) != false }
-        }
+        val isChanged = mutateOrders(wallet) { orders -> requests.fold(orders, ::withCopy) }
         if (isChanged) notifyChanged()
+    }
+
+    private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
+        val hash = backedUp.requestHash
+        // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
+        val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
+            // Or this phone doesn't know that it went out.
+            ?: orders.filter { hash != null && it.isSendUnclear && it.hasTermsOf(backedUp) }.singleOrNull()
+        // One transfer shows with one request only.
+        val usdt = backedUp.usdtReceived?.takeUnless { usdt ->
+            orders.any { it !== order && it.usdtReceived?.transfer == usdt.transfer }
+        }
+        val copy = backedUp.copy(usdtReceived = usdt)
+        return if (order == null) orders + copy else orders.map { if (it === order) it.filledFrom(copy) else it }
     }
 
     private fun backedUp(

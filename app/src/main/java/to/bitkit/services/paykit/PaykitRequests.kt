@@ -759,6 +759,28 @@ data class PaykitSentRequest(
         },
     )
 
+    /** With what [other], the same request from a wallet backup, knows and this one lacks. */
+    fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
+        val isUnclear = isSendUnclear && other.requestHash != null
+        val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.paidAtMs != null
+        // A receipt says what paid it.
+        val receipted = other.takeIf { receiptMsgId == null && it.receiptMsgId != null } ?: this
+        return copy(
+            requestHash = if (isUnclear) other.requestHash else requestHash,
+            status = when {
+                isPaidUnknown -> Status.PAID
+                isUnclear && status == Status.SENDING -> other.status
+                // Paykit's record doesn't tell that the payer never got it.
+                status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
+                else -> status
+            },
+            paidWith = if (isPaidUnknown) other.paidWith else paidWith,
+            paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
+            receiptMsgId = receipted.receiptMsgId,
+            usdtReceived = receipted.usdtReceived ?: other.usdtReceived.takeIf { receipted.receiptMsgId == null },
+        )
+    }
+
     /** The amount as it was asked for. */
     val amount: PaykitAmount
         get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
