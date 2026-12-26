@@ -645,7 +645,7 @@ class PaykitWalletAllowances internal constructor(
      * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. So a call without
      * an answer, or that was cut off, is no failure, unless another app of the identity pays: that one still can until
      * the end reaches the server, so the user can end it again meanwhile. After one that failed for good the Allowance
-     * stands, but starts anew, unless an earlier one may have gone out.
+     * stands, unless an earlier one may have gone out, but starts anew.
      */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.canEnd }
@@ -657,8 +657,11 @@ class PaykitWalletAllowances internal constructor(
         }
         onEnding(id)
         runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
-            if (!isEnding && !mayGoOut(error)) {
-                keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
+            if (!mayGoOut(error)) {
+                keepEnding(wallet) {
+                    val ending = if (isEnding) it.endingAllowances else it.endingAllowances - id
+                    it.copy(endingAllowances = ending).withStopped(setOf(id))
+                }
             } else if (isKept && !allowance.isPaidByOtherApp) {
                 Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
                 return@act
