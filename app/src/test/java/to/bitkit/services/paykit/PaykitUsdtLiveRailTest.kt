@@ -7,10 +7,13 @@ import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -25,6 +28,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
@@ -76,6 +81,27 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(listOf(kept))
         assertFailsWith<UsdtException.SubmissionDeadlineExpired> { sut.send("quote", DEADLINE) {} }
     }
+
+    @Test
+    fun `after a failed submission only the stored history tells whether a transfer went out`() = test {
+        val kept = mock<UsdtTransfer> { on { id } doReturn "quote" }
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(service.send("quote", DEADLINE)).thenAnswer { throw UsdtException.NetworkUnavailable() }
+        whenever { wallet.checkRecentExecution("quote") }.doSuspendableAnswer { awaitCancellation() }
+
+        whenever(wallet.history()).thenReturn(listOf(kept))
+        assertFailsWith<UsdtException.NetworkUnavailable> { sendWithin(1.minutes) }
+
+        whenever(wallet.history()).thenReturn(emptyList())
+        assertFailsWith<PaykitRailNotSent> { sendWithin(1.minutes) }
+
+        whenever(wallet.history()).thenAnswer { throw UsdtException.InvalidBackup() }
+        assertFailsWith<UsdtException.NetworkUnavailable> { sendWithin(1.minutes) }
+
+        verify(wallet, never()).checkRecentExecution(any())
+    }
+
+    private suspend fun sendWithin(time: Duration) = withTimeout(time) { sut.send("quote", DEADLINE) {} }
 
     @Test
     fun `a transfer read for Paykit shows in the wallet as it is then`() = test {

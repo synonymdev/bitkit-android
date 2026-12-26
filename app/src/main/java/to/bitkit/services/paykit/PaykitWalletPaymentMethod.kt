@@ -1052,13 +1052,13 @@ class PaykitWalletPaymentMethod(
 
     /**
      * What [ask] answers. Throws once the wallet closes, as its shutdown waits for the lookups Paykit makes, and
-     * nothing cancels those.
+     * nothing cancels those. One that begins later doesn't ask at all.
      */
     private suspend fun <T> untilClosing(ask: suspend () -> T): T = coroutineScope {
-        val answer = async { ask() }
-        while (withTimeoutOrNull(CLOSING_POLL) { answer.join() } == null) {
+        val answer = async(start = CoroutineStart.LAZY) { ask() }
+        do {
             if (!isWalletOpen()) throw MethodException.Unknown("wallet closed")
-        }
+        } while (withTimeoutOrNull(CLOSING_POLL) { answer.join() } == null)
         answer.await()
     }
 

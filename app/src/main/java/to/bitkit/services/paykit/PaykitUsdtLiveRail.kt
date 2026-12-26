@@ -6,7 +6,6 @@ import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.UsdtPaymentProofBinding
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransferStatus
-import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.UsdtRepo
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -58,8 +57,9 @@ class PaykitUsdtLiveRail @Inject constructor(
     override suspend fun send(quoteId: String, deadline: Instant, beforeSubmit: () -> Unit) {
         usdtRepo.sendQuoted(quoteId, deadline, beforeSend = beforeSubmit).getOrElse { error ->
             if (error is PaykitRailNotSent) throw error
-            // Core stores a transfer before it submits it, so none stored means nothing went out.
-            val stored = runSuspendCatching { transfer(quoteId) }.getOrElse { throw error }
+            // Core stores a transfer before it submits it, so none stored means nothing went out. No server is asked.
+            val stored = usdtRepo.operation { wallet().history().firstOrNull { it.id == quoteId } }
+                .getOrElse { throw error }
             if (stored == null) {
                 throw PaykitRailNotSent(PaykitWalletService.describe(error), PaykitPaymentFailure.of(error))
             }

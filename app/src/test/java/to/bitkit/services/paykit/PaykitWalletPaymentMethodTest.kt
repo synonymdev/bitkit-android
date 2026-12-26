@@ -1191,6 +1191,30 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a usdt lookup that begins once the wallet closes asks no server and leaves the payment open`() = runTest {
+        for (step in listOf("transfer", "proof")) {
+            var isWalletOpen = true
+            val asked = mutableListOf<String>()
+            val usdt = FakeUsdt()
+            val sut = method(usdt, isWalletOpen = { isWalletOpen })
+            rails.plan = usdtPlan(feeCap = 100uL)
+            assertEquals(MethodOutcome.Pending, sut.pay(usdtPayment(step)))
+            usdt.transfer = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.CONFIRMED, 7L)
+            usdt.onTransfer = {
+                asked += "transfer"
+                isWalletOpen = false
+            }
+            usdt.onProof = { asked += "proof" }
+            isWalletOpen = step == "proof"
+
+            assertEquals(MethodOutcome.Pending, sut.payment(step), step)
+
+            assertEquals(if (step == "proof") listOf("transfer") else emptyList(), asked, step)
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt(step)?.state, step)
+        }
+    }
+
+    @Test
     fun `usdt payments just made are looked up one at a time, until each ended`() = runTest {
         val usdt = FakeUsdt()
         val sut = method(usdt, clock = clockOf(testScheduler))
