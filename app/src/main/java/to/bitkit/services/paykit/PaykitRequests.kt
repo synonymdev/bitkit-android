@@ -373,7 +373,8 @@ data class PaykitIncomingRequest(
     fun beforeLoss(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest =
         copy(status = Status.HELD).shown(nowMs, isBeingPaid)
 
-    private fun shown(nowMs: Long, isBeingPaid: Boolean) = when {
+    /** As it is at [nowMs]: one that can be paid is over once it expired, unless it [isBeingPaid]. */
+    fun shown(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest = when {
         !isPayable -> this
         isBeingPaid -> copy(status = Status.BEING_PAID)
         expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED)

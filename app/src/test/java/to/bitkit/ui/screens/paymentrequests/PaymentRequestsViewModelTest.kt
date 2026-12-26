@@ -320,6 +320,45 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `what expires while its payment waits for an answer, or before the next list, can't be paid`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val paying = MutableStateFlow(emptySet<String>())
+        val received = listOf(OPEN.copy(expiresAtMs = 3_000L), incoming(3).copy(expiresAtMs = 12_000L))
+        val periods = listOf(BillingPeriod(0uL, 9_000uL), BillingPeriod(9_000uL, 18_000uL))
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.wasNeverMade(any())).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(received)
+        whenever(requests.recurringRequests())
+            .thenReturn(listOf(OTHER.copy(isSubscribed = true, duePeriods = periods, periodDeadlineS = 3uL)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun statuses() = sut.uiState.value.incoming.map { it.status }
+        advanceUntilIdle()
+        assertEquals(List(4) { PaykitIncomingRequest.Status.PAYABLE }, statuses())
+        // No list comes any more: the wallet still waits for its server.
+        whenever(requests.incomingRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+
+        paying.value = sut.uiState.value.incoming.map { it.key }.toSet()
+        runCurrent()
+        assertEquals(List(4) { PaykitIncomingRequest.Status.BEING_PAID }, statuses())
+        nowMs = 9_000L
+        paying.value = emptySet()
+        changes.emit(Unit)
+        runCurrent()
+        val (expired, open) = PaykitIncomingRequest.Status.EXPIRED to PaykitIncomingRequest.Status.PAYABLE
+        assertEquals(listOf(expired, open, expired, open), statuses())
+
+        nowMs = 12_000L
+        changes.emit(Unit)
+        runCurrent()
+        assertEquals(List(4) { expired }, statuses())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
     fun `a wallet closed by a sign-out or switch clears the requests and checks shown`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
