@@ -40,6 +40,7 @@ import to.bitkit.viewmodels.QuickPayViewModel
 
 @Composable
 fun SendQuickPayScreen(
+    requestId: String,
     quickPayData: QuickPayData,
     isRequestActive: Boolean,
     replaysOpenPayment: Boolean = false,
@@ -53,7 +54,7 @@ fun SendQuickPayScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lightningState by viewModel.lightningState.collectAsStateWithLifecycle()
-    val session = remember { QuickPaySession() }
+    val session = remember { QuickPaySession(requestId = requestId) }
 
     DisposableEffect(session) {
         viewModel.attach(session)
@@ -72,9 +73,9 @@ fun SendQuickPayScreen(
     val canDispatch = { canStart() && !replaysOpenPayment }
     LaunchedEffect(quickPayData, canPay, isRequestActive) {
         if (isRequestActive && canPay) {
-            // Checked where the payment starts and again at its first submission: navigation, waiting for funds and
+            // Checked where a new payment starts and again at its first submission: navigation, waiting for funds and
             // preparing the invoice can all outlast a wallet lock.
-            if (canStart()) viewModel.pay(session, quickPayData, canDispatch = canDispatch) else onFallBackToConfirm()
+            viewModel.pay(session, quickPayData, canDispatch = canDispatch)
         }
     }
 
