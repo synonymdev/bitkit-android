@@ -65,6 +65,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -72,6 +73,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -525,6 +527,35 @@ class PaykitWalletSubscriptionsTest {
                 assertFalse(orders.load().single().isCancelKept)
             }
         }
+    }
+
+    @Test
+    fun `a cancel kept just as the orders follow their records counts until a later read`() = runTest {
+        val saved = orders
+        saved.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        var cancelsNext = false
+        orders = spy(saved)
+        doAnswer {
+            if (cancelsNext) {
+                cancelsNext = false
+                runBlocking { sut.cancelSubscription("id") }
+            }
+            saved.load()
+        }.whenever(orders).load()
+        sut = createSut()
+        read()
+
+        cancelsNext = true
+        sut.followOrders(wallet)
+
+        assertFalse(cancelsNext)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, saved.load().single().status)
+        assertTrue(saved.load().single().isCancelKept)
+        read()
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, saved.load().single().status)
     }
 
     @Test

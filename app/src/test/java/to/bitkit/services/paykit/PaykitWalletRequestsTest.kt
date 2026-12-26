@@ -945,6 +945,30 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a decline Paykit kept and sent counts until the record of its request can be opened again`() = runTest {
+        suspend fun status() = sut.incomingRequests().single().status
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        sut.decline(sut.incomingRequests().single().id)
+        assertEquals(PaykitIncomingRequest.Status.DECLINED, status())
+
+        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+        repeat(2) {
+            read(receiveReport(scopeKeysAwaited = true))
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, status(), "What was last read is from before it")
+        }
+
+        // It was refused for good, which the record says once it is read, also when that is the last time for now.
+        for (list in listOf(requestList(open), requestList(leftOut = 1uL))) {
+            whenever(wallet.requests()).thenReturn(list)
+            read()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+        }
+    }
+
+    @Test
     fun `a request that ended or may be paid meanwhile reads as its record though Paykit kept its decline`() = runTest {
         val open = request(1, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(requestList(open))
