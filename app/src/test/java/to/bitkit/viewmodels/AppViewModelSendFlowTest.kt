@@ -10694,8 +10694,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 quickPayIds[it.getArgument<String>(1)]?.let(::quickPaySuccess) ?: QuickPayCompletionOutcome.None
             }
         suspend fun succeed(hash: String) {
-            emitNodeEvent(Event.PaymentSuccessful(hash, hash, paymentPreimage = null, feePaidMsat = null))
             paid[hash]?.complete(Unit)
+            runCurrent()
+            emitNodeEvent(Event.PaymentSuccessful(hash, hash, paymentPreimage = null, feePaidMsat = null))
             advanceUntilIdle()
         }
 
