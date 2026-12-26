@@ -309,13 +309,16 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-/** Goes back to the amount of the send under review, if it has one. One below a running USDT payment isn't its own. */
+/**
+ * Goes back to the amount of the send under review, if it has one, or with [inclusive] to the screen below. One below a
+ * running USDT payment isn't its own.
+ */
 @Suppress("RestrictedApi")
-internal fun NavController.popToSendAmount(): Boolean {
+internal fun NavController.popToSendAmount(inclusive: Boolean = false): Boolean {
     val screens = currentBackStack.value.map { it.destination }
     val isOwn = screens.indexOfLast { it.hasRoute<SendRoute.Amount>() } >
         screens.indexOfLast { it.hasRoute<SendRoute.UsdtReview>() }
-    return isOwn && popBackStack(SendRoute.Amount, inclusive = false)
+    return isOwn && popBackStack(SendRoute.Amount, inclusive)
 }
 
 /** Goes back from the review to its amount or, without one, to the screen below. */
@@ -360,7 +363,7 @@ internal fun NavController.navigateOverSendApproval(
 ) {
     val shown = currentBackStackEntry
     leaveSendApproval(isUsdtBusy)
-    if (leavesAmount && popToSendAmount()) popBackStack()
+    if (leavesAmount) popToSendAmount(inclusive = true)
     // QuickPay that is shown takes the next payment itself. One that only comes back to light doesn't.
     val isReused = route == SendRoute.QuickPay && currentBackStackEntry?.id == shown?.id
     if (isReused && currentDestination?.hasRoute<SendRoute.QuickPay>() == true) return navigateTo(route)
