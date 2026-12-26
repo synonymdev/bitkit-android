@@ -198,15 +198,20 @@ class PaymentRequestsViewModel @Inject constructor(
     private fun incoming(received: List<PaykitIncomingRequest>, periods: List<PaykitIncomingRequest>) =
         (received + periods).withPaying(requests.paying.value).toImmutableList()
 
-    // Paid from the tap on: neither paid again nor dismissed.
+    // Paid from the tap on: neither paid again nor dismissed, unless Paykit was never told to pay it.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isOpen && it.key in paying) {
-            it.copy(
+        val before = it.statusBeforePayment
+        when {
+            it.isOpen && it.key in paying -> it.copy(
                 status = PaykitIncomingRequest.Status.BEING_PAID,
                 awaitsAutomaticPayment = requests.isPayingAutomatically(it.key),
+                statusBeforePayment = it.status,
             )
-        } else {
-            it
+
+            before != null && it.key !in paying && requests.wasNeverMade(it.key) ->
+                it.copy(status = before, statusBeforePayment = null)
+
+            else -> it
         }
     }
 

@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import androidx.lifecycle.viewModelScope
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -46,13 +47,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -63,14 +67,17 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -116,6 +123,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsViewModel
 import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
@@ -178,6 +186,9 @@ class PaykitWalletRequestsTest {
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
         sut = createSut()
     }
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
 
     private fun bitcoin(sats: ULong) = PaykitRequestPrice(PaykitAmount(PaykitAsset.BTC, sats))
 
@@ -518,6 +529,69 @@ class PaykitWalletRequestsTest {
         runCurrent()
         assertEquals(27L, secondsOfAPayment(), "the other payment ended after 25")
         verify(wallet, never()).payRequest(any(), any())
+    }
+
+    @Test
+    fun `a request whose payment got no answer is payable at once, and its review ends as soon as the payment`() =
+        runTest {
+            Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+            val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            val id = RequestId(PAYER_BYTES, HASH)
+            val answer = CompletableDeferred<WalletReceiveReport>()
+            val report = receiveReport()
+            val listed = requestList(request(9, OneTimeRequestStatus.OPEN))
+            // The wallet lists nothing until the call before is over.
+            var before: Deferred<*> = CompletableDeferred(Unit)
+            whenever(wallet.receive()).doSuspendableAnswer {
+                before = answer
+                answer.await()
+            }
+            whenever(wallet.requests()).doSuspendableAnswer {
+                before.await()
+                listed
+            }
+            whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+                before.await()
+                emptyList()
+            }
+            val list = createList(sut)
+            fun status() = list.uiState.value.incoming.single().status
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+
+            val payment = async { sut.pay(id, byHand) }
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status())
+            assertEquals(unanswered, payment.await())
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+            assertFailsWith<PaykitRequestsError.NoAnswer> {
+                withTimeout(10.seconds) { sut.destinations(id, held = null) }
+            }
+
+            answer.complete(report)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                before = CompletableDeferred<Unit>()
+                paid
+            }
+            assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(id, byHand))
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(), "Paykit was told to pay this time")
+            list.viewModelScope.cancel()
+        }
+
+    private suspend fun createList(requests: PaykitWalletRequests): PaymentRequestsViewModel {
+        val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn MutableSharedFlow() }
+        val service = mock<PaykitWalletService>()
+        whenever(service.warnedPayments()).thenReturn(emptyList())
+        val pubkyRepo = mock<PubkyRepo> {
+            on { publicKey } doReturn MutableStateFlow(null)
+            on { contactsLoadVersion } doReturn MutableStateFlow(0L)
+            on { contacts } doReturn MutableStateFlow(emptyList())
+            on { namedContacts } doReturn MutableStateFlow(emptyList())
+            on { legacyPayments() } doReturn emptyMap()
+        }
+        return PaymentRequestsViewModel(mock(), requests, allowances, service, pubkyRepo, Clock.System)
     }
 
     @Test

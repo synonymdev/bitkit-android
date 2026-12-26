@@ -110,6 +110,8 @@ data class PaykitIncomingRequest(
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
     val isContradictory: Boolean = false,
+    /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
+    val statusBeforePayment: Status? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */

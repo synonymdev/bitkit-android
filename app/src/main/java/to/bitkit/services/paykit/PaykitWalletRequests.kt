@@ -533,12 +533,17 @@ class PaykitWalletRequests internal constructor(
     // One payment holds a key at a time, the user's or one under an Allowance, and only that one lets go of it.
     private val payingLock = Any()
     private val payingAutomatically = mutableSetOf<String>()
+    private val neverMade = mutableSetOf<String>()
+
+    /** Whether the last payment for [key] ended before Paykit was told to make it, so it changed nothing. */
+    fun wasNeverMade(key: String): Boolean = synchronized(payingLock) { key in neverMade }
 
     /** Whether the payment of [paying] under way for [key] is one under an Allowance. */
     fun isPayingAutomatically(key: String): Boolean = synchronized(payingLock) { key in payingAutomatically }
 
     private fun take(key: String, isAutomatic: Boolean): Boolean = synchronized(payingLock) {
         if (key in _paying.value) return@synchronized false
+        neverMade -= key
         if (isAutomatic) payingAutomatically += key
         _paying.update { it + key }
         true
@@ -955,6 +960,8 @@ class PaykitWalletRequests internal constructor(
     suspend fun destinations(id: RequestId, held: PaymentRefusal?): List<PaykitDestination> =
         withContext(ioDispatcher) {
             val wallet = openWallet()
+            // The wallet does nothing else during a read, so without an answer this ends as a payment does.
+            if (readToPayOf(wallet) != null && !isAnsweredBeforePayment(wallet)) throw PaykitRequestsError.NoAnswer()
             val key = PaykitIncomingRequest.key(id)
             val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
             val review = PaykitPreview(hasRates = request?.conversion != null, paysFor = key)
@@ -1099,7 +1106,7 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = paying(PaykitIncomingRequest.key(id), plan) { wallet ->
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
         val invoiced = invoiced(plan, destination)
-        if (!isAnsweredBeforePayment(wallet)) return@paying unanswered()
+        if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(PaykitIncomingRequest.key(id))
         val staged = invoiced.copy(request = reviewed(id, wallet), payee = payee)
         payReviewed(staged, PaidObligation(id.requestHash), wallet, isShown) {
             wallet.payRequest(id, destination.paymentOptions)
@@ -1120,7 +1127,7 @@ class PaykitWalletRequests internal constructor(
         try {
             return paying(request.key, plan) { wallet ->
                 val invoiced = invoiced(plan, destination)
-                if (!isAnsweredBeforePayment(wallet)) return@paying unanswered()
+                if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(request.key)
                 val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
                 val staged = invoiced.copy(request = reviewed, payee = request.payee)
                 payReviewed(staged, PaidObligation(request.id.requestHash, period), wallet, isShown) {
@@ -1217,8 +1224,9 @@ class PaykitWalletRequests internal constructor(
     }
 
     // Paykit needs its server for the payment too, and would only wait for it anew, so it isn't told to pay.
-    private fun unanswered(): PaykitPayment {
+    private fun unanswered(key: String): PaykitPayment {
         Logger.warn("Got no answer from Paykit's server before a payment", context = TAG)
+        synchronized(payingLock) { neverMade += key }
         return PaykitPayment(PaykitPayResult.Refused(NO_ANSWER), attempt = null)
     }
 
