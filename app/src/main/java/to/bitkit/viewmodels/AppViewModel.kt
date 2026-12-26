@@ -7826,6 +7826,8 @@ class AppViewModel @Inject constructor(
             return
         }
 
+        if (stopsChangedSend(_sendUiState.value, listConsumer = null, preparedPaymentProofRequest)) return
+
         claimIncomingPaymentRequestIfNeeded(contactPaymentContext).onFailure {
             cancelPaymentProofPreparation(preparedPaymentProofRequest)
             handlePaymentPreparationFailure(it, contactPaymentContext, isSendCurrent = session == sendSession)
@@ -7848,14 +7850,7 @@ class AppViewModel @Inject constructor(
         var send = _sendUiState.value
         val paymentTerms = paykitPaymentTerms
         if (stopsLeftSend(session, contactPaymentContext, preparedPaymentProofRequest)) return
-        if (send.differsFromSwiped()) {
-            Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            confirmedSendSession = null
-            setSendEffect(SendEffect.ReviewAgain)
-            return
-        }
+        if (stopsChangedSend(send, listConsumer = contactPaymentContext, preparedPaymentProofRequest)) return
 
         val amount = send.amount
         val lnurl = send.lnurl
@@ -7986,6 +7981,26 @@ class AppViewModel @Inject constructor(
         if (session == sendSession) return false
         releasePrivatePaymentListIfNeeded(contactPaymentContext)
         cancelPaymentProofPreparation(preparedPaymentProofRequest)
+        return true
+    }
+
+    /**
+     * Whether the amount or the balance of [send] is another one than its swipe approved. It is then reviewed again and
+     * gives back what it was prepared with, also the private payment list once [listConsumer] has consumed it.
+     */
+    private suspend fun stopsChangedSend(
+        send: SendUiState,
+        listConsumer: ContactPaymentContext?,
+        preparedPaymentProofRequest: PaykitPaymentRequest?,
+    ): Boolean {
+        if (!send.differsFromSwiped()) return false
+        Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        listConsumer?.privatePaymentContext?.let {
+            privatePaykitRepo.releasePrivatePaymentList(listConsumer.publicKey, it)
+        }
+        cancelPaymentProofPreparation(preparedPaymentProofRequest)
+        confirmedSendSession = null
+        setSendEffect(SendEffect.ReviewAgain)
         return true
     }
 
@@ -9888,7 +9903,8 @@ class AppViewModel @Inject constructor(
     private fun SendUiState.hasOtherCostThan(shown: SendUiState) = amount != shown.amount ||
         selectedFundingSource() != shown.selectedFundingSource() ||
         routedPaykitRoute?.serviceLeg != shown.routedPaykitRoute?.serviceLeg ||
-        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats
+        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats ||
+        payMethod == SendMethod.LIGHTNING && lightningFeeSats != shown.lightningFeeSats
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
         payMethod != snapshot.payMethod ||

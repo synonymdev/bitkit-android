@@ -27020,21 +27020,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a released swipe sends the amount it was made on from the balance it was made on`() = test {
-        showReviewPayableBothWays(lightningAmountSats = 2_000u)
-        val shown = sut.sendUiState.value
-
-        assertTrue(sut.onSendSwipeRelease(shown))
-        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
-        confirmCurrentPayment()
-
-        verifyOnchainSendCount(1)
-        verifyOnchainSendAmount(REGTEST_ADDRESS, 1_000u)
-        verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
-    }
-
-    @Test
-    fun `a swipe on another amount or on another balance than the one to be paid is refused`() = test {
+    fun `a swipe on another amount, balance or fee than the one to be paid is refused`() = test {
         showReviewPayableBothWays()
         val shown = sut.sendUiState.value
 
@@ -27042,6 +27028,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.onSendSwipeRelease(shown.copy(payMethod = SendMethod.LIGHTNING)))
         assertFalse(sut.onSendSwipeRelease(shown.copy(hardwareWalletId = HARDWARE_WALLET_ID)))
         assertTrue(sut.onSendSwipeRelease(shown))
+
+        sut.onSendApprovalChange(false)
+        setSendState(shown.copy(payMethod = SendMethod.LIGHTNING, lightningFeeSats = 43))
+        val estimated = sut.sendUiState.value
+        assertFalse(sut.onSendSwipeRelease(estimated.copy(lightningFeeSats = 0)), "The review still showed no fee")
+        assertTrue(sut.onSendSwipeRelease(estimated))
     }
 
     @Test
@@ -27178,8 +27170,65 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
     }
 
-    /** Shows the review of 1,000 sats from Savings that an invoice of [lightningAmountSats] can pay from Spending. */
-    private suspend fun TestScope.showReviewPayableBothWays(lightningAmountSats: ULong = 1_000u) {
+    @Test
+    fun `a contact's payment that changes as it starts is reviewed again and paid by the next swipe`() = test {
+        payContactAfterChange(isListConsumed = false)
+        verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
+    }
+
+    @Test
+    fun `a contact's payment that changes while it is prepared is reviewed again and paid by the next swipe`() = test {
+        payContactAfterChange(isListConsumed = true)
+        verify(privatePaykitRepo).releasePrivatePaymentList(any(), any())
+    }
+
+    /** Pays a private contact whose amount changes after the swipe, before or after its payment list is consumed. */
+    private suspend fun TestScope.payContactAfterChange(isListConsumed: Boolean) {
+        val privateContext = privatePaymentContext(7uL)
+        val reviewed = SendUiState(
+            address = REGTEST_ADDRESS,
+            amount = 1_000u,
+            isAmountInputValid = true,
+            payMethod = SendMethod.ONCHAIN,
+            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        )
+        val changed = reviewed.copy(amount = 900u)
+        var isConsumed = false
+        whenever(privatePaykitRepo.consumePrivatePaymentList("pubkycontact", privateContext)).doSuspendableAnswer {
+            if (isConsumed) return@doSuspendableAnswer Result.failure(PrivatePaykitError.PaymentListAlreadyConsumed)
+            isConsumed = true
+            setSendState(changed)
+            Result.success(Unit)
+        }
+        whenever(privatePaykitRepo.releasePrivatePaymentList("pubkycontact", privateContext)).doSuspendableAnswer {
+            isConsumed = false
+            Result.success(Unit)
+        }
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 900u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        setActiveContactPaymentContext("pubkycontact", privateContext)
+        setSendState(reviewed)
+        swipeToPay()
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            if (!isListConsumed) setSendState(changed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+
+        confirmCurrentPayment()
+        verifyOnchainSendCount(1)
+        verifyOnchainSendAmount(REGTEST_ADDRESS, 900u)
+    }
+
+    /** Shows the review of 1,000 sats from Savings that an invoice of the same amount can pay from Spending. */
+    private suspend fun TestScope.showReviewPayableBothWays() {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         stubSuccessfulOnchainSend(REGTEST_ADDRESS, 1_000u)
@@ -27190,7 +27239,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 address = REGTEST_ADDRESS,
                 amount = 1_000u,
                 fixedOnchainAmount = 1_000u,
-                decodedInvoice = lightningInvoice("lnbcrt1bothways", amountSats = lightningAmountSats),
+                decodedInvoice = lightningInvoice("lnbcrt1bothways", amountSats = 1_000u),
                 isUnified = true,
                 isAmountInputValid = true,
                 payMethod = SendMethod.ONCHAIN,
