@@ -382,6 +382,23 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `history syncs beside a pending payment dated after now, as once the clock was set back`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(listOf(outgoing(timestamp = 1_800_000_001uL)))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(outgoing(timestamp = 1_800_000_001uL)))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+
+        now += 1.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+    }
+
+    @Test
     fun `history syncs in the refresh after the one that found a payment just made confirmed`() = test {
         val clock = object : Clock { override fun now() = Instant.fromEpochSeconds(1_800_000_010) }
         val sent = outgoing(timestamp = 1_800_000_000uL)
