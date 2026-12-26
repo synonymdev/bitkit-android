@@ -25730,7 +25730,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             // The contact has an invoice too, which Spending can't pay
             setSendState(
                 sut.sendUiState.value.copy(
-                    decodedInvoice = lightningInvoice("lnbcrt1direct", 1_000u).copy(paymentHash = byteArrayOf(9)),
+                    decodedInvoice = lightningInvoice("lnbcrt1direct", SWAP_DELIVERED_SATS)
+                        .copy(paymentHash = byteArrayOf(9)),
                 ),
             )
             confirmSwapRoutedPayment()
@@ -27674,18 +27675,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a link opened while the payment swiped before it goes out keeps its amount once that is sent`() = test {
+    fun `a link opened while the payment swiped before it goes out stays as it is once that is sent`() = test {
         val ended = CompletableDeferred<Unit>()
         val link = reviewAndGetLink()
         val sent = Result.success<OnchainSendOutcome>(OnchainSendOutcome.Accepted("txid", amountSats = 1_000uL))
         stubOnchainSend("bcrt1qreviewed", 1_000u, sent, broadcastTxId = "txid", ended = ended)
         confirmCurrentPayment()
         openLink(link)
+        val told = stubPaymentMessages()
 
-        ended.complete(Unit)
-        advanceUntilIdle()
+        sut.sendEffect.test {
+            ended.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
 
-        assertEquals(1_000L, sut.successSendUiState.value.sats)
+        assertEquals(listOf<String?>("OnchainPaymentSentToast"), told)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
         assertEquals(REGTEST_ADDRESS to 30_000uL, sut.sendUiState.value.let { it.address to it.amount })
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
     }
