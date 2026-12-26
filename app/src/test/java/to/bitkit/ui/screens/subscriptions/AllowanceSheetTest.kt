@@ -104,6 +104,7 @@ class AllowanceSheetTest {
 
     private var shown by mutableStateOf<AllowanceRoute?>(null)
     private var presentation by mutableIntStateOf(0)
+    private var isClosing by mutableStateOf(false)
     private var closed = 0
 
     @Test
@@ -244,17 +245,7 @@ class AllowanceSheetTest {
 
     @Test
     fun `a new allowance can be left while it is saved, and isn't saved a second time for the same contact`() {
-        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
-        whenever(targetsRepo.targets).thenReturn(
-            flowOf(
-                PaykitPaymentRequestTargets(
-                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
-                    status = PaykitPaymentRequestTargetsStatus.Loaded,
-                )
-            )
-        )
-        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        stubLeo()
         val answer = CompletableDeferred<Unit>()
         walletAllowances.stub {
             onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
@@ -286,17 +277,7 @@ class AllowanceSheetTest {
 
     @Test
     fun `a new allowance is saved beside those on the screen as add was tapped, not one that came since`() {
-        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
-        whenever(targetsRepo.targets).thenReturn(
-            flowOf(
-                PaykitPaymentRequestTargets(
-                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
-                    status = PaykitPaymentRequestTargetsStatus.Loaded,
-                )
-            )
-        )
-        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        stubLeo()
         walletAllowances.stub {
             onBlocking { propose(any(), any(), any(), any()) } doReturn Result.success("new")
         }
@@ -317,17 +298,7 @@ class AllowanceSheetTest {
 
     @Test
     fun `the sheet of a new allowance shows the one its contact had already`() {
-        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
-        whenever(targetsRepo.targets).thenReturn(
-            flowOf(
-                PaykitPaymentRequestTargets(
-                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
-                    status = PaykitPaymentRequestTargetsStatus.Loaded,
-                )
-            )
-        )
-        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        stubLeo()
         entries.value = listOf(offer.copy(isProposedByMe = true))
         walletAllowances.stub {
             onBlocking { propose(any(), any(), any(), any()) } doReturn
@@ -346,7 +317,7 @@ class AllowanceSheetTest {
         composeRule.onNodeWithTag("SetAllowance").assertDoesNotExist()
         composeRule.onNodeWithTag("AllowanceDetail").assertExists()
         assertEquals(0, closed)
-        verify(walletAllowances).onEarlierShown(leo.publicKey)
+        verify(walletAllowances).onEarlierShown(offer.counterparty)
 
         runBlocking { actions.run(Action.END, Subject.Allowance(offer.id)) {} }
         composeRule.waitForIdle()
@@ -354,10 +325,48 @@ class AllowanceSheetTest {
     }
 
     @Test
+    fun `an allowance found once the user closes the sheet doesn't count as shown`() {
+        stubLeo()
+        entries.value = listOf(offer.copy(isProposedByMe = true))
+        val found = CompletableDeferred<Unit>()
+        walletAllowances.stub {
+            onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
+                found.await()
+                Result.failure(PaykitAllowanceError.AlreadySet(offer.id))
+            }
+        }
+        show(AllowanceRoute.Set(listOf(offer.id)))
+        clickTag("AllowanceContact-Leo")
+        clickTag("AllowanceSave")
+
+        // Nothing is drawn again between the two.
+        isClosing = true
+        found.complete(Unit)
+        composeRule.waitForIdle()
+
+        verifyBlocking(walletAllowances) { propose(any(), any(), any(), any()) }
+        verify(walletAllowances, never()).onEarlierShown(any())
+    }
+
+    @Test
     fun `a new allowance reads the contacts that weren't loaded yet`() {
         show(AllowanceRoute.Set(emptyList()))
 
         verifyBlocking(targetsRepo) { loadContactsIfNeeded() }
+    }
+
+    private fun stubLeo() {
+        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
+        whenever(targetsRepo.targets).thenReturn(
+            flowOf(
+                PaykitPaymentRequestTargets(
+                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
+                    status = PaykitPaymentRequestTargetsStatus.Loaded,
+                )
+            )
+        )
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
     }
 
     private fun string(id: Int) = composeRule.activity.getString(id)
@@ -422,6 +431,7 @@ class AllowanceSheetTest {
                             route = current,
                             onClose = { closed++ },
                             viewModel = viewModel,
+                            isClosing = { isClosing },
                             requestNotifications = {},
                         )
                     }

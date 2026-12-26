@@ -24,6 +24,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,11 +81,13 @@ fun AllowanceSheet(
     route: AllowanceRoute,
     onClose: () -> Unit,
     viewModel: AllowancesViewModel = hiltViewModel(),
+    isClosing: () -> Boolean = { false },
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
+    val currentIsClosing by rememberUpdatedState(isClosing)
     // The Allowance the contact had already takes the place of the new one.
     var earlierId by rememberSaveable(route) { mutableStateOf<String?>(null) }
     val shown = earlierId?.let { AllowanceRoute.Details(it) } ?: route
@@ -105,7 +108,8 @@ fun AllowanceSheet(
     LaunchedEffect(viewModel, subject) {
         val contact = subject as? Subject.Contact ?: return@LaunchedEffect
         val earlier = viewModel.foundEarlier.first { it.contact == contact }
-        viewModel.onEarlierShown(contact)
+        // In a sheet that slides out the user doesn't get to see it, so the next try shows it.
+        if (!currentIsClosing()) viewModel.onEarlierShown(contact)
         earlierId = earlier.id
     }
     LaunchedEffect(viewModel, shown, subject) {

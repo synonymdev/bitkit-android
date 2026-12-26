@@ -738,6 +738,7 @@ fun ContentView(
                             viewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
                             ),
+                            isClosing = { isSheetClosing },
                         )
 
                         Sheet.PaymentRequests -> PaymentRequestsSheet(
