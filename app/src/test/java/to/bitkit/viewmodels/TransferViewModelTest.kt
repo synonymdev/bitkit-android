@@ -22,6 +22,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.SavingsProgressState
 import to.bitkit.models.Toast
@@ -541,6 +542,32 @@ class TransferViewModelTest : BaseUnitTest() {
         }
 
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        collecting.cancel()
+    }
+
+    @Test
+    fun `interrupted closes and spark's failure are told in one toast`() = test {
+        whenever(clock.now()).thenReturn(Clock.System.now())
+        whenever(context.getString(R.string.lightning__savings_interrupted__text))
+            .thenReturn("<accent>retried</accent>")
+        whenever(context.getString(R.string.lightning__savings_spark_failed)).thenReturn("spark stays")
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        val toasts = mutableListOf<Toast>()
+        val collecting = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        listOf(true, false).forEach { isOpen ->
+            whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }
+                .thenReturn(Result.failure(AppError(PAY_ERROR)), Result.success(Unit))
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+            sut.onSavingsProgressOpen(isOpen)
+            finishTransfer()
+            assertEquals(SavingsProgressState.INTERRUPTED, sut.savingsProgress.value)
+            sut.onSavingsResultShown()
+        }
+
+        assertEquals(listOf<String?>("spark stays", "retried spark stays"), toasts.map { it.description })
         collecting.cancel()
     }
 

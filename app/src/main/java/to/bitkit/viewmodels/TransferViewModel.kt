@@ -197,7 +197,8 @@ class TransferViewModel @Inject constructor(
         withdrawSpark: Boolean,
         onGiveUp: () -> Unit,
     ) {
-        var result = SavingsProgressState.INTERRUPTED
+        // Stays null when the transfer is cancelled, so it claims no result.
+        var result: SavingsProgressState? = null
         try {
             if (withdrawSpark) {
                 runSuspendCatching { runSparkWithdrawal() }.onFailure {
@@ -221,24 +222,31 @@ class TransferViewModel @Inject constructor(
         } finally {
             _savingsProgress.update { result }
         }
-        if (!isSavingsProgressOpen) toastSavingsFailure(result)
+        toastSavingsFailure(result)
     }
 
-    private suspend fun toastSavingsFailure(result: SavingsProgressState) {
-        val description = when (result) {
-            SavingsProgressState.INTERRUPTED -> R.string.lightning__savings_interrupted__text
-            SavingsProgressState.SPARK_FAILED -> R.string.lightning__savings_spark_failed
-            SavingsProgressState.SPARK_FAILED_PARTIAL -> R.string.lightning__savings_spark_failed_channels
-            SavingsProgressState.PROGRESS, SavingsProgressState.SUCCESS -> return
+    private suspend fun toastSavingsFailure(result: SavingsProgressState?) {
+        val sparkFailed = R.string.lightning__savings_spark_failed.takeIf { _isSparkWithdrawFailed.value }
+        val descriptions = when {
+            result == SavingsProgressState.INTERRUPTED && isSavingsProgressOpen -> listOfNotNull(sparkFailed)
+            result == SavingsProgressState.INTERRUPTED ->
+                listOfNotNull(R.string.lightning__savings_interrupted__text, sparkFailed)
+
+            isSavingsProgressOpen -> emptyList()
+            result == SavingsProgressState.SPARK_FAILED_PARTIAL ->
+                listOf(R.string.lightning__savings_spark_failed_channels)
+
+            else -> listOfNotNull(sparkFailed)
         }
+        if (descriptions.isEmpty()) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.lightning__savings_spark_failed_toast),
-            description = context.getString(description).removeAccentTags(),
+            description = descriptions.joinToString(" ") { context.getString(it).removeAccentTags() },
         )
     }
 
-    /** Whether the progress screen is open; without it, a failed transfer says so in a toast. */
+    /** Whether the progress screen is open; without it, a toast tells all of a failed transfer's result. */
     fun onSavingsProgressOpen(isOpen: Boolean) {
         isSavingsProgressOpen = isOpen
     }

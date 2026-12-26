@@ -1154,7 +1154,6 @@ private fun RootNavHost(
             }
             composableWithDefaultTransitions<Routes.SavingsProgress> {
                 SavingsProgressScreen(
-                    app = appViewModel,
                     wallet = walletViewModel,
                     transfer = transferViewModel,
                     onContinueClick = { navController.navigateOnSavingsTransferExit() },

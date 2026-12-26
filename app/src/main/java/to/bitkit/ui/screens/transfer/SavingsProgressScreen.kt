@@ -17,7 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -26,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
 import to.bitkit.models.SavingsProgressState
-import to.bitkit.models.Toast
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
@@ -42,18 +40,15 @@ import to.bitkit.ui.utils.phoneScreenWidth
 import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.ui.utils.withAccentBoldBright
-import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
 
 @Composable
 fun SavingsProgressScreen(
-    app: AppViewModel,
     transfer: TransferViewModel,
     wallet: WalletViewModel,
     onContinueClick: () -> Unit = {},
 ) {
-    val resources = LocalResources.current
     val savingsProgress by transfer.savingsProgress.collectAsStateWithLifecycle()
     var progressState by rememberSaveable { mutableStateOf(SavingsProgressState.PROGRESS) }
 
@@ -66,14 +61,6 @@ fun SavingsProgressScreen(
             return@LaunchedEffect
         }
         wallet.refreshState()
-        // Spark's withdrawal failed as well: its balance stayed in Spending, which the interrupted state doesn't say.
-        if (result == SavingsProgressState.INTERRUPTED && transfer.isSparkWithdrawFailed.value) {
-            app.toast(
-                type = Toast.ToastType.ERROR,
-                title = resources.getString(R.string.lightning__savings_spark_failed_toast),
-                description = resources.getString(R.string.lightning__savings_spark_failed_channels),
-            )
-        }
         progressState = result
         transfer.onSavingsResultShown()
     }

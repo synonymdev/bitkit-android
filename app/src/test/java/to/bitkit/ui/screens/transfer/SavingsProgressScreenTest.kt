@@ -25,7 +25,6 @@ import org.robolectric.annotation.Config
 import to.bitkit.models.SavingsProgressState
 import to.bitkit.ui.LocalDrawerState
 import to.bitkit.ui.theme.AppThemeSurface
-import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -87,16 +86,14 @@ class SavingsProgressScreenTest {
     @Test
     fun `a result is shown once and handed back`() {
         val progress = MutableStateFlow<SavingsProgressState?>(SavingsProgressState.INTERRUPTED)
-        val app = mock<AppViewModel>()
         var exits = 0
         val transfer = mock<TransferViewModel> {
             on { savingsProgress } doReturn progress
-            on { isSparkWithdrawFailed } doReturn MutableStateFlow(true)
             on { onSavingsResultShown() } doAnswer { progress.value = null }
         }
         composeRule.setContent {
             AppThemeSurface {
-                SavingsProgressScreen(app, transfer, mock(), onContinueClick = { exits++ })
+                SavingsProgressScreen(transfer, mock(), onContinueClick = { exits++ })
             }
         }
         composeRule.waitForIdle()
@@ -116,7 +113,7 @@ class SavingsProgressScreenTest {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             AppThemeSurface {
-                SavingsProgressScreen(mock(), transfer, mock(), onContinueClick = { exits++ })
+                SavingsProgressScreen(transfer, mock(), onContinueClick = { exits++ })
             }
         }
         composeRule.mainClock.advanceTimeByFrame()
