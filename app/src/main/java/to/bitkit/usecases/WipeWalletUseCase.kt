@@ -35,6 +35,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -82,6 +83,7 @@ class WipeWalletUseCase @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
+    private val quickPayRepo: QuickPayRepo,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -204,6 +206,7 @@ class WipeWalletUseCase @Inject constructor(
         db.clearAllTables()
         requiredStep(WipeStep.SETTINGS) { settingsStore.reset() }
         cacheStore.reset()
+        quickPayRepo.forgetLatestPayment()
         watchOnlyAccountRepo.clear()
         widgetsStore.reset()
         step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }

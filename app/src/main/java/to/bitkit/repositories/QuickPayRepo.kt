@@ -136,6 +136,9 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    /** Forgets how the latest payment ended, for a wallet that is wiped. */
+    suspend fun forgetLatestPayment() = mutex.withLock { latestOp = null }
+
     fun acknowledge(session: QuickPaySession) {
         unackedFailures.remove(session.id)
     }
@@ -373,6 +376,7 @@ class QuickPayRepo @Inject constructor(
     }
 
     private fun followLocked(op: InFlightOp, session: QuickPaySession) {
+        latestOp = op
         op.requestId = session.requestId
         op.sessionId = session.id
         when {

@@ -81,6 +81,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -159,6 +160,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val watchLinkRepo = mock<WatchLinkRepo>()
+    private val quickPayRepo = mock<QuickPayRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -238,6 +240,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
+        quickPayRepo = quickPayRepo,
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -606,6 +609,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             db,
             settingsStore,
             cacheStore,
+            quickPayRepo,
             watchOnlyAccountRepo,
             widgetsStore,
             blocktankRepo,
@@ -646,6 +650,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(db).clearAllTables()
         inOrder.verify(settingsStore).reset()
         inOrder.verify(cacheStore).reset()
+        inOrder.verify(quickPayRepo).forgetLatestPayment()
         inOrder.verify(watchOnlyAccountRepo).clear()
         inOrder.verify(widgetsStore).reset()
         inOrder.verify(watchLinkRepo).clearPairPrompts()
