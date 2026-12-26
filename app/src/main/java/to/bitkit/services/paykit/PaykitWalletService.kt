@@ -1582,6 +1582,7 @@ class PaykitWalletService @Inject constructor(
         Logger.info("Paused the Paykit wallet, as another phone goes on with it", context = TAG)
         // Also what a read under way found since.
         accountLoss.reset()
+        _isFirstReadUnreached.update { false }
         storeBackups.forgetReads()
         storeBackups.forgetSent()
         reminders.get().removeAll()
@@ -1966,6 +1967,7 @@ class PaykitWalletService @Inject constructor(
         mayReadAt = null
         _isPaused.update { false }
         _mayOpenLater.update { false }
+        _isFirstReadUnreached.update { false }
         allowances.get().reset()
         automaticPayments.get().reset()
     }

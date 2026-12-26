@@ -6486,6 +6486,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a wallet another phone goes on with, or that is forgotten, waits for no first read`() = feedTest {
+        val ends = mapOf<String, suspend (PaykitWalletService, NativeWallet) -> Unit>(
+            "another phone" to { service, wallet -> service.onPaused(wallet) },
+            "wipe" to { service, _ -> service.wipe() },
+        )
+        for ((name, end) in ends) {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { throw WalletException.RetryLater(failure("transport")) }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value, name)
+
+            end(service, wallet)
+            advanceTimeBy(5.seconds)
+
+            assertFalse(service.isFirstReadUnreached.value, name)
+            service.shutdown()
+        }
+    }
+
     private fun refusalFor(wait: Duration): WalletException {
         val failure = mock<WalletFailure> { on { retryAfterMs() } doReturn wait.inWholeMilliseconds.toULong() }
         return WalletException.RetryLater(failure)
