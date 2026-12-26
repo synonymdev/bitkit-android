@@ -1,12 +1,15 @@
 package to.bitkit.ui.screens.transfer
 
+import android.app.Activity
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -184,6 +187,33 @@ class SavingsProgressScreenTest {
         assertNull(progress.value)
     }
 
+    @Test
+    fun `an activity recreated for a new configuration does not count as leaving progress`() =
+        assertOpensAfterDispose(isChangingConfigurations = true, expected = listOf(true))
+
+    @Test
+    fun `a screen disposed without a new configuration counts as left`() =
+        assertOpensAfterDispose(isChangingConfigurations = false, expected = listOf(true, false))
+
+    private fun assertOpensAfterDispose(isChangingConfigurations: Boolean, expected: List<Boolean>) {
+        val activity = mock<Activity> { on { this.isChangingConfigurations } doReturn isChangingConfigurations }
+        val isComposed = mutableStateOf(true)
+        progress.value = SavingsProgressState.PROGRESS
+        composeRule.mainClock.autoAdvance = false
+        val transfer = transferViewModel()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalActivity provides activity) {
+                AppThemeSurface { if (isComposed.value) SavingsProgressScreen(transfer, mock(), isCurrent = true) }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(100)
+
+        composeRule.runOnUiThread { isComposed.value = false }
+        composeRule.mainClock.advanceTimeBy(100)
+
+        assertEquals(expected, opens)
+    }
+
     private val progress = MutableStateFlow<SavingsProgressState?>(null)
     private val opens = mutableListOf<Boolean>()
     private lateinit var navController: NavHostController
@@ -194,14 +224,7 @@ class SavingsProgressScreenTest {
     private fun setNavContent() {
         progress.value = SavingsProgressState.PROGRESS
         composeRule.mainClock.autoAdvance = false
-        val transfer = mock<TransferViewModel> {
-            on { savingsProgress } doReturn progress
-            on { onSavingsResultShown() } doAnswer { progress.value = null }
-            on { onSavingsProgressOpen(any()) } doAnswer {
-                opens.add(it.getArgument(0))
-                Unit
-            }
-        }
+        val transfer = transferViewModel()
         composeRule.setContent {
             scope = rememberCoroutineScope()
             drawer = rememberDrawerState(DrawerValue.Closed)
@@ -226,6 +249,15 @@ class SavingsProgressScreenTest {
             }
         }
         composeRule.mainClock.advanceTimeBy(1_000)
+    }
+
+    private fun transferViewModel() = mock<TransferViewModel> {
+        on { savingsProgress } doReturn progress
+        on { onSavingsResultShown() } doAnswer { progress.value = null }
+        on { onSavingsProgressOpen(any()) } doAnswer {
+            opens.add(it.getArgument(0))
+            Unit
+        }
     }
 
     private fun setContent(state: SavingsProgressState) {

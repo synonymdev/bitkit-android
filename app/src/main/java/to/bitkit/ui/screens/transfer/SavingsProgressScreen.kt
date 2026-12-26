@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.transfer
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,10 +76,14 @@ fun SavingsProgressScreen(
         transfer.onSavingsResultShown()
     }
 
+    val activity = LocalActivity.current
     DisposableEffect(isVisible) {
         transfer.onSavingsProgressOpen(isVisible)
-        // A screen already left must not close the one opened after it.
-        onDispose { if (isVisible) transfer.onSavingsProgressOpen(false) }
+        onDispose {
+            // A screen already left must not close the one opened after it, and a recreated activity shows it again.
+            val isRecreated = activity?.isChangingConfigurations == true
+            if (isVisible && !isRecreated) transfer.onSavingsProgressOpen(false)
+        }
     }
 
     SavingsProgressContent(
