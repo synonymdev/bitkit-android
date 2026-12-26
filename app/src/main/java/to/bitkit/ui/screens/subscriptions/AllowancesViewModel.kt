@@ -46,6 +46,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Earlier
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
@@ -99,6 +100,9 @@ class AllowancesViewModel @Inject constructor(
 
     /** Tells of an action that went through: the sheet for the same closes then. */
     val wentThrough: SharedFlow<Done> = actions.wentThrough
+
+    /** Tells of the Allowance a contact had already: the sheet for a new one shows it instead. */
+    val foundEarlier: SharedFlow<Earlier> = actions.foundEarlier
 
     private val now: Flow<Instant> = flow {
         while (true) {
@@ -164,7 +168,7 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    /** Sets a new Allowance beside those the user has [seen], by ID. */
+    /** Sets a new Allowance beside those the user has [seen], by ID, or tells of another one in [foundEarlier]. */
     fun propose(
         contact: PubkyProfile,
         perPaymentUsd: Int,
@@ -180,12 +184,14 @@ class AllowancesViewModel @Inject constructor(
         val subject = Subject.Contact(contact.publicKey)
         authorizeThen(isGated = true, isBusy = { isUnderWay(subject) }) {
             // One sent again before it is listed would let the contact take up to twice the limits.
-            val isListed: (String?) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
+            val isListed: (String) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
             runAction(Action.PROPOSE, subject, isListed) {
                 walletAllowances.propose(contact.publicKey, terms, limits, seen)
             }
         }
     }
+
+    fun onEarlierShown(contact: Subject.Contact) = walletAllowances.onEarlierShown(contact.publicKey)
 
     fun accept(entryId: String) {
         val subject = Subject.Allowance(entryId)
@@ -262,10 +268,18 @@ class AllowancesViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
-            val result = actions.run(action, subject, { isListed(it) }, onFailed = { toastFailure(it) }) {
+            val result = actions.run(action, subject, { isListed(it) }, onFailed = { onFailed(subject, it) }) {
                 call().getOrThrow()
             }
             if (result?.isSuccess != true) failures.update { it + 1 }
+        }
+    }
+
+    private suspend fun onFailed(subject: Subject, error: Throwable) {
+        if (error is PaykitAllowanceError.AlreadySet && subject is Subject.Contact) {
+            actions.onFoundEarlier(Earlier(subject, error.id))
+        } else {
+            toastFailure(error)
         }
     }
 

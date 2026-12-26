@@ -15127,6 +15127,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first payment of a subscription is marked shown once its own review is on screen`() = test {
+        val period = firstPeriod()
+        val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
+        stubLightningScan(bolt11 = "lnbcrt1firstshown", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        val ways = CompletableDeferred<Unit>()
+        whenever { paykitRequests.periodDestinations(any()) }.doSuspendableAnswer {
+            ways.await()
+            listOf(lightningDestination("lnbcrt1firstshown"))
+        }
+        sut.setIsAuthenticated(true)
+        sut.showSheet(accepted)
+        advanceUntilIdle()
+
+        sut.openFirstPayment(PaykitFirstPayment(period, null), from = accepted)
+        advanceUntilIdle()
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter, never()) { markShown(any()) }
+
+        ways.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        sut.onSheetVisible(sut.currentSheet.value)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter) { markShown(period) }
+    }
+
+    @Test
     fun `a request opened by itself shows its review with the ways already read`() = test {
         val bolt11 = "lnbcrt1byitself"
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)

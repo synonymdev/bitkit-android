@@ -19,6 +19,8 @@ import dagger.Lazy
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -192,6 +195,8 @@ class PaykitWalletAllowances internal constructor(
         onEnding = { requests.get().closeAllowance(it) },
     )
 
+    private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
+
     private val lock = Any()
 
     /** The Allowances whose executor doesn't resume, see [isNotResumed] and [canGoOn]: it isn't asked again. */
@@ -199,6 +204,13 @@ class PaykitWalletAllowances internal constructor(
 
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
     private val resumedIn = mutableMapOf<String, ULong>()
+
+    /**
+     * What the user had seen listed at their last try to set an Allowance for a contact, by its key, while they don't
+     * know how that ended: it may have gone out, or there was one already. They may not have looked at what the list
+     * shows since.
+     */
+    private val seenBefore = mutableMapOf<String, List<String>>()
 
     // How many proposals began so far, and how many are under way, which Paykit may not list yet. Under [lock].
     private var proposalsBegun = 0L
@@ -401,31 +413,42 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * The user confirmed the counterparty, the limits and that this wallet pays under them, having [seen] the
-     * Allowances with these IDs. None goes out while the wallet has another one for the contact. Returns the ID of the
-     * new Allowance or of that other one, or null while nothing says whether it went out.
+     * Allowances with these IDs. None goes out while the wallet has another one for the contact, so the user can try
+     * again after an error that leaves open whether this one did: it fails with [PaykitAllowanceError.AlreadySet] then.
+     * Returns the ID of the new Allowance.
      */
     suspend fun propose(
         publicKey: String,
         terms: AllowanceTerms,
         limits: PaykitAllowanceLimits,
         seen: List<String> = emptyList(),
-    ): Result<String?> = act { wallet ->
+    ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        findEarlierProposal(publicKey, wallet, seen)?.let { return@act it.id }
+        val known = synchronized(lock) { seenBefore[publicKey] } ?: seen
+        findEarlierProposal(publicKey, wallet, known)?.let {
+            synchronized(lock) { seenBefore[publicKey] = known }
+            // Its details show what is listed.
+            refresh()
+            throw PaykitAllowanceError.AlreadySet(it.id)
+        }
         val sent = runSuspendCatching {
-            proposing { sending { wallet.proposeExecutableAllowance(peer, terms, true) } }
+            proposing {
+                sending(isRepeated = { PaykitWalletService.hadNoAnswer(it) }) {
+                    wallet.proposeExecutableAllowance(peer, terms, true)
+                }
+            }
         }.getOrElse {
             if (!mayGoOut(it)) throw it
-            // It may have gone out, or goes out with this read or the first one of the wallet that opens next. Asking
-            // for it again could make a second one, so this ends as a sent one does, and the list shows whether it is
-            // there.
+            synchronized(lock) { seenBefore[publicKey] = known }
+            // After no answer a read would wait as long for the server again, so the next try makes it.
+            if (PaykitWalletService.hadNoAnswer(it)) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
-            runSuspendCatching { receive(wallet) }.onFailure { error ->
-                Logger.warn("Failed to read Paykit: '${PaykitWalletService.describe(error)}'", context = TAG)
-            }
-            return@act null
+            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, known) }.getOrNull() ?: throw it
+            synchronized(lock) { seenBefore.remove(publicKey) }
+            return@act listed.id
         }
+        synchronized(lock) { seenBefore.remove(publicKey) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
         // The proposal went out, so a failure to keep its limits never fails it.
@@ -440,6 +463,14 @@ class PaykitWalletAllowances internal constructor(
             Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
         }
         sent.record.toHex()
+    }
+
+    /**
+     * The user gets to see the earlier Allowance for the contact with [publicKey], so from now on they can set another
+     * one beside it.
+     */
+    fun onEarlierShown(publicKey: String) {
+        synchronized(lock) { seenBefore.remove(publicKey) }
     }
 
     /**
@@ -551,7 +582,7 @@ class PaykitWalletAllowances internal constructor(
         val over = listed.filter { it.status in OVER }.map { it.record.toHex() }.toSet()
         if (over.isNotEmpty()) keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - over) }
         listed.filter { PaykitAllowance.from(it)?.canEnd == true }.forEach { view ->
-            runSuspendCatching { sending(isRepeated = true) { wallet.endAllowance(view.record) } }.onFailure {
+            runSuspendCatching { sending(isRepeated = { true }) { wallet.endAllowance(view.record) } }.onFailure {
                 Logger.warn("Failed to end an allowance again: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
@@ -611,6 +642,7 @@ class PaykitWalletAllowances internal constructor(
         synchronized(lock) {
             notResumed.clear()
             resumedIn.clear()
+            seenBefore.clear()
         }
         reload(isExpected = false, keepsEntries = false)
     }
@@ -643,7 +675,7 @@ class PaykitWalletAllowances internal constructor(
         waiting.forEach { view ->
             val id = view.record.toHex()
             runSuspendCatching {
-                sending(isRepeated = true) { wallet.resumeAllowanceExecutor(view.record) }
+                sending(isRepeated = { true }) { wallet.resumeAllowanceExecutor(view.record) }
                 if (generation != null) synchronized(lock) { resumedIn[id] = generation }
                 hasAnswered = true
             }.onFailure {
@@ -692,7 +724,7 @@ class PaykitWalletAllowances internal constructor(
             journal.update({ this.wallet() === wallet }) {
                 it.copy(unannouncedOffers = it.unannouncedOffers + offer.id)
             }
-            sending(isRepeated = true) { wallet.acceptAllowance(offer.id.fromHex()) }
+            sending(isRepeated = { true }) { wallet.acceptAllowance(offer.id.fromHex()) }
         }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
@@ -729,28 +761,32 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * Makes a [call] that can leave a message for a contact, and has that sent. After a failure the next read of the
-     * feed has to finish it first. That read comes at once unless [isRepeated], as when the feed makes the call again.
+     * feed has to finish it first. That read comes at once unless the call [isRepeated], by the feed or by the user.
      */
-    private suspend fun <T> sending(isRepeated: Boolean = false, call: suspend () -> T): T =
+    private suspend fun <T> sending(isRepeated: (Throwable) -> Boolean = { false }, call: suspend () -> T): T =
         runSuspendCatching { call() }
             .onSuccess { onStoreChanged() }
-            .onFailure { if (it.leavesMessage()) onMessageLeft(!isRepeated) }
+            .onFailure { if (it.leavesMessage()) onMessageLeft(!isRepeated(it)) }
             .getOrThrow()
 
-    // Whatever the call did, the screens show the Allowances as they are after it.
+    // Whatever the call did, the screens show the Allowances as they are after it. The user reads an error first, as
+    // the list can wait for another call.
     private suspend fun <T> act(call: suspend (NativeWallet) -> T): Result<T> = withContext(ioDispatcher) {
         runSuspendCatching { call(openWallet()) }
             .recoverCatching {
                 val isRecipientRefused = it.walletFailure()?.code() in RECIPIENT_REFUSALS
                 throw if (isRecipientRefused) PaykitAllowanceError.ContactNotLinked else it
             }
+            .onSuccess { showChange() }
             .onFailure {
                 Logger.warn("Failed to change an allowance: '${PaykitWalletService.describe(it)}'", context = TAG)
+                scope.launch { showChange() }
             }
-            .also {
-                refresh()
-                notifyChanged()
-            }
+    }
+
+    private suspend fun showChange() {
+        refresh()
+        notifyChanged()
     }
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()

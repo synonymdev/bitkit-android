@@ -823,7 +823,7 @@ class PaykitWalletRequestsTest {
             val reading = launch(UnconfinedTestDispatcher(testScheduler)) { sut.receive(wallet) }
             receive = { throw offline }
             clearInvocations(wallet)
-            assertTrue(allowances.propose().isSuccess, name)
+            assertEquals(name == "kept", allowances.propose().isSuccess, name)
             earlier.complete(report)
             reading.join()
 
@@ -831,7 +831,7 @@ class PaykitWalletRequestsTest {
             verify(wallet).proposeExecutableAllowance(any(), any(), any())
 
             receive = { report }
-            assertTrue(allowances.propose().isSuccess, name)
+            assertEquals(name == "kept", allowances.propose().isSuccess, name)
             verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
         }
     }
@@ -856,14 +856,14 @@ class PaykitWalletRequestsTest {
     fun `no second allowance goes out while the list waits for a key, also once the first one is over`() = runTest {
         val actions = PaykitActionsUnderWay()
         sut = createSut(underWay = actions)
-        val unclear = WalletException.OutcomeUnknown(keptFailure())
+        val kept = SentAllowance(RECORD, "id", "message", MessageDelivery.Kept(ByteArray(1)))
         val awaitsKey = WalletException.RetryLater(failure("value_awaits_key"))
         val report = receiveReport(scopeKeysAwaited = true)
         whenever(wallet.allowances()).thenReturn(allowanceList())
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw unclear }
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenReturn(kept)
         val allowances = createAllowances()
         val contact = PaykitActionsUnderWay.Subject.Contact(PAYER)
-        actions.run(PaykitActionsUnderWay.Action.PROPOSE, contact, isListed = { it != null }) {
+        actions.run(PaykitActionsUnderWay.Action.PROPOSE, contact, isListed = { false }) {
             allowances.propose().getOrThrow()
         }
         assertEquals(setOf<PaykitActionsUnderWay.Subject>(contact), actions.actions.value.keys)
