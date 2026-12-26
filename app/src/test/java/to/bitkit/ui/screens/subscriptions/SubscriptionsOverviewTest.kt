@@ -128,6 +128,7 @@ class SubscriptionsOverviewTest {
             on { mayOpenLater } doReturn mayOpen
             on { openToken } doReturn open
             on { startsInProgress } doReturn MutableStateFlow(1)
+            on { isFirstReadUnreached } doReturn MutableStateFlow(false)
         }
         val pubky = mock<PubkyRepo> {
             on { awaitsSession } doReturn MutableStateFlow(false)

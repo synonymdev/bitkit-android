@@ -6231,6 +6231,75 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a new app's first whole read is unreached until it was made, and the user can have it tried at once`() =
+        feedTest {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val offline = WalletException.RetryLater(failure("transport"))
+            var isListOffline = true
+            var read: suspend () -> WalletReceiveReport = { throw offline }
+            var reads = 0
+            stubReads(wallet) {
+                reads++
+                read()
+            }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wallet.allowList()).thenAnswer { if (isListOffline) throw offline else allowList() }
+            fun readAgain() {
+                val before = reads
+                val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+                advanceTimeBy(5.seconds)
+                assertEquals(before + 1, reads)
+                assertTrue(again.isCompleted)
+            }
+
+            service.runWallet(wallet)
+            assertFalse(service.isFirstReadUnreached.value, "Not tried yet")
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value)
+            assertNull(service.blockedPeers())
+            readAgain()
+            assertTrue(service.isFirstReadUnreached.value)
+
+            read = { report() }
+            readAgain()
+            assertTrue(service.isFirstReadUnreached.value, "The list of whom the user blocked is still missing")
+
+            isListOffline = false
+            readAgain()
+            assertFalse(service.isFirstReadUnreached.value)
+            assertEquals(emptySet(), service.blockedPeers())
+
+            read = { throw offline }
+            readAgain()
+            assertFalse(service.isFirstReadUnreached.value, "The wallet knows what it holds")
+
+            read = { awaitCancellation() }
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            runCurrent()
+            assertFalse(again.isCompleted)
+            service.shutdown()
+            runCurrent()
+            assertTrue(again.isCompleted, "Nothing is read any more")
+        }
+
+    @Test
+    fun `the open wallet tells whose it is before the sign-in, and not once that ended`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        assertNull(service.openIdentity())
+        val wallet = openWallet()
+        whenever(wallet.identity()).thenReturn(ALICE_BYTES)
+        service.runWallet(wallet)
+        assertEquals(ALICE, service.openIdentity())
+
+        service.endLists()
+        assertNull(service.openIdentity())
+    }
+
+    @Test
     fun `nothing a new app's first read brought waits for the list of whom the user blocked`() = feedTest {
         keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
         val service = createSut(StandardTestDispatcher(testScheduler))

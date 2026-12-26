@@ -575,7 +575,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             assertTrue(sut.run(list), name)
 
             assertPeers(setOf(SAVED, BLOCKED), setOf(REMOVED), name)
-            assertEquals(setOf("a1"), sut.payments(ACCOUNT).keys, name)
+            assertEquals(setOf("a1"), sut.payments(ACCOUNT)?.keys, name)
             assertTrue(sut.areBlocksIn(), name)
             assertFalse(isDone(), "The next start asks the homeserver again: $name")
             val plans = assertNotNull(sut.endedPlans.value, name)
@@ -607,7 +607,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
 
         assertPeers(setOf(SAVED, BLOCKED), setOf(REMOVED))
-        assertEquals(setOf("a1"), sut.payments(ACCOUNT).keys)
+        assertEquals(setOf("a1"), sut.payments(ACCOUNT)?.keys)
 
         startAnew()
         reader.server = {
@@ -983,7 +983,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(setOf(SAVED, BLOCKED), list.peers().contacts)
         assertEquals(setOf(REMOVED), list.blocked)
-        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
         assertTrue(isDone())
     }
 
@@ -1050,12 +1050,12 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertTrue(sut.run(list))
 
-        assertEquals(setOf("a1", "a2", "s2"), sut.payments(ACCOUNT).keys)
-        assertEquals(LegacyPaykitPayment.Kind.RECEIVED, sut.payments(ACCOUNT).getValue("s2").kind)
+        assertEquals(setOf("a1", "a2", "s2"), sut.payments(ACCOUNT)?.keys)
+        assertEquals(LegacyPaykitPayment.Kind.RECEIVED, sut.payments(ACCOUNT)?.get("s2")?.kind)
         assertEquals(emptyMap(), sut.payments(SAVED), "Another identity's are never this one's")
 
         list.blocked = setOf(SAVED)
-        assertEquals(setOf("s2"), sut.payments(ACCOUNT).keys)
+        assertEquals(setOf("s2"), sut.payments(ACCOUNT)?.keys)
     }
 
     @Test
@@ -1064,10 +1064,11 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
         whenever { wallet.peers() }.thenAnswer { error("offline") }
 
-        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
 
         whenever { wallet.blockedPeers() }.thenReturn(null)
-        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        assertNull(sut.payments(ACCOUNT), "There are some, which nobody may show yet")
+        assertEquals(emptyMap(), sut.payments(SAVED), "There are none")
     }
 
     @Test
@@ -1079,7 +1080,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         sut.run(list)
 
-        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
         assertEquals(later, walletBackup.load().legacyRows(identity)["later"])
     }
 
@@ -1087,7 +1088,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     fun `a payment pending in the older copy ends as the homeserver tells, and a paid one stays paid`() = test {
         fun payments(vararg outcomes: Pair<String, LegacyPaykitPaymentOutcome>) =
             state(emptyList(), attempts = outcomes.map { (id, outcome) -> legacyAttempt(id, SAVED, outcome = outcome) })
-        suspend fun kinds() = sut.payments(ACCOUNT).mapValues { it.value.kind }
+        suspend fun kinds() = sut.payments(ACCOUNT).orEmpty().mapValues { it.value.kind }
         val (paid, open) = LegacyPaykitPaymentOutcome.SUCCEEDED to LegacyPaykitPaymentOutcome.UNRESOLVED
         keep(export = true)
         reader.export = { payments("failed" to open, "paid" to open) }

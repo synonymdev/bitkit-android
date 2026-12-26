@@ -177,6 +177,38 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `payments of 3_2 that can't be shown yet keep an empty list from saying that there is nothing`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(pubkyRepo.legacyPayments()).thenReturn(null)
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.hasLoaded, "The requests are known")
+        assertTrue(sut.uiState.value.items.isEmpty())
+
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertEquals(listOf(SENT.id), sut.uiState.value.items.map { it.key })
+
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+
+        whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen, "Signed out")
+    }
+
+    @Test
     fun `a load after a decline shows what it read, never the load still under way`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
