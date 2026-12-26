@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,10 +27,12 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
+import to.bitkit.ui.screens.transfer.SavingsProgressState
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
@@ -66,27 +67,24 @@ class TransferViewModel @Inject constructor(
 
     private var sparkFeeJob: Job? = null
     private var confirmedSparkFeeSats: ULong? = null
-    private var sparkWithdrawJob: Job? = null
 
     /** Whether Spark and Savings read one chain, so Spark's withdrawal reaches Savings; tests replace it. */
     @VisibleForTesting
     internal var sharesNodeChain: () -> Boolean = { Env.sparkSharesNodeChain }
-    private var closeJob: Deferred<List<ChannelDetails>>? = null
     private var sparkFeeBalanceSats: ULong? = null
     private var sparkAddress: String? = null
 
     // region Savings
 
     private var channelsToClose = emptyList<ChannelDetails>()
-    private var withdrawsSpark = false
 
     /** Spark's part of the last Transfer to Savings failed, so its balance stayed in Spending. */
     private val _isSparkWithdrawFailed = MutableStateFlow(false)
     val isSparkWithdrawFailed = _isSparkWithdrawFailed.asStateFlow()
 
-    /** From the commit until Spark's withdrawal and the closes ended; no other savings transfer commits meanwhile. */
-    private val _isSavingsTransferRunning = MutableStateFlow(false)
-    val isSavingsTransferRunning = _isSavingsTransferRunning.asStateFlow()
+    /** The savings transfer that runs since its commit, or its result until a screen showed it; null for none. */
+    private val _savingsProgress = MutableStateFlow<SavingsProgressState?>(null)
+    val savingsProgress = _savingsProgress.asStateFlow()
 
     /** Opens Transfer to Savings with nothing left from an earlier visit that ended before the swipe. */
     fun beginSavingsTransfer() {
@@ -150,13 +148,14 @@ class TransferViewModel @Inject constructor(
         withdrawSpark: Boolean,
         shownSparkSats: ULong,
         shownFeeSats: ULong?,
+        onGiveUp: () -> Unit = {},
     ): Boolean {
         if (channels.isEmpty() && !withdrawSpark) return false
         if (withdrawSpark && !isSparkPricedAt(shownSparkSats, shownFeeSats)) {
             Logger.info("Refused the savings swipe as Spark changed since it was shown", context = TAG)
             return false
         }
-        return onTransferToSavingsConfirm(channels, withdrawSpark, confirmedSparkFeeSats = shownFeeSats)
+        return onTransferToSavingsConfirm(channels, withdrawSpark, shownFeeSats, onGiveUp)
     }
 
     private fun isSparkPricedAt(balanceSats: ULong, feeSats: ULong?): Boolean =
@@ -167,51 +166,52 @@ class TransferViewModel @Inject constructor(
             sparkRepo.state.value.balanceSats == balanceSats
 
     /**
-     * Commit the transfer: closes [channels] and withdraws Spark's balance when [withdrawSpark]. Spark's withdrawal
-     * pays at most [confirmedSparkFeeSats], the fee shown when the user confirmed, even if the screen prices it again
-     * after. Returns false without committing while another transfer runs.
+     * Commits and starts the transfer: closes [channels] and withdraws Spark's balance when [withdrawSpark]. Leaving
+     * the screens neither stops nor repeats it. Spark's withdrawal pays at most [confirmedSparkFeeSats], the fee shown
+     * when the user confirmed, even if the screen prices it again after. [onGiveUp] runs when channels that failed to
+     * close were retried in vain. Returns false without committing while another transfer runs.
      */
     fun onTransferToSavingsConfirm(
         channels: List<ChannelDetails>,
         withdrawSpark: Boolean,
         confirmedSparkFeeSats: ULong? = _sparkWithdrawFeeSats.value,
+        onGiveUp: () -> Unit = {},
     ): Boolean {
-        if (_isSavingsTransferRunning.value) return false
-        _isSavingsTransferRunning.update { true }
+        if (_savingsProgress.value == SavingsProgressState.PROGRESS) return false
+        _savingsProgress.update { SavingsProgressState.PROGRESS }
         _isSparkWithdrawFailed.update { false }
-        sparkWithdrawJob = null
-        closeJob = null
         channelsToClose = channels
-        withdrawsSpark = withdrawSpark
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
+        viewModelScope.launch { runSavingsTransfer(channels, withdrawSpark, onGiveUp) }
         return true
     }
 
-    /** Whether Transfer to Savings closes channels, rather than only withdrawing Spark's balance. */
-    fun hasChannelsToClose(): Boolean = channelsToClose.isNotEmpty()
-
-    /**
-     * Withdraws Spark's balance when confirmed, then closes the confirmed channels, pending closure. Once per
-     * confirmed transfer, in viewModelScope, so leaving the progress screen during the withdrawal skips no close.
-     */
-    suspend fun closeConfirmedChannels(): List<ChannelDetails> {
-        // Read when the job starts, as an earlier transfer's close retries change it during the withdrawal.
-        val channels = channelsToClose
-        val job = closeJob ?: viewModelScope.async {
-            try {
-                if (withdrawsSpark) withdrawSparkToSavings()
-                closeChannels(channels)
-            } finally {
-                _isSavingsTransferRunning.update { false }
+    private suspend fun runSavingsTransfer(
+        channels: List<ChannelDetails>,
+        withdrawSpark: Boolean,
+        onGiveUp: () -> Unit,
+    ) {
+        if (withdrawSpark) runSparkWithdrawal()
+        val channelsFailedToClose = closeChannels(channels)
+        if (channelsFailedToClose.isNotEmpty()) {
+            startCoopCloseRetries(channelsFailedToClose, onGiveUp)
+            delay(INTERRUPTED_RESULT_DELAY)
+        } else if (channels.isNotEmpty()) {
+            delay(CLOSED_RESULT_DELAY)
+        }
+        _savingsProgress.update {
+            when {
+                channelsFailedToClose.isNotEmpty() -> SavingsProgressState.INTERRUPTED
+                !_isSparkWithdrawFailed.value -> SavingsProgressState.SUCCESS
+                channels.isNotEmpty() -> SavingsProgressState.SPARK_FAILED_PARTIAL
+                else -> SavingsProgressState.SPARK_FAILED
             }
-        }.also { closeJob = it }
-        return job.await()
+        }
     }
 
-    private suspend fun withdrawSparkToSavings() {
-        // Once per confirmed transfer, in viewModelScope, so leaving the progress screen cannot cut it short.
-        val job = sparkWithdrawJob ?: viewModelScope.launch { runSparkWithdrawal() }.also { sparkWithdrawJob = it }
-        job.join()
+    /** The progress screen showed the transfer's result, so Transfer to Savings opens for another one. */
+    fun onSavingsResultShown() = _savingsProgress.update { state ->
+        state.takeIf { it == SavingsProgressState.PROGRESS }
     }
 
     private suspend fun runSparkWithdrawal() {
@@ -365,6 +365,10 @@ class TransferViewModel @Inject constructor(
 
     companion object {
         private const val TAG = "TransferViewModel"
+
+        /** How long progress still shows after the closes, so the balances follow before the result. */
+        private val CLOSED_RESULT_DELAY = 5.seconds
+        private val INTERRUPTED_RESULT_DELAY = 2500.milliseconds
 
         /** Upper bound for estimating Spark's withdrawal fee before the confirm screen gives up on it. */
         private val SPARK_FEE_TIMEOUT = 15.seconds

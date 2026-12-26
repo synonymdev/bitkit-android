@@ -40,6 +40,7 @@ import to.bitkit.R
 import to.bitkit.ext.amountOnClose
 import to.bitkit.ext.filterOpen
 import to.bitkit.models.safe
+import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
@@ -49,6 +50,7 @@ import to.bitkit.ui.components.FeeInfo
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.MoneyDisplay
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.currencyViewModel
@@ -67,6 +69,7 @@ fun SavingsConfirmScreen(
     onConfirm: () -> Unit,
     onBackClick: () -> Unit,
 ) {
+    val app = appViewModel ?: return
     val currency = currencyViewModel ?: return
     val transfer = transferViewModel ?: return
     val wallet = walletViewModel ?: return
@@ -83,7 +86,6 @@ fun SavingsConfirmScreen(
     val sparkFeeSats by transfer.sparkWithdrawFeeSats.collectAsStateWithLifecycle()
     val isSparkFeePricing by transfer.isSparkFeePricing.collectAsStateWithLifecycle()
     val isSparkFeeFailed by transfer.isSparkFeeFailed.collectAsStateWithLifecycle()
-    val isTransferRunning by transfer.isSavingsTransferRunning.collectAsStateWithLifecycle()
 
     val uiState = savingsConfirmUiState(
         channelsAmount = openChannels.sumOf { it.amountOnClose },
@@ -93,7 +95,7 @@ fun SavingsConfirmScreen(
         isSparkTooSmall = isSparkTooSmall,
         isPricing = isSparkFeePricing,
         hasQuoteFailed = isSparkFeeFailed,
-    ).copy(isTransferRunning = isTransferRunning)
+    )
 
     // Pull the latest node balances so a just-received payment is reflected in the amounts below.
     LaunchedEffect(Unit) {
@@ -112,8 +114,13 @@ fun SavingsConfirmScreen(
             onSparkFeeRetry = { transfer.loadSparkWithdrawFee(sparkSats) },
             onSwipeConfirm = { shownSparkSats, shownFeeSats ->
                 // Moves only what the swipe was made on: Spark's part goes only when the amount included it.
-                transfer.confirmSavingsSwipe(openChannels, shownSparkSats > 0uL, shownSparkSats, shownFeeSats)
-                    .also { if (it) onConfirm() }
+                transfer.confirmSavingsSwipe(
+                    channels = openChannels,
+                    withdrawSpark = shownSparkSats > 0uL,
+                    shownSparkSats = shownSparkSats,
+                    shownFeeSats = shownFeeSats,
+                    onGiveUp = { app.showSheet(Sheet.ForceTransfer) },
+                ).also { if (it) onConfirm() }
             },
         )
         AnimatedVisibility(
@@ -144,8 +151,6 @@ internal data class SavingsConfirmUiState(
     val isSparkPending: Boolean = false,
     val isNothingToMove: Boolean = false,
     val isSparkTooSmall: Boolean = false,
-    /** An earlier transfer still runs, so the swipe waits for its end. */
-    val isTransferRunning: Boolean = false,
 )
 
 internal fun savingsConfirmUiState(
@@ -281,7 +286,7 @@ internal fun SavingsConfirmContent(
             key(shownState.sparkAmount > 0uL) {
                 SwipeToConfirm(
                     text = stringResource(R.string.lightning__transfer__swipe),
-                    loading = isLoading || shownState.isSparkFeePricing || shownState.isTransferRunning,
+                    loading = isLoading || shownState.isSparkFeePricing,
                     enabled = !shownState.isSparkUnpriced && !shownState.isNothingToMove,
                     confirmed = isLoading,
                     color = Colors.Brand,

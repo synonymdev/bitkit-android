@@ -6,7 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -28,12 +28,14 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.screens.transfer.SavingsProgressState
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
@@ -73,8 +75,8 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
 
-        assertFalse(sut.hasChannelsToClose())
-        assertTrue(sut.closeConfirmedChannels().isEmpty())
+        finishTransfer()
+        assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
         verify(lightningRepo, never()).awaitPeerConnected(any())
         verify(lightningRepo, never()).closeChannel(any(), any(), anyOrNull())
@@ -84,11 +86,11 @@ class TransferViewModelTest : BaseUnitTest() {
     fun `spark is not withdrawn to a savings address on another chain`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.loadSparkWithdrawFee(SPARK_SATS)
-        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         // A regtest Savings wallet reads its own chain unless the node is pointed at Spark's.
         sut.sharesNodeChain = { false }
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
 
-        sut.closeConfirmedChannels()
+        finishTransfer()
 
         verify(sparkRepo, never()).withdrawAll(any(), any())
         assertTrue(sut.isSparkWithdrawFailed.value, "the withdrawal was skipped without telling the user")
@@ -111,7 +113,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertFalse(committed)
-        sut.closeConfirmedChannels()
+        finishTransfer()
         verify(sparkRepo, never()).withdrawAll(any(), any())
     }
 
@@ -130,7 +132,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertFalse(committed)
-        sut.closeConfirmedChannels()
+        finishTransfer()
         verify(sparkRepo, never()).withdrawAll(any(), any())
     }
 
@@ -147,7 +149,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertTrue(committed)
-        sut.closeConfirmedChannels()
+        finishTransfer()
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
 
@@ -167,7 +169,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertTrue(committed)
-        sut.closeConfirmedChannels()
+        finishTransfer()
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
         verify(sparkRepo, never()).withdrawAll(any(), any())
     }
@@ -187,7 +189,7 @@ class TransferViewModelTest : BaseUnitTest() {
         assertTrue(sut.isSparkFeeFailed.value)
         assertNull(sut.sparkWithdrawFeeSats.value)
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
-        sut.closeConfirmedChannels()
+        finishTransfer()
         verify(sparkRepo, never()).withdrawAll(any(), any())
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
     }
@@ -244,7 +246,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
         repriceSpark()
 
-        sut.closeConfirmedChannels()
+        finishTransfer()
 
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
@@ -261,7 +263,8 @@ class TransferViewModelTest : BaseUnitTest() {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = false)
 
-        assertTrue(sut.closeConfirmedChannels().isEmpty())
+        finishTransfer()
+        assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
         verify(sparkRepo, never()).withdrawAll(any(), any())
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
         verify(lightningRepo, never()).closeChannel(CHANNEL_A, false, null)
@@ -274,7 +277,8 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
 
-        assertTrue(sut.closeConfirmedChannels().isEmpty())
+        finishTransfer()
+        assertEquals(SavingsProgressState.SPARK_FAILED_PARTIAL, sut.savingsProgress.value)
 
         assertTrue(sut.isSparkWithdrawFailed.value)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
@@ -289,7 +293,8 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A, CHANNEL_B), withdrawSpark = true)
 
-        assertTrue(sut.closeConfirmedChannels().isEmpty())
+        finishTransfer()
+        assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
@@ -306,22 +311,10 @@ class TransferViewModelTest : BaseUnitTest() {
         assertFalse(sut.isSparkFeePricing.value)
 
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeConfirmedChannels()
+        finishTransfer()
 
         assertTrue(sut.isSparkWithdrawFailed.value)
         verify(sparkRepo, never()).withdrawAll(any(), any())
-    }
-
-    @Test
-    fun `spark is withdrawn once per confirmed transfer`() = test {
-        sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        sut.loadSparkWithdrawFee(SPARK_SATS)
-        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-
-        sut.closeConfirmedChannels()
-        sut.closeConfirmedChannels()
-
-        verify(sparkRepo, times(1)).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
 
     @Test
@@ -367,7 +360,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeConfirmedChannels()
+        finishTransfer()
 
         verify(sparkRepo).withdrawAll(eq("bcrt1qrestored"), any())
         verify(sparkRepo, never()).withdrawAll(eq(CLAIM_ADDRESS), any())
@@ -393,7 +386,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeConfirmedChannels()
+        finishTransfer()
         whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS)).thenReturn(Result.success(SPARK_FEE + 200uL))
 
         sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -403,67 +396,84 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `leaving progress during spark's withdrawal still closes the selected channels`() = test {
+    fun `a savings transfer runs and ends without its progress screen`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         sut.loadSparkWithdrawFee(SPARK_SATS)
-        advanceUntilIdle()
-        sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val progress = launch { sut.closeConfirmedChannels() }
-        runCurrent()
 
-        progress.cancel()
-        withdrawn.complete(Result.success(Unit))
-        advanceUntilIdle()
-
-        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
-    }
-
-    @Test
-    fun `no savings transfer is committed while one runs, whatever its screen does`() = test {
-        sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
-        sut.loadSparkWithdrawFee(SPARK_SATS)
-        advanceUntilIdle()
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
-        assertTrue(sut.isSavingsTransferRunning.value, "the transfer runs from its commit")
-        val progress = launch { sut.closeConfirmedChannels() }
-        runCurrent()
-        progress.cancel()
+        assertEquals(SavingsProgressState.PROGRESS, sut.savingsProgress.value)
+        finishTransfer()
 
-        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
-        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
-        sut.beginSavingsTransfer()
-        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
-        withdrawn.complete(Result.success(Unit))
-        advanceUntilIdle()
-
-        verify(sparkRepo, times(1)).withdrawAll(any(), any())
-        verify(lightningRepo, times(1)).closeChannel(CHANNEL_A, false, null)
-        verify(lightningRepo, never()).closeChannel(CHANNEL_B, false, null)
-        assertFalse(sut.isSavingsTransferRunning.value)
+        verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
+        assertEquals(SavingsProgressState.SUCCESS, sut.savingsProgress.value)
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
     }
 
     @Test
-    fun `another savings transfer can be committed after one failed`() = test {
+    fun `no savings transfer is committed while one runs`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        val withdrawn = CompletableDeferred<Result<Unit>>()
+        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        // The withdrawal doesn't return, however long it takes.
+        advanceTimeBy(1.hours)
+
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
+        sut.onSavingsResultShown()
+        assertEquals(SavingsProgressState.PROGRESS, sut.savingsProgress.value)
+        withdrawn.complete(Result.success(Unit))
+        finishTransfer()
+
+        verify(sparkRepo, times(1)).withdrawAll(any(), any())
+        verify(lightningRepo, times(1)).closeChannel(CHANNEL_A, false, null)
+        verify(lightningRepo, never()).closeChannel(CHANNEL_B, false, null)
+    }
+
+    @Test
+    fun `an ended savings transfer keeps its result until it was shown`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true, confirmedSparkFeeSats = SPARK_FEE)
+        finishTransfer()
+        assertEquals(SavingsProgressState.SPARK_FAILED, sut.savingsProgress.value)
+        sut.onSavingsResultShown()
+        assertNull(sut.savingsProgress.value)
+
+        sut.onTransferToSavingsConfirm(listOf(CHANNEL_A), withdrawSpark = true, confirmedSparkFeeSats = SPARK_FEE)
+        finishTransfer()
+        assertEquals(SavingsProgressState.SPARK_FAILED_PARTIAL, sut.savingsProgress.value)
+    }
+
+    @Test
+    fun `channels that fail to close interrupt the savings transfer and are retried`() = test {
+        whenever(clock.now()).thenReturn(Clock.System.now())
         whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }
-            .thenReturn(Result.failure(AppError(PAY_ERROR)))
-        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
+            .thenReturn(Result.failure(AppError(PAY_ERROR)), Result.success(Unit))
 
-        assertEquals(listOf(CHANNEL_A), sut.closeConfirmedChannels())
-
-        assertFalse(sut.isSavingsTransferRunning.value)
         assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
+        finishTransfer()
+
+        assertEquals(SavingsProgressState.INTERRUPTED, sut.savingsProgress.value)
+        verify(lightningRepo, times(2)).closeChannel(CHANNEL_A, false, null)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
     }
 
     @Test
     fun `a refused savings swipe starts no transfer`() = test {
         assertFalse(sut.confirmSavingsSwipe(emptyList(), true, SPARK_SATS, SPARK_FEE))
 
-        assertFalse(sut.isSavingsTransferRunning.value)
+        assertNull(sut.savingsProgress.value)
+    }
+
+    /** Past the time progress still shows after the closes. */
+    private fun TestScope.finishTransfer() {
+        advanceTimeBy(6.seconds)
+        runCurrent()
     }
 
     private companion object {

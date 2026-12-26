@@ -1135,17 +1135,20 @@ private fun RootNavHost(
                 SavingsAvailabilityScreen(
                     onBackClick = { navController.popBackStack() },
                     onCancelClick = { navController.navigateToHome() },
-                    onContinueClick = {
-                        transferViewModel.beginSavingsTransfer()
-                        navController.navigateTo(Routes.SavingsConfirm)
-                    },
+                    onContinueClick = { navController.navigateToSavingsConfirm(transferViewModel) },
                 )
             }
             deepLinkableComposable<Routes.SavingsConfirm> {
+                // A link or back can land here while a transfer runs or its result was not shown yet.
+                val opensProgress = remember { transferViewModel.savingsProgress.value != null }
+                if (opensProgress) {
+                    LaunchedEffect(Unit) { navController.navigateToSavingsProgress() }
+                    return@deepLinkableComposable
+                }
                 val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
                 SavingsConfirmScreen(
                     isOffline = connectivityState != ConnectivityState.CONNECTED,
-                    onConfirm = { navController.navigateTo(Routes.SavingsProgress) },
+                    onConfirm = { navController.navigateToSavingsProgress() },
                     onBackClick = { navController.popBackStack() },
                 )
             }
@@ -2294,13 +2297,26 @@ fun NavController.navigateToTransferSavingsIntro() = navigateTo(Routes.SavingsIn
 
 /** Opens Transfer to Savings, past the availability note when only Spark's balance moves: it lands at once. */
 fun NavController.navigateToTransferSavings(isSparkOnly: Boolean, transferViewModel: TransferViewModel) {
-    if (!isSparkOnly) {
+    if (!isSparkOnly && transferViewModel.savingsProgress.value == null) {
         navigateTo(Routes.SavingsAvailability)
+        return
+    }
+    navigateToSavingsConfirm(transferViewModel)
+}
+
+/** Opens a new savings transfer's confirm screen, or the progress of one that runs or whose result was not shown. */
+fun NavController.navigateToSavingsConfirm(transferViewModel: TransferViewModel) {
+    if (transferViewModel.savingsProgress.value != null) {
+        navigateToSavingsProgress()
         return
     }
     transferViewModel.beginSavingsTransfer()
     navigateTo(Routes.SavingsConfirm)
 }
+
+/** Takes the confirm screen's place, so back leaves the running transfer rather than returning to its swipe. */
+fun NavController.navigateToSavingsProgress() =
+    navigateTo(Routes.SavingsProgress) { popUpTo<Routes.SavingsConfirm> { inclusive = true } }
 
 /** Spark holds the whole spending balance: the node runs, so its channel list is loaded, and none is open. */
 internal fun isSparkOnly(lightningState: LightningState, sparkSpendingSats: ULong) =
@@ -2308,11 +2324,7 @@ internal fun isSparkOnly(lightningState: LightningState, sparkSpendingSats: ULon
         lightningState.channels.filterOpen().isEmpty() &&
         sparkSpendingSats > 0uL
 
-/**
- * Exits the savings transfer to home. The coop close retry job holds on to this callback for up to
- * 30 minutes, so it is ignored unless the savings progress screen that owns it is still on screen.
- * Matching the whole transfer graph would also pop a transfer to spending the user started since.
- */
+/** Exits the savings transfer to home, unless another screen was opened on top of its progress meanwhile. */
 fun NavController.navigateOnSavingsTransferExit() {
     val isOnSavingsProgress = currentDestination?.hasRoute<Routes.SavingsProgress>() == true
     if (!isOnSavingsProgress) return
