@@ -309,7 +309,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100, seen)
 
         verify(walletAllowances).propose(LEO_KEY, terms, limits, seen)
-        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY), newId = "entry-2")), wentThrough)
     }
 
     @Test
@@ -511,7 +511,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.onAuthorized()
 
         verify(walletAllowances).propose(eq(LEO_KEY), any(), any(), any())
-        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
+        assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY), newId = "entry-1")), wentThrough)
         assertNull(loadedState().authorization)
     }
 

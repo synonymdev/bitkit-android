@@ -201,13 +201,14 @@ class AllowancesViewModel @Inject constructor(
         authorizeThen(isGated = true, isBusy = { isUnderWay(subject) }) {
             // One sent again before it is listed would let the contact take up to twice the limits.
             val isListed: (String) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
-            runAction(Action.PROPOSE, subject, isListed) {
+            runAction(Action.PROPOSE, subject, isListed, newId = { it }) {
                 walletAllowances.propose(contact.publicKey, terms, limits, seen)
             }
         }
     }
 
-    fun onEarlierShown(contact: Subject.Contact) = walletAllowances.onEarlierShown(contact.publicKey)
+    /** The user got to see the Allowance with [id] for the contact, a new one or one there was already. */
+    fun onShown(publicKey: String, id: String) = walletAllowances.onShown(publicKey, id)
 
     fun accept(entryId: String) {
         val subject = Subject.Allowance(entryId)
@@ -284,11 +285,12 @@ class AllowancesViewModel @Inject constructor(
         action: Action,
         subject: Subject,
         isListed: (T) -> Boolean,
+        newId: (T) -> String? = { null },
         call: suspend () -> Result<T>,
     ) {
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
-            val result = actions.run(action, subject, { isListed(it) }, onFailed = { onFailed(subject, it) }) {
+            val result = actions.run(action, subject, { isListed(it) }, { onFailed(subject, it) }, newId) {
                 call().getOrThrow()
             }
             if (result?.isSuccess != true) failures.update { it + 1 }

@@ -110,6 +110,7 @@ import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.models.UNKNOWN_EDIT_IDENTITY
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingGrant
@@ -5378,6 +5379,19 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B)) { emptySet() } }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }
         assertFalse(sut.importLegacyContacts())
+    }
+
+    @Test
+    fun `the payments of 3_2 are those of the identity whose wallet opened before its sign-in`() = test {
+        val payment = LegacyPaykitPayment(VALID_CONTACT_KEY_A, "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
+        whenever { paykitLegacyImport.payments(VALID_SELF_KEY) }.thenReturn(mapOf("old" to payment))
+        assertEquals(emptyMap(), sut.legacyPayments(), "Nobody's")
+
+        whenever { paykitWalletService.openIdentity() }.thenReturn(VALID_SELF_KEY)
+        assertEquals(mapOf("old" to payment), sut.legacyPayments())
+
+        whenever { paykitLegacyImport.payments(VALID_SELF_KEY) }.thenReturn(null)
+        assertNull(sut.legacyPayments(), "Some can't be shown yet")
     }
 
     @Test

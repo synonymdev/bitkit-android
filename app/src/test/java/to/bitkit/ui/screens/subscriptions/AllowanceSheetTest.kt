@@ -33,6 +33,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -294,6 +295,7 @@ class AllowanceSheetTest {
 
         verifyBlocking(walletAllowances) { propose(any(), any(), any(), eq(listOf(offer.id))) }
         assertEquals(1, closed)
+        verify(walletAllowances).onShown(offer.counterparty, "new")
     }
 
     @Test
@@ -310,14 +312,14 @@ class AllowanceSheetTest {
         composeRule.runOnUiThread { actions.onFoundEarlier(another) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("SetAllowance").assertExists()
-        verify(walletAllowances, never()).onEarlierShown(any())
+        verify(walletAllowances, never()).onShown(any(), any())
 
         clickTag("AllowanceSave")
 
         composeRule.onNodeWithTag("SetAllowance").assertDoesNotExist()
         composeRule.onNodeWithTag("AllowanceDetail").assertExists()
         assertEquals(0, closed)
-        verify(walletAllowances).onEarlierShown(offer.counterparty)
+        verify(walletAllowances).onShown(offer.counterparty, offer.id)
 
         runBlocking { actions.run(Action.END, Subject.Allowance(offer.id)) {} }
         composeRule.waitForIdle()
@@ -325,27 +327,53 @@ class AllowanceSheetTest {
     }
 
     @Test
-    fun `an allowance found once the user closes the sheet doesn't count as shown`() {
+    fun `an allowance found or set once the user closes the sheet doesn't count as shown`() {
         stubLeo()
         entries.value = listOf(offer.copy(isProposedByMe = true))
-        val found = CompletableDeferred<Unit>()
-        walletAllowances.stub {
-            onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
-                found.await()
-                Result.failure(PaykitAllowanceError.AlreadySet(offer.id))
+        val results = listOf(Result.failure(PaykitAllowanceError.AlreadySet(offer.id)), Result.success("new"))
+        show(route = null)
+        for (result in results) {
+            val answer = CompletableDeferred<Unit>()
+            walletAllowances.stub {
+                onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
+                    answer.await()
+                    result
+                }
             }
+            isClosing = false
+            open(AllowanceRoute.Set(listOf(offer.id)))
+            clickTag("AllowanceContact-Leo")
+            clickTag("AllowanceSave")
+
+            // Nothing is drawn again between the two.
+            isClosing = true
+            answer.complete(Unit)
+            composeRule.waitForIdle()
         }
-        show(AllowanceRoute.Set(listOf(offer.id)))
+
+        verifyBlocking(walletAllowances, times(2)) { propose(any(), any(), any(), any()) }
+        verify(walletAllowances, never()).onShown(any(), any())
+    }
+
+    @Test
+    fun `an allowance found that the list lacks counts as shown only once its details are there`() {
+        stubLeo()
+        entries.value = emptyList()
+        walletAllowances.stub {
+            onBlocking { propose(any(), any(), any(), any()) } doReturn
+                Result.failure(PaykitAllowanceError.AlreadySet(offer.id))
+        }
+        show(AllowanceRoute.Set(emptyList()))
         clickTag("AllowanceContact-Leo")
         clickTag("AllowanceSave")
+        composeRule.onNodeWithText(string(R.string.subscriptions__allowance_error_unavailable)).assertExists()
+        verify(walletAllowances, never()).onShown(any(), any())
 
-        // Nothing is drawn again between the two.
-        isClosing = true
-        found.complete(Unit)
+        entries.value = listOf(offer.copy(isProposedByMe = true))
         composeRule.waitForIdle()
 
-        verifyBlocking(walletAllowances) { propose(any(), any(), any(), any()) }
-        verify(walletAllowances, never()).onEarlierShown(any())
+        composeRule.onNodeWithTag("AllowanceDetail").assertExists()
+        verify(walletAllowances).onShown(offer.counterparty, offer.id)
     }
 
     @Test

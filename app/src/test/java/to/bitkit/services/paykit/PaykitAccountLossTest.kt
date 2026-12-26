@@ -122,6 +122,23 @@ class PaykitAccountLossTest : BaseUnitTest() {
     }
 
     @Test
+    fun `that another app signs ends a signer's state, but not a start that was refused here for that`() {
+        for (found in listOf(State.Lost(null), State.InRing(null))) {
+            sut.signerFound(found, sut.version)
+            sut.signedElsewhere(sut.version, keepsRefused = false)
+            assertEquals(State.None, sut.offered.value, "$found")
+        }
+
+        sut.signerFound(State.Lost(null), sut.version)
+        sut.ended(assertNotNull(sut.begin()), State.InRing(null))
+        sut.signedElsewhere(sut.version, keepsRefused = true)
+        assertEquals<State>(State.InRing(null), sut.offered.value)
+
+        sut.signerFound(State.None, sut.version)
+        assertEquals(State.None, sut.offered.value)
+    }
+
+    @Test
     fun `a lost account is offered before a signer that stopped, which goes with the sign-in too`() {
         sut.signerFound(State.InRing(null), sut.version)
         assertEquals<State>(State.InRing(null), sut.offered.value)
