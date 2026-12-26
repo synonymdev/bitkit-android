@@ -284,7 +284,10 @@ class JadeRepo @Inject constructor(
                 startedConnecting = true
                 _state.update { it.copy(isConnecting = true, error = null) }
                 awaitSetup()
-                if (forceSession) disconnectStaleSession(deviceId)
+                if (forceSession) {
+                    // Not while bitkit-core still disconnects, which could end this connect late
+                    disconnectStaleSession(deviceId).onFailure { if (it is JadeDisconnectHangs) throw it }
+                }
                 val entry = knownDevice(deviceId, walletId) ?: throw AppError("Unknown Jade '$deviceId'")
                 val devices = findKnownDeviceCandidates(entry, requestUsbPermission = requestUsbPermission)
                 val connected = connectExpectedDevice(
@@ -298,7 +301,8 @@ class JadeRepo @Inject constructor(
             }.onFailure {
                 Logger.error("Jade reconnect failed", it, context = TAG)
                 _state.update { s -> s.copy(error = errorMessage(it)) }
-                disconnectStaleSession(deviceId)
+                // Not after a disconnect that hangs: one more would wait for its limit too
+                if (it !is JadeDisconnectHangs) disconnectStaleSession(deviceId)
             }
         } finally {
             if (startedConnecting) {
@@ -504,16 +508,20 @@ class JadeRepo @Inject constructor(
             }
     }
 
-    // bitkit-core's disconnect can hang behind the device's running call, and some callers cannot be cancelled
-    // meanwhile. So the caller waits for it for a limited time only, and it goes on in the repo's scope.
-    private suspend fun disconnectCore() {
-        val call = scope.async { runCatching { jadeService.disconnect() } }
-        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT) { call.await() } ?: throw JadeDisconnectHangs()
-        result.getOrThrow()
+    // A call to bitkit-core can hang behind the device's running call, and a link can hang while it closes. Some
+    // callers cannot be cancelled meanwhile, so the caller waits for a limited time only. What hangs goes on in the
+    // repo's scope.
+    private suspend fun <T> limited(call: suspend () -> T): T {
+        val running = scope.async { runCatching { call() } }
+        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT) { running.await() } ?: throw JadeDisconnectHangs()
+        return result.getOrThrow()
     }
 
+    private suspend fun disconnectCore() = limited { jadeService.disconnect() }
+
     // A disconnect is counted until the state is reset, and a connect starts when none is counted, see
-    // awaitDisconnectNotice. Each counted part has a limit, so the count always goes back.
+    // awaitDisconnectNotice. Every call that can wait inside a counted part goes through limited, so the count
+    // always goes back.
     private suspend fun <T> countingDisconnect(disconnect: suspend () -> T): T {
         disconnectsInFlight.update { it + 1 }
         try {
@@ -530,7 +538,7 @@ class JadeRepo @Inject constructor(
                 try {
                     disconnectCore()
                 } finally {
-                    connected?.let { jadeTransport.disconnectDevice(it.path) }
+                    connected?.let { limited { jadeTransport.disconnectDevice(it.path) } }
                 }
                 Unit
             }.also {
@@ -552,9 +560,9 @@ class JadeRepo @Inject constructor(
             // queue, and core would only process the disconnect once that call gave up.
             countingDisconnect {
                 val result = runSuspendCatching {
-                    val path = connected?.path ?: connectingPath ?: knownDevice(deviceId)?.path ?: deviceId
+                    val path = connected?.path ?: connectingPath ?: limited { knownDevice(deviceId) }?.path ?: deviceId
                     try {
-                        jadeTransport.disconnectDevice(path)
+                        limited { jadeTransport.disconnectDevice(path) }
                     } finally {
                         disconnectCore()
                     }
@@ -576,8 +584,8 @@ class JadeRepo @Inject constructor(
             }
             countingDisconnect {
                 val result = runSuspendCatching {
-                    path?.let { jadeTransport.disconnectDevice(it) }
-                    runSuspendCatching { jadeService.cancel() }
+                    path?.let { limited { jadeTransport.disconnectDevice(it) } }
+                    runSuspendCatching { limited { jadeService.cancel() } }
                     disconnectCore()
                 }.onFailure {
                     Logger.warn("Failed to cancel pending Jade connection for '$deviceId'", it, context = TAG)

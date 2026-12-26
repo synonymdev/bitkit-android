@@ -430,6 +430,40 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test(timeout = 30_000)
+    fun `cancelling a pending connection ends although the core cancel hangs, and a connect goes ahead`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        whenever { jadeService.cancel() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val cancel = async { sut.cancelPendingConnection(knownUsb.id) }
+        val connect = async { sut.autoReconnect(preferredTransport = TransportType.USB) }
+        advanceTimeBy(9_000)
+        runCurrent()
+        assertFalse(cancel.isCompleted)
+        verify(jadeService, never()).connect(any(), any(), any())
+
+        assertTrue(cancel.await().isSuccess)
+        assertTrue(connect.await().isSuccess)
+        verify(jadeService).disconnect()
+    }
+
+    @Test(timeout = 30_000)
+    fun `a forced reconnect fails when its own disconnect hangs`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val result = sut.connectKnownDevice(knownUsb.id, forceSession = true)
+
+        assertEquals("Reconnect Hardware Device", result.exceptionOrNull()?.message)
+        verify(jadeService, never()).connect(any(), any(), any())
+        verify(jadeService, times(1)).disconnect()
+        assertFalse(sut.state.value.isConnecting)
+    }
+
+    @Test(timeout = 30_000)
     fun `a stale session disconnect ends although the core disconnect hangs`() = test {
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
         whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
