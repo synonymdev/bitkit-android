@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
@@ -101,6 +103,7 @@ class JadeRepo @Inject constructor(
         private val TRANSPORT_RESTORED_RECONNECT_DELAY = 2.seconds
         private val CONNECT_ATTEMPT_POLL_INTERVAL = 250.milliseconds
         private val CONNECT_ATTEMPT_MAX_WAIT = 28.seconds
+        private val DISCONNECT_MAX_WAIT = 10.seconds
 
         /**
          * How long the app may sit in the background before an open Bluetooth link is released. A
@@ -346,7 +349,7 @@ class JadeRepo @Inject constructor(
                 runSuspendCatching {
                     awaitSetup()
                     _state.value.connected?.takeIf { jadeService.isConnected() }?.let { return@runSuspendCatching it }
-                    if (jadeService.isConnected()) runSuspendCatching { jadeService.disconnect() }
+                    if (jadeService.isConnected()) runSuspendCatching { disconnectCore() }
                     val ordered = knownDevices.sortedByDescending { it.transportType == preferredTransport }
                     val entry = ordered.firstOrNull { it.transportType != TransportType.USB || hasPluggedInJade() }
                         ?: throw AppError("No known device found nearby")
@@ -495,11 +498,20 @@ class JadeRepo @Inject constructor(
             }
     }
 
+    // bitkit-core's disconnect can hang behind the device's running call, and some callers cannot be cancelled
+    // meanwhile. So the caller waits for it for a limited time only, and it goes on in the repo's scope.
+    private suspend fun disconnectCore() {
+        val call = scope.async { runCatching { jadeService.disconnect() } }
+        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT) { call.await() }
+            ?: throw AppError("Reconnect Hardware Device")
+        result.getOrThrow()
+    }
+
     suspend fun disconnect(): Result<Unit> = withContext(ioDispatcher) {
         val connected = _state.value.connected
         runSuspendCatching {
             try {
-                jadeService.disconnect()
+                disconnectCore()
             } finally {
                 connected?.let { jadeTransport.disconnectDevice(it.path) }
             }
@@ -525,7 +537,7 @@ class JadeRepo @Inject constructor(
                 try {
                     jadeTransport.disconnectDevice(path)
                 } finally {
-                    jadeService.disconnect()
+                    disconnectCore()
                 }
                 Unit
             }.onFailure {
@@ -545,7 +557,7 @@ class JadeRepo @Inject constructor(
             val result = runSuspendCatching {
                 path?.let { jadeTransport.disconnectDevice(it) }
                 runSuspendCatching { jadeService.cancel() }
-                jadeService.disconnect()
+                disconnectCore()
             }.onFailure {
                 Logger.warn("Failed to cancel pending Jade connection for '$deviceId'", it, context = TAG)
             }
@@ -654,7 +666,7 @@ class JadeRepo @Inject constructor(
         scope.launch {
             runCatching { jadeTransport.closeAllConnections() }
                 .onFailure { Logger.warn("Failed to close Jade transport links", it, context = TAG) }
-            runSuspendCatching { jadeService.disconnect() }
+            runSuspendCatching { disconnectCore() }
                 .onFailure { Logger.warn("Failed to close Jade core session", it, context = TAG) }
             _state.update { it.copy(connected = null) }
         }
@@ -841,7 +853,7 @@ class JadeRepo @Inject constructor(
     private suspend fun cleanupFailedConnection(path: String) = withContext(NonCancellable) {
         withContext(ioDispatcher) {
             jadeTransport.disconnectDevice(path)
-            runSuspendCatching { jadeService.disconnect() }
+            runSuspendCatching { disconnectCore() }
             _state.update { it.copy(connected = null) }
         }
     }
