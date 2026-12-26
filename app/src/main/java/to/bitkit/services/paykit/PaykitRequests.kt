@@ -31,8 +31,10 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitBillingPeriod
+import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
+import java.util.UUID
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -671,6 +673,27 @@ data class PaykitSentRequest(
                 invoice = endpoints.firstOrNull { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }?.payload,
                 address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
                 requestHash = requestHash,
+            )
+        }
+
+        /**
+         * The one-time request this wallet sent as Paykit's [record] has it, for a wallet that lost its own order of
+         * it, as at a restore. Null for one Bitkit doesn't make: without its own endpoints, or for a price it can't
+         * show.
+         */
+        fun ofOwn(record: PayeeRequest): PaykitSentRequest? {
+            val order = ofService(record)?.takeIf { !record.recurring && record.label == null } ?: return null
+            val amount = record.amount?.let(::paykitAmount)?.takeIf { it.asset != PaykitAsset.USDT } ?: return null
+            val rates = (record.conversion as? RequestConversion.Fixed)?.rates.orEmpty()
+            // Without a price in bitcoin any payment to its address or invoice would count as all of it.
+            if (order.sats == 0uL && (order.address ?: order.invoice) != null) return null
+            return order.copy(
+                id = UUID.randomUUID().toString(),
+                note = payeeNote(record.metadataJson, record.label, record.paymentReference.orEmpty()),
+                expiresAtMs = record.proposalExpiresAtMs?.toLong(),
+                status = Status.REQUESTED,
+                usdCents = amount.atomic.takeIf { amount.asset == PaykitAsset.USD },
+                usdtUnits = runCatching { PaykitRequestPrice(amount, rates).usdtUnits }.getOrNull(),
             )
         }
 
