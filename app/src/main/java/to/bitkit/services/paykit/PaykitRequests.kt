@@ -31,8 +31,10 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitBillingPeriod
+import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
+import java.util.UUID
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -690,6 +692,28 @@ data class PaykitSentRequest(
             )
         }
 
+        /**
+         * The one-time request this wallet sent as Paykit's [record] has it, for a wallet that lost its own order of
+         * it, as at a restore. Null for one Bitkit doesn't make: without its own endpoints, for a price it can't show,
+         * or with a payment deadline that Bitkit wouldn't give it, by which Paykit then judges its payments.
+         */
+        fun ofOwn(record: PayeeRequest): PaykitSentRequest? {
+            val order = ofService(record)?.takeIf { !record.recurring && record.label == null } ?: return null
+            val amount = record.amount?.let(::paykitAmount)?.takeIf { it.asset != PaykitAsset.USDT } ?: return null
+            val rates = (record.conversion as? RequestConversion.Fixed)?.rates.orEmpty()
+            // Without a price in bitcoin any payment to its address or invoice would count as all of it.
+            if (order.sats == 0uL && (order.address ?: order.invoice) != null) return null
+            if ((record.destination as? RequestDestination.Endpoints)?.endpoints.isNullOrEmpty()) return null
+            return order.copy(
+                id = UUID.randomUUID().toString(),
+                note = payeeNote(record.metadataJson, record.label, record.paymentReference.orEmpty()),
+                expiresAtMs = record.proposalExpiresAtMs?.toLong(),
+                status = Status.REQUESTED,
+                usdCents = amount.atomic.takeIf { amount.asset == PaykitAsset.USD },
+                usdtUnits = runCatching { PaykitRequestPrice(amount, rates).usdtUnits }.getOrNull(),
+            ).takeIf { it.paymentDeadlineMs == record.paymentDeadlineMs?.toLong() }
+        }
+
         // Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.
         private fun serviceSats(record: PayeeRequest): ULong? {
             val amount = record.amount ?: return null
@@ -737,6 +761,29 @@ data class PaykitSentRequest(
             else -> status
         },
     )
+
+    /** With what [other], the same request from a wallet backup, knows and this one lacks. */
+    fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
+        val isUnclear = isSendUnclear && other.requestHash != null
+        val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.paidAtMs != null
+        // It says that the request is paid, and what paid it. Paykit's record may not be on this phone to say so.
+        val hasNewReceipt = receiptMsgId == null && other.receiptMsgId != null
+        val receipted = if (hasNewReceipt) other else this
+        return copy(
+            requestHash = if (isUnclear) other.requestHash else requestHash,
+            status = when {
+                isPaidUnknown || hasNewReceipt -> Status.PAID
+                isUnclear && status == Status.SENDING -> other.status
+                // Paykit's record doesn't tell that the payer never got it.
+                status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
+                else -> status
+            },
+            paidWith = if (isPaidUnknown) other.paidWith else paidWith,
+            paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
+            receiptMsgId = receipted.receiptMsgId,
+            usdtReceived = receipted.usdtReceived ?: other.usdtReceived.takeIf { receipted.receiptMsgId == null },
+        )
+    }
 
     /** The amount as it was asked for. */
     val amount: PaykitAmount
@@ -836,11 +883,12 @@ object PaykitPaymentReference {
     private const val GENERATED_LENGTH = 8
     private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
 
-    fun of(note: String, orderId: String): String = when {
-        note.isEmpty() -> GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
-        generated.matches(note) -> "$note "
-        else -> note
+    fun of(note: String, orderId: String): String = carried(note).ifEmpty {
+        GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
     }
+
+    /** [note] as the reference carries it, and so as Paykit's record gives it back. */
+    fun carried(note: String): String = if (generated.matches(note)) "$note " else note
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
 }

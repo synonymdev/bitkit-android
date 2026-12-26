@@ -31,6 +31,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -1346,6 +1347,52 @@ class BackupRepoTest : BaseUnitTest() {
                 sut.stopObservingBackups()
             }
         }
+
+    @Test
+    fun `a change of paykit's records is uploaded once observing starts, also after a new start of the app`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        // Paykit reads its feed without the node, which the observers wait for.
+        sut.markPaykitRecordsChanged()
+        assertTrue(checkNotNull(statuses.value[BackupCategory.WALLET]).isRequired)
+        val restarted = createSut()
+        try {
+            repeat(2) {
+                restarted.startObservingBackups()
+                runCurrent()
+                advanceTimeBy(61_000)
+                runCurrent()
+                restarted.stopObservingBackups()
+                runCurrent()
+            }
+
+            verify(vssBackupClient, times(1)).putObject(any(), any())
+            verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+        } finally {
+            restarted.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a change of paykit's records is marked once a restore has ended, and not during a wipe`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        sut.setRestorePending(true)
+        val marking = backgroundScope.launch { sut.markPaykitRecordsChanged() }
+        runCurrent()
+        assertTrue(statuses.value.isEmpty())
+
+        sut.setRestorePending(false)
+        runCurrent()
+        assertTrue(marking.isCompleted)
+        assertTrue(checkNotNull(statuses.value[BackupCategory.WALLET]).isRequired)
+
+        val marked = statuses.value
+        sut.setWiping(true)
+        sut.markPaykitRecordsChanged()
+        assertEquals(marked, statuses.value)
+    }
 
     @Test
     fun `an upload of the paykit store that failed stays due and is made again`() =
@@ -6631,6 +6678,10 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a changed Paykit wallet asks for a wallet backup`() = test {
         stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
         stubBackupObservers()
+        // As PaykitWalletStarter does while the app runs.
+        backgroundScope.launch {
+            paykitWalletBackupStore.backupStateVersion.filter { it > 0 }.collect { sut.markPaykitRecordsChanged() }
+        }
         try {
             sut.startObservingBackups()
             runCurrent()

@@ -192,7 +192,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
     return PaykitSubscription(
         id = PaykitIncomingRequest.key(id),
         counterparty = payee,
-        amount = subscriptionAmount(amount) ?: return null,
+        amount = paykitAmount(amount) ?: return null,
         note = note.ifBlank { null },
         proposalExpiresAt = expiresAtMs?.let(Instant::fromEpochMilliseconds),
         recurrence = recurrence,
@@ -278,7 +278,7 @@ fun PayeeRequest.toSentSubscription(): PaykitSentRequest? {
     val hash = requestHash ?: return null
     val startsAtMs = recurrence?.startsAt?.toLong() ?: return null
     val frequency = SubscriptionFrequency.entries.firstOrNull { it.recurrence(startsAtMs) == recurrence } ?: return null
-    val price = amount?.let(::subscriptionAmount)?.takeIf { it.asset != PaykitAsset.USDT } ?: return null
+    val price = amount?.let(::paykitAmount)?.takeIf { it.asset != PaykitAsset.USDT } ?: return null
     val metadata = PaykitSubscriptionMetadata.parse(metadataJson?.decodeToString())
     return PaykitSentRequest(
         id = UUID.randomUUID().toString(),
@@ -297,7 +297,8 @@ fun PayeeRequest.toSentSubscription(): PaykitSentRequest? {
     )
 }
 
-private fun subscriptionAmount(amount: Amount): PaykitAmount? {
+/** A requested amount as Bitkit shows it: bitcoin in whole sats, rounded up. Null for one it can't show. */
+internal fun paykitAmount(amount: Amount): PaykitAmount? {
     val asset = PaykitAsset.entries.firstOrNull { it.code == amount.asset } ?: return null
     if (asset == PaykitAsset.BTC) return PaykitBitcoin.satsRoundedUp(amount)?.let { PaykitAmount(asset, it) }
     return runCatching { PaykitAmount.parse(asset, amount.value) }.getOrNull()
