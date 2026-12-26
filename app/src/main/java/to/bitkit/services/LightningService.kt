@@ -1229,7 +1229,8 @@ class LightningService internal constructor(
     /**
      * Looks through the confirmed on-chain payments for one outside [notIn] that spends one of [coins]. Only when a
      * coin is no longer spendable. Not read: a payment in a block below the lowest block of the coins' own
-     * transactions, and one an earlier call read and found to spend none of the coins.
+     * transactions (no bound when no such block is known), and one an earlier call read and found to spend none of
+     * the coins.
      */
     suspend fun confirmedOnchainSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? {
         val originalNode = node ?: return null
@@ -1238,8 +1239,8 @@ class LightningService internal constructor(
         val spendable = listSpendableOutputs().getOrThrow().map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) }
         if (spendable.containsAll(wanted)) return null
         val heights = confirmedOnchainHeights()
-        // A spender cannot be in a block below the one that holds the coin it spends.
-        val lowest = wanted.mapNotNull { heights[it.txid.lowercase()] }.minOrNull() ?: return null
+        // A spender cannot be in a block below the one that holds the coin it spends; no bound when that is unknown.
+        val lowest = wanted.mapNotNull { heights[it.txid.lowercase()] }.minOrNull() ?: 0u
         val excluded = notIn.map { it.lowercase() }.toSet()
         val known = unrelatedToCoins.takeIf { it.first == wanted }?.second.orEmpty()
         val toRead = heights.filter { (txid, height) -> height >= lowest && txid !in excluded && txid !in known }
@@ -1322,8 +1323,11 @@ class LightningService internal constructor(
                     null
                 } ?: break
                 // Every spendable original coin must go, so no candidate can still confirm.
-                check(prepared.receipt.inputs.containsAll(originalCoins))
-                if (releaseOutbids(prepared.receipt, attempt)) return prepared
+                val spendsOriginals = prepared.receipt.inputs.containsAll(originalCoins)
+                if (spendsOriginals && releaseOutbids(prepared.receipt, attempt)) return prepared
+                // Not sent: its coins are freed before the next one is built.
+                prepared.release()
+                check(spendsOriginals)
                 feeRate *= 2uL
             }
         }

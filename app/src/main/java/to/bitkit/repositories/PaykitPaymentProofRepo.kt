@@ -650,7 +650,8 @@ class PaykitPaymentProofRepo @Inject constructor(
 
     /**
      * Whether the request behind an unresolved Shop payment can no longer be paid: the payee ended it, or its
-     * deadline passed. A record that is missing, carries a proof or needs recovery never counts as ended.
+     * deadline passed. A record that is gone counts as ended; one that carries a proof ends by its state or its
+     * deadline; one that needs recovery, or a request without a payer, never counts as ended.
      */
     suspend fun onchainRequestHasEnded(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
         // Blocktank no longer sells channels, so its order has always ended.

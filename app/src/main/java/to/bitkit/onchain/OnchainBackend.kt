@@ -186,6 +186,9 @@ interface OnchainSendWallet {
 /** The app's on-chain wallet. Amounts are in sats and fee rates in sat/vB. Failures reach the caller as thrown. */
 @Suppress("TooManyFunctions")
 interface OnchainBackend : OnchainSendWallet {
+    /** Whether the wallet's own events link a fee bump to the transaction it replaced on their activities. */
+    val linksReplacements: Boolean
+
     suspend fun balance(): OnchainBalance
     suspend fun balance(account: OnchainAccount): OnchainBalance
 

@@ -41,6 +41,9 @@ class LdkOnchainBackend @Inject constructor(
     // For the sync a cancel asks for, which ignores cancellation and must not hold the caller past its limit.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // ldk-node's events do not say what a transaction replaced: the app records it.
+    override val linksReplacements = false
+
     override suspend fun balance(): OnchainBalance {
         val balances = lightningService.balances ?: throw AppError("Balances not available")
         return OnchainBalance(balances.totalOnchainBalanceSats, balances.spendableOnchainBalanceSats)

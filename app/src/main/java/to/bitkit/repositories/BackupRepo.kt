@@ -1998,7 +1998,9 @@ class BackupRepo @Inject constructor(
                     it.originalInputs == null && it.candidateTxids.isEmpty()
             } != true
         ) { "Waiting for signed receipt before wallet backup" }
-        val active = snapshotAttempt?.let { attempt ->
+        // A request's proof that already names a transaction the journal did not build stands without its attempt:
+        // the attempt is written in its state before that transaction, which the proof would contradict.
+        val active = snapshotAttempt?.takeUnless { it.isProvenByForeignWinner(snapshotProofs) }?.let { attempt ->
             val wire = ActiveOnchainAttemptBackup.from(
                 attempt,
                 Env.network.name.lowercase(),

@@ -93,6 +93,51 @@ data class OnchainSendAttempt(
     /** What the payment pays the address: shown and stored as paid. A proof compares with [amountSats]. */
     val paidSats: ULong get() = paidAmountSats ?: amountSats
 
+    /**
+     * A request's payment that pays less than was asked proves nothing to the payee: it is finished as an ordinary
+     * send, and its started proof is left as it is.
+     */
+    val isPaidShort: Boolean get() = requestId != null && hasPositiveEvidence && paidSats < amountSats
+
+    /** Finished without a proof step: no request, or a request that was paid short. */
+    val finishesAsOrdinarySend: Boolean get() = requestId == null || isPaidShort
+
+    /** The transactions the journal built: the first, and every later one, which is stored with its rate. */
+    val ownCandidateTxids: List<String>
+        get() = candidateTxids.filterIndexed { index, txid -> index == 0 || txid in candidateFeeRates }
+
+    /** The payment was found as a transaction the journal did not build. */
+    val hasForeignWinner: Boolean
+        get() = hasPositiveEvidence && !originalInputs.isNullOrEmpty() && txid != null &&
+            txid.lowercase() !in ownCandidateTxids
+
+    /**
+     * What goes into the wallet backup. A payment found as a transaction the journal did not build is written as
+     * the attempt was before that: its own transactions, outcome unknown. Every version can read that, and the app
+     * that restores it settles it again from its wallet.
+     */
+    fun forBackup(): OnchainSendAttempt {
+        if (!hasForeignWinner) return this
+        val own = ownCandidateTxids
+        return copy(
+            evidence = OnchainSendEvidence.Unknown,
+            txid = own.last(),
+            refusalReason = null,
+            localFollowupComplete = false,
+            candidateTxids = own,
+            candidateMiningFees = candidateMiningFees.filterKeys { it in own },
+            // The follow-up's fee is never set from a transaction the journal did not build, so it stays.
+            verifiedWinningFeeSats = null,
+            paidAmountSats = null,
+        )
+    }
+
+    /** Whether one of [proofs] is this request's and names the transaction the journal did not build. */
+    fun isProvenByForeignWinner(proofs: List<PaykitPaymentStateBackup.Proof>): Boolean =
+        hasForeignWinner && requestId != null && proofs.any {
+            it.requestId == requestId && it.identity == payerIdentity && it.paymentIdentifier.equals(txid, true)
+        }
+
     /** The rate the journal stored for the winning transaction, or null for a winner it did not build. */
     val knownWinningFeeRate: ULong?
         get() = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
@@ -666,6 +711,14 @@ class OnchainSendAttemptStore @Inject constructor(
             // An attempt of a released version may hold no coins: only its own transactions can be its payment.
             val isOwn = winner in current.candidateTxids || current.txid.equals(winner, ignoreCase = true)
             if (!isOwn && current.originalInputs.isNullOrEmpty()) return@withLock null
+            // An attempt without coins holds no list of transactions, and keeps none: the winner is its txid.
+            if (current.originalInputs.isNullOrEmpty()) {
+                val observed = current.copy(evidence = OnchainSendEvidence.Observed, txid = winner)
+                retainedPositive[current.walletIndex] = observed
+                persist(observed)
+                retainedPositive.remove(current.walletIndex)
+                return@withLock observed
+            }
             val storedFee = current.candidateMiningFees[winner]
             val accepted = current.copy(
                 evidence = OnchainSendEvidence.Observed,

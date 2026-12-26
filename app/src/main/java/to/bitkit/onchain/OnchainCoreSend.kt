@@ -65,7 +65,15 @@ internal class OnchainCoreSend(
         prepared: PreparedOnchainSendInterface,
         address: String,
         deadline: Instant?,
-    ): PreparedOnchainSend {
+    ): PreparedOnchainSend = wrapWithFree(open, prepared, address, deadline).first
+
+    /** [wrap], with a call that frees the coins and returns once bitkit-core has freed them. */
+    private fun wrapWithFree(
+        open: OnchainOpenWallet,
+        prepared: PreparedOnchainSendInterface,
+        address: String,
+        deadline: Instant?,
+    ): Pair<PreparedOnchainSend, suspend () -> Unit> {
         val txid = prepared.txid()
         val fee = prepared.miningFeeSats()
         val receipt = OnchainPreparedReceipt(
@@ -80,7 +88,7 @@ internal class OnchainCoreSend(
         suspend fun freeOnce() {
             if (isFreed.compareAndSet(false, true)) withContext(NonCancellable) { free(prepared) }
         }
-        return PreparedOnchainSend(
+        val wrapped = PreparedOnchainSend(
             receipt = receipt,
             isCurrent = open.isOpen,
             discard = { scope.launch { freeOnce() } },
@@ -111,6 +119,8 @@ internal class OnchainCoreSend(
                 }
             }
         }
+        val freeNow: suspend () -> Unit = { freeOnce() }
+        return wrapped to freeNow
     }
 
     private suspend fun nothingWasStored(open: OnchainOpenWallet, txid: String, error: Throwable): Boolean {
@@ -219,9 +229,10 @@ internal class OnchainCoreSend(
         val address = cancelAddresses[attempt.attemptId]
             ?: newAddress().let { cancelAddresses.putIfAbsent(attempt.attemptId, it) ?: it }
         val highestRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL)
-        val lowestRate = highestRate.toFeeRate().satPerKwu + 1uL
+        // The lowest rate still worth asking: above every transaction of the attempt, then what the wallet names.
+        var floor = highestRate.toFeeRate().satPerKwu + 1uL
         var rate = (highestRate + CANCEL_RATE_STEP).toFeeRate().satPerKwu
-        var notWorthFeeAt: ULong? = null
+        var notWorthFee: Pair<ULong, Throwable>? = null
         var lastError: Throwable = OnchainWalletNotOpen()
         repeat(CANCEL_ROUNDS) {
             val built = runSuspendCatching {
@@ -229,28 +240,38 @@ internal class OnchainCoreSend(
             }
             val prepared = built.getOrElse { error ->
                 lastError = error
-                val next = when (error) {
-                    is OnchainWalletException.ReplacementFeeTooLow -> error.minSatPerKwu.takeIf { it > rate }
-                    is OnchainWalletException.UneconomicalOutputs -> {
-                        notWorthFeeAt = minOf(notWorthFeeAt ?: rate, rate)
-                        lowestRate.takeIf { it < rate }
+                rate = when (error) {
+                    is OnchainWalletException.ReplacementFeeTooLow -> {
+                        val named = error.minSatPerKwu
+                        if (named <= rate) throw error
+                        // A rate at or above one the coins are not worth is never asked again.
+                        notWorthFee?.let { (refused, coinsError) -> if (named >= refused) throw coinsError }
+                        floor = named
+                        named
                     }
-                    else -> null
+
+                    is OnchainWalletException.UneconomicalOutputs -> {
+                        notWorthFee = minOf(notWorthFee?.first ?: rate, rate) to error
+                        if (floor >= rate) throw error
+                        floor
+                    }
+
+                    else -> throw error
                 }
-                if (next == null || notWorthFeeAt?.let { next >= it } == true) throw error
-                rate = next
                 return@repeat
             }
-            val candidate = wrap(open, prepared, address, deadline = null)
+            val (candidate, freeNow) = wrapWithFree(open, prepared, address, deadline = null)
             val spendsOnlyOriginals = candidate.receipt.inputs.all { it in original }
             if (spendsOnlyOriginals && releaseOutbids(candidate.receipt, attempt)) return candidate
-            candidate.release()
+            // The next build names the same coins: bitkit-core refuses them until this one is freed.
+            freeNow()
             check(spendsOnlyOriginals) { "A cancel may only spend the original coins" }
             lastError = OnchainCancelCannotOutbid()
             // The lowest rate at which this transaction pays one sat more than the highest fee paid so far.
             val weight = prepared.weightUnits().coerceAtLeast(1uL)
             val next = ((attempt.highestCandidateFee + 1uL) * KWU + weight - 1uL) / weight
-            if (next <= rate || notWorthFeeAt?.let { next >= it } == true) throw lastError
+            if (next <= rate) throw lastError
+            notWorthFee?.let { (refused, coinsError) -> if (next >= refused) throw coinsError }
             rate = next
         }
         throw lastError
@@ -302,7 +323,8 @@ internal class OnchainCoreSend(
     /**
      * Looks through the confirmed transactions for one outside [notIn] that spends one of [coins]. Only when a coin
      * is no longer spendable. Not read: a transaction in a block below the lowest block of the coins' own
-     * transactions, and one an earlier call read and found to spend none of them. A transaction whose stored inputs
+     * transactions (no bound when no such block is known), and one an earlier call read and found to spend none of
+     * them. A transaction whose stored inputs
      * and outputs cannot be read is skipped, so nothing is named by it.
      */
     suspend fun confirmedSpender(
@@ -315,10 +337,11 @@ internal class OnchainCoreSend(
         val spendable = wallet.listSpendableOutputs().map { OnchainOutpoint(it.txid, it.vout) }.toSet()
         if (spendable.containsAll(wanted)) return null
         val listed = wallet.listTransactions()
-        val heights = listed.mapNotNull { tx -> tx.confirmationHeight?.takeIf { tx.isConfirmed }?.let { tx to it } }
-        val heightByTxid = heights.associate { (tx, height) -> tx.txid.lowercase() to height }
-        // A spender cannot be in a block below the one that holds the coin it spends.
-        val lowest = wanted.mapNotNull { heightByTxid[it.txid.lowercase()] }.minOrNull() ?: return null
+        // A confirmed transaction whose height is not told counts as the newest: it is read whatever the bound.
+        val heights = listed.filter { it.isConfirmed }.map { it to (it.confirmationHeight ?: UInt.MAX_VALUE) }
+        val heightByTxid = listed.mapNotNull { tx -> tx.confirmationHeight?.let { tx.txid.lowercase() to it } }.toMap()
+        // A spender cannot be in a block below the one that holds the coin it spends. No bound when that is unknown.
+        val lowest = wanted.mapNotNull { heightByTxid[it.txid.lowercase()] }.minOrNull() ?: 0u
         val excluded = notIn.map { it.lowercase() }.toSet()
         val known = unrelated.takeIf { it.first == wanted }?.second.orEmpty()
         val read = mutableSetOf<String>()
@@ -339,12 +362,15 @@ internal class OnchainCoreSend(
 
     /**
      * The received transactions a child transaction of the wallet pays for, as (parent, child), read from the child's
-     * stored inputs. A child whose inputs were not stored yet is left for a later call.
+     * stored inputs. bitkit-core builds a child from its parent's outputs and nothing else (`draft_child_at`), so a
+     * child is linked only when all its stored inputs name one transaction; one with inputs of several is linked to
+     * none. A child whose inputs were not stored yet is left for a later call.
      */
     suspend fun cpfpLinks(wallet: OnchainWalletInterface): List<Pair<String, String>> =
         wallet.listPendingBroadcasts().filter { it.kind == OnchainBroadcastKind.CPFP }.flatMap { child ->
             val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return@flatMap emptyList()
-            details.inputs.map { it.txid.lowercase() }.distinct().map { it to child.txid.lowercase() }
+            val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull()
+            listOfNotNull(parent?.let { it to child.txid.lowercase() })
         }
 
     private class WalletView(

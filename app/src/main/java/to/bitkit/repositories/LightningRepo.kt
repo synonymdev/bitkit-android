@@ -855,7 +855,7 @@ class LightningRepo @Inject constructor(
                 val attempt = recoveryCoordinator.settle()
                 // The payment may be another of the attempt's transactions than the one this event names.
                 if (attempt != null && attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
-                    attempt.requestId == null
+                    attempt.finishesAsOrdinarySend
                 ) {
                     finishOnchainSendLocally(attempt)
                     onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -2729,6 +2729,8 @@ class LightningRepo @Inject constructor(
                 },
             )
         }.getOrElse { error ->
+            // Frees the coins of a transaction whose broadcast was never entered, or was refused; no other.
+            prepared.release()
             if (error is OnchainSendNotDispatchedError) {
                 runSuspendCatching {
                     onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
@@ -2919,7 +2921,7 @@ class LightningRepo @Inject constructor(
      */
     suspend fun settleOnchainSend(): OnchainSendAttempt? {
         val attempt = recoveryCoordinator.settle() ?: return null
-        if (attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.requestId == null) {
+        if (attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.finishesAsOrdinarySend) {
             completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
         }
         return attempt
@@ -3096,9 +3098,9 @@ class LightningRepo @Inject constructor(
                 delay(1.seconds)
                 if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
                 val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
-                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete || attempt.requestId != null) {
-                    return@launch
-                }
+                val isOwed = attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
+                    attempt.finishesAsOrdinarySend
+                if (!isOwed) return@launch
                 completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
             }
         }
@@ -3107,9 +3109,12 @@ class LightningRepo @Inject constructor(
 
     suspend fun completeAcceptedOrdinaryFollowup(txid: String) {
         val attempt = onchainSendAttemptStore.current()
-        if (attempt != null && attempt.requestId == null &&
+        if (attempt != null && attempt.finishesAsOrdinarySend &&
             attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence
         ) {
+            if (attempt.isPaidShort) {
+                Logger.warn("A request's payment pays less than was asked; finished as an ordinary send", context = TAG)
+            }
             runSuspendCatching {
                 finishOnchainSendLocally(attempt)
                 onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -3624,6 +3629,19 @@ class LightningRepo @Inject constructor(
         return _lightningState.value.nodeLifecycleState.isRunning() && lightningService.canReceive()
     }
 
+    /** Whether the wallet's own events link a fee bump to what it replaced, so the app records nothing itself. */
+    val onchainEventsLinkReplacements: Boolean get() = onchainBackend.linksReplacements
+
+    /**
+     * A transaction of the send that is still unresolved is not boosted: Payment Pending has the retry, which
+     * keeps the send's record.
+     */
+    private suspend fun requireNoOpenSendCandidate(txid: String) {
+        val attempt = onchainSendAttemptStore.current() ?: return
+        val isCandidate = attempt.isUnresolved && attempt.candidateTxids.any { it.equals(txid, ignoreCase = true) }
+        if (isCandidate) throw OnchainSendBlockedError(attempt)
+    }
+
     suspend fun bumpFeeByRbf(
         originalTxId: Txid,
         satsPerVByte: ULong,
@@ -3632,6 +3650,7 @@ class LightningRepo @Inject constructor(
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
+            requireNoOpenSendCandidate(originalTxId)
 
             val outcome = onchainBackend.bumpFeeByRbf(
                 txid = originalTxId,
@@ -3664,6 +3683,7 @@ class LightningRepo @Inject constructor(
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
+            requireNoOpenSendCandidate(originalTxId)
 
             val outcome = onchainBackend.accelerateByCpfp(
                 txid = originalTxId,

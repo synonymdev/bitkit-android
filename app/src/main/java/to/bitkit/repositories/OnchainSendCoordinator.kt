@@ -222,6 +222,9 @@ class OnchainSendCoordinator(
         val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
         try {
             approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
+            // The approval can take long. A payment the wallet holds by now is not paid again: the retry ends
+            // here, and the settle after it records that payment.
+            if (isPaidByNow(attempt)) throw OnchainSendBlockedError(attempt)
             val retained = store.retainPreparedReceipt(
                 attempt.attemptId,
                 attempt.walletIndex,
@@ -239,6 +242,13 @@ class OnchainSendCoordinator(
             // Frees the coins on every exit that sent nothing. It does nothing once the transaction was handed over.
             prepared.release()
         }
+    }
+
+    /** What [settle] would accept, read without a write: this runs inside the retry's own work on the attempt. */
+    private suspend fun isPaidByNow(attempt: OnchainSendAttempt): Boolean {
+        val status = runSuspendCatching { wallet.broadcastStatus(attempt.candidateTxids) }.getOrNull()
+        if (status is OnchainBroadcastStatus.Accepted) return true
+        return confirmedSpender(attempt)?.paidSats(attempt.address)?.let { it > 0uL } == true
     }
 
     private suspend fun submit(

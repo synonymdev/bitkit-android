@@ -437,6 +437,9 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // bitkit-core's events carry what a transaction replaced, and it writes the link to the activities.
+    override val linksReplacements = true
+
     override suspend fun balance(): OnchainBalance = wallet().balance().let {
         OnchainBalance(totalSats = it.totalSats, spendableSats = it.spendableSats)
     }

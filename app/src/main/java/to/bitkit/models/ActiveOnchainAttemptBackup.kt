@@ -35,8 +35,6 @@ data class ActiveOnchainAttemptBackup(
     val transfer: Transfer? = null,
     // A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     val sparkFunding: Boolean? = null,
-    // What the payment found really pays, when that is not the asked amount. The same key as in the iOS backup.
-    val paidAmountSats: String? = null,
 ) {
     @Serializable
     data class Wallet(val kind: String = "software", val network: String, val binding: String, val sourceIndex: String)
@@ -139,7 +137,6 @@ data class ActiveOnchainAttemptBackup(
             candidateMiningFees = restoredMiningFees,
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
-            paidAmountSats = paidAmountSats?.let(::unsigned),
         )
     }
 
@@ -165,7 +162,12 @@ data class ActiveOnchainAttemptBackup(
             return value.toULong()
         }
 
-        fun from(attempt: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
+        /**
+         * The record of [source] as every version reads it: a payment found as a transaction the journal did not
+         * build is written in its state before that ([OnchainSendAttempt.forBackup]).
+         */
+        fun from(source: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
+            val attempt = source.forBackup()
             require(attempt.walletId == WalletScope.default)
             val wire = ActiveOnchainAttemptBackup(
                 wallet = Wallet(network = network, binding = binding, sourceIndex = attempt.walletIndex.toString()),
@@ -173,7 +175,6 @@ data class ActiveOnchainAttemptBackup(
                 payerIdentity = attempt.payerIdentity,
                 address = attempt.address,
                 amountSats = attempt.amountSats.toString(),
-                paidAmountSats = attempt.paidAmountSats?.toString(),
                 isMaxAmount = attempt.isMaxAmount,
                 status = when (attempt.evidence) {
                     OnchainSendEvidence.Pending -> "pending"
