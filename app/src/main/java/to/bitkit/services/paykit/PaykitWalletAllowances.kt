@@ -20,6 +20,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -257,6 +258,9 @@ class PaykitWalletAllowances internal constructor(
     // Held while the limits of a proposal are kept, which a closing wallet waits for.
     private val limitsMutex = Mutex()
 
+    // Held while what the user got to see is noted, which the next try goes by.
+    private val shownMutex = Mutex()
+
     /** Reads the Allowances, which [entries] then shows. */
     suspend fun allowances(): List<PaykitAllowance> = withContext(ioDispatcher) { read(openWallet()) }
 
@@ -418,7 +422,7 @@ class PaykitWalletAllowances internal constructor(
     ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
         val key = tryKey(wallet, peer)
-        val open = journal.read().openTries[key]
+        val open = shownMutex.withLock { journal.read().openTries[key] }
         val current = PaykitAllowanceTry.of(open?.seen ?: seen, terms, limits)
         findEarlierProposal(publicKey, wallet, open ?: current)?.let {
             val attempt = when {
@@ -523,17 +527,22 @@ class PaykitWalletAllowances internal constructor(
     fun onShown(publicKey: String, id: String) {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return
         val wallet = wallet() ?: return
-        scope.launch {
-            val key = runSuspendCatching { tryKey(wallet, peer) }.getOrNull() ?: return@launch
-            val attempt = runCatching { journal.read().openTries[key] }.onFailure {
-                Logger.warn("Failed to read the try of an allowance that was shown", it, context = TAG)
-            }.getOrNull() ?: return@launch
-            val isAnother = _entries.value?.firstOrNull { it.id == id }?.let { !attempt.isOf(it) } == true
-            if (attempt.allowanceId == null && !isAnother) return@launch
-            val limits = attempt.limits?.takeIf { attempt.allowanceId == id }
-            if (limits != null && !keepLimits(id, limits, wallet)) return@launch
-            noteTry(key, wallet) { it?.afterShown(id) }
+        // Its turn comes before that of a try made from now on.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            shownMutex.withLock { withContext(ioDispatcher) { noteShown(peer, id, wallet) } }
         }
+    }
+
+    private suspend fun noteShown(peer: ByteArray, id: String, wallet: NativeWallet) {
+        val key = runSuspendCatching { tryKey(wallet, peer) }.getOrNull() ?: return
+        val attempt = runCatching { journal.read().openTries[key] }.onFailure {
+            Logger.warn("Failed to read the try of an allowance that was shown", it, context = TAG)
+        }.getOrNull() ?: return
+        val isAnother = _entries.value?.firstOrNull { it.id == id }?.let { !attempt.isOf(it) } == true
+        if (attempt.allowanceId == null && !isAnother) return
+        val limits = attempt.limits?.takeIf { attempt.allowanceId == id }
+        if (limits != null && !keepLimits(id, limits, wallet)) return
+        noteTry(key, wallet) { it?.afterShown(id) }
     }
 
     /**

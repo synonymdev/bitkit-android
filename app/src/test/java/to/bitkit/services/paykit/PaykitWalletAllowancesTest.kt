@@ -587,6 +587,47 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a save right after an allowance was shown waits until that is noted`() = runTest {
+        readsWhole = true
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        val first = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        whenever(wallet.allowances()).thenReturn(allowanceList(first))
+        val identity = wallet.identity()
+        val noted = CompletableDeferred<Unit>()
+        var asked = 0
+        doSuspendableAnswer {
+            if (++asked == 1) noted.await()
+            identity
+        }.whenever(wallet).identity()
+
+        sut.onShown(CONTACT, RECORD.toHex())
+        val second = async { sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex())) }
+        runCurrent()
+        noted.complete(Unit)
+
+        assertTrue(second.await().isSuccess)
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an allowance shown twice is noted as seen once`() = runTest {
+        val noAnswer = noAnswer()
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        val another = allowance(AllowanceStatus.PROPOSED).copy(record = OTHER_RECORD)
+        whenever(wallet.allowances()).thenReturn(allowanceList(another))
+        sut.refresh()
+
+        repeat(2) { sut.onShown(CONTACT, OTHER_RECORD.toHex()) }
+
+        assertEquals(listOf(OTHER_RECORD.toHex()), journal.read().openTries.values.single().seen)
+    }
+
+    @Test
     fun `an answer that comes after a sign-out leaves no try to the identity that signs in next`() = runTest {
         val answer = CompletableDeferred<Unit>()
         whenever(wallet.allowances()).thenReturn(allowanceList())

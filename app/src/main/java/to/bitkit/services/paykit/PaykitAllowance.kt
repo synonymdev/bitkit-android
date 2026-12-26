@@ -262,7 +262,11 @@ data class PaykitAllowanceTry(
     }
 
     /** What is left of this try once the user saw the Allowance with [id]: nothing after its own. */
-    fun afterShown(id: String): PaykitAllowanceTry? = if (id == allowanceId) null else copy(seen = seen + id)
+    fun afterShown(id: String): PaykitAllowanceTry? = when (id) {
+        allowanceId -> null
+        in seen -> this
+        else -> copy(seen = seen + id)
+    }
 
     companion object {
         fun of(seen: List<String>, terms: AllowanceTerms, limits: PaykitAllowanceLimits) = PaykitAllowanceTry(
