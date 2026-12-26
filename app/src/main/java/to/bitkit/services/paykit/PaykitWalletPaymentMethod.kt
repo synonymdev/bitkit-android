@@ -898,17 +898,22 @@ class PaykitWalletPaymentMethod(
      */
     suspend fun followOpenAttempts(attempts: Flow<Set<String>>) = attempts.collectLatest { open ->
         if (open.isEmpty()) return@collectLatest
-        val changed = Channel<Unit>(Channel.CONFLATED)
         coroutineScope {
-            launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
             launch { followRecentUsdt(open) }
-            var pause = FIRST_LOOKUP_PAUSE
-            while (true) {
-                val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
-                // One that can't be looked up now stays open.
-                open.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
-                pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
-            }
+            // Each on its own, as a USDT server that doesn't answer holds up the lookup of its payment.
+            open.forEach { launch { follow(it) } }
+        }
+    }
+
+    private suspend fun follow(attemptId: String) = coroutineScope {
+        val changed = Channel<Unit>(Channel.CONFLATED)
+        launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
+        var pause = FIRST_LOOKUP_PAUSE
+        while (true) {
+            val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
+            // One that can't be looked up now stays open.
+            runSuspendCatching { payment(attemptId) }
+            pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
         }
     }
 

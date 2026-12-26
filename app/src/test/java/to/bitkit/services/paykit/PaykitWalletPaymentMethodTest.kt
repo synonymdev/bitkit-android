@@ -17,10 +17,13 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
@@ -1138,6 +1141,37 @@ class PaykitWalletPaymentMethodTest {
         rails.paymentChanges.emit(Unit)
         runCurrent()
 
+        assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
+        following.cancel()
+    }
+
+    @Test
+    fun `a payment with bitcoin is reported at once while an earlier usdt payment is looked up`() = runTest {
+        val usdt = FakeUsdt()
+        val sut = method(usdt, clock = clockOf(testScheduler))
+        val bitcoinPlan = rails.plan
+        rails.plan = usdtPlan(feeCap = 100uL)
+        assertEquals(MethodOutcome.Pending, sut.pay(usdtPayment("usdt")))
+        rails.plan = bitcoinPlan
+        rails.payError = IllegalStateException("timeout")
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        // As the USDT wallet, it answers one lookup after the other.
+        val wallet = Mutex()
+        val answeredAt = mutableListOf<Long>()
+        usdt.onTransfer = {
+            wallet.withLock {
+                if (answeredAt.isEmpty()) delay(5.seconds)
+                answeredAt += testScheduler.currentTime / 1_000
+            }
+        }
+
+        val following = launch { sut.followOpenAttempts(journal.open) }
+        advanceTimeBy(3.seconds)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        rails.paymentChanges.emit(Unit)
+        runCurrent()
+
+        assertEquals(emptyList(), answeredAt)
         assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
         following.cancel()
     }
