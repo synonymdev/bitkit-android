@@ -30,6 +30,8 @@ import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.ExperimentalTime
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** What the app tells the user about an on-chain event. The pump decides it, the wiring shows it. */
 sealed interface OnchainEventNotice {
@@ -294,11 +296,20 @@ class CoreOnchainEventActivities @Inject constructor(
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
-class OnchainEventPump @Inject constructor(
+class OnchainEventPump internal constructor(
     private val activities: OnchainEventActivities,
     private val failureStore: OnchainEventFailureStore,
     private val clock: Clock,
+    // Time that passed, for the wait before a failure is counted again: the wall clock can be set
+    private val elapsed: TimeSource,
 ) {
+    @Inject
+    constructor(
+        activities: OnchainEventActivities,
+        failureStore: OnchainEventFailureStore,
+        clock: Clock,
+    ) : this(activities, failureStore, clock, TimeSource.Monotonic)
+
     companion object {
         private const val TAG = "OnchainEventPump"
 
@@ -308,8 +319,14 @@ class OnchainEventPump @Inject constructor(
         /** Reads per drain. A drain that still finds events after this many leaves them to the next one. */
         const val MAX_BATCHES = 100
 
-        /** How often an event may fail on its own, while the database takes other writes, before it is given up. */
+        /** How often a failure of an event is counted, while the database takes a write, before it is given up. */
         const val MAX_ATTEMPTS = 3
+
+        /**
+         * A failure is counted once per start of the app, and again after this long in the same process, by time
+         * that passed and not by the wall clock.
+         */
+        val RECOUNT_AFTER = 24.hours
 
         /** How many given-up events the failure record keeps. */
         const val MAX_SKIPPED_KEPT = 50
@@ -324,9 +341,10 @@ class OnchainEventPump @Inject constructor(
     @Volatile
     private var effects = OnchainEventEffects()
 
-    // The failures counted since the app started. An event is counted once per start at most, so that the syncs of
-    // one session do not give it up: the three attempts are three starts. Guarded by turn.
-    private val counted = mutableSetOf<Counted>()
+    // The failures counted since the app started, with a mark of when. An event is counted once per start, so that
+    // the syncs of one session do not give it up, and again after RECOUNT_AFTER, because a process with the
+    // foreground service can live for days and the event holds back every later one. Guarded by turn.
+    private val counted = mutableMapOf<Counted, TimeMark>()
 
     fun setEffects(effects: OnchainEventEffects) {
         this.effects = effects
@@ -340,7 +358,7 @@ class OnchainEventPump @Inject constructor(
     suspend fun forgetFailures(walletIndex: Int) {
         turn.withLock {
             failureStore.save(walletIndex, OnchainEventFailures())
-            counted.removeAll { it.walletIndex == walletIndex }
+            counted.keys.removeAll { it.walletIndex == walletIndex }
         }
     }
 
@@ -428,7 +446,6 @@ class OnchainEventPump @Inject constructor(
             applyOneByOne(drain, events)
             return
         }
-        drain.hasWritten = true
         afterApply(drain, events, read = events)
         acknowledge(drain, events)
     }
@@ -440,7 +457,6 @@ class OnchainEventPump @Inject constructor(
         events.forEach { event ->
             val failure = runSuspendCatching { activities.apply(listOf(event)) }.exceptionOrNull()
             if (failure == null) {
-                drain.hasWritten = true
                 afterApply(drain, listOf(event), read = events)
                 acknowledge(drain, listOf(event))
             } else {
@@ -463,19 +479,17 @@ class OnchainEventPump @Inject constructor(
     private suspend fun giveUp(drain: Drain, event: OnchainWalletEvent, error: Throwable): Boolean {
         val walletIndex = drain.walletIndex
         val count = Counted(walletIndex, event.id, event.txid)
-        if (count in counted) return false
-        // Only when the database took a real write in this drain is the event at fault and not the database: no
-        // event is given up for a full disk. An event applied before this one is such a write. Without one, the
-        // details row of the event's transaction is written. An empty apply would prove nothing: bitkit-core commits
-        // it without touching the disk.
-        val tookWrite = drain.hasWritten || runSuspendCatching { activities.writeDetails(event) }.isSuccess
-        if (!tookWrite) return false
+        if (counted[count]?.let { it.elapsedNow() < RECOUNT_AFTER } == true) return false
+        // Only when the database takes a real write now is the event at fault and not the database: no event is
+        // given up for a full disk. The details row of the event's transaction is written for that. An apply
+        // proves nothing: bitkit-core commits one that changes nothing without touching the disk.
+        if (runSuspendCatching { activities.writeDetails(event) }.isFailure) return false
         val failures = failureStore.load(walletIndex)
         val attempts = 1 + (failures.failing?.takeIf { it.id == event.id && it.txid == event.txid }?.attempts ?: 0)
         if (attempts < MAX_ATTEMPTS) {
             // An attempt that cannot be written down is not counted: the next drain reads the old count
             val failing = OnchainEventFailures.Failing(event.id, event.txid, attempts)
-            if (failureStore.save(walletIndex, failures.copy(failing = failing))) counted += count
+            if (failureStore.save(walletIndex, failures.copy(failing = failing))) counted[count] = elapsed.markNow()
             Logger.warn("Failed to apply event '${event.id}', attempt '$attempts': ${redacted(error)}", context = TAG)
             return false
         }
@@ -664,9 +678,6 @@ private data class Counted(val walletIndex: Int, val id: ULong, val txid: String
 private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     var applied = 0
     var hasIncoming = false
-
-    /** An event was applied in this drain, so the activity database took a write. */
-    var hasWritten = false
     val skippedTxids = mutableListOf<String>()
 
     fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())

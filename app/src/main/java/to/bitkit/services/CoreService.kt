@@ -616,15 +616,17 @@ class ActivityService(
         val cached = ServiceQueue.CORE.background {
             getBitkitCoreTransactionDetails(walletId = walletId, txId = txid)
         }
-        if (cached != null) return cached
+        // A row without inputs and outputs is no transaction: [rewriteOnchainEventDetails] can leave one when the
+        // app dies half way. It counts as missing, so that the real one is fetched.
+        if (cached != null && (cached.inputs.isNotEmpty() || cached.outputs.isNotEmpty())) return cached
         if (walletId != defaultWalletId || txid.length != 64 ||
             txid.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
         ) {
-            return null
+            return cached
         }
-        return lightningService.getTransactionDetails(txid, coreService.walletIndex)?.let {
-            mapToCoreTransactionDetails(txid, it)
-        }
+        return lightningService.getTransactionDetails(txid, coreService.walletIndex)
+            ?.let { mapToCoreTransactionDetails(txid, it) }
+            ?: cached
     }
 
     suspend fun getActivity(id: String, walletId: String = defaultWalletId): Activity? = ServiceQueue.CORE.background {

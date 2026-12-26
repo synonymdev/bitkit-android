@@ -35,6 +35,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlin.time.TestTimeSource
 
 @OptIn(ExperimentalTime::class)
 class OnchainEventPumpTest : BaseUnitTest() {
@@ -53,6 +54,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     val folder = TemporaryFolder()
 
     private val clock = FixedClock(Instant.fromEpochSeconds(NOW))
+    private val elapsed = TestTimeSource()
     private val store = FakeEventStore()
     private val activities = FakeEventActivities()
     private val notices = mutableListOf<OnchainEventNotice>()
@@ -77,7 +79,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     )
 
     /** A pump as the app has it after a restart: the same files and database, nothing in memory. */
-    private fun pump() = OnchainEventPump(activities, failureStore(), clock).also { it.setEffects(effects) }
+    private fun pump() = OnchainEventPump(activities, failureStore(), clock, elapsed).also { it.setEffects(effects) }
 
     private fun failureStore() = OnchainEventFailureStore(testDispatcher) { failureFile(it) }
 
@@ -871,7 +873,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an event that fails after another was applied is counted without a write of its own`() = pumpTest {
+    fun `an event that fails after another was applied is counted after a write of its details too`() = pumpTest {
         val before = received(TX)
         val failing = received(OTHER_TX)
         activities.failingEvents = setOf(failing.id)
@@ -879,7 +881,48 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertFailsWith<IllegalStateException> { drain(before, failing) }
 
         assertEquals(1, failureStore().load(0).failing?.attempts)
+        assertEquals(1, activities.probeWrites)
+    }
+
+    @Test
+    fun `an event applied before without a write does not let a full disk count the next one`() = pumpTest {
+        activities.isDiskFull = true
+        // Nothing to hide: bitkit-core looks the activity up and writes nothing, which a full disk takes
+        val writesNothing = evicted(OTHER_TX)
+        val failing = received(TX)
+        store.pending += listOf(writesNothing, failing)
+
+        repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IOException> { drain() } }
+
+        assertEquals(listOf(failing), store.pending)
+        assertEquals(OnchainEventFailures(), failureStore().load(0))
         assertEquals(0, activities.probeWrites)
+    }
+
+    @Test
+    fun `an event is counted again after a day in one process, whatever the wall clock says`() = pumpTest {
+        val failing = received()
+        activities.failingEvents = setOf(failing.id)
+        store.pending += failing
+        val pump = pump()
+        assertFailsWith<IllegalStateException> { pump.drain(store, 0) }
+        elapsed += OnchainEventPump.RECOUNT_AFTER - 1.seconds
+        // The wall clock is not asked: neither set ahead nor set back changes the wait
+        clock.instant += OnchainEventPump.RECOUNT_AFTER + OnchainEventPump.RECOUNT_AFTER
+        assertFailsWith<IllegalStateException> { pump.drain(store, 0) }
+        assertEquals(1, failureStore().load(0).failing?.attempts)
+
+        elapsed += 1.seconds
+        clock.instant -= OnchainEventPump.RECOUNT_AFTER + OnchainEventPump.RECOUNT_AFTER
+        assertFailsWith<IllegalStateException> { pump.drain(store, 0) }
+        assertEquals(2, failureStore().load(0).failing?.attempts)
+
+        assertFailsWith<IllegalStateException> { pump.drain(store, 0) }
+        elapsed += OnchainEventPump.RECOUNT_AFTER
+        val result = pump.drain(store, 0)
+
+        assertEquals(listOf(TX), result.skippedTxids)
+        assertEquals(emptyList(), store.pending)
     }
 
     @Test
@@ -1341,7 +1384,7 @@ private class FakeEventActivities : OnchainEventActivities {
     }
 
     override suspend fun apply(events: List<OnchainWalletEvent>) = call("apply") {
-        if (isDiskFull && events.isNotEmpty()) throw IOException("disk full")
+        if (isDiskFull && events.any(::writes)) throw IOException("disk full")
         events.firstOrNull { it.id in failingEvents }?.let { error("event ${it.id} cannot be applied") }
         events.forEach(::applyOne)
         // The app's own part of the call: an activity the user deleted is deleted again
@@ -1355,6 +1398,10 @@ private class FakeEventActivities : OnchainEventActivities {
             probeWrites++
         }
     }
+
+    // bitkit-core writes nothing for an event that lists no transaction and has no activity
+    private fun writes(event: OnchainWalletEvent) = of(event.txid) != null ||
+        event.kind is OnchainWalletEventKind.Received || event.kind is OnchainWalletEventKind.Confirmed
 
     private fun applyOne(event: OnchainWalletEvent) {
         val stored = of(event.txid)

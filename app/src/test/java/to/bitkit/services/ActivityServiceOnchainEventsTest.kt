@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.OnchainWalletEvent
 import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
+import com.synonym.bitkitcore.TxOutput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -17,7 +18,10 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.MockedStatic
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
@@ -40,12 +44,14 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         const val TXID_BYTES_REVERSED = "33221100"
         const val OTHER_TXID = "44556677"
         const val GONE_TXID = "8899aabb"
+        val LONG_TXID = "ab".repeat(32)
         const val HARDWARE_WALLET = "hardware"
     }
 
     private val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     private val cache = mock<CacheStore>()
-    private val sut by lazy { ActivityService(mock(), cache, mock(), mock(), mock(), Provider { mock() }) }
+    private val lightning = mock<LightningService>()
+    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), Provider { mock() }) }
 
     /** The activities in the database, by id. */
     private val saved = mutableMapOf<String, OnchainActivity>()
@@ -297,5 +303,26 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         )
         assertEquals(written.map { listOf(it) }, detailWrites)
         assertEquals(listOf(TXID, OTHER_TXID), detailDeletes)
+    }
+
+    @Test
+    fun `stored details without inputs and outputs count as missing and are fetched`() = coreTest {
+        val empty = TransactionDetails(WalletScope.default, LONG_TXID, 0, emptyList(), emptyList())
+        details += empty
+
+        assertEquals(empty, sut.getTransactionDetails(LONG_TXID))
+
+        verify(lightning).getTransactionDetails(eq(LONG_TXID), any())
+    }
+
+    @Test
+    fun `stored details of a transaction are not fetched again`() = coreTest {
+        val output = TxOutput("0014", "v0_p2wpkh", "address", 1_000, 0u)
+        val stored = TransactionDetails(WalletScope.default, LONG_TXID, 1_000, emptyList(), listOf(output))
+        details += stored
+
+        assertEquals(stored, sut.getTransactionDetails(LONG_TXID))
+
+        verify(lightning, never()).getTransactionDetails(any(), any())
     }
 }
