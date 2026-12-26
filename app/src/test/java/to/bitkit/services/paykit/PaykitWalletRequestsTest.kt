@@ -5259,6 +5259,23 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
+    @Test
+    fun `a request that never went out hides no later one of the same terms`() = runTest {
+        stubSending()
+        val price = PaykitRequestPrice(PaykitAmount(PaykitAsset.USD, 550uL), emptyList())
+        val usdtOnly = listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xab"))
+        val sent = sut.sendRequest(PAYER, price, "coffee", null, usdtOnly)
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        orders.save(listOf(sent.asUnclear().neverSent()))
+
+        followFeedRead()
+
+        assertEquals(listOf(null, sent.requestHash), orders.load().map { it.requestHash })
+        val statuses = listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.REQUESTED)
+        assertEquals(statuses, orders.load().map { it.status })
+    }
+
     // Paykit can answer once and for all that a payment isn't credited, so what it found then is told only then.
     @Test
     fun `a request is listed before its payment is looked at`() = runTest {

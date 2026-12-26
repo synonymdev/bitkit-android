@@ -2604,20 +2604,20 @@ class PaykitWalletRequests internal constructor(
     }
 
     // A restore brings back Paykit's records without the orders, or without those sent after the last backup. A record
-    // that may be of an order without its request hash is left to that one.
+    // that may be of an order whose send ended unclear, or is under way, is left to that one.
     private fun unlisted(records: List<PayeeRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
         val listed = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
-        val unlinked = orders.filter { it.requestHash == null }
+        val unclear = orders.filter { it.isSendUnclear }
         return records.mapNotNull { record ->
             val hash = record.requestHash?.toHex()?.takeIf { it !in listed } ?: return@mapNotNull null
             val request = if (record.recurring) record.toSentSubscription() else PaykitSentRequest.ofOwn(record)
-            request?.takeIf { unlinked.none { it.mayBeOf(record) } }?.also { listed += hash }
+            request?.takeIf { unclear.none { it.mayBeOf(record) } }?.also { listed += hash }
         }
     }
 
-    // Whether [record], which no order holds, may be of this one.
+    // Whether [record], which no order holds, may be of this one, whose send is unclear.
     private fun PaykitSentRequest.mayBeOf(record: PayeeRequest): Boolean {
-        val isAlike = isSendUnclear && recurrence == null && !record.recurring &&
+        val isAlike = recurrence == null && !record.recurring &&
             PaykitPaymentReference.of(note, id) == record.paymentReference &&
             PubkyPublicKeyFormat.toBytes(payer).contentEquals(record.payer)
         return isAlike || recordOf(this, listOf(record), orders = emptyList()) != null
