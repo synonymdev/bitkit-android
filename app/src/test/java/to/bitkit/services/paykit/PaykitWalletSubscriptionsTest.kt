@@ -1005,6 +1005,43 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a decline goes on when its screen is left while the request is being marked shown`() = runTest {
+        val marking = CompletableDeferred<Unit>()
+        val marked = CompletableDeferred<Unit>()
+        val left = mutableListOf<String>()
+        sut = createSut(
+            leaveToUser = { key, _ -> left += key },
+            markDeclined = {
+                marking.complete(Unit)
+                marked.await()
+            },
+        )
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.dismiss(oneTime) }
+        marking.await()
+        declining.cancel()
+        marked.complete(Unit)
+        declining.join()
+
+        assertEquals(listOf(oneTime.key), left)
+        verify(wallet).rejectRequest(oneTime.id, null)
+    }
+
+    @Test
+    fun `a decline stays with the wallet it began with`() = runTest {
+        val next = mock<NativeWallet>()
+        var opened = wallet
+        sut = createSut(openWallet = { opened }, markDeclined = { opened = next })
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        sut.dismiss(oneTime)
+
+        verify(wallet).rejectRequest(oneTime.id, null)
+        verify(next, never()).rejectRequest(any(), anyOrNull())
+    }
+
+    @Test
     fun `a due period is pending while Paykit says this wallet pays it, and in doubt while it may be paid`() = runTest {
         withDays {
             nowMs = DAY + 1

@@ -1611,8 +1611,7 @@ class PaykitWalletRequests internal constructor(
     suspend fun dismiss(request: PaykitIncomingRequest) {
         val period = request.period
         if (!request.isSubscribed || period == null) {
-            if (!request.isRecurring) leaveDeclined(request)
-            return decline(request.id)
+            return decline(request.id, before = { if (!request.isRecurring) leaveDeclined(request, it) })
         }
         withContext(ioDispatcher + NonCancellable) {
             val wallet = openWallet()
@@ -1630,8 +1629,7 @@ class PaykitWalletRequests internal constructor(
     }
 
     // Before the call, so no Allowance pays it either when the app closes before Paykit keeps the decline.
-    private suspend fun leaveDeclined(request: PaykitIncomingRequest) = withContext(ioDispatcher) {
-        val wallet = openWallet()
+    private suspend fun leaveDeclined(request: PaykitIncomingRequest, wallet: NativeWallet) {
         // First: one an Allowance may still pay doesn't open by itself, and one left to the user does.
         markDeclined(request)
         leaveToUser(request.key) { wallet() === wallet }
@@ -1646,9 +1644,10 @@ class PaykitWalletRequests internal constructor(
     /**
      * Declines the request, to the end even when the screen that asked for it closes. Paykit refuses that while a
      * payment of it is under way or may have gone out, and the request stays. Fails with
-     * [PaykitRequestsError.Unavailable] when it had ended before, as on another device.
+     * [PaykitRequestsError.Unavailable] when it had ended before, as on another device. [before] runs first, to the
+     * end as well and with the same wallet.
      */
-    suspend fun decline(id: RequestId) = end(id) { reject(id, it) }
+    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) = end(id, before) { reject(id, it) }
 
     /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
     suspend fun endSubscription(id: RequestId) = end(id) { it.cancelRequest(id, null) }
@@ -1685,22 +1684,26 @@ class PaykitWalletRequests internal constructor(
         return false
     }
 
-    private suspend fun end(id: RequestId, answer: suspend (NativeWallet) -> Unit) =
-        withContext(ioDispatcher + NonCancellable) {
-            val wallet = openWallet()
-            // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
-            // can be one of a subscription's Billing Period.
-            val key = PaykitIncomingRequest.key(id)
-            closeRequests { PaykitIncomingRequest.isOf(it, key) }
-            val hadEnded = ending(
-                // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
-                onKept = { synchronized(keptEndsLock) { keptEnds += key } },
-            ) { answer(wallet) }
-            notifyChanged()
-            onStoreChanged()
-            rescheduleReminders()
-            if (hadEnded) throw PaykitRequestsError.Unavailable()
-        }
+    private suspend fun end(
+        id: RequestId,
+        before: suspend (NativeWallet) -> Unit = {},
+        answer: suspend (NativeWallet) -> Unit,
+    ) = withContext(ioDispatcher + NonCancellable) {
+        val wallet = openWallet()
+        before(wallet)
+        // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
+        // can be one of a subscription's Billing Period.
+        val key = PaykitIncomingRequest.key(id)
+        closeRequests { PaykitIncomingRequest.isOf(it, key) }
+        val hadEnded = ending(
+            // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
+            onKept = { synchronized(keptEndsLock) { keptEnds += key } },
+        ) { answer(wallet) }
+        notifyChanged()
+        onStoreChanged()
+        rescheduleReminders()
+        if (hadEnded) throw PaykitRequestsError.Unavailable()
+    }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
         runSuspendCatching { wallet.rejectRequest(id, null) }.getOrElse {
