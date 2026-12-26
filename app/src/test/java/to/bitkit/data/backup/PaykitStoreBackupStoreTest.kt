@@ -14,6 +14,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreBackup
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
@@ -155,15 +156,40 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what a later version stored is never replaced and restores nothing`() = test {
-        val later = """{"version":2,"stores":[]}""".encodeToByteArray()
-        store(later)
+    fun `what this version can't read is never replaced and restores nothing`() = test {
+        for (text in listOf("""{"version":3,"stores":[]}""", """{"createdAt":1,"stores":{}}""", "{", "")) {
+            val unreadable = text.encodeToByteArray()
+            store(unreadable)
 
-        sut.save(identity, copy(1uL))
+            assertFalse(sut.save(identity, copy(1uL)), text)
+            sut.remove(identity, appId, 9uL, 9uL)
 
-        assertContentEquals(later, stored?.value)
-        assertNull(sut.load(identity))
+            assertContentEquals(unreadable, stored?.value)
+            assertNull(sut.load(identity), text)
+            assertFailsWith<WalletException.UpdateRequired>(text) { sut.loadOrRequireUpdate(identity) }
+        }
         assertEquals(0, writes)
+    }
+
+    @Test
+    fun `a copy of version 1 is no missing one, and the next upload replaces them all`() = test {
+        val base64 = "/+8="
+        val theirs = """{"appId":"${appId.toHex()}","generation":9,"sequence":9,"data":"$base64"}"""
+        val third = ByteArray(32) { 4 }
+        val stores = listOf(identity, other, third).joinToString(",") { """"${it.toHex()}":$theirs""" }
+        store("""{"version":1,"createdAt":1,"stores":{$stores}}""".encodeToByteArray())
+
+        // Not decoded, so Paykit refuses them as it does what an earlier Paykit backed up.
+        assertContentEquals(base64.encodeToByteArray(), sut.load(identity)?.data)
+        assertContentEquals(base64.encodeToByteArray(), sut.loadOrRequireUpdate(identity)?.data)
+        sut.remove(third, appId, 9uL, 9uL)
+        assertNull(sut.load(third))
+        assertContentEquals(base64.encodeToByteArray(), sut.load(other)?.data)
+
+        assertTrue(sut.save(identity, copy(1uL)))
+
+        assertEquals(1uL, sut.load(identity)?.sequence)
+        assertNull(sut.load(other))
     }
 
     @Test
@@ -171,7 +197,7 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
         assertTrue(sut.save(identity, copy(5uL)))
         assertFalse(sut.save(identity, copy(4uL)))
 
-        store("""{"version":2,"stores":[]}""".encodeToByteArray())
+        store("""{"version":3,"stores":[]}""".encodeToByteArray())
         assertFalse(sut.save(identity, copy(6uL)))
     }
 
@@ -181,16 +207,18 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
         sut.save(identity, copy(5uL))
         assertEquals(5uL, sut.loadOrRequireUpdate(identity)?.sequence)
 
-        store("""{"version":2,"stores":[]}""".encodeToByteArray())
+        store("""{"version":3,"stores":[]}""".encodeToByteArray())
 
         assertFailsWith<WalletException.UpdateRequired> { sut.loadOrRequireUpdate(identity) }
     }
 
     @Test
-    fun `a store too large for the server fails, and the last one stays`() = test {
+    fun `a store that is too large for the server, or no text, fails, and the last one stays`() = test {
         sut.save(identity, copy(1uL))
 
-        assertFailsWith<PaykitStoreTooLarge> { sut.save(identity, copy(2uL, data = ByteArray(12_000_000))) }
+        val large = ByteArray(15_000_000) { 'a'.code.toByte() }
+        assertFailsWith<PaykitStoreTooLarge> { sut.save(identity, copy(2uL, data = large)) }
+        assertFailsWith<CharacterCodingException> { sut.save(identity, copy(2uL, data = byteArrayOf(-1))) }
 
         assertEquals(1uL, sut.load(identity)?.sequence)
         assertEquals(1, writes)

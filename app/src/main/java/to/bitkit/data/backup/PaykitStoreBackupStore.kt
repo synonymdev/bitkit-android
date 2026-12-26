@@ -28,26 +28,27 @@ class PaykitStoreBackupStore @Inject constructor(
     /** The backup of [identity]'s store, or null when there is none. Throws while that can't be found out. */
     suspend fun load(identity: ByteArray): PaykitStoreCopy? = stored().copyOf(identity)
 
-    /** As [load], but throws [WalletException.UpdateRequired] for a backup only a later version can read. */
+    /** As [load], but throws [WalletException.UpdateRequired] for a stored backup this version can't read. */
     suspend fun loadOrRequireUpdate(identity: ByteArray): PaykitStoreCopy? {
         val backup = stored()
-        if (backup.isFromLaterVersion) throw WalletException.UpdateRequired()
+        if (backup.isUnreadable) throw WalletException.UpdateRequired()
         return backup.copyOf(identity)
     }
 
     private suspend fun stored(): PaykitStoreBackup {
         client.ensureSetupForUpload()
         return PaykitStoreBackup.decode(fetch()?.value).also {
-            if (it.isFromLaterVersion) {
-                Logger.warn("Found a Paykit store backup only a later version can read", context = TAG)
+            if (it.isUnreadable) {
+                Logger.warn("Found a Paykit store backup this version can't read", context = TAG)
             }
         }
     }
 
     /**
-     * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
-     * of a later version or from later in the app's feed: trying again changes none of that, so it is no failure. A
-     * [copy] too large for the server is one, as nothing holds what this one adds. Returns whether it is stored.
+     * Uploads [copy] as [identity]'s, over the stored backup it has just read. That one is left as it is when this
+     * version can't read it, or it is from later in the app's feed: trying again changes none of that, so it is no
+     * failure. A [copy] that is too large for the server, or no text, is one, as nothing holds what it adds. Returns
+     * whether it is stored.
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy): Boolean {
         client.ensureSetupForUpload()
@@ -83,8 +84,8 @@ class PaykitStoreBackupStore @Inject constructor(
         }.isSuccess
     }
 
-    // One that can't be decrypted counts as none, as one that can't be decoded does. The client gives this error for
-    // nothing else: a server that wasn't reached has others.
+    // One that can't be decrypted counts as none. The client gives this error for nothing else: a server that wasn't
+    // reached has others.
     private suspend fun fetch(): VssItem? = client.getObject(PaykitStoreBackup.KEY).getOrElse {
         if (it !is VssException.GetException) throw it
         Logger.warn("Skipped a stored Paykit store backup that can't be decrypted", context = TAG)
@@ -92,8 +93,8 @@ class PaykitStoreBackupStore @Inject constructor(
     }
 
     private fun build(stored: ByteArray?, identity: ByteArray, copy: PaykitStoreCopy): ByteArray {
-        val backup = PaykitStoreBackup.decode(stored)
-        if (backup.isFromLaterVersion) throw PaykitStoreNotReplaced("A later version stored it")
+        val backup = PaykitStoreBackup.decode(stored).current()
+        if (backup.isUnreadable) throw PaykitStoreNotReplaced("This version can't read it")
         if (backup.isAheadOf(identity, copy)) throw PaykitStoreNotReplaced("It is from later in the app's feed")
         val bytes = backup.with(identity, copy).encode(clock.now().toEpochMilliseconds())
         if (bytes.size > MAX_BYTES) throw PaykitStoreTooLarge(bytes.size)

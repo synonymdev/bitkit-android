@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "createdAt": 1700000000000,
+  "stores": {
+    "abababababababababababababababababababababababababababababababab": {
+      "appId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "generation": 2,
+      "sequence": 18446744073709551615,
+      "data": "{\"note\":\"He said \\\"hi\\\" \\\\ 50\/50 </b>\",\"lines\":\"a\\nb\\tc\",\"raw\":\"\u0000\u0001\b\t\n\f\r\u001b\u001f\",\"text\":\"Zürich, se\u00f1al, Ελλάδα, 東京, שלום\",\"emoji\":\"\ud83d\ude00👩‍👩‍👧🇨🇭\",\"breaks\":\"  \",\"marks\":\"é é ﻿‍ �\",\"end\":\"􏿿\"}"
+    },
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": {
+      "appId": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "generation": 1,
+      "sequence": 7,
+      "data": "{\"keys\":[\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"],\"receipts\":[{\"id\":1,\"path\":\"/pub/a/b\"},{\"id\":2,\"path\":\"\\\\\\\\\"}]}\n"
+    }
+  },
+  "expectedDataBase64": {
+    "abababababababababababababababababababababababababababababababab": "eyJub3RlIjoiSGUgc2FpZCBcImhpXCIgXFwgNTAvNTAgPC9iPiIsImxpbmVzIjoiYVxuYlx0YyIsInJhdyI6IgABCAkKDA0bH38iLCJ0ZXh0IjoiWsO8cmljaCwgc2XDsWFsLCDOlc67zrvOrM60zrEsIOadseS6rCwg16nXnNeV150iLCJlbW9qaSI6IvCfmIDwn5Gp4oCN8J+RqeKAjfCfkafwn4eo8J+HrSIsImJyZWFrcyI6IuKAqOKAqcKFIiwibWFya3MiOiLDqSBlzIEg77u/4oCNIO+/vSIsImVuZCI6IvSPv78ifQ==",
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "eyJrZXlzIjpbIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiXSwicmVjZWlwdHMiOlt7ImlkIjoxLCJwYXRoIjoiL3B1Yi9hL2IifSx7ImlkIjoyLCJwYXRoIjoiXFxcXCJ9XX0K"
+  }
+}

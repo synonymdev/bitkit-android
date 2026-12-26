@@ -22,6 +22,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.fromBase64
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
@@ -117,15 +118,18 @@ class PaykitStoreBackups internal constructor(
     }
 
     /** Whether this phone stored [copy], and none was stored over it since. */
-    fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { hash(copy) in sent.load() }
+    fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { hashes(copy).any(sent.load()::contains) }
         .onFailure { Logger.warn("Failed to read which Paykit backup is this phone's", it, context = TAG) }
         .getOrDefault(false)
 
     /** Another phone goes on with the wallet, so no stored backup is this phone's any more. */
     fun forgetSent() = synchronized(readLock) { changeSent { emptyList() } }
 
-    private fun hash(copy: PaykitStoreCopy): String =
-        MessageDigest.getInstance("SHA-256").digest(copy.data).toHex()
+    private fun hash(data: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(data).toHex()
+
+    // The second is of what version 1 of the backup held, as Base64.
+    private fun hashes(copy: PaykitStoreCopy): List<String> =
+        listOfNotNull(copy.data, runCatching { copy.data.decodeToString().fromBase64() }.getOrNull()).map(::hash)
 
     // A backup matters more than its note: without one, the user is asked before the phone goes on from it.
     private fun changeSent(change: (List<String>) -> List<String>) {
@@ -189,7 +193,7 @@ class PaykitStoreBackups internal constructor(
         }
         val (bytes, identity) = data
         val copy = PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes)
-        val hash = hash(copy)
+        val hash = hash(copy.data)
         synchronized(readLock) {
             // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
             if (lastRead == null) return
