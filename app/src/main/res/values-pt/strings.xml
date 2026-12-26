@@ -1785,7 +1785,7 @@
     <string name="other__contact_restart__nav_title">Reiniciar pagamentos a contatos</string>
     <string name="other__contact_restart__open_ring">Abrir o Pubky Ring</string>
     <string name="other__contact_restart__success">Os pagamentos a contatos voltaram a funcionar</string>
-    <string name="other__contact_restart__text">O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. Reinicie para voltar a pagar a contatos e receber pedidos. Os pagamentos automáticos ficam desativados até os retomar. Poderá ser necessário voltar a conectar algumas lojas.</string>
+    <string name="other__contact_restart__text">O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. Reinicie para voltar a pagar a contatos e receber pedidos. Os pagamentos automáticos ficam desativados até os retomar. Poderá ser necessário voltar a ligar algumas lojas.</string>
     <string name="other__contact_restart__text_ring">O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. O Pubky Ring gere o seu pubky: abra-o lá e toque em “Set up again”.</string>
     <string name="other__contact_restart__title"><![CDATA[Pagamentos a contatos\n<accent>parados</accent>]]></string>
     <string name="other__pay_self_invoice_description">Esta fatura foi criada pela sua própria carteira. Partilhe-a com outra pessoa para receber um pagamento.</string>
