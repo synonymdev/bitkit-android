@@ -30,6 +30,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitStoreBackupStore
+import to.bitkit.data.backup.PaykitStoreTooLarge
 import to.bitkit.ext.toBase64
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
@@ -306,6 +307,40 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         whenever(remote.save(any(), any())).thenAnswer { throw AppError("offline") }
 
         assertFailsWith<AppError> { sut.upload() }
+    }
+
+    @Test
+    fun `only a store that was too large is backed up again once older payments moved out of it`() = test {
+        sut.onRead(wallet(), report(4uL))
+        val errors = listOf(PaykitStoreTooLarge(1) to 1L, AppError("offline") to 0L, null to 0L)
+        for ((error, asks) in errors) {
+            whenever(remote.save(any(), any())).thenAnswer { error?.let { throw it } ?: true }
+            assertEquals(error, runCatching { sut.upload() }.exceptionOrNull())
+
+            val before = sut.changes.value
+            sut.onHistoryMoved()
+
+            assertEquals(before + asks, sut.changes.value, "$error")
+        }
+    }
+
+    @Test
+    fun `a store found too large after older payments moved out of it is backed up again once`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(4uL))
+        whenever(remote.save(any(), any())).thenAnswer { throw PaykitStoreTooLarge(1) }
+        whenever(wallet.backup()).thenAnswer {
+            sut.onHistoryMoved()
+            BYTES
+        }
+        val before = sut.changes.value
+
+        assertFailsWith<PaykitStoreTooLarge> { sut.upload() }
+        assertEquals(before + 1, sut.changes.value)
+
+        doReturn(BYTES).whenever(wallet).backup()
+        assertFailsWith<PaykitStoreTooLarge> { sut.upload() }
+        assertEquals(before + 1, sut.changes.value)
     }
 
     @Test
