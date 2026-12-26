@@ -15716,6 +15716,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertLinkOwnsSend()
     }
 
+    @Test
+    fun `a usdt review pays nothing once a link took its place`() = test {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+        advanceUntilIdle()
+
+        val swipe = runCatching { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) }
+
+        assertIs<PaykitPaymentRefusedError>(swipe.exceptionOrNull())
+        verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+        assertLinkOwnsSend()
+    }
+
     private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: suspend () -> Unit) {
         val link = stubOnchainAmountScan(amountSats = 10_000u)
         val decoded = CompletableDeferred<Unit>()
