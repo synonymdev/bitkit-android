@@ -144,7 +144,7 @@ class CreatePaymentRequestScreenTest {
                                 .toImmutableSet()
                         )
                     },
-                    onSend = { submitted = uiState.selectedMethods },
+                    onSend = { submitted = it },
                 )
             }
         }

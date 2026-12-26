@@ -356,7 +356,9 @@ class SubscriptionsScreenTest {
             recurrence = active.recurrence.copy(endsAt = Instant.parse("2027-01-10T08:00:00Z").ms),
         )
 
-        assertEquals(listOf(active, unavailable), subscriptionSections(listOf(active, unavailable), now).active)
+        val sections = subscriptionSections(listOf(active, unavailable), now)
+        assertEquals(listOf(active), sections.active)
+        assertEquals(listOf(unavailable), sections.expired)
         assertEquals(R.string.wallet__payment_request_status_unavailable, unavailable.statusRes(now))
         assertEquals(R.string.wallet__payment_request_status_unavailable to null, unavailable.rowSubtitleSpec(now))
         assertFalse(unavailable.shouldShowTiming(now))
