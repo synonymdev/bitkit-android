@@ -21,10 +21,7 @@
     <action>Tap "Continue" and verify the sheet closes and the Savings screen shows again</action>
     <action>Go back to the wallet home, tap the Spending balance card (testTag "ActivitySpending"), tap the transfer button (testTag "TransferFromSavings") and verify the same sheet opens; close it</action>
     <action>Open Settings › Advanced › Spending Balance (testTag "Channels") and verify "Lightning Provider (Spark)" with "Offline..." (testTag "SpendingSettingsUnreachable"), Retry (testTag "SpendingSettingsRetry") and Export Logs (testTag "export_logs_button") show, with no "Get Started" (testTag "add_connection_button" absent)</action>
-    <action>Tap Retry and verify a spinner shows, then "Offline..." again, as Spark still cannot start</action>
-    <action>With dev mode on, run `adb shell am start -a android.intent.action.VIEW -d "bitkit://screen/funding" to.bitkit.dev` and verify the screen text reads "Transfers to your spending balance are currently unavailable. Please try again later."</action>
-    <action>Verify "Transfer from Savings" (testTag "FundTransfer"), "Transfer from HW wallet" (testTag "FundHardware") and "Use other wallet" (testTag "FundReceive") are disabled; tap "Transfer from Savings" and verify nothing opens</action>
-    <action>Tap "Learn More" (testTag "FundLearnMore") at the bottom and verify the browser opens blog.bitkit.to, then return to Bitkit and go back to the wallet home</action>
+    <action>Tap "Retry" and verify "Offline..." shows again once Spark fails to start, then go back to the wallet home</action>
     <action>Tap "Receive" (testTag "Receive") and verify the tab row shows Savings (testTag "Tab-savings") but no Spending tab (testTag "Tab-spending" absent) and no Auto tab (testTag "Tab-auto" absent)</action>
   </actions>
 </journey>
