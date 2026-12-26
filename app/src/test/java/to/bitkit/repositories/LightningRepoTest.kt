@@ -4907,8 +4907,10 @@ class LightningRepoTest : BaseUnitTest() {
 
         val nodeStatus = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1_700_000_000uL }
         whenever(lightningService.status).thenReturn(nodeStatus)
+        clearInvocations(lightningService)
         sut.syncState()
 
+        verify(lightningService, times(1)).status
         assertTrue(sut.lightningState.value.hasSavingsHistory)
         assertFalse(sut.lightningState.value.hasSyncedSavings)
     }

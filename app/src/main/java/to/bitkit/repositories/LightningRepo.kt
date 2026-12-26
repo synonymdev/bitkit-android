@@ -3409,10 +3409,11 @@ class LightningRepo @Inject constructor(
 
     fun syncState() {
         _lightningState.update {
+            val status = getStatus()
             it.copy(
                 nodeId = getNodeId().orEmpty(),
-                nodeStatus = getStatus(),
-                lastOnchainSyncTime = getLastOnchainSyncTime(),
+                nodeStatus = status,
+                lastOnchainSyncTime = getLastOnchainSyncTime(status),
                 peers = getPeers().orEmpty().toImmutableList(),
                 channels = getChannels().orEmpty().toImmutableList(),
                 balances = getBalances(),
@@ -3547,8 +3548,8 @@ class LightningRepo @Inject constructor(
     private fun getBalances(): OnchainBalanceReading? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.balanceReading() else null
 
-    private fun getLastOnchainSyncTime(): ULong? =
-        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.lastSyncTime else null
+    private fun getLastOnchainSyncTime(status: NodeStatus?): ULong? =
+        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.lastSyncTime(status) else null
 
     /** The on-chain and the Lightning balances of one reading. */
     suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {

@@ -15,6 +15,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
@@ -47,7 +48,7 @@ class LdkOnchainReaderTest : BaseUnitTest() {
     @Test
     fun `nothing is read without a node`() = test {
         assertNull(sut.balanceReading())
-        assertNull(sut.lastSyncTime)
+        assertNull(sut.lastSyncTime(null))
         assertNull(sut.walletTxids())
         assertNull(sut.confirmationHeight("aa"))
         assertNull(sut.transactionDetails("aa", 0))
@@ -59,9 +60,9 @@ class LdkOnchainReaderTest : BaseUnitTest() {
             on { latestOnchainWalletSyncTimestamp } doReturn 5uL
             on { latestLightningWalletSyncTimestamp } doReturn 9uL
         }
-        whenever(lightningService.status).thenReturn(status)
 
-        assertEquals(5uL, sut.lastSyncTime)
+        assertEquals(5uL, sut.lastSyncTime(status))
+        verifyNoInteractions(lightningService)
     }
 
     @Test
