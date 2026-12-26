@@ -707,19 +707,26 @@ class PaykitWalletAllowances internal constructor(
         if (paused.any { it.wallet !== wallet }) throw PaykitWalletClosedError()
         // Each of them starts to pay anew, so the requests that came until now stay the user's.
         val ids = paused.map { it.view.record.toHex() }.toSet()
-        val kept = runCatching { journal.update({ this.wallet() === wallet }) { it.withStopped(ids) } }.getOrElse {
+        runCatching { journal.update({ this.wallet() === wallet }) { it.withStopped(ids) } }.onFailure {
             Logger.warn("Failed to keep that allowances start to pay anew", it, context = TAG)
             throw PaykitAllowanceError.Unavailable
         }
-        // The user can have ended one since they saw it.
-        val failures = paused.filter { it.view.record.toHex() !in kept.endingAllowances }.mapNotNull { allowance ->
+        val failures = paused.mapNotNull { allowance ->
             runSuspendCatching {
+                // The user can have ended it since they saw it, also while another one resumed.
+                if (isEnding(allowance.view.record.toHex())) return@runSuspendCatching
                 // A confirmed executor may resume again.
                 if (resume(allowance)) synchronized(lock) { notResumed.remove(allowance.view.record.toHex()) }
             }.exceptionOrNull()
         }
         failures.firstOrNull()?.let { throw it }
     }
+
+    private fun isEnding(id: String): Boolean =
+        runCatching { id in journal.read().endingAllowances }.getOrElse {
+            Logger.warn("Failed to read which allowances the user ended", it, context = TAG)
+            throw PaykitAllowanceError.Unavailable
+        }
 
     /** Whether it resumed. One that changed or can't resume stays paused, and shows as it is now after this. */
     private suspend fun resume(paused: PaykitPausedAllowance): Boolean {

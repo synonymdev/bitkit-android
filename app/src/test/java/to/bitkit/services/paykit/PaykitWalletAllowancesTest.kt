@@ -2017,6 +2017,34 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an allowance isn't resumed once the user ended it while another one resumed`() = runTest {
+        val others = listOf(ByteArray(8) { 4 }, ByteArray(8) { 5 })
+        val holds = List(2) { mock<AllowanceHold>() }
+        val held = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)
+        val state = File(folder.root, "allowances.json")
+        val changes = listOf<suspend (ByteArray) -> Unit>(
+            { assertTrue(sut.end(it.toHex()).isSuccess) },
+            { state.writeText("not a state") },
+        )
+        var onConfirm: suspend () -> Unit = {}
+        whenever(wallet.confirmAllowanceExecutor(holds.first(), true)).doSuspendableAnswer { onConfirm() }
+        for ((other, change) in others.zip(changes)) {
+            clearInvocations(wallet)
+            onConfirm = { change(other) }
+            whenever(wallet.allowances()).thenReturn(
+                allowanceList(held.copy(hold = holds.first()), held.copy(record = other, hold = holds.last())),
+            )
+            sut.refresh()
+
+            val result = sut.resumeAutomaticPayments(shownPause())
+
+            assertEquals(state.readText() != "not a state", result.isSuccess, "Whether it can be read")
+            verify(wallet).confirmAllowanceExecutor(holds.first(), true)
+            verify(wallet, never()).confirmAllowanceExecutor(holds.last(), true)
+        }
+    }
+
+    @Test
     fun `an end stays until Paykit lists the allowance as over`() = runTest {
         val accepted = allowance(AllowanceStatus.ACCEPTED)
         for (over in listOf(AllowanceStatus.ENDED, AllowanceStatus.REJECTED, AllowanceStatus.CONFLICTED)) {
