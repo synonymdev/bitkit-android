@@ -5883,12 +5883,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(wallet, never()) { allowList() }
 
             // The wallet's own list is empty then, whomever the user blocked. Keys can take weeks to come.
-            whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+            var isOffline = true
+            whenever(wallet.allowList()).thenAnswer {
+                if (isOffline) throw WalletException.RetryLater(failure("transport"))
+                allowList()
+            }
             read(report(scopeKeysAwaited = true))
             assertNull(service.blockedPeers())
             assertEquals(true, savedEnrollment()?.isEnrolledUnread)
 
-            whenever(wallet.allowList()).thenAnswer { allowList() }
+            isOffline = false
             clearInvocations(requests)
             read(report(scopeKeysAwaited = true))
             assertEquals(setOf(BOB), service.blockedPeers())
