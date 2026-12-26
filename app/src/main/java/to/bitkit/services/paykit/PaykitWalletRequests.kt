@@ -1226,17 +1226,22 @@ class PaykitWalletRequests internal constructor(
      * Reads the feed before a payment by hand or its review, and answers whether Paykit's server says anything. A read
      * that fails otherwise doesn't stop a payment the user makes.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun isAnsweredBeforePayment(wallet: NativeWallet): Boolean {
-        suspend fun isReadAnswered() = isAnswered(joinReadToPay(wallet).await())
+        val isAnswered = isReadToPayAnswered(wallet) ?: return false
         // One that only lost its connection gets its answer over the next one.
-        val read = flow { emit(isReadAnswered() || isReadAnswered()) }
-        val silence = storeWrites.transformLatest {
+        return isAnswered || isReadToPayAnswered(wallet) == true
+    }
+
+    /** Null once the read went on for too long without any sign of an answer. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? {
+        val read = flow { emit(isAnswered(joinReadToPay(wallet).await())) }
+        val silence = storeWrites.transformLatest<Long, Boolean?> {
             // The wallet does nothing else while the payment method pays.
             do {
                 delay(ANSWER_WAIT)
             } while (plans.attemptId != null)
-            emit(false)
+            emit(null)
         }
         return merge(read, silence).first()
     }
@@ -1249,9 +1254,16 @@ class PaykitWalletRequests internal constructor(
     // The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at
     // a time.
     private fun joinReadToPay(wallet: NativeWallet): Deferred<Result<PaykitFeedReadEnd>> = synchronized(readToPayLock) {
-        readToPay?.takeIf { it.wallet === wallet && it.end.isActive }?.end
-            ?: scope.async { readFeedUnlessFresh(wallet) }.also { readToPay = ReadToPay(wallet, it) }
+        readToPayOf(wallet) ?: scope.async { readFeedUnlessFresh(wallet) }.also { end ->
+            readToPay = ReadToPay(wallet, end)
+            end.invokeOnCompletion {
+                synchronized(readToPayLock) { readToPay = readToPay?.takeUnless { it.end === end } }
+            }
+        }
     }
+
+    private fun readToPayOf(wallet: NativeWallet): Deferred<Result<PaykitFeedReadEnd>>? =
+        synchronized(readToPayLock) { readToPay?.takeIf { it.wallet === wallet && it.end.isActive }?.end }
 
     // A request its payee cancelled meanwhile is then not paid.
     private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Result<PaykitFeedReadEnd> {
