@@ -14120,7 +14120,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             toastState.value = toast
             runCurrent()
             assertNull(legacyEndedPlans.value)
+            sut.setIsAuthenticated(false)
+            sut.stopPubkyMaintenance()
+            runCurrent()
             verify(toastManager, times(leaving.size)).dismiss(toast)
+
+            // Once shown it stays until closed, but not for the next identity.
+            pubkyPublicKey.value = "pubky" + "y".repeat(52)
+            runCurrent()
+            verify(toastManager, times(leaving.size + 1)).dismiss(toast)
         } finally {
             sut.stopPubkyMaintenance()
         }

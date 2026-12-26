@@ -312,7 +312,16 @@ class PaykitLegacyImport @Inject constructor(
             secretKey.getOrThrow()?.let { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
         current.getOrNull()?.let {
-            return Source(importState(it), publicKey, isComplete = true, receipts = it.receipts, isNew = true)
+            val state = importState(it)
+            // A notice that was due stays due, however long it waited.
+            val hadSubscription = state.hadSubscription || lastRead?.hadSubscription == true
+            return Source(
+                state.copy(hadSubscription = hadSubscription),
+                publicKey,
+                isComplete = true,
+                receipts = it.receipts,
+                isNew = true,
+            )
         }
         current.onFailure {
             contacts.requireCurrent()

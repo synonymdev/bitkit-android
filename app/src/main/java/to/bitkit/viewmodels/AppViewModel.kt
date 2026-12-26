@@ -8864,13 +8864,13 @@ class AppViewModel @Inject constructor(
         combine(pubkyRepo.legacyEndedPlans, pubkyRepo.publicKey, isAuthenticated) { plans, publicKey, isUnlocked ->
             plans?.takeIf { isUnlocked && PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
         }.collectLatest { plans ->
-            if (plans != null) pubkyRepo.tellLegacyEndedPlans(plans) { showEndedPlans() }
+            if (plans != null) pubkyRepo.tellLegacyEndedPlans(plans) { showEndedPlans(plans.publicKey) }
         }
     }
 
     // Stays until closed, and later toasts wait behind it: it is shown once. Returns when it is on screen. While others
     // are in front of it the user can sign out or lock the app, so then it leaves the queue again.
-    private suspend fun showEndedPlans() {
+    private suspend fun showEndedPlans(publicKey: String) {
         val toast = Toast(
             type = Toast.ToastType.INFO,
             title = context.getString(R.string.subscriptions__title),
@@ -8885,6 +8885,11 @@ class AppViewModel @Inject constructor(
         } catch (e: CancellationException) {
             toastManager.dismiss(toast)
             throw e
+        }
+        // Left on screen it would tell the next identity.
+        viewModelScope.launch {
+            pubkyRepo.publicKey.first { !PubkyPublicKeyFormat.matches(publicKey, it) }
+            toastManager.dismiss(toast)
         }
     }
 

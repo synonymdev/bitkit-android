@@ -1233,6 +1233,22 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a notice that waits over the end of the period stays due`() = test {
+        // Only a payment tells of the subscription, which counts as running for one more period.
+        keep(export = false)
+        reader.server = { state(emptyList(), attempts = listOf(legacyAttempt("a", SAVED, "r", JUNE))) }
+        now = Instant.parse("2026-07-30T23:59:59Z")
+        sut.run(list)
+        assertNotNull(sut.endedPlans.value)
+
+        now = Instant.parse("2026-07-31T00:00:01Z")
+        sut = createSut()
+        sut.run(list)
+        sut.tellEndedPlans(assertNotNull(sut.endedPlans.value)) {}
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `a notice that waits while the app is wiped saves nothing`() = test {
         keep(export = false, allowances = allowances(ids = listOf("1")))
         reader.server = { CURRENT }
