@@ -25,7 +25,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import to.bitkit.ui.scaffold.SheetTopBar
-import to.bitkit.ui.settings.lightning.SparkExitButtonPair
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.Colors
 
@@ -187,7 +186,7 @@ private fun SheetIntroButtons(
         return
     }
 
-    SparkExitButtonPair(
+    ButtonPair(
         secondaryLabel = cancelText,
         primaryLabel = continueText,
         modifier = modifier.testTag(testTag),
