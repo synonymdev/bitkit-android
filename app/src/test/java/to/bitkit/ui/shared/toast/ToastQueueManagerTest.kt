@@ -230,6 +230,25 @@ class ToastQueueManagerTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a full queue drops the oldest toasts, but none that is not interruptible`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val updateToast = Toast(type = Toast.ToastType.ERROR, title = "Update", autoHide = false, interruptible = false)
+        val returnedToast = updateToast.copy(title = "Payment returned")
+        val toasts = List(6) { Toast(type = Toast.ToastType.SUCCESS, title = "$it", autoHide = false) }
+        sut.enqueue(updateToast)
+        sut.enqueue(toasts.first())
+        sut.enqueue(returnedToast)
+        toasts.drop(1).forEach(sut::enqueue)
+
+        val shown = generateSequence {
+            sut.dismissCurrentToast()
+            sut.currentToast.value
+        }.toList()
+
+        assertEquals(listOf(returnedToast) + toasts.takeLast(4), shown)
+    }
+
+    @Test
     fun `loading toast returns after a toast that interrupts it`() = test {
         val sut = ToastQueueManager(backgroundScope)
         val infoToast = Toast(type = Toast.ToastType.SUCCESS, title = "Back online", autoHide = true)

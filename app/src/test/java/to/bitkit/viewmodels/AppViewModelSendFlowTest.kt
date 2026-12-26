@@ -14062,9 +14062,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val title = "Subscriptions"
         whenever(context.getString(R.string.subscriptions__title)).thenReturn(title)
         whenever(context.getString(R.string.subscriptions__ended_by_update)).thenReturn("Ended")
-        whenever { pubkyRepo.tellLegacyEndedPlans(any(), any()) }.thenAnswer {
+        whenever { pubkyRepo.tellLegacyEndedPlans(any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(1)()
             legacyEndedPlans.value = null
-            it.getArgument<() -> Unit>(1)()
         }
         val toast = Toast(
             type = Toast.ToastType.INFO,
@@ -14097,6 +14097,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             runCurrent()
             verify(toastManager).enqueue(toast)
             verifyBlocking(pubkyRepo) { tellLegacyEndedPlans(eq(plans), any()) }
+
+            // Another toast is in front of it. A lock, a sign-out or the app going to the background takes it back.
+            val leaving = listOf(
+                { sut.setIsAuthenticated(false) } to { sut.setIsAuthenticated(true) },
+                { pubkyPublicKey.value = null } to { pubkyPublicKey.value = testPublicKey },
+                { sut.stopPubkyMaintenance() } to { sut.startPubkyMaintenance() },
+            )
+            leaving.forEachIndexed { index, (leave, comeBack) ->
+                toastState.value = toast.copy(title = "In front")
+                runCurrent()
+                verify(toastManager, times(index)).dismiss(toast)
+                leave()
+                runCurrent()
+                verify(toastManager, times(index + 1)).dismiss(toast)
+                assertEquals(plans, legacyEndedPlans.value)
+                comeBack()
+                runCurrent()
+                verify(toastManager, times(index + 2)).enqueue(toast)
+            }
+
+            toastState.value = toast
+            runCurrent()
+            assertNull(legacyEndedPlans.value)
+            sut.setIsAuthenticated(false)
+            sut.stopPubkyMaintenance()
+            runCurrent()
+            verify(toastManager, times(leaving.size)).dismiss(toast)
+
+            // Once shown it stays until closed, but not for the next identity.
+            pubkyPublicKey.value = "pubky" + "y".repeat(52)
+            runCurrent()
+            verify(toastManager, times(leaving.size + 1)).dismiss(toast)
         } finally {
             sut.stopPubkyMaintenance()
         }
