@@ -27,6 +27,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
@@ -895,20 +896,26 @@ class PaykitPaymentOutcomes(
     private val apply: suspend (PaymentOutcome) -> Unit,
     private val acknowledge: suspend (PaymentOutcome) -> Unit,
 ) {
+    /**
+     * One that can't be handled keeps none of the others back. Paykit names it again, as it isn't acknowledged, and the
+     * first error is thrown in the end.
+     */
     suspend fun handle(outcomes: List<PaymentOutcome>) {
         val ranks = ledger.load().toMutableMap()
-        for (outcome in outcomes) {
-            val attemptId = PaykitOutcomeRank.attemptId(outcome)
-            val rank = PaykitOutcomeRank.of(outcome)
-            val seen = ranks[attemptId]
-            if (seen != null && seen >= rank) {
-                acknowledge(outcome)
-                continue
-            }
+        val errors = outcomes.mapNotNull { runSuspendCatching { handle(it, ranks) }.exceptionOrNull() }
+        errors.firstOrNull()?.let { throw it }
+    }
+
+    private suspend fun handle(outcome: PaymentOutcome, ranks: MutableMap<String, PaykitOutcomeRank>) {
+        val attemptId = PaykitOutcomeRank.attemptId(outcome)
+        val rank = PaykitOutcomeRank.of(outcome)
+        val seen = ranks[attemptId]
+        if (seen == null || seen < rank) {
             apply(outcome)
-            ranks[attemptId] = maxOf(rank, seen ?: PaykitOutcomeRank.OPEN)
-            ledger.save(ranks)
-            acknowledge(outcome)
+            // Only once it is saved, as the next one's save would otherwise keep it too.
+            ledger.save(ranks + (attemptId to rank))
+            ranks[attemptId] = rank
         }
+        acknowledge(outcome)
     }
 }

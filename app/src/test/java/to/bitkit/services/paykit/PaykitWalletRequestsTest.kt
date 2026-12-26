@@ -3278,6 +3278,33 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request whose payment failed can be paid again though an outcome before it can't be handled`() = runTest {
+        val uncertain = PaymentOutcome.Uncertain("another")
+        val failed = PaymentOutcome.Failed("attempt", "no route")
+        val pending = PaymentDecision.Outcome(PaymentOutcome.Pending("attempt"))
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val payment = mock<PaymentEntry> {
+            on { attemptId } doReturn "attempt"
+            on { payee } doReturn PAYER_BYTES
+            on { requestHash } doReturn HASH
+        }
+        sut = createSut(effects = recordingEffects { outcome, _ -> if (outcome == uncertain) throw AppError("full") })
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(pending, emptyList()))
+        sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
+        val changes = storeChanges
+
+        assertFailsWith<AppError> { sut.handleOutcomes(listOf(uncertain, failed), wallet) }
+
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+        assertEquals(changes + 1, storeChanges)
+        verify(wallet).acknowledgePaymentOutcome(failed)
+        verify(wallet, never()).acknowledgePaymentOutcome(uncertain)
+    }
+
+    @Test
     fun `a request of a new store isn't held back by a payment of the one before`() = runTest {
         val open = request(9, OneTimeRequestStatus.OPEN)
         val pending = PaymentDecision.Outcome(PaymentOutcome.Pending("attempt"))

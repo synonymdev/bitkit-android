@@ -2402,9 +2402,13 @@ class PaykitWalletRequests internal constructor(
             },
             acknowledge = { wallet.acknowledgePaymentOutcome(it) },
         )
-        handler.handle(outcomes)
-        notifyChanged()
-        onStoreChanged()
+        try {
+            handler.handle(outcomes)
+        } finally {
+            // One that can't be handled leaves the others done.
+            notifyChanged()
+            onStoreChanged()
+        }
     }
 
     /** The attempts whose payment isn't known to have ended, read anew as the store may be another one by now. */

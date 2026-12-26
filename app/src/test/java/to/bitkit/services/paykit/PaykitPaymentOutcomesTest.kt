@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
@@ -19,6 +20,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -35,6 +37,7 @@ class PaykitPaymentOutcomesTest {
     private val applied = mutableListOf<PaymentOutcome>()
     private val acknowledged = mutableListOf<PaymentOutcome>()
     private var applyError: Throwable? = null
+    private var applyErrors = emptyMap<PaymentOutcome, Throwable>()
 
     private val ledger by lazy {
         PaykitJsonFile(
@@ -47,7 +50,7 @@ class PaykitPaymentOutcomesTest {
         PaykitPaymentOutcomes(
             ledger = ledger,
             apply = { outcome ->
-                applyError?.let { throw it }
+                (applyErrors[outcome] ?: applyError)?.let { throw it }
                 applied += outcome
             },
             acknowledge = { acknowledged += it },
@@ -108,6 +111,51 @@ class PaykitPaymentOutcomesTest {
         assertFailsWith<IllegalStateException> { sut.handle(listOf(PaymentOutcome.Paid("a", "message"))) }
 
         assertTrue(acknowledged.isEmpty())
+        assertTrue(ledger.load().isEmpty())
+    }
+
+    @Test
+    fun `an outcome that can't be handled keeps no other back, and the first error is thrown`() = runTest {
+        val pending = PaymentOutcome.Pending("a")
+        val failed = PaymentOutcome.Failed("b", "expired")
+        val paid = PaymentOutcome.Paid("c", "message")
+        applyErrors = mapOf(pending to IllegalStateException("activity"), paid to IOException("full"))
+
+        assertFailsWith<IllegalStateException> { sut.handle(listOf(pending, failed, paid)) }
+
+        assertEquals(listOf<PaymentOutcome>(failed), applied)
+        assertEquals(listOf<PaymentOutcome>(failed), acknowledged)
+        assertEquals(mapOf("b" to PaykitOutcomeRank.FAILED), ledger.load(), "Paykit names the others again")
+    }
+
+    @Test
+    fun `an outcome whose rank can't be kept stays without one as the next is kept`() = runTest {
+        // A directory in the temporary file's place fails the first save.
+        val blocker = File(folder.root, "outcomes.json.tmp").also { assertTrue(it.mkdir()) }
+        val paid = PaymentOutcome.Paid("a", "message")
+        val failed = PaymentOutcome.Failed("b", "expired")
+        val outcomes = PaykitPaymentOutcomes(
+            ledger = ledger,
+            apply = { if (it == failed) blocker.delete() },
+            acknowledge = { acknowledged += it },
+        )
+
+        assertFailsWith<IOException> { outcomes.handle(listOf(paid, failed)) }
+
+        assertEquals(listOf<PaymentOutcome>(failed), acknowledged)
+        assertEquals(mapOf("b" to PaykitOutcomeRank.FAILED), ledger.load())
+    }
+
+    @Test
+    fun `a cancelled pass handles nothing more`() = runTest {
+        val pending = PaymentOutcome.Pending("a")
+        applyErrors = mapOf(pending to CancellationException("closed"))
+
+        assertFailsWith<CancellationException> {
+            sut.handle(listOf(pending, PaymentOutcome.Paid("b", "message")))
+        }
+
+        assertTrue(applied.isEmpty())
         assertTrue(ledger.load().isEmpty())
     }
 
