@@ -4104,7 +4104,7 @@ class PaykitWalletRequestsTest {
 
             val send = sender.start(
                 send = { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), it) },
-                onQueued = {},
+                onUnanswered = {},
                 onEnd = { ends += it.getOrThrow() },
             )
             assertEquals(1, changes.size)

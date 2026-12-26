@@ -227,7 +227,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
         sender.start(
             started = started,
             send = { watch -> sendRequest(state, methods, payer, signIn, pricedAt, watch) },
-            onQueued = { show(it, started, signIn) },
+            onUnanswered = { show(it, started, signIn) },
             onEnd = { result ->
                 result.onSuccess { show(it, started, signIn) }.onFailure {
                     onSendFailed(it, signIn)

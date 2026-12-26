@@ -1457,7 +1457,7 @@
     <string name="wallet__payment_request_requested_amount">Import sol·licitat</string>
     <string name="wallet__payment_request_send">Enviar sol·licitud de pagament</string>
     <string name="wallet__payment_request_send_request">Enviar sol·licitud</string>
-    <string name="wallet__payment_request_sending">A la cua per enviar</string>
+    <string name="wallet__payment_request_sending">Enviant la sol·licitud</string>
     <string name="wallet__payment_request_sent_description">Has enviat una sol·licitud de pagament</string>
     <string name="wallet__payment_request_sent_headline">Pagament &lt;accent&gt;sol·licitat&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviat</string>

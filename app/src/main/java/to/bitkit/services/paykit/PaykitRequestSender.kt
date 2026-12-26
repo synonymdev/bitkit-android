@@ -40,8 +40,8 @@ class PaykitRequestSender @Inject constructor(
         private val PREPARATION_LIMIT = 10.seconds
 
         /**
-         * How long the user waits for Paykit's answer once the order is kept, before it is shown as queued. The sheets
-         * and buttons of subscriptions and Allowances wait as long for the answer to theirs.
+         * How long the user waits for Paykit's answer once the order is kept, before it is shown without that. The
+         * sheets and buttons of subscriptions and Allowances wait as long for the answer to theirs.
          */
         val ANSWER_WAIT = 5.seconds
     }
@@ -53,7 +53,7 @@ class PaykitRequestSender @Inject constructor(
 
     /**
      * Prepares and sends one request with [send], which asks its [PaykitSendWatch] before it keeps the order and when
-     * Paykit refuses it. [onQueued] is given the order when Paykit's answer takes longer than [ANSWER_WAIT], and
+     * Paykit refuses it. [onUnanswered] is given the order when Paykit's answer takes longer than [ANSWER_WAIT], and
      * [onEnd] is told how the send ended, also once its screen is gone: with the order as it was kept when the send may
      * have gone out, but ended without Paykit's answer. Neither is called for one the user left before its order was
      * kept. Both can be called before this returns, so who has to tell its sends apart gives each its own [started].
@@ -61,7 +61,7 @@ class PaykitRequestSender @Inject constructor(
     fun start(
         started: PaykitRequestSend = PaykitRequestSend(),
         send: suspend (PaykitSendWatch) -> PaykitSentRequest,
-        onQueued: suspend (PaykitSentRequest) -> Unit,
+        onUnanswered: suspend (PaykitSentRequest) -> Unit,
         onEnd: suspend (Result<PaykitSentRequest>) -> Unit,
     ): PaykitRequestSend {
         // On its own, as a call to the node can't be canceled: without a network it waits for its remote store.
@@ -76,7 +76,7 @@ class PaykitRequestSender @Inject constructor(
             val result = runSuspendCatching {
                 val order = started.kept.await()
                 val isAnswered = withTimeoutOrNull(ANSWER_WAIT) { sending.join() } != null
-                if (!isAnswered && started.markTold()) onQueued(order)
+                if (!isAnswered && started.markTold()) onUnanswered(order)
                 answer(sending) ?: order
             }
             onEnd(result)
@@ -119,7 +119,7 @@ interface PaykitSendWatch {
 
     /**
      * Asked once Paykit refused the request whose order is kept: whether the order may just go, as the user still waits
-     * for the answer. One the user left behind, or saw as queued, stays, as failed.
+     * for the answer. One the user left behind, or saw without it, stays, as failed.
      */
     fun mayDrop(): Boolean
 }

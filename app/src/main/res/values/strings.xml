@@ -1827,7 +1827,7 @@
     <string name="wallet__payment_request_request_payment">Request Payment</string>
     <string name="wallet__payment_request_send">Send Payment Request</string>
     <string name="wallet__payment_request_send_request">Send Request</string>
-    <string name="wallet__payment_request_sending">Queued for delivery</string>
+    <string name="wallet__payment_request_sending">Sending request</string>
     <string name="wallet__payment_request_sent_description">You have sent a payment request</string>
     <string name="wallet__payment_request_sent_headline"><![CDATA[Payment <accent>Requested</accent>]]></string>
     <string name="wallet__payment_request_sent_title">Sent</string>

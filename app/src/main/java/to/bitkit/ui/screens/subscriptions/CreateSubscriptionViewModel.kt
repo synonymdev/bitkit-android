@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -139,7 +138,7 @@ class CreateSubscriptionViewModel @Inject constructor(
         sender.start(
             started = started,
             send = { watch -> propose(draft, payer, signIn, watch) },
-            onQueued = { show(it, started, signIn) },
+            onUnanswered = { show(it, started, signIn) },
             onEnd = { result ->
                 result.onSuccess { show(it, started, signIn) }.onFailure {
                     showError(it, signIn)
@@ -151,10 +150,11 @@ class CreateSubscriptionViewModel @Inject constructor(
         )
     }
 
-    // The sheet shows how the proposal stands; once it is gone, a notice does, and says only once that it is queued.
+    // The sheet shows how the proposal stands. Once it is gone, a notice tells of one that failed, or that Paykit has
+    // and still has to deliver.
     private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
         val proposal = checkNotNull(sent.toSubscription())
-        val before = _uiState.getAndUpdate {
+        _uiState.update {
             val isItsScreen = sending === started && (it.isCreating || it.created?.id == proposal.id)
             val created = if (isCurrent(signIn)) proposal else it.created
             if (isItsScreen) it.copy(isCreating = false, created = created) else it
@@ -162,7 +162,7 @@ class CreateSubscriptionViewModel @Inject constructor(
         when {
             viewModelScope.isActive || !isCurrent(signIn) -> Unit
             proposal.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
-            sending === started && before.created?.id != proposal.id -> toastQueued()
+            sending === started && proposal.isWithPaykit && !proposal.isDelivered -> toastQueued()
         }
     }
 

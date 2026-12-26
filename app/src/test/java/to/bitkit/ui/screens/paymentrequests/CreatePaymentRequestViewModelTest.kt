@@ -535,7 +535,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request Paykit doesn't answer shows as queued after five seconds, and as failed once it is refused`() =
+    fun `a request Paykit doesn't answer is shown after five seconds, and as failed once it is refused`() =
         test {
             whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
             whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
@@ -738,7 +738,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request whose wallet closed during the send shows as queued, so it isn't sent twice`() = test {
+    fun `a request whose wallet closed during the send is shown, so it isn't sent twice`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val paykit = CompletableDeferred<PaykitSentRequest>()
         keepsThenAwaits(paykit)

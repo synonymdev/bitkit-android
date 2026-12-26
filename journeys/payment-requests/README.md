@@ -16,8 +16,9 @@ in the foreground unless a step says otherwise.
 - A request is sent from Contact Detail's Request (`ContactRequest`), or from the Payment Requests
   list's Request Payment, which opens the Receive sheet on the recipient picker. Amount, then details
   (note up to 256 characters, expiry, the accepted rails), then Send Request and the Sent screen,
-  whose card follows the request's status: Queued for delivery, Waiting for payment, Proof submitted,
-  Paid. While it is queued the screen says it will send automatically. Savings is offered only from 547 sats, above the dust limit; Spending only when Lightning can receive.
+  whose card follows the request's status: Sending request, Waiting for payment, Proof submitted,
+  Paid. Once Paykit has a request it can't deliver yet, the screen says it is queued and will send
+  automatically; until then it says only that the request is being sent. Savings is offered only from 547 sats, above the dust limit; Spending only when Lightning can receive.
 - A payable incoming request opens Send on its confirmation (`PaymentRequestConfirm`) by itself, once
   per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
   every requests change once the Paykit wallet has read its feed, so one that arrives while the app is

@@ -55,7 +55,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
                 .onFailure { if (it is PaykitRequestsError.RecipientUnavailable) mayDrop += watch.mayDrop() }
                 .getOrThrow()
         },
-        onQueued = { queued += it },
+        onUnanswered = { queued += it },
         onEnd = { ends += it },
     )
 
@@ -194,7 +194,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nothing but Paykit's answer ends a send whose order is kept, which shows as queued after five seconds`() =
+    fun `nothing but Paykit's answer ends a send whose order is kept, which is shown without it after five seconds`() =
         test {
             val paykit = CompletableDeferred<PaykitSentRequest>()
             val send = start(paykit)
@@ -281,7 +281,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
                     watch.onKept(order)
                     sent
                 },
-                onQueued = { queued += it },
+                onUnanswered = { queued += it },
                 onEnd = { ends += it },
             )
 

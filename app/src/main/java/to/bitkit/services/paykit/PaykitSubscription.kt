@@ -104,6 +104,8 @@ data class PaykitSubscription(
     val isDelivered: Boolean = true,
     /** Whether a proposal this identity created never went out, as [PaykitSentRequest.wasNeverSent] says. */
     val wasNeverSent: Boolean = false,
+    /** Whether Paykit has a proposal this identity created, see [PaykitSentRequest.isWithPaykit]. */
+    val isWithPaykit: Boolean = true,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
     /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
@@ -267,6 +269,7 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
         },
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
         wasNeverSent = wasNeverSent,
+        isWithPaykit = isWithPaykit,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods,
         submittedPeriods = submittedPeriods,

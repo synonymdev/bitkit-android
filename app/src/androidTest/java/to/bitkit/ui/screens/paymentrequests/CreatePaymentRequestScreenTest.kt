@@ -300,6 +300,7 @@ class CreatePaymentRequestScreenTest {
                 note = "",
                 createdAtMs = 0,
                 status = PaykitSentRequest.Status.SENDING,
+                msgId = "message",
             )
         )
         composeTestRule.setContent {
@@ -311,7 +312,7 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestSent").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestSentCheck").assertIsDisplayed()
         composeTestRule.onNodeWithText("Anna").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sending request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertDoesNotExist()
         composeTestRule.onNodeWithText("Queued").assertIsDisplayed()

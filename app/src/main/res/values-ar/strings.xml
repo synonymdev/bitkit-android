@@ -1441,7 +1441,7 @@
     <string name="wallet__payment_request_requested_amount">المبلغ المطلوب</string>
     <string name="wallet__payment_request_send">إرسال طلب دفع</string>
     <string name="wallet__payment_request_send_request">إرسال الطلب</string>
-    <string name="wallet__payment_request_sending">في قائمة انتظار التسليم</string>
+    <string name="wallet__payment_request_sending">جارٍ إرسال الطلب</string>
     <string name="wallet__payment_request_sent_description">لقد أرسلت طلب دفع</string>
     <string name="wallet__payment_request_sent_headline">تم &lt;accent&gt;طلب الدفع&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">مُرسل</string>

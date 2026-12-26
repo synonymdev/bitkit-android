@@ -14,6 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
+import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.toSubscription
@@ -26,16 +27,68 @@ class SubscriptionsOverviewTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    private val created = PaykitSentRequest(
+        id = "created",
+        payer = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+        sats = 1_000uL,
+        note = "Gym",
+        createdAtMs = 0L,
+        frequency = SubscriptionFrequency.MONTHLY,
+    )
+
+    @Test
+    fun `a proposal reads as being sent until Paykit has it, then queued, and sent once it is delivered`() {
+        var order by mutableStateOf(created)
+        var isSheet by mutableStateOf(true)
+        composeRule.setContent {
+            AppThemeSurface {
+                if (isSheet) {
+                    SubscriptionProposalSent(
+                        subscription = checkNotNull(order.toSubscription()),
+                        contact = PubkyProfile.placeholder(order.payer),
+                        onDone = {},
+                    )
+                } else {
+                    SubscriptionsContent(
+                        uiState = SubscriptionsUiState(
+                            subscriptions = persistentListOf(checkNotNull(order.toSubscription())),
+                            hasLoaded = true,
+                        ),
+                        contacts = persistentListOf(),
+                        now = Instant.fromEpochMilliseconds(1L),
+                        onBack = {},
+                        onSubscription = {},
+                        onCreateSubscription = {},
+                    )
+                }
+            }
+        }
+        val sending = composeRule.activity.getString(R.string.wallet__payment_request_sending)
+        val queued = composeRule.activity.getString(R.string.subscriptions__proposal_queued_status)
+        val willSend = composeRule.activity.getString(R.string.subscriptions__proposal_queued_description)
+
+        composeRule.onNodeWithText("Subscription").assertExists()
+        composeRule.onNodeWithText(sending, ignoreCase = true).assertExists()
+        composeRule.onNodeWithText("Queued").assertDoesNotExist()
+        composeRule.onNodeWithText(willSend).assertDoesNotExist()
+        isSheet = false
+        composeRule.onNodeWithText(sending).assertExists()
+        composeRule.onNodeWithText(queued).assertDoesNotExist()
+
+        order = created.copy(msgId = "message")
+        composeRule.onNodeWithText(queued).assertExists()
+        composeRule.onNodeWithText(sending).assertDoesNotExist()
+        isSheet = true
+        composeRule.onNodeWithText("Queued").assertExists()
+        composeRule.onNodeWithText(willSend).assertExists()
+
+        order = order.copy(status = PaykitSentRequest.Status.REQUESTED)
+        composeRule.onNodeWithText("Sent").assertExists()
+        composeRule.onNodeWithText("Queued").assertDoesNotExist()
+    }
+
     @Test
     fun `the overview shows what was read last while the wallet loads, and says it is empty only after that`() {
-        val created = PaykitSentRequest(
-            id = "created",
-            payer = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
-            sats = 1_000uL,
-            note = "Gym",
-            createdAtMs = 0L,
-            frequency = SubscriptionFrequency.MONTHLY,
-        )
         var uiState by mutableStateOf(SubscriptionsUiState())
         composeRule.setContent {
             AppThemeSurface {
