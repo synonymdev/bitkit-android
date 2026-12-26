@@ -1882,6 +1882,34 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an end without an answer fails where another app of the identity pays, and is made again all the same`() =
+        runTest {
+            val own = ByteArray(16) { 7 }
+            whenever(wallet.appId()).thenReturn(own)
+            whenever(wallet.endAllowance(any())).thenAnswer { throw noAnswer() }
+            val accepted = allowance(AllowanceStatus.ACCEPTED).copy(executorAppId = ByteArray(16) { 8 })
+            val cases = listOf(
+                accepted to false,
+                accepted.copy(executorAppId = own.copyOf()) to true,
+                // The app that pays is the contact's.
+                accepted.copy(role = AllowanceRole.ALLOWEE) to true,
+            )
+            for ((view, isSuccess) in cases) {
+                whenever(wallet.allowances()).thenReturn(allowanceList(view))
+                sut.refresh()
+                clearInvocations(wallet)
+
+                assertEquals(isSuccess, sut.end(RECORD.toHex()).isSuccess)
+
+                assertEquals(AllowanceStatus.ENDED, sut.entries.value?.single()?.lifecycle)
+                sut.afterReceive(wallet)
+                verify(wallet, times(2)).endAllowance(RECORD)
+                whenever(wallet.allowances()).thenReturn(allowanceList(view.copy(status = AllowanceStatus.ENDED)))
+                sut.afterReceive(wallet)
+            }
+        }
+
+    @Test
     fun `an end stays until Paykit lists the allowance as over`() = runTest {
         val accepted = allowance(AllowanceStatus.ACCEPTED)
         for (over in listOf(AllowanceStatus.ENDED, AllowanceStatus.REJECTED, AllowanceStatus.CONFLICTED)) {

@@ -6368,6 +6368,53 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `trying again ends with the read of the payments while the sign-in still hangs`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        publicKey.value = null
+        awaitsSession.value = true
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val reports = ArrayDeque(listOf(report(), report()))
+        stubReads(wallet, reports)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        assertTrue(service.isFirstReadUnreached.value)
+
+        isRestoringSession.value = true
+        val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+        advanceTimeBy(5.seconds)
+
+        assertEquals(0, reports.size)
+        assertTrue(again.isCompleted)
+        assertTrue(service.isFirstReadUnreached.value, "Whom the user blocked is asked once there is a sign-in")
+        service.shutdown()
+    }
+
+    @Test
+    fun `a wait a server asked for counts also when the wallet closes as its answer is there`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val closing = mock<NativeWallet>()
+        stubReads(closing) { throw refusalFor(60.seconds) }
+        whenever(closing.accountLoss()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(closing)
+        advanceTimeBy(5.seconds)
+        service.shutdown()
+
+        val next = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        stubReads(next) {
+            reads += testScheduler.currentTime / 1_000
+            awaitCancellation()
+        }
+        service.runWallet(next)
+        advanceTimeBy(65.seconds)
+
+        assertEquals(listOf(60L), reads)
+        service.shutdown()
+    }
+
+    @Test
     fun `the feed is read again only once the wait a server asked for is over, also for try again`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val wallet = mock<NativeWallet>()

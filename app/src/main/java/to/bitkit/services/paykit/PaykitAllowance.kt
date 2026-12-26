@@ -57,6 +57,8 @@ data class PaykitAllowance(
      * it, or once Paykit said that its payments don't go on here.
      */
     val canPayHere: Boolean = true,
+    /** Another app of this identity pays under it, as it can until an end reaches the server. */
+    val isPaidByOtherApp: Boolean = false,
 ) {
     enum class Role { ALLOWER, ALLOWEE }
 
@@ -121,6 +123,7 @@ data class PaykitAllowance(
             limits: PaykitAllowanceLimits? = null,
             isPaused: Boolean = false,
             canPayHere: Boolean = true,
+            isPaidByOtherApp: Boolean = false,
         ): PaykitAllowance? {
             val counterparty = PubkyPublicKeyFormat.fromBytes(view.counterparty) ?: return null
             val role = when (view.role) {
@@ -151,6 +154,7 @@ data class PaykitAllowance(
                 paidSats = view.totals?.paid?.let(PaykitBitcoin::sats),
                 isReadyToPay = view.consented && view.totals != null,
                 canPayHere = canPayHere,
+                isPaidByOtherApp = isPaidByOtherApp,
             )
         }
 

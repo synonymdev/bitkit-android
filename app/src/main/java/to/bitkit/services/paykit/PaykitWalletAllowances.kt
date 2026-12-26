@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import androidx.compose.runtime.Immutable
 import com.synonym.paykit.AllowanceList
 import com.synonym.paykit.AllowanceResume
+import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
@@ -328,7 +329,14 @@ class PaykitWalletAllowances internal constructor(
         val listed = list.entries.mapNotNull {
             val id = it.record.toHex()
             val isExecutor = it.executorAppId == null || it.executorAppId.contentEquals(appId)
-            PaykitAllowance.from(it, limits[id], isPaused(it), canPayHere = isExecutor && id !in notResumed)
+            PaykitAllowance.from(
+                view = it,
+                limits = limits[id],
+                isPaused = isPaused(it),
+                canPayHere = isExecutor && id !in notResumed,
+                // With the contact as the payer, it is the contact's app.
+                isPaidByOtherApp = !isExecutor && it.role == AllowanceRole.ALLOWER,
+            )
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
@@ -622,17 +630,17 @@ class PaykitWalletAllowances internal constructor(
     /**
      * Ends the Allowance, or withdraws it before the contact answered. It pays nothing from now on, whenever that goes
      * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. So a call without
-     * an answer, or that was cut off, is no failure. After one that failed for good the Allowance stands, but starts
-     * anew.
+     * an answer, or that was cut off, is no failure, unless another app of the identity pays: that one still can until
+     * the end reaches the server. After one that failed for good the Allowance stands, but starts anew.
      */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
-        entry(id) { it.canEnd }
+        val allowance = entry(id) { it.canEnd }
         val isKept = keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
         onEnding(id)
         runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
             if (!mayGoOut(error)) {
                 keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
-            } else if (isKept) {
+            } else if (isKept && !allowance.isPaidByOtherApp) {
                 Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
                 return@act
             }

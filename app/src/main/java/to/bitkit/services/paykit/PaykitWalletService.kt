@@ -2860,14 +2860,15 @@ class PaykitWalletService @Inject constructor(
     /**
      * Reads the feed again, now or as soon as a server that asked to wait allows it, unless a read is under way.
      * Returns once a read ended, also one that came before that by itself, and at once while nothing reads the feed. A
-     * new app's first whole read ends once whom the user blocked is known too, or can't be.
+     * new app's first whole read ends once whom the user blocked is known too, or can't be, as without a sign-in.
      */
     suspend fun readAgain() {
         val before = readsEnded.value
         if (!isReading) feedReads.trySend(Unit)
-        combine(isFeedRead, readsEnded, notedRead, isFirstReadUnreached) { isRead, ended, noted, isUnreached ->
+        val signedIn = pubkyRepo.get().publicKey
+        combine(isFeedRead, readsEnded, notedRead, isFirstReadUnreached, signedIn) { isRead, ended, noted, lacks, key ->
             // [noteFirstRead] can miss that read when another one follows at once.
-            val isNoted = !isUnreached || noted >= wholeOwnRead || ended > before + 1
+            val isNoted = !lacks || key == null || noted >= wholeOwnRead || ended > before + 1
             !isRead || ended > before && isNoted
         }.first { it }
     }
@@ -3294,7 +3295,11 @@ class PaykitWalletService @Inject constructor(
         val report = runSuspendCatching {
             requests.get().receive(wallet) { if (it.isWhole()) wholeRead = wholeReadsAnswered.incrementAndGet() }
         }
-            .onFailure { lookForLoss(wallet, lossVersion, it) }
+            .onFailure {
+                // First, as a closing wallet cuts off what follows.
+                it.retryAfter()?.let(::noteReadWait)
+                lookForLoss(wallet, lossVersion, it)
+            }
             .getOrThrow()
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
