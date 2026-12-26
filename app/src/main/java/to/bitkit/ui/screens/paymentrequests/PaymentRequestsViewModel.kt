@@ -270,7 +270,7 @@ data class PaymentRequestsUiState(
     val loadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */
-    val isLoadingScreen: Boolean get() = (!hasLoaded || awaitsLegacyPayments) && items.isEmpty()
+    val isLoadingScreen: Boolean get() = (!hasLoaded || awaitsLegacyPayments) && listed.isEmpty()
 
     val items: ImmutableList<PaymentRequestItem>
         get() = (

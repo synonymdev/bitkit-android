@@ -2289,6 +2289,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(60.seconds, service.askedToWait)
         assertTrue(service.mayOpenLater.value)
 
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
+            .thenReturn(Result.failure(AppError("offline")))
+        assertNull(service.tryStart(DISPATCH_ORIGIN))
+        assertEquals(60.seconds, service.askedToWait, "A failure that names no wait ends none")
+
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
         service.tryStart("https://other.example")
         verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(SECRET_KEY) }
     }
@@ -2308,6 +2314,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 assertNull(service.tryStart(DISPATCH_ORIGIN))
                 assertEquals(wait, service.askedToWait, "$round")
                 service.signOut()
+                assertEquals(Duration.ZERO, service.askedToWait, "It was for the identity before: $round")
             }
         }
         for (key in waits.keys) verifyBlocking(pubkyService) { publicKeyFromSecret(key) }
@@ -2371,6 +2378,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         assertTrue(isRefused)
         cancelled.cancelAndJoin()
+        assertEquals(60.seconds, service.askedToWait, "Known at once, so what comes next can end it")
 
         hasRingAnswer = true
         isRefused = false
@@ -6323,6 +6331,96 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             runCurrent()
             assertTrue(again.isCompleted, "Nothing is read any more")
         }
+
+    @Test
+    fun `a new app's first whole read is unreached, too, while only the session can't be restored`() = feedTest {
+        val installed = PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2))
+        for (state in listOf(installed.read(), installed)) {
+            keepEnrollment(state)
+            publicKey.value = null
+            awaitsSession.value = true
+            isRestoringSession.value = true
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { report() }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wallet.allowList()).thenReturn(allowList())
+
+            service.runWallet(wallet)
+            advanceTimeBy(20.seconds)
+            assertFalse(service.isFirstReadUnreached.value, "Restoring the session for the first time")
+
+            isRestoringSession.value = false
+            advanceTimeBy(20.seconds)
+            assertEquals(state.isEnrolledUnread, service.isFirstReadUnreached.value)
+            verifyBlocking(wallet, never()) { allowList() }
+
+            awaitsSession.value = false
+            publicKey.value = ALICE
+            advanceTimeBy(20.seconds)
+            assertFalse(service.isFirstReadUnreached.value)
+            assertEquals(emptySet(), service.blockedPeers())
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `try again reads the feed only once the wait a server asked for is over`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        var wait: ULong? = 20_000uL
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            throw WalletException.RetryLater(mock<WalletFailure> { on { retryAfterMs() } doReturn wait })
+        }
+        fun tryAgain() = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        var again = tryAgain()
+        wait = 50_000uL
+        advanceTimeBy(14.seconds)
+        assertEquals(listOf(0L), reads)
+        assertFalse(again.isCompleted)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(0L, 20L), reads)
+        assertTrue(again.isCompleted)
+
+        // The next one that Bitkit makes by itself names no wait, which ends none.
+        wait = null
+        advanceTimeBy(30.seconds)
+        assertEquals(listOf(0L, 20L, 50L), reads)
+        again = tryAgain()
+        advanceTimeBy(18.seconds)
+        assertFalse(again.isCompleted)
+        assertEquals(listOf(0L, 20L, 50L), reads)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(0L, 20L, 50L, 70L), reads)
+        assertTrue(again.isCompleted)
+    }
+
+    @Test
+    fun `try again ends at once while nothing reads the feed`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        fun assertEndsAtOnce(state: String) {
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            runCurrent()
+            assertTrue(again.isCompleted, state)
+        }
+        assertEndsAtOnce("Not open")
+
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { throw WalletException.Closed() }
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        assertEndsAtOnce("The wallet ended by itself")
+
+        service.shutdown()
+        assertEndsAtOnce("Closed")
+    }
 
     @Test
     fun `the open wallet tells whose it is before the sign-in, and not once that ended`() = feedTest {

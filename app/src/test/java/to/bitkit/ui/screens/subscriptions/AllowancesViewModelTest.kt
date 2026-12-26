@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +21,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -142,6 +144,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
             R.string.subscriptions__allowance_error_not_linked to "This contact is not connected yet.",
             R.string.subscriptions__allowance_error_unavailable to "Not available right now.",
             R.string.other__try_again to "Please try again.",
+            R.string.pubky_auth__identity_unavailable_desc to "Check your connection.",
             R.string.common__error to "Error",
         ).forEach { (id, text) -> whenever(context.getString(id)).thenReturn(text) }
         sut = createSut()
@@ -377,6 +380,36 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `any other answer Paykit refuses says that the allowance isn't available`() =
         assertFailureSays(WalletException.NotSent(mock()), "Not available right now.")
+
+    @Test
+    fun `whatever the user asks for says to check the connection without one, or when no answer came`() = test {
+        fun failure(code: String) = mock<WalletFailure> { on { code() } doReturn code }
+        val errors = listOf(
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
+            WalletException.RetryLater(failure("transport")),
+        )
+        val calls = mapOf(
+            "Set" to { sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) },
+            "Accept" to { sut.accept("id") },
+            "Decline" to { sut.decline("id") },
+            "End" to { sut.end("id") },
+        )
+
+        for (error in errors) {
+            val failed = Result.failure<Nothing>(error)
+            whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(failed)
+            whenever(walletAllowances.accept(any())).thenReturn(failed)
+            whenever(walletAllowances.reject(any())).thenReturn(failed)
+            whenever(walletAllowances.end(any())).thenReturn(failed)
+            for ((name, call) in calls) {
+                ToastEventBus.events.test {
+                    call()
+
+                    assertEquals("Check your connection.", awaitItem().description, "$name: ${error::class}")
+                }
+            }
+        }
+    }
 
     private fun assertFailureSays(error: WalletException, text: String) = test {
         whenever(walletAllowances.reject(any())).thenReturn(Result.failure(error))

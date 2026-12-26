@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,6 +14,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -27,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -59,8 +66,10 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.viewmodels.AppViewModel
 import java.io.IOException
 import java.math.BigDecimal
 import kotlin.test.assertEquals
@@ -106,6 +115,12 @@ class AllowanceSheetTest {
     private var shown by mutableStateOf<AllowanceRoute?>(null)
     private var presentation by mutableIntStateOf(0)
     private var isClosing by mutableStateOf(false)
+    private val isUnlocked = MutableStateFlow(true)
+    private val app = mock<AppViewModel> { on { isAuthenticated } doReturn isUnlocked }
+    private val lifecycleOwner = object : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+    }
+    private val lifecycle get() = lifecycleOwner.lifecycle
     private var closed = 0
 
     @Test
@@ -280,7 +295,10 @@ class AllowanceSheetTest {
     fun `a new allowance is saved beside those on the screen as add was tapped, not one that came since`() {
         stubLeo()
         walletAllowances.stub {
-            onBlocking { propose(any(), any(), any(), any()) } doReturn Result.success("new")
+            onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
+                entries.update { it.orEmpty() + offer.copy(id = "new", isProposedByMe = true) }
+                Result.success("new")
+            }
         }
         show(route = null)
         val add = composeRule.onNodeWithTag("AllowanceAdd").fetchSemanticsNode().config[SemanticsActions.OnClick]
@@ -327,32 +345,54 @@ class AllowanceSheetTest {
     }
 
     @Test
-    fun `an allowance found or set once the user closes the sheet doesn't count as shown`() {
+    fun `an allowance found or set while the user doesn't see the sheet doesn't count as shown`() {
         stubLeo()
-        entries.value = listOf(offer.copy(isProposedByMe = true))
+        val mine = offer.copy(isProposedByMe = true)
         val results = listOf(Result.failure(PaykitAllowanceError.AlreadySet(offer.id)), Result.success("new"))
+        val hides = mapOf<String, () -> Unit>(
+            "the user closes it" to { isClosing = true },
+            "under the PIN screen" to { isUnlocked.value = false },
+            "in the background" to { lifecycle.currentState = Lifecycle.State.CREATED },
+            "behind another app" to { lifecycle.currentState = Lifecycle.State.STARTED },
+        )
         show(route = null)
-        for (result in results) {
-            val answer = CompletableDeferred<Unit>()
-            walletAllowances.stub {
-                onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
-                    answer.await()
-                    result
+        for ((name, hide) in hides) {
+            for (result in results) {
+                entries.value = listOf(mine)
+                clearInvocations(walletAllowances)
+                val answer = CompletableDeferred<Unit>()
+                walletAllowances.stub {
+                    onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
+                        answer.await()
+                        entries.value = listOf(mine, mine.copy(id = "new"))
+                        result
+                    }
                 }
+                isClosing = false
+                isUnlocked.value = true
+                lifecycle.currentState = Lifecycle.State.RESUMED
+                open(AllowanceRoute.Set(listOf(offer.id)))
+                clickTag("AllowanceContact-Leo")
+                clickTag("AllowanceSave")
+
+                // Nothing is drawn again between the two.
+                hide()
+                answer.complete(Unit)
+                composeRule.waitForIdle()
+
+                verifyBlocking(walletAllowances) { propose(any(), any(), any(), any()) }
+                verify(walletAllowances, never().description("$name: $result")).onShown(any(), any())
+                if (isClosing) continue
+
+                // One it shows stays open, so it is seen after that.
+                isUnlocked.value = true
+                lifecycle.currentState = Lifecycle.State.RESUMED
+                composeRule.waitForIdle()
+                val times = if (result.isFailure) 1 else 0
+                verify(walletAllowances, times(times).description("$name: $result")).onShown(any(), eq(offer.id))
+                verify(walletAllowances, never()).onShown(any(), eq("new"))
             }
-            isClosing = false
-            open(AllowanceRoute.Set(listOf(offer.id)))
-            clickTag("AllowanceContact-Leo")
-            clickTag("AllowanceSave")
-
-            // Nothing is drawn again between the two.
-            isClosing = true
-            answer.complete(Unit)
-            composeRule.waitForIdle()
         }
-
-        verifyBlocking(walletAllowances, times(2)) { propose(any(), any(), any(), any()) }
-        verify(walletAllowances, never()).onShown(any(), any())
     }
 
     @Test
@@ -476,13 +516,18 @@ class AllowanceSheetTest {
                     )
                 } else {
                     key(presentation) {
-                        AllowanceSheet(
-                            route = current,
-                            onClose = { closed++ },
-                            viewModel = viewModel,
-                            isClosing = { isClosing },
-                            requestNotifications = {},
-                        )
+                        CompositionLocalProvider(
+                            LocalAppViewModel provides app,
+                            LocalLifecycleOwner provides lifecycleOwner,
+                        ) {
+                            AllowanceSheet(
+                                route = current,
+                                onClose = { closed++ },
+                                viewModel = viewModel,
+                                isClosing = { isClosing },
+                                requestNotifications = {},
+                            )
+                        }
                     }
                 }
             }

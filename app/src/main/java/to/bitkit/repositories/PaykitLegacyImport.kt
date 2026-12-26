@@ -202,11 +202,11 @@ class PaykitLegacyImport @Inject constructor(
      */
     suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment>? {
         val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
-        if (rows.isEmpty()) return emptyMap()
+        val payments = rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
+            .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED }
+        if (payments.isEmpty()) return emptyMap()
         val blocked = wallet.blockedPeers() ?: return null
-        return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
-            .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
-            .toMap()
+        return payments.filter { (_, payment) -> payment.contact !in blocked }.toMap()
     }
 
     // Null for a kind of payment this version doesn't know.
