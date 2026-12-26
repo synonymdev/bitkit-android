@@ -944,6 +944,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a close waits, once the wallet is shut down, for what a payment by hand still reads`() = feedTest {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        val read = CompletableDeferred<Unit>()
+        whenever(requests.awaitReadToPay()).doSuspendableAnswer { read.await() }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        sut.runWallet(wallet)
+
+        val close = launch { sut.shutdown() }
+        runCurrent()
+        val isClosedBefore = close.isCompleted
+        read.complete(Unit)
+        close.join()
+
+        verifyBlocking(wallet) { shutdown() }
+        assertFalse(isClosedBefore)
+    }
+
+    @Test
     fun `a start during a close waits for it and then opens, while one on a running wallet does nothing`() = feedTest {
         val sut = createSut(StandardTestDispatcher(testScheduler))
         val withdrawn = CompletableDeferred<Unit>()

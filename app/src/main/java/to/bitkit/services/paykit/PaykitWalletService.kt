@@ -2094,6 +2094,8 @@ class PaykitWalletService @Inject constructor(
         // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
         allowances.get().awaitLimits()
         feed?.join()
+        // A payment can have left a read behind, which notes what it brought: soon over, as the wallet answers no more.
+        requests.get().awaitReadToPay()
         endingWallet = null
         return hasLeft
     }

@@ -203,6 +203,25 @@ class PaykitSubscriptionsTest {
             payments.map { it.status },
         )
         assertFalse(payments.any { it.isPayable || it.isOver })
+        assertEquals(
+            listOf(null, null, PaykitIncomingRequest.Status.PAYABLE),
+            payments.map { it.statusBeforePayment },
+            "only the last is open again if its payment is never made",
+        )
+    }
+
+    @Test
+    fun `a period being paid isn't open again once its subscription was canceled`() = withDays {
+        val payment = incoming(
+            RecurringRequestStatus.CANCELLED,
+            listOf(day(0uL)),
+            (START + DAY + DAY / 2uL).toLong(),
+            acceptedAtMs = 0L,
+            attempted = setOf(day(1uL)),
+        ).duePayments().single()
+
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, payment.status)
+        assertNull(payment.statusBeforePayment)
     }
 
     @Test
