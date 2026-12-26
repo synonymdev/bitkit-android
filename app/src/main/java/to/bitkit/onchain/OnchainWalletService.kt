@@ -308,7 +308,7 @@ class OnchainWalletService @Inject constructor(
             if (!isSynced) {
                 withContext(NonCancellable) {
                     runSuspendCatching { wallet.setElectrumServer(previousUrl) }
-                        .onFailure { Logger.error("Failed to restore Electrum server", it, context = TAG) }
+                        .onFailure { Logger.error("Failed to restore Electrum server: ${redacted(it)}", context = TAG) }
                 }
             }
         }
@@ -478,13 +478,14 @@ class OnchainWalletService @Inject constructor(
         val request = withContext(ioDispatcher) { openRequest(walletIndex) }
         var handle: OnchainWalletInterface? = null
         var isHandedOver = false
+        var requestBefore: RequestBefore? = null
         try {
-            markLostStore(request, requestedGap)
+            requestBefore = RequestBefore(markLostStore(request, requestedGap))
             val store = openStore(request) { handle = it }
             val failedAccounts = request.unsupportedAccounts +
                 if (store.accountsLeftOut) addAccountsOneByOne(store.wallet, request.accounts) else emptyList()
             failedAccounts.forEach {
-                Logger.error("Failed to load watch-only account '${it.recordId}'", it.error, context = TAG)
+                Logger.error("Failed to load watch-only account '${it.recordId}': ${redacted(it.error)}", context = TAG)
             }
             adoptFloors(store.wallet, walletIndex)
             val open = OpenedWallet(store.wallet, walletIndex)
@@ -507,8 +508,11 @@ class OnchainWalletService @Inject constructor(
                 withContext(NonCancellable) {
                     // Also when the caller was cancelled: a wallet that is not handed over must not keep the store
                     handle?.let { stopHandle(it) }
-                    // What was asked for this open is not left for the next one, which may be of another seed
-                    runSuspendCatching { floorStore.update(walletIndex) { it?.copy(requestedGap = null) } }
+                    // What was asked for this open is not left for the next one, which may be of another seed. What
+                    // an earlier open that died left is still owed and is put back.
+                    requestBefore?.let { before ->
+                        runSuspendCatching { floorStore.update(walletIndex) { it?.copy(requestedGap = before.gap) } }
+                    }
                 }
             }
         }
@@ -520,7 +524,7 @@ class OnchainWalletService @Inject constructor(
         val settings = settingsStore.data.first()
         // Accounts that cannot be read must not keep the wallet with the user's own funds closed
         val storedAccounts = runSuspendCatching { watchOnlyAccountStore.load() }
-            .onFailure { Logger.error("Failed to read watch-only accounts", it, context = TAG) }
+            .onFailure { Logger.error("Failed to read watch-only accounts: ${redacted(it)}", context = TAG) }
         val records = enabledWatchOnlyAccounts(storedAccounts.getOrDefault(emptyList()), walletIndex)
         val (supported, unsupported) = records.partition {
             it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0
@@ -543,9 +547,12 @@ class OnchainWalletService @Inject constructor(
     }
 
     // Written before the store is opened: afterwards a new store looks like the one that was lost
-    private suspend fun markLostStore(request: OpenRequest, requestedGap: UInt?) {
+    // Returns the gap an earlier open asked for and did not get to apply.
+    private suspend fun markLostStore(request: OpenRequest, requestedGap: UInt?): UInt? {
         val storeExists = core.storeExists(request.storagePath)
+        var requestBefore: UInt? = null
         floorStore.update(request.walletIndex) { floors ->
+            requestBefore = floors?.requestedGap
             val marked = when {
                 // The store is there and its record is not: the floors file was lost, and with it what was scanned.
                 // The floors start again from nothing.
@@ -567,6 +574,7 @@ class OnchainWalletService @Inject constructor(
             // Kept apart until the record is known to be of this wallet, see adoptFloors
             marked.requestGap(requestedGap)
         }
+        return requestBefore
     }
 
     // The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
@@ -588,13 +596,13 @@ class OnchainWalletService @Inject constructor(
         return floors.requiredGap?.takeIf { open.wallet.loadedAccounts().any(floors::isScanOwed) }
     }
 
-    // An open wallet has a record. One that is gone was lost with its floors and with what was scanned, and it is
-    // not written back as if nothing had been in it.
+    // An open wallet has a record. One that is gone was lost with what was scanned, and it is not written back as if
+    // nothing had been in it. It gets back the floors this session knows.
     private suspend fun record(open: OpenedWallet): OnchainWalletFloors =
-        floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors()
+        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors())
 
     private suspend fun updateRecord(open: OpenedWallet, transform: (OnchainWalletFloors) -> OnchainWalletFloors) {
-        floorStore.update(open.walletIndex) { transform(it ?: lostOnchainWalletFloors()) }
+        floorStore.update(open.walletIndex) { open.known(transform(open.known(it ?: lostOnchainWalletFloors()))) }
     }
 
     private suspend fun openStore(request: OpenRequest, onHandle: (OnchainWalletInterface) -> Unit): OpenedStore {
@@ -631,7 +639,10 @@ class OnchainWalletService @Inject constructor(
                     if (accounts.isEmpty() || !error.mayComeFromAnAccount()) throw error
                     // The error does not say which account it is about, so the wallet opens without the watch-only
                     // ones and they are loaded one by one after it, which names the ones that fail
-                    Logger.warn("Failed to open with watch-only accounts, opening without them", error, context = TAG)
+                    Logger.warn(
+                        "Failed to open with watch-only accounts, opening without them: ${redacted(error)}",
+                        context = TAG,
+                    )
                     accounts = emptyList()
                 }
             }
@@ -660,7 +671,10 @@ class OnchainWalletService @Inject constructor(
         // The loss is written before the store goes, so it is known however far the rest gets. A failure to write
         // it leaves the store where it is.
         floorStore.update(request.walletIndex) { (it ?: OnchainWalletFloors()).withLostStore() }
-        Logger.error("Deleting corrupt on-chain store '${request.walletIndex}': ${error.reason}", context = TAG)
+        Logger.error(
+            "Deleting corrupt on-chain store '${request.walletIndex}': ${redacted(error.reason)}",
+            context = TAG,
+        )
         core.deleteStore(request.storagePath)
     }
 
@@ -723,7 +737,9 @@ class OnchainWalletService @Inject constructor(
         return runSuspendCatching {
             revealTo(open.wallet, account, floor)
             open.belowFloor -= account
-        }.onFailure { Logger.error("Failed to reveal an on-chain account to its floor", it, context = TAG) }
+        }.onFailure {
+            Logger.error("Failed to reveal an on-chain account to its floor: ${redacted(it)}", context = TAG)
+        }
     }
 
     private suspend fun revealTo(wallet: OnchainWalletInterface, account: OnchainAccount, index: UInt) {
@@ -752,7 +768,7 @@ class OnchainWalletService @Inject constructor(
     private suspend fun stopHandle(wallet: OnchainWalletInterface): Result<Unit> =
         runSuspendCatching { wallet.stop() }.onFailure {
             unstopped += wallet
-            Logger.error("Failed to stop on-chain wallet", it, context = TAG)
+            Logger.error("Failed to stop on-chain wallet: ${redacted(it)}", context = TAG)
         }
 
     private suspend fun stopUnstopped() {
@@ -776,6 +792,16 @@ class OnchainWalletService @Inject constructor(
             listOnchainWalletAccounts().map { OnchainAccount(it.addressType.toBitkitAddressType(), it.accountIndex) }
 }
 
+private val KEY_SHAPED = Regex("[A-Za-z]p(ub|rv)[1-9A-HJ-NP-Za-km-z]{20,}")
+
+/**
+ * An error as it goes to the log. bitkit-core's errors carry no key today, but their text comes from the libraries
+ * below it, so anything shaped like an extended key is cut out.
+ */
+internal fun redacted(error: Throwable): String = redacted(error.toString())
+
+internal fun redacted(text: String): String = text.replace(KEY_SHAPED, "<key>")
+
 private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
     val changes = mutableMapOf<OnchainAccount, Int>()
@@ -789,7 +815,16 @@ private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: 
 
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()
+
+    private var floors = emptyMap<String, UInt>()
+
+    /** [record] with the floors this session saw, which it then remembers. Floors only rise. */
+    @Synchronized
+    fun known(record: OnchainWalletFloors): OnchainWalletFloors =
+        record.withFloors(floors).also { floors = it.floors }
 }
+
+private class RequestBefore(val gap: UInt?)
 
 private class OpenedStore(
     val wallet: OnchainWalletInterface,

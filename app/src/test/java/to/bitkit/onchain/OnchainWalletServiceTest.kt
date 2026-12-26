@@ -1069,6 +1069,31 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the gap asked for an open that died survives a later open that fails`() = test {
+        givenFloors(floors = OnchainWalletFloors(requestedGap = 200u))
+        val failing = wallet()
+        whenever(failing.exportOnchainWalletAccountXpub(any(), any())).thenAnswer { throw IllegalStateException("no") }
+        stubOpen(failing, wallet())
+        assertFailsWith<IllegalStateException> { sut.open(0, requiredGap = 300u) }
+        assertEquals(200u, floors()?.requestedGap)
+
+        val result = sut.open(0, null)
+
+        assertEquals(OnchainWalletOpenResult(owedScanStopGap = 200u), result)
+        assertNull(floors()?.requestedGap)
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
+    }
+
+    @Test
+    fun `an error goes to the log without text shaped like an extended key`() {
+        val key = "A".repeat(40)
+
+        assertEquals("bad <key> and <key>", redacted("bad tpub$key and xprv$key"))
+        assertEquals("java.lang.IllegalStateException: <key>", redacted(IllegalStateException("zpub$key")))
+        assertEquals("public key of the hub", redacted("public key of the hub"))
+    }
+
+    @Test
     fun `the gap asked for an open that died is applied at the next open`() = test {
         givenFloors(floors = OnchainWalletFloors(requestedGap = 200u))
         stubOpen(wallet())
@@ -1332,6 +1357,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sut.sync()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
+        // The floors this session knew are back in the record
+        assertEquals(5u, floors()?.floorOf(SEGWIT))
         assertEquals("bcrt1q0", sut.newAddress().address)
         assertEquals(false, floors()?.isComplete)
     }

@@ -37,7 +37,7 @@ private object OnchainRevealFloorFile {
             serializer = OnchainRevealFloorSerializer,
             // A file that cannot be read starts again, marked: every wallet without a record in it lost one
             corruptionHandler = ReplaceFileCorruptionHandler {
-                Logger.error("Replaced unreadable reveal floors", it, context = TAG)
+                Logger.error("Replaced unreadable reveal floors: ${redacted(it)}", context = TAG)
                 OnchainRevealFloorData(wasUnreadable = true)
             },
             // In the no-backup directory, like the wallet store: Android copies other app files to a new phone
@@ -135,6 +135,12 @@ data class OnchainWalletFloors(
     /** What is left of this record once its store is lost: no account was scanned, and the widest gap is required. */
     fun withLostStore(): OnchainWalletFloors =
         copy(isStoreCreated = true, scanned = emptySet()).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
+
+    /** With each of [known] that is higher than the floor here. */
+    fun withFloors(known: Map<String, UInt>): OnchainWalletFloors {
+        val higher = known.filter { (key, index) -> (floors[key] ?: 0u) < index || key !in floors }
+        return if (higher.isEmpty()) this else copy(floors = floors + higher)
+    }
 
     /** A floor never goes down. */
     fun raise(account: OnchainAccount, index: UInt): OnchainWalletFloors {
