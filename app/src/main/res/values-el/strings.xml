@@ -1445,7 +1445,7 @@
     <string name="wallet__payment_request_requested_amount">Ζητούμενο ποσό</string>
     <string name="wallet__payment_request_send">Αποστολή αιτήματος πληρωμής</string>
     <string name="wallet__payment_request_send_request">Αποστολή αιτήματος</string>
-    <string name="wallet__payment_request_sending">Σε αναμονή για παράδοση</string>
+    <string name="wallet__payment_request_sending">Αποστολή αιτήματος</string>
     <string name="wallet__payment_request_sent_description">Έστειλες αίτημα πληρωμής</string>
     <string name="wallet__payment_request_sent_headline">Η πληρωμή &lt;accent&gt;ζητήθηκε&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Στάλθηκε</string>

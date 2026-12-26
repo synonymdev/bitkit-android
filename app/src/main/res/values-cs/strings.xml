@@ -1461,7 +1461,7 @@
     <string name="wallet__payment_request_requested_amount">Požadovaná částka</string>
     <string name="wallet__payment_request_send">Odeslat žádost o platbu</string>
     <string name="wallet__payment_request_send_request">Odeslat žádost</string>
-    <string name="wallet__payment_request_sending">Ve frontě k doručení</string>
+    <string name="wallet__payment_request_sending">Odesílání žádosti</string>
     <string name="wallet__payment_request_sent_description">Odeslali jste žádost o platbu</string>
     <string name="wallet__payment_request_sent_headline">Žádost o &lt;accent&gt;platbu odeslána&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Posláno</string>

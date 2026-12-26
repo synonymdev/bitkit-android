@@ -1462,7 +1462,7 @@
     <string name="wallet__payment_request_requested_amount">Valor solicitado</string>
     <string name="wallet__payment_request_send">Enviar Solicitação de Pagamento</string>
     <string name="wallet__payment_request_send_request">Enviar Solicitação</string>
-    <string name="wallet__payment_request_sending">Na fila para entrega</string>
+    <string name="wallet__payment_request_sending">Enviando solicitação</string>
     <string name="wallet__payment_request_sent_description">Você enviou uma solicitação de pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;Solicitado&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>

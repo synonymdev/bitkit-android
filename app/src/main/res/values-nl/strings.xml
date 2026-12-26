@@ -1458,7 +1458,7 @@
     <string name="wallet__payment_request_requested_amount">Gevraagd bedrag</string>
     <string name="wallet__payment_request_send">Betaalverzoek verzenden</string>
     <string name="wallet__payment_request_send_request">Verzoek verzenden</string>
-    <string name="wallet__payment_request_sending">In de wachtrij voor bezorging</string>
+    <string name="wallet__payment_request_sending">Verzoek verzenden</string>
     <string name="wallet__payment_request_sent_description">U hebt een betaalverzoek verzonden</string>
     <string name="wallet__payment_request_sent_headline">Betaling &lt;accent&gt;aangevraagd&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Verzonden</string>

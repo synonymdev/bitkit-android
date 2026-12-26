@@ -1219,7 +1219,7 @@
     <string name="wallet__payment_request_requested_amount">Montante pedido</string>
     <string name="wallet__payment_request_send">Enviar pedido de pagamento</string>
     <string name="wallet__payment_request_send_request">Enviar pedido</string>
-    <string name="wallet__payment_request_sending">Em fila para entrega</string>
+    <string name="wallet__payment_request_sending">A enviar pedido</string>
     <string name="wallet__payment_request_sent_description">Enviou um pedido de pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;pedido&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>

@@ -11,7 +11,7 @@
     <action>Verify From (testTag "PaymentRequestFrom") and For (testTag "PaymentRequestFor") are hidden in details, the recipient (testTag "ReviewContactRecipient") under Contact is the requester's contact, and the invoice note (testTag "PaymentRequestInvoiceNote") shows "Lunch last week"</action>
     <action>Close the confirmation without paying</action>
     <action>On the requester, send the payer contact a Payment Request for 5,000 sats with no note, and keep the Sent screen open</action>
-    <action>On the requester, verify the card's status moves from "Queued for delivery" to "Waiting for payment" once the request is delivered</action>
+    <action>On the requester, verify the card's status moves from "Sending request" to "Waiting for payment" once the request is delivered</action>
     <action>On the payer, verify the confirmation appears automatically with 5,000 sats, From shows the requester's contact name and For shows "Not specified"</action>
     <action>On the payer, wait for preparation to finish, swipe to pay (testTag "GRAB") and complete any PIN check</action>
     <action>On the requester, close any received-payment sheet covering the Sent screen, leaving it open underneath</action>
