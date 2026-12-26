@@ -97,6 +97,17 @@ class PaykitStoreBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a backup that is too much for the phone to read is no missing one, and nothing is written over it`() = test {
+        store("[".repeat(1_000_000).encodeToByteArray())
+
+        assertFailsWith<StackOverflowError> { sut.load(identity) }
+        assertFailsWith<StackOverflowError> { sut.loadOrRequireUpdate(identity) }
+        assertFailsWith<StackOverflowError> { sut.save(identity, copy(1uL)) }
+
+        assertEquals(0, writes)
+    }
+
+    @Test
     fun `a stored copy that can't be decrypted counts as none and is written over`() = test {
         whenever { client.getObject(PaykitStoreBackup.KEY) }
             .thenReturn(Result.failure(VssException.GetException("undecryptable")))

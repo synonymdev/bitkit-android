@@ -43,14 +43,30 @@ class PaykitStoreBackup private constructor(
         private const val VERSION = 2
         private const val APP_ID_BYTES = 16
 
-        /** What [stored] holds: nothing when there is none or it can't be read. */
+        // UTF-16 surrogates, which stand for a character only in pairs.
+        private val HALF_CHARACTERS = 0xD800..0xDFFF
+
+        /** What [stored] holds: nothing when there is none or it makes no sense. */
         fun decode(stored: ByteArray?): PaykitStoreBackup {
-            val root = runCatching { Json.parseToJsonElement(checkNotNull(stored).toText()) }.getOrNull() as? JsonObject
+            val root = stored?.let { nullIfMalformed { Json.parseToJsonElement(it.toText()) } } as? JsonObject
             // Read first, as a later version may keep its stores in another form.
             val version = (root?.get("version") as? JsonPrimitive)?.longOrNull
             val known = version?.takeIf { it in 1..VERSION }?.toInt()
-            val stores = (root?.get("stores") as? JsonObject)?.takeIf { known != null }
+            // Nobody can use a store that isn't all text, and with it nothing could be written any more.
+            val stores = (root?.get("stores") as? JsonObject)?.takeIf { known != null }?.filterValues(::isText)
             return PaykitStoreBackup(version != null && version > VERSION, known ?: VERSION, stores.orEmpty())
+        }
+
+        private fun isText(stored: JsonElement): Boolean {
+            val data = (stored as? JsonObject)?.get("data") as? JsonPrimitive ?: return true
+            return data.content.codePoints().noneMatch { it in HALF_CHARACTERS }
+        }
+
+        // Only what malformed input throws tells that there is nothing to read. After any other failure, as a lack of
+        // memory, the backup can still be a good one.
+        private inline fun <T> nullIfMalformed(read: () -> T): T? = runCatching(read).getOrElse {
+            if (it !is IllegalArgumentException && it !is CharacterCodingException) throw it
+            null
         }
 
         // What isn't UTF-8 fails, as it would come back changed otherwise.
@@ -65,13 +81,13 @@ class PaykitStoreBackup private constructor(
     @Serializable
     private class Entry(val appId: String, val generation: ULong, val sequence: ULong, val data: String)
 
-    /** The copy of [identity]'s store, or null when there is none this version can read. */
+    /** The copy of [identity]'s store, or null when there is none that makes sense. */
     fun copyOf(identity: ByteArray): PaykitStoreCopy? {
         val stored = stores[identity.toHex()] ?: return null
-        return runCatching {
+        return nullIfMalformed {
             val entry = Json.decodeFromJsonElement<Entry>(stored)
             PaykitStoreCopy(entry.appId.fromHex(), entry.generation, entry.sequence, entry.data.toBytes())
-        }.getOrNull()?.takeIf { it.appId.size == APP_ID_BYTES }
+        }?.takeIf { it.appId.size == APP_ID_BYTES }
     }
 
     /** Whether the stored copy of [identity]'s store is of the same app as [copy], from later in its feed. */
@@ -104,6 +120,6 @@ class PaykitStoreBackup private constructor(
         return PaykitStoreBackup(isFromLaterVersion, version, stores - identity.toHex())
     }
 
-    /** Fails when another identity's store isn't text. */
+    /** Fails for anything that isn't text, which would come back changed. */
     fun encode(createdAtMs: Long): ByteArray = Json.encodeToString(Stored(version, createdAtMs, stores)).toBytes()
 }

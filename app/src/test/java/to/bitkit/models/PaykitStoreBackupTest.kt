@@ -103,10 +103,13 @@ class PaykitStoreBackupTest {
     }
 
     @Test
-    fun `another identity's store that isn't text is never written changed`() {
-        val broken = decode(shared.replace("é", "\\ud800")).with(other, copy(1uL, 1uL))
+    fun `another identity's store that isn't all text is left out, and this one's is written`() {
+        val backup = decode(shared.replace("é", "\\ud800")).with(other, copy(1uL, 1uL))
 
-        assertFailsWith<CharacterCodingException> { broken.encode(createdAtMs = 1) }
+        val written = PaykitStoreBackup.decode(backup.encode(createdAtMs = 1))
+
+        assertContentEquals(copy(1uL, 1uL).data, assertNotNull(written.copyOf(other)).data)
+        assertNull(written.copyOf(identity))
     }
 
     @Test

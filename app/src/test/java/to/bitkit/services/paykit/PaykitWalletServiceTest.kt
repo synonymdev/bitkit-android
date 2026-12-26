@@ -4039,6 +4039,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val broken = VssItem(PaykitStoreBackup.KEY, "no json".encodeToByteArray(), 1)
             whenever { client.getObject(PaykitStoreBackup.KEY) }.thenReturn(Result.success(broken))
             val brokenStore = PaykitStoreBackupStore(client, Clock.System)
+            var copiesRead = 0
             val copies = listOf<suspend (ByteArray) -> PaykitStoreCopy?>(
                 { null },
                 { OWN_COPY },
@@ -4047,7 +4048,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             for (copy in copies) {
                 installUnreadable()
                 clearInvocations(requests)
-                whenever(storeBackupStore.loadOrRequireUpdate(any())).doSuspendableAnswer { copy(it.getArgument(0)) }
+                whenever(storeBackupStore.loadOrRequireUpdate(any())).doSuspendableAnswer {
+                    copy(it.getArgument(0)).also { copiesRead++ }
+                }
                 whenever(storeBackups.isOwn(OWN_COPY)).thenReturn(true)
                 val service = createSut(StandardTestDispatcher(testScheduler))
                 val enrolled = openWallet()
@@ -4069,6 +4072,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verify(requests).onAppRemoved("0102", wallet = null, endsSent = false)
                 verify(store, never()).delete()
             }
+            assertEquals(copies.size, copiesRead)
+            verifyBlocking(client) { getObject(PaykitStoreBackup.KEY) }
         }
 
     @Test
