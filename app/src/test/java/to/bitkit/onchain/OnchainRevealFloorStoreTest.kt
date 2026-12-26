@@ -7,6 +7,8 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -88,27 +90,17 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         assertEquals(50u, scanned.requiredGap)
 
         assertTrue(scanned.unscanned(SEGWIT).isScanOwed(SEGWIT))
-        val lost = scanned.withLostStore(1_000u)
+        val lost = scanned.withLostStore()
         assertTrue(lost.isScanOwed(SEGWIT))
         assertEquals(1_000u, lost.requiredGap)
         assertTrue(lost.isStoreCreated)
         assertEquals(
             OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u, isComplete = false),
-            lostOnchainWalletFloors(1_000u),
+            lostOnchainWalletFloors(),
         )
         assertTrue(scanned.requireGap(1_000u).scanned(50u, listOf(TAPROOT)).isScanOwed(TAPROOT))
         assertTrue(scanned.requireGap(1_000u).isScanOwed(SEGWIT))
         assertFalse(scanned.requireGap(50u).isScanOwed(SEGWIT))
-    }
-
-    @Test
-    fun `a record shows whether its wallet had a store`() = test {
-        assertFalse(OnchainWalletFloors().hadStore)
-        assertFalse(OnchainWalletFloors(requestedGap = 200u).hadStore)
-        assertTrue(OnchainWalletFloors(isStoreCreated = true).hadStore)
-        assertTrue(OnchainWalletFloors(walletTag = "tag").hadStore)
-        assertTrue(OnchainWalletFloors().raise(SEGWIT, 0u).hadStore)
-        assertTrue(OnchainWalletFloors(isComplete = false).hadStore)
     }
 
     @Test
@@ -143,10 +135,43 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
 
     @Test
     fun `a file that cannot be read is reported as corrupt and not read as empty`() = test {
-        listOf("", "{", "[]", """{"wallets":{"0":{"floors":{"nativeSegwit:0":-1}}}}""").forEach { content ->
+        listOf("", "{", "[]", "null").forEach { content ->
             assertFailsWith<CorruptionException>(content) {
                 OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
             }
         }
+        assertFailsWith<CorruptionException> {
+            OnchainRevealFloorSerializer.readFrom(
+                object : InputStream() {
+                    override fun read(): Int = throw IOException("disk")
+                }
+            )
+        }
     }
+
+    @Test
+    fun `a record that cannot be read is a lost one and leaves the other wallets their records`() = test {
+        val content = """{"wallets":{"0":{"floors":{"nativeSegwit:0":-1}},"1":{"floors":{"nativeSegwit:0":4}}}}"""
+
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
+
+        assertEquals(lostOnchainWalletFloors(), read.wallets["0"])
+        assertEquals(OnchainWalletFloors().raise(SEGWIT, 4u), read.wallets["1"])
+        assertFalse(read.wasUnreadable)
+    }
+
+    @Test
+    fun `in a file that was unreadable every wallet without a record lost one, until it is written or wiped`() =
+        test {
+            val unreadable = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData(wasUnreadable = true)))
+
+            assertEquals(lostOnchainWalletFloors(), unreadable.load(0))
+            assertEquals(lostOnchainWalletFloors(), unreadable.load(7))
+            assertEquals(lostOnchainWalletFloors().raise(SEGWIT, 3u), unreadable.update(0) { it?.raise(SEGWIT, 3u) })
+
+            assertNull(unreadable.update(7) { null })
+            assertEquals(OnchainWalletFloors(), unreadable.load(7))
+            assertEquals(lostOnchainWalletFloors().raise(SEGWIT, 3u), unreadable.load(0))
+            assertEquals(lostOnchainWalletFloors(), unreadable.load(1))
+        }
 }

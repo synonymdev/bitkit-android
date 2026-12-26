@@ -18,6 +18,7 @@ import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -1501,20 +1502,186 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `any trace of a store in the record makes a missing store a lost one`() = test {
-        listOf(
-            OnchainWalletFloors().raise(SEGWIT, 0u),
-            OnchainWalletFloors(isComplete = false),
-        ).forEach { trace ->
-            stores.clear()
-            givenFloors(floors = trace)
-            stubOpen(wallet())
-            sut = service()
+    fun `a floors file that was unreadable owes the widest scan also without a store, for every wallet`() = test {
+        floorData.updateData { OnchainRevealFloorData(wasUnreadable = true) }
+        stubOpen(wallet(), wallet())
 
+        assertEquals(OnchainWalletOpenResult(owedScanStopGap = WIDEST_STOP_GAP), sut.open(0, null))
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
+        assertEquals(OnchainWalletOpenResult(owedScanStopGap = WIDEST_STOP_GAP), sut.open(1, null))
+    }
+
+    @Test
+    fun `a wallet wiped in a floors file that was unreadable is a new wallet afterwards`() = test {
+        floorData.updateData { OnchainRevealFloorData(wasUnreadable = true) }
+        stubOpen(wallet())
+
+        sut.wipe(0)
+
+        assertEquals(OnchainWalletOpenResult(), sut.open(0, null))
+        assertEquals("bcrt1q0", sut.newAddress().address)
+    }
+
+    @Test
+    fun `a reveal by the caller at or below the floor changes nothing and owes nothing`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, requiredGap = 200u)
+        sut.revealReceiveAddresses(SEGWIT, 30u)
+        sut.sync()
+        assertNull(owedGap())
+
+        sut.revealReceiveAddresses(SEGWIT, 30u)
+        sut.revealReceiveAddresses(SEGWIT, 4u)
+
+        assertNull(owedGap())
+        assertEquals(30u, floors()?.floorOf(SEGWIT))
+        verify(wallet, times(1)).revealReceiveAddressesToAccount(any(), any(), any())
+        assertEquals("bcrt1q0", sut.newAddress().address)
+    }
+
+    @Test
+    fun `syncs that wait for an owed scan share its failure`() = test {
+        val wallet = wallet()
+        val scanning = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(wallet.fullScan(200u)).doSuspendableAnswer {
+            scanning.complete(Unit)
+            release.await()
+            throw OnchainWalletException.Timeout()
+        }
+        stubOpen(wallet)
+        sut.open(0, requiredGap = 200u)
+
+        val first = async { runCatching { sut.sync() } }
+        scanning.await()
+        val second = async { runCatching { sut.sync() } }
+        val third = async { runCatching { sut.sync() } }
+        release.complete(Unit)
+
+        listOf(first, second, third).forEach {
+            assertTrue(it.await().exceptionOrNull() is OnchainWalletException.Timeout)
+        }
+        verify(wallet, times(1)).fullScan(200u)
+        assertEquals(200u, owedGap())
+    }
+
+    @Test
+    fun `a sync that waited for an owed scan whose caller gave up runs the scan itself`() = test {
+        val wallet = wallet()
+        val scanning = CompletableDeferred<Unit>()
+        var scans = 0
+        whenever(wallet.fullScan(200u)).doSuspendableAnswer {
+            scans += 1
+            if (scans == 1) {
+                scanning.complete(Unit)
+                awaitCancellation()
+            }
+            fullScanResult()
+        }
+        stubOpen(wallet)
+        sut.open(0, requiredGap = 200u)
+
+        val first = launch { sut.sync() }
+        scanning.await()
+        val second = async { sut.sync() }
+        first.cancel()
+        second.await()
+
+        assertEquals(2, scans)
+        assertNull(owedGap())
+    }
+
+    @Test
+    fun `a type loaded while the scan waits for its turn is not credited with that scan`() =
+        test {
+            givenUsedWallet()
+            givenFloors(floors = OnchainWalletFloors(isStoreCreated = true).raise(SEGWIT, 7u).raise(TAPROOT, 200u))
+            val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+            val wallet = wallet()
+            var taprootRevealed = false
+            var revealedWhenPlanned: Boolean? = null
+            val scanning = CompletableDeferred<Unit>()
+            val loaded = CompletableDeferred<Unit>()
+            val planned = CompletableDeferred<Unit>()
+            whenever(wallet.listMonitoredAddressTypes()).thenAnswer {
+                if (loaded.isCompleted) both else listOf(OnchainAddressType.NATIVE_SEGWIT)
+            }
+            whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)).thenAnswer {
+                taprootRevealed = true
+                Unit
+            }
+            whenever(wallet.addAddressTypeToMonitor(OnchainAddressType.TAPROOT)).doSuspendableAnswer {
+                loaded.complete(Unit)
+                planned.await()
+            }
+            whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
+                scanning.complete(Unit)
+                // The sync gate of bitkit-core, held by another sync until the type is loaded
+                loaded.await()
+                // bitkit-core takes its plan here
+                revealedWhenPlanned = taprootRevealed
+                planned.complete(Unit)
+                fullScanResult(both.map { OnchainWalletAccount(it, 0u) })
+            }
+            stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
             sut.open(0, null)
 
-            assertEquals(WIDEST_STOP_GAP, floorStore.load(0)?.requiredGap, "$trace")
+            val sync = async { sut.sync() }
+            scanning.await()
+            sut.addMonitoredAddressType(AddressType.P2TR)
+            sync.await()
+
+            assertEquals(false, revealedWhenPlanned)
+            assertTrue(taprootRevealed)
+            assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
+            assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         }
+
+    @Test
+    fun `a sync reveals an account to its floor again so that one scan pays for it`() = test {
+        givenUsedWallet()
+        val wallet = wallet()
+        whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 7u))
+            .thenAnswer { throw OnchainWalletException.Persistence("disk") }
+            .thenReturn(Unit)
+        stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
+        sut.open(0, null)
+
+        sut.sync()
+        sut.sync()
+
+        verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
+        assertNull(owedGap(SEGWIT))
+    }
+
+    @Test
+    fun `a reveal by a caller that gave up stops between two steps`() = test {
+        val wallet = wallet()
+        var revealed = 0u
+        val stepping = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(wallet.revealReceiveAddressesToAccount(any(), any(), any())).doSuspendableAnswer {
+            val index = it.getArgument<Any>(2).toString().toUInt()
+            val limit = revealed + 9_999u
+            if (index > limit) throw OnchainWalletException.RevealLimitExceeded(limit)
+            if (!stepping.isCompleted) {
+                stepping.complete(Unit)
+                release.await()
+            }
+            revealed = maxOf(revealed, index)
+        }
+        stubOpen(wallet)
+        sut.open(0, null)
+
+        val reveal = launch { sut.revealReceiveAddresses(SEGWIT, 50_000u) }
+        stepping.await()
+        reveal.cancel()
+        release.complete(Unit)
+        reveal.join()
+
+        assertTrue(revealed < 50_000u, "revealed up to '$revealed' for a caller that was cancelled at the first step")
+        assertNull(floors()?.floorOf(SEGWIT))
     }
 
     @Test

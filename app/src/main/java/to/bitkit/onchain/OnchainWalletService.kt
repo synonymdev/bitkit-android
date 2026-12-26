@@ -18,6 +18,7 @@ import com.synonym.bitkitcore.OnchainWalletUtxo
 import com.synonym.bitkitcore.onchainGetAddressInfo
 import com.synonym.bitkitcore.onchainWalletDeleteStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -176,7 +177,7 @@ class OnchainWalletService @Inject constructor(
          * The widest scan bitkit-core runs, required after every loss: of the store, which knew payments above the
          * floors because a sync reveals in the store alone, or of the record with the floors.
          */
-        private const val WIDEST_STOP_GAP = 1_000u
+        private const val WIDEST_STOP_GAP = ONCHAIN_RECOVERY_STOP_GAP
 
         private const val WALLET_TAG_BYTES = 16
 
@@ -199,7 +200,7 @@ class OnchainWalletService @Inject constructor(
     private var opened: OpenedWallet? = null
 
     // Two syncs that both find a scan owed run one scan: the second waits and finds it paid
-    private val owedScan = Mutex()
+    private val owedScanTurn = Mutex()
 
     // Guarded by storeTurn
     private val unstopped = mutableListOf<OnchainWalletInterface>()
@@ -250,11 +251,31 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
         open.wallet.sync()
-        if (owedScanStopGap(open) == null) return
-        owedScan.withLock {
-            val stopGap = owedScanStopGap(open) ?: return
-            scan(open, stopGap)
+        var isSettled = false
+        while (!isSettled) isSettled = payOwedScan(open)
+    }
+
+    // Callers that find a scan owed at the same time share one scan and its result, also when it fails. False when
+    // the caller that ran it gave up, so that this one has to look again.
+    private suspend fun payOwedScan(open: OpenedWallet): Boolean {
+        val stopGap = owedScanStopGap(open) ?: return true
+        var isMine = false
+        val shared = owedScanTurn.withLock {
+            open.owedScan ?: CompletableDeferred<Result<Unit>?>().also {
+                open.owedScan = it
+                isMine = true
+            }
         }
+        if (!isMine) return shared.await()?.getOrThrow() != null
+        var result: Result<Unit>? = null
+        try {
+            result = runSuspendCatching { scan(open, stopGap) }
+        } finally {
+            withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
+            shared.complete(result)
+        }
+        result.getOrThrow()
+        return true
     }
 
     /**
@@ -354,15 +375,20 @@ class OnchainWalletService @Inject constructor(
     override suspend fun revealReceiveAddresses(account: OnchainAccount, toIndex: UInt): Unit = storeTurn.withLock {
         val open = requireOpen()
         if (toIndex > MAX_REVEAL_INDEX) throw OnchainRevealLimitError()
-        withContext(NonCancellable) {
-            // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A
-            // scan that runs now does not count for the account either, see scan.
-            open.reveals[account] = (open.reveals[account] ?: 0) + 1
-            updateRecord(open) { it.unscanned(account) }
-            // The wallet before the floor, so that an index it refuses becomes no floor
-            revealTo(open.wallet, account, toIndex)
-            updateRecord(open) { it.raise(account, toIndex) }
+        val floor = record(open).floorOf(account)
+        if (floor != null && toIndex <= floor) {
+            // Nothing new counts as handed out, so nothing is owed. The store is at its floor, or is brought there.
+            if (account in open.belowFloor) revealToFloor(open, account).getOrThrow()
+            return@withLock
         }
+        // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
+        // that runs now does not count for the account either, see scan.
+        open.changed(account)
+        updateRecord(open) { it.unscanned(account) }
+        // The wallet before the floor, so that an index it refuses becomes no floor
+        revealTo(open.wallet, account, toIndex)
+        // Once the store has revealed the addresses, their floor is written whatever happens to the caller
+        withContext(NonCancellable) { updateRecord(open) { it.raise(account, toIndex) } }
     }
 
     override suspend fun monitoredAddressTypes(): List<AddressType> =
@@ -523,16 +549,16 @@ class OnchainWalletService @Inject constructor(
             val marked = when {
                 // The store is there and its record is not: the floors file was lost, and with it what was scanned.
                 // The floors start again from nothing.
-                storeExists && (floors == null || !floors.isStoreCreated && !floors.isComplete) -> {
+                storeExists && floors == null -> {
                     Logger.error("Found on-chain store '${request.walletIndex}' without its floors", context = TAG)
-                    lostOnchainWalletFloors(WIDEST_STOP_GAP)
+                    lostOnchainWalletFloors()
                 }
 
                 // A store left a trace in the record and is gone or empty, with or without floors: a sync reveals in
                 // the store alone. bitkit-core would open a new one without a word.
-                floors != null && floors.hadStore && !storeExists -> {
+                floors != null && floors.isStoreCreated && !storeExists -> {
                     Logger.error("Lost on-chain store '${request.walletIndex}'", context = TAG)
-                    floors.withLostStore(WIDEST_STOP_GAP)
+                    floors.withLostStore()
                 }
 
                 // A record before the first store: a store found with it later is new, not one whose floors were lost
@@ -565,10 +591,10 @@ class OnchainWalletService @Inject constructor(
     // An open wallet has a record. One that is gone was lost with its floors and with what was scanned, and it is
     // not written back as if nothing had been in it.
     private suspend fun record(open: OpenedWallet): OnchainWalletFloors =
-        floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors(WIDEST_STOP_GAP)
+        floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors()
 
     private suspend fun updateRecord(open: OpenedWallet, transform: (OnchainWalletFloors) -> OnchainWalletFloors) {
-        floorStore.update(open.walletIndex) { transform(it ?: lostOnchainWalletFloors(WIDEST_STOP_GAP)) }
+        floorStore.update(open.walletIndex) { transform(it ?: lostOnchainWalletFloors()) }
     }
 
     private suspend fun openStore(request: OpenRequest, onHandle: (OnchainWalletInterface) -> Unit): OpenedStore {
@@ -633,7 +659,7 @@ class OnchainWalletService @Inject constructor(
     private suspend fun deleteCorruptStore(request: OpenRequest, error: OnchainWalletException.StoreCorrupt) {
         // The loss is written before the store goes, so it is known however far the rest gets. A failure to write
         // it leaves the store where it is.
-        floorStore.update(request.walletIndex) { (it ?: OnchainWalletFloors()).withLostStore(WIDEST_STOP_GAP) }
+        floorStore.update(request.walletIndex) { (it ?: OnchainWalletFloors()).withLostStore() }
         Logger.error("Deleting corrupt on-chain store '${request.walletIndex}': ${error.reason}", context = TAG)
         core.deleteStore(request.storagePath)
     }
@@ -652,17 +678,23 @@ class OnchainWalletService @Inject constructor(
         load: suspend (OnchainWalletInterface) -> Unit,
     ) = storeTurn.withLock {
         val open = requireOpen()
-        // An account that is loaded is revealed to its floor whatever happens to the caller
-        withContext(NonCancellable) {
-            load(open.wallet)
-            revealToFloor(open, account).getOrThrow()
-        }
+        // A scan that runs now may have planned the account as it was before, see scan
+        open.changed(account)
+        // Until the reveal below has worked, whatever happens to the caller in between
+        open.belowFloor += account
+        withContext(NonCancellable) { load(open.wallet) }
+        revealToFloor(open, account).getOrThrow()
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
-        // bitkit-core plans a scan's accounts when it starts. It returns none that was loaded after that, but a
-        // reveal by the caller after it, or a floor not reached before it, is not covered either.
-        val (revealsBefore, belowFloorBefore) = storeTurn.withLock { open.reveals.toMap() to open.belowFloor.toSet() }
+        // bitkit-core plans a scan's accounts some time after this point, once earlier syncs are through. An account
+        // that is loaded or revealed by the caller from here on, or that is below its floor now, may be in that plan
+        // as it was before, so the scan does not count for it.
+        val (changesBefore, belowFloorBefore) = storeTurn.withLock {
+            // An account whose reveal failed is tried again first, so that this scan can count for it
+            open.belowFloor.toList().forEach { revealToFloor(open, it) }
+            open.changes.toMap() to open.belowFloor.toSet()
+        }
         val result = open.wallet.fullScan(stopGap)
         withContext(NonCancellable) {
             storeTurn.withLock {
@@ -671,7 +703,7 @@ class OnchainWalletService @Inject constructor(
                 val covered = result.syncedAccounts
                     .filter { it.kind == OnchainSyncKind.FULL_SCAN }
                     .map { OnchainAccount(it.account.addressType.toBitkitAddressType(), it.account.accountIndex) }
-                    .filter { open.reveals[it] == revealsBefore[it] && it !in belowFloorBefore }
+                    .filter { open.changes[it] == changesBefore[it] && it !in belowFloorBefore }
                 updateRecord(open) { it.scanned(stopGap, covered) }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
@@ -682,7 +714,11 @@ class OnchainWalletService @Inject constructor(
     // below the one its store has, and a record could say "revealed" about a store that was replaced since.
     // Guarded by storeTurn.
     private suspend fun revealToFloor(open: OpenedWallet, account: OnchainAccount): Result<Unit> {
-        val floor = record(open).floorOf(account) ?: return Result.success(Unit)
+        val floor = record(open).floorOf(account)
+        if (floor == null) {
+            open.belowFloor -= account
+            return Result.success(Unit)
+        }
         open.belowFloor += account
         return runSuspendCatching {
             revealTo(open.wallet, account, floor)
@@ -741,8 +777,15 @@ class OnchainWalletService @Inject constructor(
 }
 
 private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: Int) {
-    /** How often the caller revealed addresses of an account. Guarded by the service's store turn. */
-    val reveals = mutableMapOf<OnchainAccount, Int>()
+    /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
+    val changes = mutableMapOf<OnchainAccount, Int>()
+
+    /** The owed scan that runs now, with its result for the callers that wait. Guarded by the owed scan turn. */
+    var owedScan: CompletableDeferred<Result<Unit>?>? = null
+
+    fun changed(account: OnchainAccount) {
+        changes[account] = (changes[account] ?: 0) + 1
+    }
 
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()

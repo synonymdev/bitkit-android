@@ -9,12 +9,16 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.di.json
 import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.toSettingsString
 import to.bitkit.utils.Logger
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import javax.inject.Inject
@@ -31,11 +35,10 @@ private object OnchainRevealFloorFile {
     fun store(context: Context): DataStore<OnchainRevealFloorData> = store ?: synchronized(this) {
         store ?: DataStoreFactory.create(
             serializer = OnchainRevealFloorSerializer,
-            // A file that cannot be read starts again empty. A wallet store found without its record then counts as
-            // a wallet whose floors were lost, see [OnchainWalletService].
+            // A file that cannot be read starts again, marked: every wallet without a record in it lost one
             corruptionHandler = ReplaceFileCorruptionHandler {
                 Logger.error("Replaced unreadable reveal floors", it, context = TAG)
-                OnchainRevealFloorData()
+                OnchainRevealFloorData(wasUnreadable = true)
             },
             // In the no-backup directory, like the wallet store: Android copies other app files to a new phone
             produceFile = { File(context.applicationContext.noBackupFilesDir, FILE_NAME) },
@@ -58,8 +61,11 @@ class OnchainRevealFloorStore internal constructor(
     @Inject
     constructor(@ApplicationContext context: Context) : this(OnchainRevealFloorFile.store(context))
 
-    /** The record of [walletIndex], or null when the app never opened that wallet or has wiped it. */
-    suspend fun load(walletIndex: Int): OnchainWalletFloors? = store.data.first().wallets[walletIndex.toString()]
+    /**
+     * The record of [walletIndex], or null when the app never opened that wallet or has wiped it. A record that could
+     * not be read comes back as [lostOnchainWalletFloors].
+     */
+    suspend fun load(walletIndex: Int): OnchainWalletFloors? = store.data.first().recordOf(walletIndex.toString())
 
     /** Replaces the record of [walletIndex] in one write and returns the new one. Null removes the record. */
     suspend fun update(
@@ -67,16 +73,38 @@ class OnchainRevealFloorStore internal constructor(
         transform: (OnchainWalletFloors?) -> OnchainWalletFloors?,
     ): OnchainWalletFloors? {
         val key = walletIndex.toString()
-        return store.updateData { data ->
-            val next = transform(data.wallets[key])
-            data.copy(wallets = if (next == null) data.wallets - key else data.wallets + (key to next))
-        }.wallets[key]
+        var updated: OnchainWalletFloors? = null
+        store.updateData { data ->
+            val next = transform(data.recordOf(key))
+            updated = next
+            when {
+                next != null -> data.copy(wallets = data.wallets + (key to next))
+                // In a file that was unreadable a missing record means a lost one, so a removed one stays, empty
+                data.wasUnreadable -> data.copy(wallets = data.wallets + (key to OnchainWalletFloors()))
+                else -> data.copy(wallets = data.wallets - key)
+            }
+        }
+        return updated
     }
 }
 
-/** Records by wallet index. */
+/**
+ * Records by wallet index.
+ *
+ * @property wasUnreadable The file could not be read once and started again. What it held is not known, so a wallet
+ * without a record in [wallets] lost one.
+ */
 @Serializable
-data class OnchainRevealFloorData(val wallets: Map<String, OnchainWalletFloors> = emptyMap())
+data class OnchainRevealFloorData(
+    val wallets: Map<String, OnchainWalletFloors> = emptyMap(),
+    val wasUnreadable: Boolean = false,
+) {
+    fun recordOf(key: String): OnchainWalletFloors? =
+        wallets[key] ?: if (wasUnreadable) lostOnchainWalletFloors() else null
+}
+
+/** The stop gap required after anything was lost: the widest scan bitkit-core runs. */
+const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
 
 /**
  * @property floors The highest receive index handed out per account, by address type and account index. An account
@@ -102,17 +130,11 @@ data class OnchainWalletFloors(
     val isComplete: Boolean = true,
     val walletTag: String? = null,
 ) {
-    /**
-     * Any trace of a store: one was created, or the record holds what only a wallet with a store writes. A record
-     * that was unreadable in part can lack [isStoreCreated].
-     */
-    val hadStore: Boolean get() = isStoreCreated || walletTag != null || floors.isNotEmpty() || !isComplete
-
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
-    /** What is left of this record once its store is lost: no account was scanned, and [stopGap] is required. */
-    fun withLostStore(stopGap: UInt): OnchainWalletFloors =
-        copy(isStoreCreated = true, scanned = emptySet()).requireGap(stopGap)
+    /** What is left of this record once its store is lost: no account was scanned, and the widest gap is required. */
+    fun withLostStore(): OnchainWalletFloors =
+        copy(isStoreCreated = true, scanned = emptySet()).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** A floor never goes down. */
     fun raise(account: OnchainAccount, index: UInt): OnchainWalletFloors {
@@ -145,8 +167,7 @@ data class OnchainWalletFloors(
 }
 
 /** The record of a store whose own record is gone: every floor is lost, and every account owes a scan. */
-fun lostOnchainWalletFloors(stopGap: UInt): OnchainWalletFloors =
-    OnchainWalletFloors(isComplete = false).withLostStore(stopGap)
+fun lostOnchainWalletFloors(): OnchainWalletFloors = OnchainWalletFloors(isComplete = false).withLostStore()
 
 private fun OnchainAccount.floorKey(): String {
     require(addressType in ALL_ADDRESS_TYPES) { "Unsupported address type '$addressType'" }
@@ -156,10 +177,21 @@ private fun OnchainAccount.floorKey(): String {
 internal object OnchainRevealFloorSerializer : Serializer<OnchainRevealFloorData> {
     override val defaultValue = OnchainRevealFloorData()
 
+    // One record that cannot be read does not take the records of the other wallets with it. A file that cannot be
+    // read at all, also for an I/O error, is reported as corrupt, so that it is replaced and marked.
     override suspend fun readFrom(input: InputStream): OnchainRevealFloorData = try {
-        json.decodeFromString(input.readBytes().decodeToString())
-    } catch (error: SerializationException) {
+        val file = json.parseToJsonElement(input.readBytes().decodeToString()).jsonObject
+        OnchainRevealFloorData(
+            wallets = file["wallets"]?.jsonObject.orEmpty().mapValues { (_, record) ->
+                runCatching { json.decodeFromJsonElement<OnchainWalletFloors>(record) }
+                    .getOrElse { lostOnchainWalletFloors() }
+            },
+            wasUnreadable = file["wasUnreadable"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    } catch (error: IllegalArgumentException) {
         throw CorruptionException("Failed to deserialize reveal floors", error)
+    } catch (error: IOException) {
+        throw CorruptionException("Failed to read reveal floors", error)
     }
 
     override suspend fun writeTo(t: OnchainRevealFloorData, output: OutputStream) {
