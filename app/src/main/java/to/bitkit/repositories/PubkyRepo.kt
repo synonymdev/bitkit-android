@@ -2692,7 +2692,19 @@ class PubkyRepo @Inject constructor(
 
         override fun requireCurrent(): Unit = this@PubkyRepo.requireCurrent(signIn)
 
-        override suspend fun secretKey(): String? = managedSecretKeyFor(publicKey).also { requireCurrent(signIn) }
+        override suspend fun secretKey(): String? {
+            val secretKey = managedSecretKeyFor(publicKey)
+            requireCurrent(signIn)
+            if (secretKey == null) checkRingSharesNoKey()
+            return secretKey
+        }
+
+        // Ring also gives no key while it can't be reached or can't read its own, which passes.
+        private suspend fun checkRingSharesNoKey() {
+            val pubky = SharedPubkyContract.ringPubky(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name))
+            if (pubky != publicKey.removePrefix(PUBKY_PREFIX)) return
+            check(pubky !in sharedPubkyClient.listRingIdentities().getOrThrow()) { "Ring credential unavailable" }
+        }
 
         override suspend fun deleted(): Set<String> {
             readStoredDeletedContacts(signIn)
