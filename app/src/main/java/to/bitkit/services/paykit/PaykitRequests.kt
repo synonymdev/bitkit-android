@@ -764,12 +764,13 @@ data class PaykitSentRequest(
     fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
         val isUnclear = isSendUnclear && other.requestHash != null
         val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.paidAtMs != null
-        // A receipt says what paid it.
-        val receipted = other.takeIf { receiptMsgId == null && it.receiptMsgId != null } ?: this
+        // It says that the request is paid, and what paid it. Paykit's record may not be on this phone to say so.
+        val hasNewReceipt = receiptMsgId == null && other.receiptMsgId != null
+        val receipted = if (hasNewReceipt) other else this
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
             status = when {
-                isPaidUnknown -> Status.PAID
+                isPaidUnknown || hasNewReceipt -> Status.PAID
                 isUnclear && status == Status.SENDING -> other.status
                 // Paykit's record doesn't tell that the payer never got it.
                 status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
@@ -880,11 +881,12 @@ object PaykitPaymentReference {
     private const val GENERATED_LENGTH = 8
     private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
 
-    fun of(note: String, orderId: String): String = when {
-        note.isEmpty() -> GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
-        generated.matches(note) -> "$note "
-        else -> note
+    fun of(note: String, orderId: String): String = carried(note).ifEmpty {
+        GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
     }
+
+    /** [note] as the reference carries it, and so as Paykit's record gives it back. */
+    fun carried(note: String): String = if (generated.matches(note)) "$note " else note
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
 }

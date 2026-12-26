@@ -2102,14 +2102,22 @@ class PaykitWalletRequests internal constructor(
         // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
         val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
             // Or this phone doesn't know that it went out.
-            ?: orders.filter { hash != null && it.isSendUnclear && it.hasTermsOf(backedUp) }.singleOrNull()
-        // One transfer shows with one request only.
-        val usdt = backedUp.usdtReceived?.takeUnless { usdt ->
-            orders.any { it !== order && it.usdtReceived?.transfer == usdt.transfer }
+            ?: orders.filter { hash != null && it.isSendUnclear && it.hasCarriedTermsOf(backedUp) }.singleOrNull()
+        // One transfer shows with one request only: the one it was credited to.
+        val holders = orders.filter {
+            it !== order && it.usdtReceived != null && it.usdtReceived.transfer == backedUp.usdtReceived?.transfer
         }
-        val copy = backedUp.copy(usdtReceived = usdt)
-        return if (order == null) orders + copy else orders.map { if (it === order) it.filledFrom(copy) else it }
+        val isHeld = holders.any { backedUp.receiptMsgId == null || it.receiptMsgId != null }
+        val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
+        val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
+        return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
     }
+
+    // The other phone can have listed it from Paykit's record, which has the note as it was carried.
+    private fun PaykitSentRequest.hasCarriedTermsOf(other: PaykitSentRequest): Boolean =
+        usdtUnits == other.usdtUnits &&
+            copy(note = PaykitPaymentReference.carried(note))
+                .hasTermsOf(other.copy(note = PaykitPaymentReference.carried(other.note)))
 
     private fun backedUp(
         orders: List<PaykitSentRequest>,
