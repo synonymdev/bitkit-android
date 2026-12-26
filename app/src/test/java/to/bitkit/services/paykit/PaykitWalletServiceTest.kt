@@ -1130,31 +1130,52 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the contact of a received usdt payment is kept for the payee, also once another profile is signed in`() =
-        test {
-            whenever(requests.journal).thenReturn(mock())
-            whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
-            val usdt = mock<PaykitUsdtLiveRail>()
-            whenever(usdt.ownAddress()).thenReturn("0xown")
-            whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
-            val file = PaykitJsonFile(File(folder.root, "contacts.json"), PaykitUsdtContacts.serializer) { emptyMap() }
-            val contacts = PaykitUsdtContacts(file, identity = { CAROL })
-            val service = createSut(testDispatcher, usdtRail = usdt, usdtContacts = contacts)
-            val proof = MethodProof(
-                BOB_BYTES,
-                ALICE_BYTES,
-                PaykitUsdtProfile.IDENTIFIER,
-                null,
-                PaykitUsdtProfile.amount(1uL),
-                PaidFor.UNREQUESTED,
-                "attempt",
-                PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
-            )
+    fun `the contact of a received usdt payment is kept for the profile paid, also while the wallet closes`() = test {
+        val kept = contactsOnceChecked { it.shutdown() }
 
-            assertEquals(9_000uL, service.paymentMethod().verify(proof))
+        assertEquals(mapOf(ALICE_BYTES.toHex() to mapOf("0xab:17" to BOB)), kept)
+    }
 
-            assertEquals(mapOf(ALICE_BYTES.toHex() to mapOf("0xab:17" to BOB)), contacts.backup())
+    @Test
+    fun `no contact of a received usdt payment is kept once the profile paid left the phone`() = test {
+        for (next in listOf(null, CAROL)) {
+            var enrolled: String? = ALICE
+
+            val kept = contactsOnceChecked({ enrolled }) { enrolled = next }
+
+            assertEquals(emptyMap(), kept, "$next")
         }
+    }
+
+    /** The contacts kept after Bob's payment to Alice was checked. [meanwhile] runs before the server answers. */
+    private suspend fun contactsOnceChecked(
+        enrolled: () -> String? = { ALICE },
+        meanwhile: suspend (PaykitWalletService) -> Unit,
+    ): Map<String, Map<String, String>> {
+        whenever(requests.journal).thenReturn(mock())
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
+        val usdt = mock<PaykitUsdtLiveRail>()
+        val file = PaykitJsonFile(folder.newFile().apply { delete() }, PaykitUsdtContacts.serializer) { emptyMap() }
+        val contacts = PaykitUsdtContacts(file, enrolled)
+        val service = createSut(testDispatcher, usdtRail = usdt, usdtContacts = contacts)
+        whenever(usdt.ownAddress()).thenReturn("0xown")
+        whenever(usdt.verify(any(), any(), any())).doSuspendableAnswer {
+            meanwhile(service)
+            PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L)
+        }
+        val proof = MethodProof(
+            BOB_BYTES,
+            ALICE_BYTES,
+            PaykitUsdtProfile.IDENTIFIER,
+            null,
+            PaykitUsdtProfile.amount(1uL),
+            PaidFor.UNREQUESTED,
+            "attempt",
+            PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
+        )
+        assertEquals(9_000uL, service.paymentMethod().verify(proof))
+        return contacts.backup()
+    }
 
     /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
     private suspend fun stubInvoice(): PaykitMethodJournal {

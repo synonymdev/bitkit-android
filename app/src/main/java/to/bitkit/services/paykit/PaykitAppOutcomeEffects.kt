@@ -348,11 +348,12 @@ class PaykitUsdtContacts internal constructor(
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
 
     /**
-     * Keeps [publicKey] for a transfer of [owner], by default the identity signed in. Throws without one, as nothing
-     * says then whose transfer it is.
+     * Keeps [publicKey] for a transfer of the identity enrolled here. Throws without one, as nothing says then whose
+     * transfer it is, and when that is not [owner], who can have left this phone while the transfer was looked up.
      */
-    fun set(transferId: String, publicKey: String, owner: String? = identity()) {
-        val key = owner?.let(::hex) ?: throw PaykitWalletClosedError()
+    fun set(transferId: String, publicKey: String, owner: ByteArray? = null) {
+        val key = identity()?.let(::hex)?.takeIf { owner == null || it == owner.toHex() }
+            ?: throw PaykitWalletClosedError()
         change { it + (key to (it[key].orEmpty() + (transferId to publicKey))) }
     }
 
