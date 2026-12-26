@@ -6380,7 +6380,7 @@ class AppViewModel @Inject constructor(
         }
 
         // An invoice is paid at its own amount, so one that asks for another than the review showed is refused.
-        if (_sendUiState.value.run { fixedLightningAmount != null && fixedLightningAmount != amount }) {
+        if (_sendUiState.value.run { fixedLightningAmount?.let { it != amount } == true || isRefusedByLnurl() }) {
             toastPaykitRefusal(PaykitRefusal.CHANGED)
             return
         }
@@ -6411,9 +6411,8 @@ class AppViewModel @Inject constructor(
         val amount = _sendUiState.value.amount
 
         val lnurl = _sendUiState.value.lnurl
-        val isLnurlPay = lnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING
 
-        if (isLnurlPay) {
+        if (_sendUiState.value.paysLnurl && lnurl is LnurlParams.LnurlPay) {
             val amountMsats = lnurl.data.callbackAmountMsats(amount)
             lightningRepo.fetchLnurlInvoice(
                 data = lnurl.data,
@@ -6453,6 +6452,13 @@ class AppViewModel @Inject constructor(
                 session,
             )
         }
+    }
+
+    /** Whether the LNURL to be paid doesn't accept the amount. A fixed one accepts only its own, in whole sats. */
+    private fun SendUiState.isRefusedByLnurl(): Boolean {
+        val pay = (lnurl as? LnurlParams.LnurlPay)?.data?.takeIf { paysLnurl } ?: return false
+        if (pay.isFixedAmount()) return amount != pay.minSendableSat()
+        return amount !in pay.minSendableSat()..pay.maxSendableSat()
     }
 
     private fun keepLnurlInvoice(invoice: LightningInvoice, session: Long) = _sendUiState.update {
@@ -9163,6 +9169,9 @@ data class SendUiState(
             ?.takeIf { it.isBlocking && SanityWarning.RETAINED_HARDWARE_SEND in confirmedWarnings }
             ?.walletId
 
+    val paysLnurl: Boolean
+        get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
+
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
             pendingSparkMaxInvoice == decodedInvoice?.bolt11
@@ -9187,7 +9196,7 @@ data class SendUiState(
             it > 0u && !paykitUsesUsdt && payMethod == SendMethod.LIGHTNING
         }
 
-    /** The one amount an LNURL asks for. A contact's is paid the amount entered for the contact, so it has none. */
+    /** The one amount an LNURL asks for; none beside a contact's other ways to pay, where the amount is entered. */
     private val fixedLnurlAmount: ULong?
         get() = (lnurl as? LnurlParams.LnurlPay)?.data
             ?.takeIf { paykitRoute == null && it.isFixedAmount() }

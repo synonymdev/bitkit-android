@@ -12371,6 +12371,58 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an LNURL is paid only at an amount it accepts`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        var invoices = 0
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .doSuspendableAnswer { Result.success(lightningInvoice("lnbcrt1accepted${invoices++}", 1_000u)) }
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("paid"))
+        val fixed = lnurlWithin(minSendable = 1_000_000u, maxSendable = 1_000_000u)
+        val fractional = lnurlWithin(minSendable = 1_000_500u, maxSendable = 1_000_500u)
+        val range = lnurlWithin(minSendable = 1_000_000u, maxSendable = 3_000_000u)
+
+        for ((lnurl, amount) in listOf(fixed to 100uL, fractional to 1_000uL, range to 999uL, range to 3_001uL)) {
+            setSendState(lnurlReview(lnurl, amount))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+        }
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+
+        val accepted = listOf(
+            Triple(fixed, 1_000uL, 1_000_000uL),
+            Triple(fractional, 1_001uL, 1_000_500uL),
+            Triple(range, 3_000uL, 3_000_000uL),
+        )
+        for ((lnurl, amount, amountMsats) in accepted) {
+            setSendState(lnurlReview(lnurl, amount))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            verify(lightningRepo).fetchLnurlInvoice(eq(lnurl), eq(amountMsats), anyOrNull())
+        }
+        verify(lightningRepo, times(accepted.size)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    private fun lnurlWithin(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
+        uri = "lnurl1within$minSendable$maxSendable",
+        callback = "https://example.com/callback",
+        minSendable = minSendable,
+        maxSendable = maxSendable,
+        metadataStr = "[]",
+        commentAllowed = null,
+        allowsNostr = false,
+        nostrPubkey = null,
+    )
+
+    private fun lnurlReview(lnurl: LnurlPayData, amount: ULong) = SendUiState(
+        amount = amount,
+        isAmountInputValid = true,
+        payMethod = SendMethod.LIGHTNING,
+        lnurl = LnurlParams.LnurlPay(lnurl),
+    )
+
+    @Test
     fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
