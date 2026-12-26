@@ -554,7 +554,7 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether the open wallet still lacks a new app's first whole read, see [blockedPeers], as something couldn't be
-     * reached. Also while it is tried again.
+     * reached, also the session it needs for that. Also while it is tried again.
      */
     val isFirstReadUnreached: StateFlow<Boolean> = _isFirstReadUnreached.asStateFlow()
 
@@ -2690,6 +2690,7 @@ class PaykitWalletService @Inject constructor(
             readLists(wallet)
             if (pubkyRepo.get().publicKey.value == null) unreadOpen.first { it == 0L }
         }
+        val signIn = launch { noteUnreachedSession() }
         readFeed(wallet, passes) {
             handedRead = it.number
             // Before what follows the read, which else takes it for the next one.
@@ -2697,6 +2698,7 @@ class PaykitWalletService @Inject constructor(
             reads.value = it
             readsEnded.update { ended -> ended + 1 }
         }
+        signIn.cancel()
         beside.cancel()
     }
 
@@ -2789,7 +2791,18 @@ class PaykitWalletService @Inject constructor(
 
     // [error] ended a read, or the look at whom the user blocked after it.
     private fun noteUnreachedRead(error: Throwable) {
-        if (!couldNotReach(error)) return
+        if (couldNotReach(error)) noteFirstReadUnreached()
+    }
+
+    // Whom the user blocked is asked only once there is a sign-in, see [noteFirstRead].
+    private suspend fun noteUnreachedSession() {
+        combine(pubkyRepo.get().awaitsSession, pubkyRepo.get().isRestoringSession) { isAwaited, isRestoring ->
+            isAwaited && !isRestoring
+        }.first { it }
+        noteFirstReadUnreached()
+    }
+
+    private fun noteFirstReadUnreached() {
         if (runCatching { lacksFirstRead() }.getOrDefault(false)) _isFirstReadUnreached.update { true }
     }
 

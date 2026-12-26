@@ -6333,6 +6333,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a new app's first whole read is unreached, too, while only the session can't be restored`() = feedTest {
+        val installed = PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2))
+        for (state in listOf(installed.read(), installed)) {
+            keepEnrollment(state)
+            publicKey.value = null
+            awaitsSession.value = true
+            isRestoringSession.value = true
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { report() }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wallet.allowList()).thenReturn(allowList())
+
+            service.runWallet(wallet)
+            advanceTimeBy(20.seconds)
+            assertFalse(service.isFirstReadUnreached.value, "Restoring the session for the first time")
+
+            isRestoringSession.value = false
+            advanceTimeBy(20.seconds)
+            assertEquals(state.isEnrolledUnread, service.isFirstReadUnreached.value)
+            verifyBlocking(wallet, never()) { allowList() }
+
+            awaitsSession.value = false
+            publicKey.value = ALICE
+            advanceTimeBy(20.seconds)
+            assertFalse(service.isFirstReadUnreached.value)
+            assertEquals(emptySet(), service.blockedPeers())
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `the open wallet tells whose it is before the sign-in, and not once that ended`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         assertNull(service.openIdentity())
