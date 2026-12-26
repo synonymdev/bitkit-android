@@ -25,6 +25,7 @@ import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -244,6 +245,20 @@ class SendErrorNavigationTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `a USDT review opened in place of another one is its own`() {
+        setContent(SendRoute.Recipient)
+        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
+        val earlier = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.replaceSendConfirmation(SendRoute.UsdtReview) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true)
+        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
+        assertTrue(navController.previousBackStackEntry?.destination?.hasRoute<SendRoute.Recipient>() == true)
     }
 
     @Test
