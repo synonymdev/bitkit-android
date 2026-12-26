@@ -38,7 +38,7 @@ class PaykitActionsUnderWay(
         onAwaitsRead = { walletService.get().onMessageLeft(readsNow = true) },
     )
 
-    enum class Action { PROPOSE, ACCEPT, DECLINE, END }
+    enum class Action { PROPOSE, ACCEPT, DECLINE, END, RESUME }
 
     /** What an action is about. There is one at a time for each, so accepting and declining exclude each other too. */
     sealed interface Subject {
@@ -49,6 +49,9 @@ class PaykitActionsUnderWay(
 
         /** The contact a new Allowance is for, which has no record yet. */
         data class Contact(val publicKey: String) : Subject
+
+        /** All Allowances that wait for the user before they pay automatically again. */
+        data object PausedAllowances : Subject
     }
 
     /** An [action] that went through, and what it was about. */
