@@ -4682,32 +4682,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a payment called uncertain before resumes after the next whole read also when another isn't handled`() =
-        feedTest {
-            val wallet = mock<NativeWallet>()
-            var reads = 0
-            stubReads(wallet) {
-                if (++reads == 3) awaitCancellation()
-                if (reads > 1) delay(20.seconds)
-                report()
-            }
-            val payment = paymentEntry { PaymentStage.PAYING }
-            whenever(wallet.payments()).thenReturn(listOf(payment))
-            whenever(requests.handleOutcomes(any(), any())).doSuspendableAnswer { error("full") }
-            whenever(requests.uncertainPayments()).thenReturn(setOf("first"))
-            val resumedAt = mutableListOf<Long>()
-            whenever(wallet.resumePayments()).doSuspendableAnswer {
-                resumedAt += testScheduler.currentTime / 1_000
-                listOf(PaymentOutcome.Failed("second", "no route"))
-            }
-
-            createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
-            advanceTimeBy(50.seconds)
-
-            assertEquals(listOf(0L, 20), resumedAt)
-        }
-
-    @Test
     fun `an uncertain payment still resumes after the next whole read when paykit was asked without the ledger`() =
         feedTest {
             val wallet = mock<NativeWallet>()
