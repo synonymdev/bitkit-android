@@ -66,14 +66,15 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
 
     /**
      * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, also before, null
-     * when it couldn't ask. [wallet] names the wallet, also when it is closed and opened again, and [payments] reads
-     * what it keeps, null when that fails. [wholeReads] counts the reads that got to the end of its feed.
+     * when it couldn't ask. It gets those named last, for when it can't look up the ones from before. [wallet] names
+     * the wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that fails.
+     * [wholeReads] counts the reads that got to the end of its feed.
      */
     suspend fun run(
         wallet: Any,
         payments: suspend () -> List<PaymentEntry>?,
         wholeReads: StateFlow<Long>,
-        resume: suspend () -> Set<String>?,
+        resume: suspend (named: Set<String>) -> Set<String>?,
     ) {
         val seen = news.first { !it.isPaying }
         Watch(wallet, payments, wholeReads, resume, seen).run()
@@ -83,7 +84,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         private val wallet: Any,
         private val payments: suspend () -> List<PaymentEntry>?,
         private val wholeReads: StateFlow<Long>,
-        private val resume: suspend () -> Set<String>?,
+        private val resume: suspend (named: Set<String>) -> Set<String>?,
         private var seen: PaykitPaymentNews,
     ) {
         // The payments still open, null while they aren't known, which counts as open.
@@ -125,7 +126,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
         // uncertain for another reason, and that must not have Paykit go through all of them after every read.
         private suspend fun ask(awaitsRead: Boolean) {
             val reads = wholeReads.value
-            val named = resume()
+            val named = resume(uncertain)
             val entries = if (named != null) payments() else null
             open = entries?.open()
             if (entries == null) {

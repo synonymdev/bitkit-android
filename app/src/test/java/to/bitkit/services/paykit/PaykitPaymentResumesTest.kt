@@ -86,7 +86,7 @@ class PaykitPaymentResumesTest {
         for (stage in PaymentStage.entries) {
             payments = listOf(payment("first", stage))
             resumedAt.clear()
-            val following = launch { sut.run(stage, { payments }, wholeReads, ::resume) }
+            val following = launch { sut.run(stage, { payments }, wholeReads) { resume() } }
             advanceTimeBy(90.seconds)
             following.cancel()
 
@@ -305,7 +305,7 @@ class PaykitPaymentResumesTest {
     fun `the same wallet opened again asks only when something was open, or after it was forgotten`() = runTest {
         suspend fun open(wallet: String): Int {
             resumedAt.clear()
-            val following = launch { sut.run(wallet, { payments }, wholeReads, ::resume) }
+            val following = launch { sut.run(wallet, { payments }, wholeReads) { resume() } }
             advanceTimeBy(1.seconds)
             following.cancel()
             return resumedAt.size

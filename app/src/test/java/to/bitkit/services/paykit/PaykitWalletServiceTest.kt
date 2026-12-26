@@ -4606,6 +4606,57 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment paykit calls uncertain resumes again after the next whole read also when it wasn't handled`() =
+        feedTest {
+            val wallet = mock<NativeWallet>()
+            var reads = 0
+            stubReads(wallet) {
+                if (++reads == 3) awaitCancellation()
+                if (reads > 1) delay(20.seconds)
+                report()
+            }
+            val payment = paymentEntry { PaymentStage.PAYING }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            whenever(requests.handleOutcomes(any(), any())).doSuspendableAnswer { error("full") }
+            val resumedAt = mutableListOf<Long>()
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                resumedAt += testScheduler.currentTime / 1_000
+                listOf(PaymentOutcome.Uncertain("first"))
+            }
+
+            createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+            advanceTimeBy(50.seconds)
+
+            assertEquals(listOf(0L, 20), resumedAt)
+        }
+
+    @Test
+    fun `an uncertain payment still resumes after the next whole read when paykit was asked without the ledger`() =
+        feedTest {
+            val wallet = mock<NativeWallet>()
+            var reads = 0
+            stubReads(wallet) {
+                if (++reads == 3) awaitCancellation()
+                if (reads > 1) delay(70.seconds)
+                report()
+            }
+            val payment = paymentEntry { PaymentStage.PAYING }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            whenever(requests.uncertainPayments()).thenReturn(emptySet(), null)
+            val resumedAt = mutableListOf<Long>()
+            // Paykit names it only until that is acknowledged.
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                resumedAt += testScheduler.currentTime / 1_000
+                if (resumedAt.size == 1) listOf(PaymentOutcome.Uncertain("first")) else emptyList()
+            }
+
+            createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+            advanceTimeBy(100.seconds)
+
+            assertEquals(listOf(0L, 60, 70), resumedAt)
+        }
+
+    @Test
     fun `a payment paykit called uncertain before the start resumes again after the next whole read too`() = feedTest {
         val wallet = mock<NativeWallet>()
         var reads = 0
