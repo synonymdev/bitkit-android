@@ -1019,7 +1019,7 @@
     <string name="wallet__send_pending__abandon_refused">Ce paiement pourrait encore parvenir au réseau et ne peut donc pas être annulé.</string>
     <string name="wallet__send_pending__abandon_release">Renvoyer les pièces de ce paiement vers votre portefeuille ? Frais de réseau : {fee} sats.</string>
     <string name="wallet__send_pending__abandon_spent_done">Paiement retiré. Une autre transaction a dépensé ses pièces.</string>
-    <string name="wallet__send_pending__abandon_spent_note">Une autre transaction confirmée a dépensé les pièces de ce paiement, qui ne pourra donc jamais être confirmé. Le retirer n\\'envoie rien et ne coûte aucuns frais.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Une autre transaction confirmée a dépensé les pièces de ce paiement, qui ne pourra donc jamais être confirmé. Le retirer n\'envoie rien et ne coûte aucuns frais.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit n\'a pas pu se synchroniser avec le réseau. Vérifiez votre connexion et réessayez.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferts vers le solde de dépenses ne sont plus disponibles. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce transfert vers votre portefeuille afin que le transfert d\'origine ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_to">Pour</string>
