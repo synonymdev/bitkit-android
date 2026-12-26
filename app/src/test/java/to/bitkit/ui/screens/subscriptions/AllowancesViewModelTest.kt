@@ -409,23 +409,20 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `a contact gets no second allowance before the first is listed`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         val leo = profile(LEO_KEY, "Leo")
-        // Null while nothing says whether it went out, and else the record of one that Paykit kept.
-        for (record in listOf(null, "entry-1")) {
-            entries.value = emptyList()
-            whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success(record))
-            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
-            sut.onAuthorized()
+        entries.value = emptyList()
+        whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success("entry-1"))
+        sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+        sut.onAuthorized()
 
-            // Also from a sheet opened again, and before it asks for the PIN.
-            sut = createSut()
-            sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
-            assertNull(loadedState().authorization)
-            assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
+        // Also from a sheet opened again, and before it asks for the PIN.
+        sut = createSut()
+        sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
+        assertNull(loadedState().authorization)
+        assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
 
-            actions.feedWasRead(actions.feedReadBegins())
-            assertTrue(loadedState().underWay.isEmpty())
-        }
-        verify(walletAllowances, times(2)).propose(eq(LEO_KEY), any(), any(), any())
+        actions.feedWasRead(actions.feedReadBegins())
+        assertTrue(loadedState().underWay.isEmpty())
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any(), any())
 
         whenever(walletAllowances.propose(any(), any(), any(), any())).doSuspendableAnswer {
             entries.value = listOf(entry())
@@ -434,6 +431,26 @@ class AllowancesViewModelTest : BaseUnitTest() {
         sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
         sut.onAuthorized()
         assertTrue(loadedState().underWay.isEmpty(), "It is listed")
+    }
+
+    @Test
+    fun `a new allowance whose sheet was closed is under way in the next one and still tells its error`() = test {
+        val answered = CompletableDeferred<Result<String>>()
+        whenever(walletAllowances.propose(any(), any(), any(), any())).doSuspendableAnswer { answered.await() }
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+        sut.viewModelScope.cancel()
+        sut = createSut()
+        val wentThrough = wentThrough()
+        assertEquals(mapOf<Subject, Action>(Subject.Contact(LEO_KEY) to Action.PROPOSE), loadedState().underWay)
+
+        ToastEventBus.events.test {
+            answered.complete(Result.failure(WalletException.OutcomeUnknown(mock())))
+            runCurrent()
+
+            assertEquals("Not available right now.", awaitItem().description)
+        }
+        assertTrue(loadedState().underWay.isEmpty(), "The user can try again")
+        assertTrue(wentThrough.isEmpty(), "The sheet stays open")
     }
 
     @Test

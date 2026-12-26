@@ -180,7 +180,7 @@ class AllowancesViewModel @Inject constructor(
         val subject = Subject.Contact(contact.publicKey)
         authorizeThen(isGated = true, isBusy = { isUnderWay(subject) }) {
             // One sent again before it is listed would let the contact take up to twice the limits.
-            val isListed: (String?) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
+            val isListed: (String) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
             runAction(Action.PROPOSE, subject, isListed) {
                 walletAllowances.propose(contact.publicKey, terms, limits, seen)
             }

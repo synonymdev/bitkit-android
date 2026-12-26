@@ -239,9 +239,12 @@ class PaykitWalletService @Inject constructor(
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
 
         /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
-        fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater ||
-            error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE ||
+        fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
             error is RingApprovalUnanswered || error.isTemporaryBackupFailure()
+
+        /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
+        fun hadNoAnswer(error: Throwable): Boolean =
+            error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
