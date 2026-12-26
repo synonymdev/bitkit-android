@@ -31,6 +31,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -6677,6 +6678,10 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a changed Paykit wallet asks for a wallet backup`() = test {
         stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
         stubBackupObservers()
+        // As PaykitWalletStarter does while the app runs.
+        backgroundScope.launch {
+            paykitWalletBackupStore.backupStateVersion.filter { it > 0 }.collect { sut.markPaykitRecordsChanged() }
+        }
         try {
             sut.startObservingBackups()
             runCurrent()

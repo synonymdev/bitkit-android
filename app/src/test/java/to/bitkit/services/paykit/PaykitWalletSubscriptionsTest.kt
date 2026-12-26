@@ -2168,15 +2168,23 @@ class PaykitWalletSubscriptionsTest {
     @Test
     fun `a subscription whose send is unclear isn't listed twice`() = runTest {
         val (sent, draft) = sendMonthly()
-        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOf(draft)))
-        for (status in listOf(PaykitSentRequest.Status.SENDING, PaykitSentRequest.Status.FAILED)) {
-            val unclear = sent.copy(requestHash = null, msgId = null, status = status)
-            orders.save(listOf(unclear))
+        val record = recordOf(draft)
+        whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+        val unclear = sent.copy(requestHash = null, msgId = null)
+        orders.save(listOf(unclear))
 
-            sut.followOrders(wallet)
+        sut.followOrders(wallet)
 
-            assertEquals(listOf(unclear), orders.load(), "The record may be the one of this send")
-        }
+        assertEquals(listOf(unclear), orders.load(), "The record may be the one of this send")
+
+        val failed = unclear.copy(status = PaykitSentRequest.Status.FAILED)
+        orders.save(listOf(failed))
+
+        sut.followOrders(wallet)
+
+        val listed = orders.load()
+        assertEquals(failed, listed.first())
+        assertEquals(listOf(record.requestHash?.toHex()), listed.drop(1).map { it.requestHash }, "It never went out")
     }
 
     @Test
