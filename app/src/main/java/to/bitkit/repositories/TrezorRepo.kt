@@ -878,7 +878,7 @@ class TrezorRepo @Inject constructor(
                 Logger.debug("Completed setup for reconnect", context = TAG)
                 if (forceSession) {
                     Logger.debug("Closing stale session before reconnect for '$deviceId'", context = TAG)
-                    disconnectStaleSession(deviceId)
+                    disconnectStaleSession(deviceId).throwIfDisconnectHangs()
                 }
                 Logger.debug("Scanning for reconnect devices", context = TAG)
                 val knownDevices = (_state.value.knownDevices + loadKnownDevices()).distinctBy { it.id }
@@ -1507,7 +1507,7 @@ class TrezorRepo @Inject constructor(
             }
             TrezorDebugLog.log("THPRetry", "Error is retryable, resetting the session before reconnecting...")
             Logger.warn("Failed to connect to '$deviceId', retrying", e, context = TAG)
-            disconnectStaleSession(deviceId)
+            disconnectStaleSession(deviceId).throwIfDisconnectHangs()
             logCredentialFileState(deviceId, "BEFORE 2nd attempt")
             val result = runSuspendCatching {
                 connectDevice(deviceId, selection, requestUsbPermission)
@@ -1551,6 +1551,11 @@ class TrezorRepo @Inject constructor(
 
     // bitkit-core's disconnect cancels every connect in flight, whoever asked for it, so each one is counted and a
     // connect waits for them, see connectDevice.
+    // A connect that went ahead while bitkit-core still disconnects could be cancelled by that disconnect late
+    private fun Result<Unit>.throwIfDisconnectHangs() {
+        exceptionOrNull()?.let { if (it is DisconnectHangs) throw it }
+    }
+
     private suspend fun <T> countingDisconnect(disconnect: suspend () -> T): T {
         val id = disconnectIds.incrementAndGet()
         disconnectsInFlight.update { it + id }

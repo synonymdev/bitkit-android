@@ -2227,7 +2227,7 @@ class TrezorRepoTest : BaseUnitTest() {
         disconnecting.await()
 
         val forced = async { sut.connectKnownDevice(otherDeviceId, forceSession = true) }
-        advanceTimeBy(60_000)
+        advanceTimeBy(10_001)
         runCurrent()
         val isEnded = forced.isCompleted
         val isConnecting = sut.state.value.isConnecting
@@ -2235,9 +2235,11 @@ class TrezorRepoTest : BaseUnitTest() {
         // Let the test end before it reports
         disconnected.complete(Unit)
         hungDisconnect.join()
-        forced.await()
-        assertTrue(isEnded, "the connect still waits for its own disconnect after 60 s")
+        assertEquals("Reconnect Hardware Device", forced.await().exceptionOrNull()?.message)
+        assertTrue(isEnded, "the connect still waits for its own disconnect after 10 s")
         assertFalse(isConnecting)
+        // It did not go ahead while bitkit-core still disconnects, which could cancel it late
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
     }
 
     @Test(timeout = 30_000)
