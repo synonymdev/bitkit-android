@@ -52,9 +52,11 @@ import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.AddressTypeBalance
 import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
@@ -569,6 +571,20 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
         assertTrue(actionablePaidUris.isEmpty())
         verify(cacheStore).invalidateReceiveOnchainAddress("cached-address")
+    }
+
+    @Test
+    fun `a confirmed transaction leaves the cached receive address alone`() = test {
+        val eventHandler = startNodeAndCaptureEvents()
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = "cached-address")))
+        val output = mock<TxOutput>()
+        whenever(output.scriptpubkeyAddress).thenReturn("cached-address")
+        val details = mock<TransactionDetails>()
+        whenever(details.outputs).thenReturn(listOf(output))
+
+        eventHandler(Event.OnchainTransactionConfirmed("txid", "hash", 100u, 0uL, details))
+
+        verify(cacheStore, never()).invalidateReceiveOnchainAddress(any())
     }
 
     private fun lnurlPayData() = LnurlPayData(
@@ -4832,6 +4848,64 @@ class LightningRepoTest : BaseUnitTest() {
     fun `getBalances should return null when node is not running`() = test {
         assertNull(sut.getBalances())
     }
+
+    @Test
+    fun `the confirmations of a transaction count from the block the node lists it in`() = test {
+        startNodeForTesting()
+        val payments = listOf(
+            onchainPayment("aa", ConfirmationStatus.Unconfirmed),
+            onchainPayment("bb", ConfirmationStatus.Confirmed(blockHash = "hash", height = 100u, timestamp = 0uL)),
+            onchainPayment("cc", ConfirmationStatus.Confirmed(blockHash = "hash", height = 105u, timestamp = 0uL)),
+        )
+        whenever(lightningService.listPayments()).thenReturn(payments)
+        val confirmedTxid = "BB"
+
+        assertNull(sut.onchainConfirmations(confirmedTxid), "no block is known yet")
+        assertEquals(0u, sut.onchainConfirmations("aa"), "needs no block")
+
+        val tip = BestBlock(blockHash = "hash", height = 103u)
+        val nodeStatus = mock<NodeStatus> { on { currentBestBlock } doReturn tip }
+        whenever(lightningService.status).thenReturn(nodeStatus)
+        sut.syncState()
+
+        assertEquals(4u, sut.onchainConfirmations(confirmedTxid))
+        assertEquals(0u, sut.onchainConfirmations("cc"), "a block above the tip")
+        assertNull(sut.onchainConfirmations("dd"), "not listed")
+
+        whenever(lightningService.listPayments()).thenReturn(null)
+        assertNull(sut.onchainConfirmations("aa"), "no node")
+    }
+
+    @Test
+    fun `the state knows savings from an earlier run by the node's last on-chain sync`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        whenever(blocktank.info(any())).thenReturn(null)
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        whenever(lightningService.sync()).doSuspendableAnswer { throw AppError("offline") }
+        sut.start(shouldRetry = false)
+        assertFalse(sut.lightningState.value.hasSyncedSavings)
+        assertFalse(sut.lightningState.value.hasSavingsHistory)
+
+        val nodeStatus = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1_700_000_000uL }
+        whenever(lightningService.status).thenReturn(nodeStatus)
+        sut.syncState()
+
+        assertTrue(sut.lightningState.value.hasSavingsHistory)
+        assertFalse(sut.lightningState.value.hasSyncedSavings)
+    }
+
+    private fun onchainPayment(txid: String, status: ConfirmationStatus) = PaymentDetails(
+        id = txid,
+        kind = PaymentKind.Onchain(txid = txid, status = status),
+        amountMsat = 1_000_000uL,
+        feePaidMsat = null,
+        direction = PaymentDirection.INBOUND,
+        status = PaymentStatus.SUCCEEDED,
+        latestUpdateTimestamp = 0uL,
+    )
 
     @Test
     fun `canReceive should return false when node is not running`() = test {

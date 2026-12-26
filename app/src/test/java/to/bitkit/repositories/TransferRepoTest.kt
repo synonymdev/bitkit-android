@@ -1022,7 +1022,7 @@ class TransferRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(selectedAddressType = "taproot")))
         val sweepPayment = PaymentDetails(
             id = "valid-sweep-txid",
-            kind = PaymentKind.Onchain(txid = "valid-sweep-txid", status = ConfirmationStatus.Unconfirmed),
+            kind = PaymentKind.Onchain(txid = "VALID-SWEEP-TXID", status = ConfirmationStatus.Unconfirmed),
             amountMsat = 309_000uL,
             feePaidMsat = null,
             direction = PaymentDirection.INBOUND,
