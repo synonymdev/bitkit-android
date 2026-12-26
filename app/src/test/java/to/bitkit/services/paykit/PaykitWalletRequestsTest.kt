@@ -580,7 +580,128 @@ class PaykitWalletRequestsTest {
             list.viewModelScope.cancel()
         }
 
-    private suspend fun createList(requests: PaykitWalletRequests): PaymentRequestsViewModel {
+    @Test
+    fun `a request a payment went out for isn't payable again when another payment of it gets no answer`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+        val id = RequestId(PAYER_BYTES, HASH)
+        val report = receiveReport()
+        val listed = requestList(request(9, OneTimeRequestStatus.OPEN))
+        var isPaid = false
+        // Nothing answers any more once it was paid, so the list still shows what it read before.
+        whenever(wallet.receive()).doSuspendableAnswer { if (isPaid) awaitCancellation() else report }
+        whenever(wallet.requests()).doSuspendableAnswer { if (isPaid) awaitCancellation() else listed }
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            isPaid = true
+            paid
+        }
+        val list = createList(sut, clock)
+        runCurrent()
+        assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(id, byHand))
+        delay(1.minutes)
+
+        assertEquals(unanswered, sut.pay(id, byHand))
+        runCurrent()
+
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, list.uiState.value.incoming.single().status)
+        list.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a request listed anew while its payment gets ready is payable again when that gets no answer`() =
+        withListBeforePayment { sut, status, payment ->
+            sut.notifyChanged()
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status())
+
+            assertEquals(unanswered, payment.await())
+            runCurrent()
+
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+        }
+
+    @Test
+    fun `a request read while its payment gets ready still shows as expired in time after no answer`() =
+        withListBeforePayment { sut, status, payment ->
+            // As the app does when it comes back to the foreground, which changes no list.
+            sut.incomingRequests()
+            assertEquals(unanswered, payment.await())
+            runCurrent()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
+
+            advanceTimeBy(12_000L - currentTime)
+            runCurrent()
+
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, status())
+        }
+
+    /**
+     * Runs [block] with a payment by hand that asks for its invoice first and gets no answer from Paykit's server then,
+     * for a request that expires after 12 seconds, and with the status the list shows. The wallet lists nothing more
+     * once it waits for that answer.
+     */
+    private fun withListBeforePayment(
+        block: suspend TestScope.(
+            sut: PaykitWalletRequests,
+            status: () -> PaykitIncomingRequest.Status,
+            payment: Deferred<PaykitPayResult>,
+        ) -> Unit,
+    ) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+        val listed = requestList(request(9, OneTimeRequestStatus.OPEN, expiresAtMs = 12_000uL))
+        var isWaiting = false
+        whenever(wallet.receive()).doSuspendableAnswer {
+            isWaiting = true
+            awaitCancellation()
+        }
+        whenever(wallet.requests()).doSuspendableAnswer { if (isWaiting) awaitCancellation() else listed }
+        whenever(rails.invoice(any(), any(), anyOrNull())).doSuspendableAnswer {
+            delay(1.seconds)
+            "lnbcrt1"
+        }
+        val list = createList(sut, clock)
+        runCurrent()
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val payment = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand, lnurl) { true }.result }
+        runCurrent()
+
+        block(sut, { list.uiState.value.incoming.single().status }, payment)
+        list.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `only a request Paykit still lists as open keeps what it was before this app paid it`() {
+        val before = listOf(
+            OneTimeRequestStatus.OPEN,
+            OneTimeRequestStatus.HELD,
+            OneTimeRequestStatus.BEING_PAID_HERE,
+            OneTimeRequestStatus.MAY_BE_PAID,
+        ).associateWith {
+            PaykitIncomingRequest.from(request(9, it), PAYER, nowMs = 0L, isBeingPaid = true).statusBeforePayment
+        }
+
+        assertEquals(
+            mapOf(
+                OneTimeRequestStatus.OPEN to PaykitIncomingRequest.Status.PAYABLE,
+                OneTimeRequestStatus.HELD to PaykitIncomingRequest.Status.HELD,
+                OneTimeRequestStatus.BEING_PAID_HERE to null,
+                OneTimeRequestStatus.MAY_BE_PAID to null,
+            ),
+            before,
+        )
+    }
+
+    private suspend fun createList(
+        requests: PaykitWalletRequests,
+        clock: Clock = Clock.System,
+    ): PaymentRequestsViewModel {
         val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn MutableSharedFlow() }
         val service = mock<PaykitWalletService>()
         whenever(service.warnedPayments()).thenReturn(emptyList())
@@ -591,7 +712,7 @@ class PaykitWalletRequestsTest {
             on { namedContacts } doReturn MutableStateFlow(emptyList())
             on { legacyPayments() } doReturn emptyMap()
         }
-        return PaymentRequestsViewModel(mock(), requests, allowances, service, pubkyRepo, Clock.System)
+        return PaymentRequestsViewModel(mock(), requests, allowances, service, pubkyRepo, clock)
     }
 
     @Test

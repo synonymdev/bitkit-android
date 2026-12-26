@@ -323,8 +323,9 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `what expires while its payment waits for an answer, or before the next list, can't be paid`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         val paying = MutableStateFlow(emptySet<String>())
-        val received = listOf(OPEN.copy(expiresAtMs = 3_000L), incoming(3).copy(expiresAtMs = 12_000L))
-        val periods = listOf(BillingPeriod(0uL, 9_000uL), BillingPeriod(9_000uL, 18_000uL))
+        val received = listOf(OPEN.copy(expiresAtMs = 10_000L), incoming(3).copy(expiresAtMs = 12_000L))
+        val periods = listOf(BillingPeriod(0uL, 2_000uL), BillingPeriod(2_000uL, 4_000uL))
+        nowMs = 2_000L
         whenever(requests.changes).thenReturn(changes)
         whenever(requests.paying).thenReturn(paying)
         whenever(requests.wasNeverMade(any())).thenReturn(true)
@@ -332,7 +333,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.sentRequests()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(received)
         whenever(requests.recurringRequests())
-            .thenReturn(listOf(OTHER.copy(isSubscribed = true, duePeriods = periods, periodDeadlineS = 3uL)))
+            .thenReturn(listOf(OTHER.copy(isSubscribed = true, duePeriods = periods, periodDeadlineS = 10uL)))
         val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
         fun statuses() = sut.uiState.value.incoming.map { it.status }
         advanceUntilIdle()
@@ -344,7 +345,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         paying.value = sut.uiState.value.incoming.map { it.key }.toSet()
         runCurrent()
         assertEquals(List(4) { PaykitIncomingRequest.Status.BEING_PAID }, statuses())
-        nowMs = 9_000L
+        nowMs = 11_000L
         paying.value = emptySet()
         changes.emit(Unit)
         runCurrent()
@@ -355,6 +356,27 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         changes.emit(Unit)
         runCurrent()
         assertEquals(List(4) { expired }, statuses())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a request an allowance waits to pay is listed as expired once it expires`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests())
+            .thenReturn(listOf(OPEN.copy(awaitsAutomaticPayment = true, expiresAtMs = 3_000L)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        whenever(requests.incomingRequests()).doSuspendableAnswer { awaitCancellation() }
+
+        nowMs = 3_000L
+        changes.emit(Unit)
+        runCurrent()
+
+        val listed = sut.uiState.value.listed.map { it.statusRes }
+        assertEquals(listOf(R.string.wallet__payment_request_status_expired), listed)
         sut.viewModelScope.cancel()
     }
 

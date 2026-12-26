@@ -535,8 +535,12 @@ class PaykitWalletRequests internal constructor(
     private val payingAutomatically = mutableSetOf<String>()
     private val neverMade = mutableSetOf<String>()
 
-    /** Whether the last payment for [key] ended before Paykit was told to make it, so it changed nothing. */
-    fun wasNeverMade(key: String): Boolean = synchronized(payingLock) { key in neverMade }
+    /**
+     * Whether the last payment for [key] ended before Paykit was told to make it, so it changed nothing, and none
+     * before it may have gone out.
+     */
+    fun wasNeverMade(key: String): Boolean =
+        synchronized(payingLock) { key in neverMade } && synchronized(sentOutLock) { key !in sentOut }
 
     /** Whether the payment of [paying] under way for [key] is one under an Allowance. */
     fun isPayingAutomatically(key: String): Boolean = synchronized(payingLock) { key in payingAutomatically }
@@ -648,7 +652,9 @@ class PaykitWalletRequests internal constructor(
             // Paykit doesn't mark what a restore holds as blocked.
             (it.isOver || it.status == PaykitIncomingRequest.Status.HELD) && it.id.payee.toHex() in blocked
         }
-        incomingExpiry.schedule(requests.filter { it.isOpen }.mapNotNull { it.expiresAtMs }, nowMs)
+        // One being paid is open again when its payment is never made, and the wallet may not list it anew by then.
+        val open = requests.filter { it.isOpen || it.statusBeforePayment != null }
+        incomingExpiry.schedule(open.mapNotNull { it.expiresAtMs }, nowMs)
         requests.map { if (it.status == PaykitIncomingRequest.Status.PAID) it.copy(paidWith = rails[it.key]) else it }
     }
 

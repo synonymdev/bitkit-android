@@ -93,6 +93,8 @@ data class PaykitIncomingRequest(
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
+    /** Those of [attemptedPeriods] that Paykit still lists as open. */
+    val openAttemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] in doubt only since the server lost the account, which the user can pay. */
     val periodsBeforeLoss: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
@@ -226,8 +228,10 @@ data class PaykitIncomingRequest(
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
-            val beingPaid = attempted + request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
-            val unclear = beingPaid + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaidHere = request.periods.filter { it.beingPaidHere }.map { it.billingPeriod }
+            val mayBePaid = request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val beingPaid = attempted + beingPaidHere
+            val unclear = beingPaid + mayBePaid
             val isCanceled = request.status == RecurringRequestStatus.CANCELLED
             val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
@@ -277,6 +281,9 @@ data class PaykitIncomingRequest(
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
                 attemptedPeriods = open.filterTo(mutableSetOf()) { it in beingPaid },
+                openAttemptedPeriods = open.filterTo(mutableSetOf()) {
+                    !isOver && it in attempted && it !in beingPaidHere && it !in mayBePaid
+                },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
                 conversion = request.conversion,
@@ -376,8 +383,8 @@ data class PaykitIncomingRequest(
     /** As it is at [nowMs]: one that can be paid is over once it expired, unless it [isBeingPaid]. */
     fun shown(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest = when {
         !isPayable -> this
-        isBeingPaid -> copy(status = Status.BEING_PAID)
-        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED)
+        isBeingPaid -> copy(status = Status.BEING_PAID, statusBeforePayment = status)
+        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
         else -> this
     }
 
@@ -421,16 +428,16 @@ data class PaykitIncomingRequest(
      * of an ended one whose record contradicts itself, only those that may have been paid are left.
      */
     fun duePayments(): List<PaykitIncomingRequest> = duePeriods.map {
+        val open = if (status == Status.HELD || status == Status.UNAVAILABLE) status else Status.PAYABLE
         payment(
             of = it,
             status = when {
                 it in attemptedPeriods -> Status.BEING_PAID
                 it in periodsBeforeLoss -> Status.HELD
                 it in unclearPeriods -> Status.MAY_BE_PAID
-                status == Status.HELD || status == Status.UNAVAILABLE -> status
-                else -> Status.PAYABLE
+                else -> open
             },
-        ).copy(isSubscribed = true)
+        ).copy(isSubscribed = true, statusBeforePayment = if (it in openAttemptedPeriods) open else null)
     }
 
     /** One payment per period paid already, also of a subscription that was canceled since. */
@@ -445,6 +452,7 @@ data class PaykitIncomingRequest(
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
         attemptedPeriods = emptySet(),
+        openAttemptedPeriods = emptySet(),
         periodsBeforeLoss = emptySet(),
         status = status,
     )
