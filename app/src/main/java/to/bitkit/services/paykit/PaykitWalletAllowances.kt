@@ -276,9 +276,24 @@ class PaykitWalletAllowances internal constructor(
      */
     suspend fun listed(wallet: NativeWallet): Pair<List<PaykitAllowance>, Boolean> {
         val list = wallet.allowances()
+        val appId = ownAppId(list.entries, wallet)
         val kept = journal.load()
-        return list.entries.mapNotNull { PaykitAllowance.from(it)?.let(kept::asLeft) } to (list.leftOut == 0uL)
+        val listed = list.entries.mapNotNull {
+            PaykitAllowance.from(it, isPaidByOtherApp = it.isPaidByOtherApp(appId))?.let(kept::asLeft)
+        }
+        return listed to (list.leftOut == 0uL)
     }
+
+    /** The ID of this wallet's app, null while no app pays under one of [views]. */
+    private suspend fun ownAppId(views: List<AllowanceView>, wallet: NativeWallet): ByteArray? =
+        if (views.any { it.executorAppId != null }) wallet.appId() else null
+
+    private fun AllowanceView.isExecutor(appId: ByteArray?): Boolean =
+        executorAppId == null || executorAppId.contentEquals(appId)
+
+    // With the contact as the payer, it is the contact's app.
+    private fun AllowanceView.isPaidByOtherApp(appId: ByteArray?): Boolean =
+        role == AllowanceRole.ALLOWER && !isExecutor(appId)
 
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
@@ -301,7 +316,7 @@ class PaykitWalletAllowances internal constructor(
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
         val list = wallet.allowances().also { onViews(it.entries) }
-        val appId = if (list.entries.any { it.executorAppId != null }) wallet.appId() else null
+        val appId = ownAppId(list.entries, wallet)
         publish(wallet, list, paused(list.entries, wallet), appId, pickedLimits(list.entries, wallet), gone)
     }
 
@@ -328,14 +343,12 @@ class PaykitWalletAllowances internal constructor(
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
             val id = it.record.toHex()
-            val isExecutor = it.executorAppId == null || it.executorAppId.contentEquals(appId)
             PaykitAllowance.from(
                 view = it,
                 limits = limits[id],
                 isPaused = isPaused(it),
-                canPayHere = isExecutor && id !in notResumed,
-                // With the contact as the payer, it is the contact's app.
-                isPaidByOtherApp = !isExecutor && it.role == AllowanceRole.ALLOWER,
+                canPayHere = it.isExecutor(appId) && id !in notResumed,
+                isPaidByOtherApp = it.isPaidByOtherApp(appId),
             )
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
@@ -631,14 +644,20 @@ class PaykitWalletAllowances internal constructor(
      * Ends the Allowance, or withdraws it before the contact answered. It pays nothing from now on, whenever that goes
      * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. So a call without
      * an answer, or that was cut off, is no failure, unless another app of the identity pays: that one still can until
-     * the end reaches the server. After one that failed for good the Allowance stands, but starts anew.
+     * the end reaches the server, so the user can end it again meanwhile. After one that failed for good the Allowance
+     * stands, but starts anew, unless an earlier one may have gone out.
      */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id) { it.canEnd }
-        val isKept = keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
+        // An earlier end that may have gone out stays noted, also while it can't be read whether there is one.
+        var isEnding = true
+        val isKept = keepEnding(wallet) {
+            isEnding = id in it.endingAllowances
+            it.copy(endingAllowances = it.endingAllowances + id)
+        }
         onEnding(id)
         runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
-            if (!mayGoOut(error)) {
+            if (!isEnding && !mayGoOut(error)) {
                 keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
             } else if (isKept && !allowance.isPaidByOtherApp) {
                 Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
@@ -685,11 +704,12 @@ class PaykitWalletAllowances internal constructor(
         if (paused.any { it.wallet !== wallet }) throw PaykitWalletClosedError()
         // Each of them starts to pay anew, so the requests that came until now stay the user's.
         val ids = paused.map { it.view.record.toHex() }.toSet()
-        runCatching { journal.update({ this.wallet() === wallet }) { it.withStopped(ids) } }.onFailure {
+        val kept = runCatching { journal.update({ this.wallet() === wallet }) { it.withStopped(ids) } }.getOrElse {
             Logger.warn("Failed to keep that allowances start to pay anew", it, context = TAG)
             throw PaykitAllowanceError.Unavailable
         }
-        val failures = paused.mapNotNull { allowance ->
+        // The user can have ended one since they saw it.
+        val failures = paused.filter { it.view.record.toHex() !in kept.endingAllowances }.mapNotNull { allowance ->
             runSuspendCatching {
                 // A confirmed executor may resume again.
                 if (resume(allowance)) synchronized(lock) { notResumed.remove(allowance.view.record.toHex()) }

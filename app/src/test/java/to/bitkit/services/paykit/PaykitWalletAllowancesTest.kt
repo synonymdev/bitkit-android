@@ -568,22 +568,37 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `word that an allowance was shown never ends a newer save`() = runTest {
+        readsWhole = true
         val second = allowance(AllowanceStatus.PROPOSED)
             .copy(record = OTHER_RECORD, proposedHere = true, terms = TERMS)
-        readsWhole = true
-        whenever(wallet.allowances()).thenReturn(allowanceList())
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
-        val noAnswer = noAnswer()
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
-        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        for (status in listOf(AllowanceStatus.PROPOSED, AllowanceStatus.ENDED)) {
+            for (isAnswered in listOf(true, false)) {
+                val name = "The first one: $status, answered: $isAnswered"
+                val first = allowance(status).copy(proposedHere = true, terms = TERMS)
+                whenever(wallet.allowances()).thenReturn(allowanceList())
+                doReturn(SentAllowance(RECORD, "id", "message", mock()))
+                    .whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+                assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, name)
+                whenever(wallet.allowances()).thenReturn(allowanceList(first))
+                // Before that, none goes out beside an open one.
+                if (status == AllowanceStatus.PROPOSED) sut.onShown(CONTACT, RECORD.toHex())
+                val noAnswer = noAnswer()
+                doSuspendableAnswer {
+                    if (!isAnswered) throw noAnswer
+                    SentAllowance(OTHER_RECORD, "id", "message", mock())
+                }.whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+                val newer = sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex()))
+                assertEquals(noAnswer.takeUnless { isAnswered }, newer.exceptionOrNull(), name)
 
-        sut.onShown(CONTACT, RECORD.toHex())
+                sut.onShown(CONTACT, RECORD.toHex())
 
-        whenever(wallet.allowances()).thenReturn(allowanceList(second))
-        val result = sut.propose(CONTACT, TERMS, LIMITS, listOf(OTHER_RECORD.toHex()))
-        assertEquals(OTHER_ALREADY_SET, result.exceptionOrNull())
+                whenever(wallet.allowances()).thenReturn(allowanceList(first, second))
+                val result = sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex(), OTHER_RECORD.toHex()))
+                assertEquals(OTHER_ALREADY_SET, result.exceptionOrNull(), name)
+                sut.onShown(CONTACT, OTHER_RECORD.toHex())
+                assertTrue(journal.read().openTries.isEmpty(), name)
+            }
+        }
     }
 
     @Test
@@ -1894,20 +1909,112 @@ class PaykitWalletAllowancesTest {
                 // The app that pays is the contact's.
                 accepted.copy(role = AllowanceRole.ALLOWEE) to true,
             )
-            for ((view, isSuccess) in cases) {
+            for ((view, isOver) in cases) {
                 whenever(wallet.allowances()).thenReturn(allowanceList(view))
                 sut.refresh()
                 clearInvocations(wallet)
 
-                assertEquals(isSuccess, sut.end(RECORD.toHex()).isSuccess)
+                assertEquals(isOver, sut.end(RECORD.toHex()).isSuccess)
 
-                assertEquals(AllowanceStatus.ENDED, sut.entries.value?.single()?.lifecycle)
+                // The other app can pay until the end reached the server.
+                val status = if (isOver) AllowanceStatus.ENDED else AllowanceStatus.ACCEPTED
+                assertEquals(status, sut.entries.value?.single()?.lifecycle)
+                assertEquals(status, sut.listed(wallet).first.single().lifecycle)
                 sut.afterReceive(wallet)
+                assertEquals(status, sut.entries.value?.single()?.lifecycle)
                 verify(wallet, times(2)).endAllowance(RECORD)
                 whenever(wallet.allowances()).thenReturn(allowanceList(view.copy(status = AllowanceStatus.ENDED)))
                 sut.afterReceive(wallet)
+                assertEquals(AllowanceStatus.ENDED, sut.entries.value?.single()?.lifecycle)
+                assertEquals(emptySet(), journal.read().endingAllowances)
             }
         }
+
+    @Test
+    fun `an end that may have gone out is made again, also once the user's second one surely didn't`() = runTest {
+        whenever(wallet.appId()).thenReturn(ByteArray(16) { 7 })
+        val view = allowance(AllowanceStatus.ACCEPTED).copy(executorAppId = ByteArray(16) { 8 })
+        whenever(wallet.allowances()).thenReturn(allowanceList(view))
+        sut.refresh()
+        val errors = listOf(noAnswer(), noAnswer(), WalletException.RetryLater(mock<WalletFailure>()))
+        for (error in errors) {
+            whenever(wallet.endAllowance(any())).thenAnswer { throw error }
+
+            assertEquals(error, sut.end(RECORD.toHex()).exceptionOrNull())
+
+            assertEquals(setOf(RECORD.toHex()), journal.read().endingAllowances, "$error")
+        }
+        verify(wallet, times(errors.size)).endAllowance(RECORD)
+        sut.afterReceive(wallet)
+        verify(wallet, times(errors.size + 1)).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an end that surely didn't go out leaves an earlier one noted also while that can't be read`() = runTest {
+        whenever(wallet.appId()).thenReturn(ByteArray(16) { 7 })
+        val view = allowance(AllowanceStatus.ACCEPTED).copy(executorAppId = ByteArray(16) { 8 })
+        whenever(wallet.allowances()).thenReturn(allowanceList(view))
+        sut.refresh()
+        whenever(wallet.endAllowance(any())).thenAnswer { throw noAnswer() }
+        assertTrue(sut.end(RECORD.toHex()).isFailure)
+        val file = File(folder.root, "allowances.json")
+        val kept = file.readBytes()
+
+        file.writeText("not a state")
+        whenever(wallet.endAllowance(any())).thenAnswer {
+            file.writeBytes(kept)
+            throw WalletException.RetryLater(mock<WalletFailure>())
+        }
+        assertTrue(sut.end(RECORD.toHex()).isFailure)
+
+        assertEquals(setOf(RECORD.toHex()), journal.read().endingAllowances)
+    }
+
+    @Test
+    fun `an end paykit didn't record yet is over at once, except where another app of the identity pays`() = runTest {
+        val own = ByteArray(16) { 7 }
+        whenever(wallet.appId()).thenReturn(own)
+        val ended = allowance(AllowanceStatus.ENDED)
+            .copy(executorAppId = ByteArray(16) { 8 }, acceptanceCreatedAtMs = 1uL, endNotRecorded = true)
+        val cases = listOf(
+            ended to AllowanceStatus.ACCEPTED,
+            ended.copy(executorAppId = own.copyOf()) to AllowanceStatus.ENDED,
+            ended.copy(role = AllowanceRole.ALLOWEE) to AllowanceStatus.ENDED,
+            ended.copy(acceptanceCreatedAtMs = null) to AllowanceStatus.ENDED,
+        )
+        for ((view, status) in cases) {
+            whenever(wallet.allowances()).thenReturn(allowanceList(view))
+            sut.refresh()
+
+            assertEquals(status, sut.entries.value?.single()?.lifecycle)
+            assertEquals(status, sut.listed(wallet).first.single().lifecycle)
+            assertEquals(status == AllowanceStatus.ACCEPTED, sut.end(RECORD.toHex()).isSuccess)
+
+            whenever(wallet.allowances()).thenReturn(allowanceList(view.copy(endNotRecorded = false)))
+            sut.afterReceive(wallet)
+            assertEquals(AllowanceStatus.ENDED, sut.entries.value?.single()?.lifecycle)
+        }
+        verify(wallet).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an allowance the user ended is neither shown as paused nor resumed, also while another app pays`() = runTest {
+        whenever(wallet.appId()).thenReturn(ByteArray(16) { 7 })
+        val view = allowance(AllowanceStatus.ACCEPTED).copy(executorAppId = ByteArray(16) { 8 }, resumeNeeded = true)
+        val offer = AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = false, mock<AllowanceResumeToken>())
+        whenever(wallet.allowanceResume(any())).thenReturn(AllowanceResume.Offered(offer))
+        whenever(wallet.allowances()).thenReturn(allowanceList(view))
+        sut.refresh()
+        val shown = shownPause()
+        assertEquals(1, shown.size)
+        whenever(wallet.endAllowance(any())).thenAnswer { throw noAnswer() }
+        assertTrue(sut.end(RECORD.toHex()).isFailure)
+
+        assertEquals(emptyList(), shownPause())
+        assertTrue(sut.resumeAutomaticPayments(shown).isSuccess)
+
+        verify(wallet, never()).confirmAllowanceResume(any(), any())
+    }
 
     @Test
     fun `an end stays until Paykit lists the allowance as over`() = runTest {

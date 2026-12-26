@@ -6392,6 +6392,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `every failure can carry the wait a server asked for`() {
+        val failure = mock<WalletFailure> { on { retryAfterMs() } doReturn 5_000uL }
+        val errors = listOf(
+            WalletException.OutcomeUnknown(failure),
+            WalletException.NeedsUser(failure),
+            WalletException.RetryLater(failure),
+            WalletException.NotSent(failure),
+            WalletException.Permanent(failure),
+            WalletException.Recovery(failure),
+        )
+        for (error in errors) assertEquals(5.seconds, error.retryAfter(), "$error")
+        assertNull(WalletException.Closed().retryAfter())
+    }
+
+    @Test
     fun `a wait a server asked for counts also when the wallet closes as its answer is there`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val closing = mock<NativeWallet>()
