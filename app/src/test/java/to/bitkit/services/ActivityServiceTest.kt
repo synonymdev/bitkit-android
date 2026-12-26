@@ -78,7 +78,9 @@ class ActivityServiceTest : BaseUnitTest() {
     fun `transaction detail cache misses use only the default wallets local node`() = test {
         val txid = "ab".repeat(32)
         val walletId = WalletScope.default
-        val stored = CoreTransactionDetails(walletId, txid, 5000L, emptyList(), emptyList())
+        // With an output: a stored row without inputs and outputs counts as missing
+        val output = com.synonym.bitkitcore.TxOutput("0014", "v0_p2wpkh", "address", 5000L, 0u)
+        val stored = CoreTransactionDetails(walletId, txid, 5000L, emptyList(), listOf(output))
         val details = LdkTransactionDetails(5000L, emptyList(), emptyList())
         val getDetails = binding.getMethod("getTransactionDetails", String::class.java, String::class.java)
         whenever(coreService.walletIndex).thenReturn(7)
@@ -89,7 +91,8 @@ class ActivityServiceTest : BaseUnitTest() {
                     .thenReturn(stored, null)
                 assertEquals(stored, sut.getTransactionDetails(txid))
                 verify(lightningService, never()).getTransactionDetails(txid, 7)
-                assertEquals(stored, sut.getTransactionDetails(txid))
+                // What the node returns, which has no output here
+                assertEquals(stored.copy(outputs = emptyList()), sut.getTransactionDetails(txid))
                 verify(lightningService).getTransactionDetails(txid, 7)
                 assertNull(sut.getTransactionDetails(txid, "hardware-wallet"))
                 assertNull(sut.getTransactionDetails("invalid"))

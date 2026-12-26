@@ -25,6 +25,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.utils.Logger
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -100,6 +101,7 @@ class OnchainWalletServiceLogTest {
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
             core = core,
             ldkIndexReader = mock(),
+            pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
 
@@ -154,6 +156,7 @@ class OnchainWalletServiceLogTest {
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
             core = core,
             ldkIndexReader = reader,
+            pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
 

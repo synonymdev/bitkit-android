@@ -48,6 +48,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.utils.ServiceError
 import java.io.IOException
 import java.security.MessageDigest
@@ -173,6 +174,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         floorStore = floorStore,
         core = core,
         ldkIndexReader = reader,
+        pump = idleOnchainEventPump(),
         clock = clock,
     )
 
@@ -183,7 +185,9 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         vararg types: OnchainAddressType = arrayOf(OnchainAddressType.NATIVE_SEGWIT),
     ): FakeWallet = FakeWallet.create(types.toList()).also { opens += it }
 
-    private suspend fun record(walletIndex: Int = 0): OnchainWalletFloors = floorStore.load(walletIndex)!!
+    /** The record without the mark of the look for unlisted activities, which has tests of its own. */
+    private suspend fun record(walletIndex: Int = 0): OnchainWalletFloors =
+        floorStore.load(walletIndex)!!.copy(unlistedHidden = false)
 
     /** A record as an open of the test wallet left it, with that wallet's tag. */
     private suspend fun givenRecord(floors: OnchainWalletFloors) {

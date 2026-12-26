@@ -22,6 +22,8 @@ import com.synonym.bitkitcore.LegacyRnCloseRecoverySweepPreview
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainWalletEvent
+import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
@@ -77,6 +79,7 @@ import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
@@ -101,6 +104,7 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -112,6 +116,7 @@ import kotlin.random.Random
 import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
 import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
 import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
+import com.synonym.bitkitcore.applyOnchainWalletEvents as coreApplyOnchainWalletEvents
 import com.synonym.bitkitcore.getLnurlInvoiceForPayData as coreGetLnurlInvoiceForPayData
 import com.synonym.bitkitcore.getTransactionDetails as getBitkitCoreTransactionDetails
 import com.synonym.bitkitcore.markActivityAsSeen as coreMarkActivityAsSeen
@@ -391,6 +396,10 @@ private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
 
 private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
 
+// ldk-node's ids were the txid with its bytes in reverse
+private fun AppCacheData.isOnchainActivityDeleted(txid: String, walletId: String): Boolean =
+    isActivityDeleted(txid, walletId) || isActivityDeleted(txid.chunked(2).reversed().joinToString(""), walletId)
+
 /**
  * Applies an on-chain confirmation state to the stored activity.
  *
@@ -607,15 +616,17 @@ class ActivityService(
         val cached = ServiceQueue.CORE.background {
             getBitkitCoreTransactionDetails(walletId = walletId, txId = txid)
         }
-        if (cached != null) return cached
+        // A row without inputs and outputs is no transaction: [rewriteOnchainEventDetails] can leave one when the
+        // app dies half way. It counts as missing, so that the real one is fetched.
+        if (cached != null && (cached.inputs.isNotEmpty() || cached.outputs.isNotEmpty())) return cached
         if (walletId != defaultWalletId || txid.length != 64 ||
             txid.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
         ) {
-            return null
+            return cached
         }
-        return lightningService.getTransactionDetails(txid, coreService.walletIndex)?.let {
-            mapToCoreTransactionDetails(txid, it)
-        }
+        return lightningService.getTransactionDetails(txid, coreService.walletIndex)
+            ?.let { mapToCoreTransactionDetails(txid, it) }
+            ?: cached
     }
 
     suspend fun getActivity(id: String, walletId: String = defaultWalletId): Activity? = ServiceQueue.CORE.background {
@@ -978,6 +989,126 @@ class ActivityService(
     suspend fun migrateBackupPreActivityMetadataJson(json: String): String = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.migrateBackupPreActivityMetadataJson(json)
     }
+
+    // region Events of the bitkit-core on-chain wallet
+
+    /**
+     * Applies the events of the bitkit-core on-chain wallet to the activities, in one database transaction. An
+     * activity the user deleted is deleted again. Only `OnchainEventPump` calls it.
+     */
+    suspend fun applyOnchainWalletEvents(events: List<OnchainWalletEvent>, walletId: String = defaultWalletId) =
+        ServiceQueue.CORE.background {
+            coreApplyOnchainWalletEvents(walletId = walletId, events = events)
+            if (events.isEmpty()) return@background
+            paykitActivityRevision++
+            val cache = cacheStore.data.first()
+            if (cache.deletedActivities.isEmpty()) return@background
+            // Every listed transaction and not only the new activities, so that a death before the delete is made
+            // good when the events are read again
+            events.filter { it.kind is OnchainWalletEventKind.Received || it.kind is OnchainWalletEventKind.Confirmed }
+                .mapTo(mutableSetOf()) { it.txid }
+                .filter { cache.isOnchainActivityDeleted(it, walletId) }
+                .forEach { txid -> deleteActivityById(walletId = walletId, activityId = txid) }
+        }
+
+    /**
+     * Writes the transaction-details row of [event]'s transaction again as it is stored. When none is stored it is
+     * written from the event and deleted again, in the same turn of the queue. For the pump, which asks with it
+     * whether the database takes a write after an event failed: it throws when the database does not.
+     */
+    suspend fun rewriteOnchainEventDetails(event: OnchainWalletEvent, walletId: String = defaultWalletId) {
+        ServiceQueue.CORE.background {
+            val stored = getBitkitCoreTransactionDetails(walletId = walletId, txId = event.txid)
+            if (stored != null) {
+                upsertTransactionDetails(listOf(stored))
+            } else {
+                val listed = when (val kind = event.kind) {
+                    is OnchainWalletEventKind.Received -> kind.transaction
+                    is OnchainWalletEventKind.Confirmed -> kind.transaction
+                    else -> null
+                }
+                val probe = BitkitCoreTransactionDetails(
+                    walletId = walletId,
+                    txId = event.txid,
+                    amountSats = listed?.amountSats ?: 0,
+                    inputs = listed?.inputs.orEmpty(),
+                    outputs = listed?.outputs.orEmpty(),
+                )
+                upsertTransactionDetails(listOf(probe))
+                // bitkit-core's apply leaves the row out for some payments, so the probe must not leave one
+                deleteTransactionDetails(walletId = walletId, txId = event.txid)
+            }
+            Unit
+        }
+    }
+
+    /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
+    suspend fun onchainActivitiesByTxId(
+        txids: Collection<String>,
+        walletId: String = defaultWalletId,
+    ): Map<String, OnchainActivity> = ServiceQueue.CORE.background {
+        txids.distinct().mapNotNull { txid -> getActivityByTxId(walletId = walletId, txId = txid)?.let { txid to it } }
+            .toMap()
+    }
+
+    /**
+     * Stores that the user was told about [activities], or never will be, and returns the ids it marked. bitkit-core
+     * marks one activity per call and fails for one that is gone, so each is written on its own, in one turn of the
+     * queue, and one that fails does not hold back the rest.
+     */
+    suspend fun markOnchainActivitiesSeen(activities: List<OnchainActivity>): Set<String> =
+        ServiceQueue.CORE.background {
+            val seenAt = nowTimestamp().epochSecond.toULong()
+            val marked = activities.filter {
+                runCatching { coreMarkActivityAsSeen(walletId = it.walletId, activityId = it.id, seenAt = seenAt) }
+                    .isSuccess
+            }
+            if (marked.size < activities.size) {
+                Logger.warn("Failed to mark '${activities.size - marked.size}' activities as seen", context = TAG)
+            }
+            marked.mapTo(mutableSetOf()) { it.id }
+        }
+
+    /**
+     * Marks the incoming payments of [channelIdByTxId] as transfers: the close of the channel given, or a withdrawal
+     * from Spending when none is. A payment to somebody else stays one.
+     */
+    suspend fun markOnchainTransfers(channelIdByTxId: Map<String, String?>, walletId: String = defaultWalletId) =
+        ServiceQueue.CORE.background {
+            channelIdByTxId.forEach { (txid, channelId) ->
+                val activity = getActivityByTxId(walletId = walletId, txId = txid)
+                    ?.takeIf { it.txType == PaymentType.RECEIVED } ?: return@forEach
+                val marked = activity.copy(isTransfer = true, channelId = activity.channelId ?: channelId)
+                if (marked != activity) updateActivity(activityId = activity.id, activity = Activity.Onchain(marked))
+            }
+        }
+
+    /** The funding outputs of the closed channels on record, with their channel ids. */
+    suspend fun closedChannelFundings(): Map<OnchainOutpoint, String> = closedChannels(SortDirection.DESC)
+        .associate { OnchainOutpoint(it.fundingTxoTxid, it.fundingTxoIndex) to it.channelId }
+
+    /** The on-chain activities of [walletId] that are unconfirmed and exist. */
+    suspend fun unconfirmedOnchainActivities(walletId: String = defaultWalletId): List<OnchainActivity> =
+        get(walletId = walletId, filter = ActivityFilter.ONCHAIN)
+            .mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .filter { !it.confirmed && it.doesExist }
+
+    /**
+     * Hides [activities] as an evicted transaction is hidden, and leaves the rest of each as it is. One that changed
+     * since it was read stays. Returns the txids it hid.
+     */
+    suspend fun markOnchainActivitiesRemoved(activities: List<OnchainActivity>): List<String> =
+        ServiceQueue.CORE.background {
+            val updatedAt = nowTimestamp().epochSecond.toULong()
+            activities.mapNotNull { activity ->
+                val stored = getActivityByTxId(walletId = activity.walletId, txId = activity.txId)
+                    ?.takeIf { it.id == activity.id && !it.confirmed && it.doesExist } ?: return@mapNotNull null
+                upsertOnchainActivityPreservingFeeRate(stored.copy(doesExist = false, updatedAt = updatedAt))
+                stored.txId
+            }.also { if (it.isNotEmpty()) paykitActivityRevision++ }
+        }
+
+    // endregion
 
     suspend fun handlePaymentEvent(paymentHash: String) = withReceiptOperation { receipt ->
         ServiceQueue.CORE.background {

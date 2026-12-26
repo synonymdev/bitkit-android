@@ -181,6 +181,7 @@ class OnchainWalletService @Inject constructor(
     private val floorStore: OnchainRevealFloorStore,
     private val core: OnchainWalletCore,
     private val ldkIndexReader: OnchainLdkIndexReader,
+    private val pump: OnchainEventPump,
     private val clock: Clock,
 ) : OnchainBackend {
     companion object {
@@ -231,7 +232,12 @@ class OnchainWalletService @Inject constructor(
     // store that a wallet still writes to. An address is handed out together with its floor, and a store is replaced
     // together with the mark that a scan is owed, so neither can fall between the two halves of the other.
     // None of these calls waits for the network.
+    // The wallet's events are applied in this turn too, so that none is applied for a wallet that is being stopped or
+    // wiped, and the pump's own turn is only ever taken inside this one.
     private val storeTurn = Mutex()
+
+    // Held by the caller that takes the look for unlisted activities. Another caller does not wait for it.
+    private val unlistedLook = Mutex()
 
     // A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
     // leave the wallet on a server the settings do not name.
@@ -265,10 +271,20 @@ class OnchainWalletService @Inject constructor(
      * scan with this stop gap has covered it. It is kept until the wallet is wiped. bitkit-core takes 1 to 1000, and
      * anything else is brought into that range.
      */
-    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult =
-        storeTurn.withLock {
-            openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP))
+    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult {
+        val (result, open) = storeTurn.withLock {
+            openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)) to opened
         }
+        // What an earlier process read from the server and did not get to apply. The wallet is open by now, so
+        // nothing is thrown from here on, not even the caller's cancellation: a caller that got an error would not
+        // know of a wallet it has to stop. A cancelled caller finds out at its next step.
+        try {
+            open?.let { drain(it) }
+        } catch (_: CancellationException) {
+            Logger.debug("Open was cancelled while it applied on-chain events", context = TAG)
+        }
+        return result
+    }
 
     /** Stops the open wallet, if any. After it every wallet call fails until [open]. */
     suspend fun stop() = withContext(NonCancellable) {
@@ -284,9 +300,31 @@ class OnchainWalletService @Inject constructor(
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             stopUnstopped()
             core.deleteStore(core.storagePath(walletIndex))
+            // A new store numbers its events from the start, so a failure counted for the old one could be taken for
+            // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
+            pump.forgetFailures(walletIndex)
             floorStore.update(walletIndex) { null }
         }
         Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
+    }
+
+    /** What the rest of the app does when the wallet's transactions change. See [OnchainEventEffects]. */
+    fun setEventEffects(effects: OnchainEventEffects) = pump.setEffects(effects)
+
+    /**
+     * Marks the incoming payments of [txids] as transfers from Spending. For when Spark's list of withdrawals loads
+     * or changes: the event of a withdrawal can be applied before Spark has told it.
+     */
+    suspend fun markSparkWithdrawals(txids: Collection<String>) = pump.markSparkWithdrawals(txids)
+
+    /**
+     * Applies the events the wallet's store holds to the activities, without a network call. Every sync and scan does
+     * this already; this is for a caller that needs the activities of a transaction it just sent. Throws when an
+     * event could not be applied yet, see [OnchainEventPump.drain].
+     */
+    suspend fun drainEvents(): OnchainEventDrainResult {
+        val open = requireOpen()
+        return drain(open).getOrThrow()
     }
 
     /**
@@ -311,6 +349,8 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
         val synced = runSuspendCatching { open.wallet.sync() }
+        // Also after a sync that failed: it may have stored events before it did, and earlier ones may be left
+        drain(open)
         val importing = importDuringSync(open)
         synced.getOrThrow()
         // An import that has ended is covered by the scan that starts now. One that goes on may reveal during it.
@@ -324,6 +364,8 @@ class OnchainWalletService @Inject constructor(
             val lookAgain = paid == OwedScan.JOINED || (paid == OwedScan.STARTED && importMayReveal)
             if (paid == OwedScan.STARTED) importMayReveal = false
         } while (lookAgain)
+        // Here and not in the scan, which other syncs join: they would wait for the look and its reads too
+        hideUnlistedOnce(open)
     }
 
     // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
@@ -365,6 +407,7 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         val requested = (stopGap ?: DEFAULT_STOP_GAP).coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)
         scan(open, maxOf(requested, record(open).requiredGap ?: 0u))
+        hideUnlistedOnce(open)
     }
 
     /**
@@ -381,7 +424,9 @@ class OnchainWalletService @Inject constructor(
             // at after it, where the server can be set back
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
-            wallet.sync()
+            val synced = runSuspendCatching { wallet.sync() }
+            storeTurn.withLock { opened?.takeIf { it.wallet === wallet } }?.let { drain(it) }
+            synced.getOrThrow()
             isSynced = true
         } finally {
             if (!isSynced) {
@@ -877,10 +922,13 @@ class OnchainWalletService @Inject constructor(
     // The accounts ldk-node loaded: the tracked native segwit ones
     private suspend fun watchOnlyAccountsOnRecord(walletIndex: Int): List<OnchainAccount> {
         val records = runSuspendCatching { watchOnlyAccountStore.load() }.getOrDefault(emptyList())
-        return enabledWatchOnlyAccounts(records, walletIndex)
+        return trackedAccounts(records, walletIndex)
+    }
+
+    private fun trackedAccounts(records: List<WatchOnlyAccountRecord>, walletIndex: Int): List<OnchainAccount> =
+        enabledWatchOnlyAccounts(records, walletIndex)
             .filter { it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0 }
             .map { OnchainAccount(AddressType.P2WPKH, it.accountIndex.toUInt()) }
-    }
 
     // One account's part of the import. `stored` is what ldk-node stored for it, and null when the store has no
     // answer. Every step is written when it is done, so an import that dies or fails half way goes on from there, and
@@ -998,6 +1046,8 @@ class OnchainWalletService @Inject constructor(
             context = TAG,
         )
         core.deleteStore(request.storagePath)
+        // The store that replaces it numbers its events from the start
+        pump.forgetFailures(request.walletIndex)
     }
 
     private suspend fun addAccountsOneByOne(
@@ -1036,11 +1086,13 @@ class OnchainWalletService @Inject constructor(
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
             open.changes.toMap() to open.belowFloor.toSet()
         }
-        val result = open.wallet.fullScan(stopGap)
+        val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }
+        // The record first: dying in the drain then repeats no scan and holds back no address
         withContext(NonCancellable) {
             storeTurn.withLock {
                 // Only for the wallet that was scanned: a store replaced meanwhile needs a scan of its own
                 if (opened !== open) return@withLock
+                val result = scanned.getOrNull() ?: return@withLock
                 val covered = result.syncedAccounts
                     .filter { it.kind == OnchainSyncKind.FULL_SCAN }
                     .map { OnchainAccount(it.account.addressType.toBitkitAddressType(), it.account.accountIndex) }
@@ -1048,6 +1100,67 @@ class OnchainWalletService @Inject constructor(
                 updateRecord(open) { it.scanned(stopGap, covered) }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
+        }
+        // Also after a scan that failed: it may have stored events before it did
+        drain(open)
+        scanned.getOrThrow()
+    }
+
+    // Applies the wallet's pending events. A failure is logged and returned: the events stay in the store, and the
+    // sync or scan they came with stands.
+    // The wallet's turn is taken for one read of events at a time, never for the drain: a new address, an open, a
+    // stop and a wipe wait for one read at most, and a drain of a wallet that was stopped meanwhile ends there.
+    // Not to be called with storeTurn held.
+    private suspend fun drain(open: OpenedWallet): Result<OnchainEventDrainResult> {
+        val inTurn = OnchainEventTurn { read ->
+            storeTurn.withLock {
+                if (opened !== open) throw OnchainWalletNotOpen()
+                read()
+            }
+        }
+        return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
+            .onSuccess {
+                if (it.skippedTxids.isEmpty()) return@onSuccess
+                Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
+            }
+            .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
+    }
+
+    // Runs after the full scan a caller asked for and at the end of every sync, never inside the scan itself. Takes
+    // storeTurn, so it must not be called with it held.
+    private suspend fun hideUnlistedOnce(open: OpenedWallet) {
+        val isOwed = runSuspendCatching { record(open).isUnlistedOwed() }.getOrDefault(false)
+        // A caller that finds the look being taken leaves it to that one: a sync that joined a scan returns without
+        // waiting for the look of the sync that started it
+        if (!isOwed || !unlistedLook.tryLock()) return
+        try {
+            storeTurn.withLock { hideUnlistedLocked(open) }
+        } finally {
+            unlistedLook.unlock()
+        }
+    }
+
+    // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
+    // once no loaded account owes a scan or an import and every watch-only account on record is loaded: until then
+    // the store may not list everything the wallet has.
+    // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
+    // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
+    private suspend fun hideUnlistedLocked(open: OpenedWallet) {
+        if (opened !== open) return
+        runSuspendCatching {
+            val floors = record(open)
+            if (!floors.isUnlistedOwed()) return@runSuspendCatching
+            val loaded = open.wallet.loadedAccounts()
+            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isImportOwed(it) }
+            // A watch-only account that did not load is not in the wallet's list, and its payments are activities of
+            // this wallet: they must not be taken for unlisted. Accounts that cannot be read are not known to be in.
+            val isComplete = loaded.containsAll(trackedAccounts(watchOnlyAccountStore.load(), open.walletIndex))
+            if (!isOwed && isComplete) {
+                pump.hideUnlisted(open.wallet)
+                withContext(NonCancellable) { updateRecord(open) { it.copy(unlistedHidden = true) } }
+            }
+        }.onFailure {
+            Logger.warn("Failed to hide the activities the wallet does not list: ${redacted(it)}", context = TAG)
         }
     }
 
