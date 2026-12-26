@@ -126,7 +126,9 @@ data class OnchainSendAttempt(
             localFollowupComplete = false,
             candidateTxids = own,
             candidateMiningFees = candidateMiningFees.filterKeys { it in own },
-            // The follow-up's fee is never set from a transaction the journal did not build, so it stays.
+            // The follow-up carries the first transaction's fee, or 0 for one that is not known; never the fee of
+            // the transaction that was found.
+            backupFollowup = backupFollowup?.copy(feeSats = (candidateMiningFees[own.first()] ?: 0uL).toString()),
             verifiedWinningFeeSats = null,
             paidAmountSats = null,
         )

@@ -637,6 +637,9 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                         assertFalse(FOREIGN in restored.candidateTxids, name)
                         assertEquals(OnchainSendEvidence.Unknown, restored.evidence, name)
                         assertEquals(restored.candidateTxids.last(), restored.txid, name)
+                        assertNull(restored.refusalReason, name)
+                        // The first transaction's fee, never the found one's.
+                        assertEquals("141", wire.followup?.feeSats, name)
                         // The app that restores it settles it again from its wallet.
                         f.saved = Json.encodeToString(restored)
                         val again = requireNotNull(f.coordinator.settle())
@@ -651,6 +654,21 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                 }
             }
         }
+    }
+
+    @Test
+    fun `a first transaction whose fee is not known goes into the backup with no fee`() = test {
+        val f = Fixture(Kind.ORDINARY, State.N)
+        f.saved = Json.encodeToString(f.attempt.copy(candidateMiningFees = emptyMap()))
+        f.spentByForeign(1_000uL)
+        val settled = requireNotNull(f.coordinator.settle())
+        assertEquals(mapOf(FOREIGN to 300uL), settled.candidateMiningFees)
+
+        val wire = ActiveOnchainAttemptBackup.from(settled, "regtest", "11".repeat(32))
+
+        assertEquals("0", wire.followup?.feeSats)
+        assertNull(wire.candidateMiningFees)
+        assertEquals(listOf(FIRST), wire.candidateTxids)
     }
 
     @Test

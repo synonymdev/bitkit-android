@@ -3112,6 +3112,9 @@ class LightningRepo @Inject constructor(
         if (attempt != null && attempt.finishesAsOrdinarySend &&
             attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence
         ) {
+            // The allowance ledger needs no call here: its recovery records the request's attempt as succeeded
+            // from this accepted attempt (`PaykitAllowanceExecutor.onchainPaymentOutcome`), whatever value was
+            // paid, so no capacity stays reserved and the request is not paid again automatically.
             if (attempt.isPaidShort) {
                 Logger.warn("A request's payment pays less than was asked; finished as an ordinary send", context = TAG)
             }

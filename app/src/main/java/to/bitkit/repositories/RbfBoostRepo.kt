@@ -121,7 +121,7 @@ class RbfBoostRepo @Inject constructor(
                 } else if (attempt.isOutcomeUnknown) {
                     // Confirming again asks the wallet; nothing is published without knowing more.
                     val status = lightningRepo.onchainSendWallet.broadcastStatus(listOf(sent))
-                    attempt.isOutcomeUnknown = status !is OnchainBroadcastStatus.Accepted
+                    synchronized(lock) { attempt.isOutcomeUnknown = status !is OnchainBroadcastStatus.Accepted }
                 }
                 val isUnknown = attempt.isOutcomeUnknown
                 val replacement = checkNotNull(attempt.replacementTxId)
