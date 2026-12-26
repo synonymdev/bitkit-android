@@ -100,6 +100,7 @@ import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -584,8 +585,7 @@ class PaykitWalletService @Inject constructor(
     private var mayStartAt: TimeMark? = null
 
     // When a server that asked to wait, as it refused a read of the open wallet, may be asked again.
-    @Volatile
-    private var mayReadAt: TimeMark? = null
+    private val mayReadAt = AtomicReference<TimeMark?>()
 
     private fun TimeMark?.remaining(): Duration =
         this?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
@@ -1974,7 +1974,7 @@ class PaykitWalletService @Inject constructor(
         isOpenRefused = false
         isSignedElsewhere = false
         mayStartAt = null
-        mayReadAt = null
+        mayReadAt.set(null)
         _isPaused.update { false }
         _mayOpenLater.update { false }
         _isFirstReadUnreached.update { false }
@@ -2825,13 +2825,19 @@ class PaykitWalletService @Inject constructor(
 
     // [error] ended a read, or the look at whom the user blocked after it.
     private fun noteUnreachedRead(error: Throwable) {
-        error.retryAfter()?.takeIf { it > mayReadAt.remaining() }?.let { mayReadAt = timeSource.markNow() + it }
+        error.retryAfter()?.let(::noteReadWait)
         if (couldNotReach(error)) noteFirstReadUnreached()
+    }
+
+    // The feed and the look at whom the user blocked can be refused at the same time, and the longer wait counts.
+    @VisibleForTesting
+    internal fun noteReadWait(wait: Duration) {
+        mayReadAt.updateAndGet { if (wait > it.remaining()) timeSource.markNow() + wait else it }
     }
 
     // Also for a wait that a server asks for meanwhile.
     private suspend fun awaitMayRead() {
-        while (mayReadAt.remaining() > Duration.ZERO) delay(mayReadAt.remaining())
+        while (mayReadAt.get().remaining() > Duration.ZERO) delay(mayReadAt.get().remaining())
     }
 
     // Whom the user blocked is asked only once there is a sign-in, see [noteFirstRead].
@@ -2860,7 +2866,8 @@ class PaykitWalletService @Inject constructor(
         val before = readsEnded.value
         if (!isReading) feedReads.trySend(Unit)
         combine(isFeedRead, readsEnded, notedRead, isFirstReadUnreached) { isRead, ended, noted, isUnreached ->
-            val isNoted = !isUnreached || noted >= wholeOwnRead
+            // [noteFirstRead] can miss that read when another one follows at once.
+            val isNoted = !isUnreached || noted >= wholeOwnRead || ended > before + 1
             !isRead || ended > before && isNoted
         }.first { it }
     }

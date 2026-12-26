@@ -173,6 +173,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -6544,6 +6545,72 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(listing.isFailure, service.isFirstReadUnreached.value)
             service.shutdown()
         }
+    }
+
+    @Test
+    fun `trying again ends also when another read follows before whom the user blocked was asked for its own`() =
+        feedTest {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val reports = ArrayDeque(listOf(report(), report(), report(), report(more = true)))
+            stubReads(wallet, reports)
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            val offline = WalletException.RetryLater(failure("transport"))
+            val listing = CompletableDeferred<AllowList>()
+            var asked = 0
+            whenever(wallet.allowList()).doSuspendableAnswer { if (++asked == 1) throw offline else listing.await() }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value)
+            service.onMessageLeft(readsNow = true)
+            advanceTimeBy(5.seconds)
+            assertEquals(2, asked)
+
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            advanceTimeBy(5.seconds)
+            assertEquals(1, reports.size)
+            assertFalse(again.isCompleted, "Whom the user blocked is still asked")
+            service.onMessageLeft(readsNow = true)
+            advanceTimeBy(5.seconds)
+            assertEquals(0, reports.size)
+            listing.completeExceptionally(offline)
+            advanceTimeBy(5.seconds)
+
+            assertTrue(again.isCompleted)
+            assertTrue(service.isFirstReadUnreached.value)
+            service.shutdown()
+        }
+
+    @Test
+    fun `the longer of two waits that servers ask for at the same time counts`() = feedTest {
+        var meanwhile = {}
+        val timeSource = object : TimeSource {
+            override fun markNow(): TimeMark {
+                meanwhile()
+                return testScheduler.timeSource.markNow()
+            }
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            awaitCancellation()
+        }
+        meanwhile = {
+            meanwhile = {}
+            service.noteReadWait(60.seconds)
+        }
+        service.noteReadWait(10.seconds)
+
+        service.runWallet(wallet)
+        advanceTimeBy(70.seconds)
+
+        assertEquals(listOf(60L), reads)
+        service.shutdown()
     }
 
     @Test
