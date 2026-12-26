@@ -23,12 +23,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.Network
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.services.PaykitSdkService
@@ -217,7 +217,7 @@ class PaykitAllowanceRepo @Inject constructor(
         scope.launch { executor.events.collect { onAllowanceEvent(it) } }
         // Apart from the events, so a slow event never delays backing up a spend.
         scope.launch { executor.spendBackups.collect { backUpSpend() } }
-        scope.launch { lightningRepo.nodeEvents.collect { onNodeEvent(it) } }
+        scope.launch { lightningRepo.paymentEvents.collect { onPaymentEvent(it) } }
         scope.launch {
             lightningRepo.lightningState
                 .map { it.nodeLifecycleState.isRunning() }
@@ -804,13 +804,13 @@ class PaykitAllowanceRepo @Inject constructor(
     /** Whether [paymentHash] is an automatic Allowance payment, which no foreground send flow owns. */
     fun isAutomaticPayment(paymentHash: String): Boolean = executor.isAutomaticPayment(paymentHash)
 
-    private suspend fun onNodeEvent(event: Event) {
+    private suspend fun onPaymentEvent(event: PaymentEvent) {
         when (event) {
-            is Event.PaymentSuccessful -> executor.lightningPaymentSettled(event.paymentHash, succeeded = true)
-            is Event.PaymentFailed -> (event.paymentHash ?: event.paymentId)?.let {
+            is PaymentEvent.Successful -> executor.lightningPaymentSettled(event.paymentHash, succeeded = true)
+            is PaymentEvent.Failed -> (event.paymentHash ?: event.paymentId)?.let {
                 executor.lightningPaymentSettled(it, succeeded = false)
             }
-            else -> Unit
+            is PaymentEvent.Received -> Unit
         }
     }
 

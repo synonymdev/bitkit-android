@@ -31,12 +31,8 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
-import org.lightningdevkit.ldknode.WordCount
-import org.lightningdevkit.ldknode.generateEntropyMnemonic
-import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -69,7 +65,10 @@ import to.bitkit.di.json
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
+import to.bitkit.models.LdkNodeEvent
+import to.bitkit.models.Network
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
@@ -151,11 +150,13 @@ class WalletRepoTest : BaseUnitTest() {
                 on { isUsable } doReturn false
             }
         ).toImmutableList()
-        private val channelReady = Event.ChannelReady(
-            channelId = "testChannelId",
-            userChannelId = "testUserChannelId",
-            counterpartyNodeId = null,
-            fundingTxo = null,
+        private val channelReady = LdkNodeEvent(
+            Event.ChannelReady(
+                channelId = "testChannelId",
+                userChannelId = "testUserChannelId",
+                counterpartyNodeId = null,
+                fundingTxo = null,
+            ),
         )
     }
 
@@ -851,7 +852,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     private fun sparkRepoWith(state: MutableStateFlow<SparkState>): SparkRepo = mock {
         on { this.state } doReturn state
-        on { nodeEvents } doReturn MutableSharedFlow()
+        on { paymentEvents } doReturn MutableSharedFlow()
         onBlocking { madeInvoice(any(), any()) } doReturn false
     }
 
@@ -1126,7 +1127,7 @@ class WalletRepoTest : BaseUnitTest() {
         val settlement = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    LdkNodeEvent(Event.OnchainTransactionReceived("txid", mock<TransactionDetails>())),
                     settledReceiveAddress = SettledReceiveAddress(ADDRESS),
                 ),
             )
@@ -1265,10 +1266,10 @@ class WalletRepoTest : BaseUnitTest() {
             false
         }
         val maintenance = launch { sut.refreshReusableReceiveAddress() }
-        events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+        events.emit(NodeEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)))
         events.emit(
             NodeEventUpdate(
-                Event.PaymentReceived("received", "hash", 1000uL, emptyList()),
+                PaymentEvent.Received("received", "hash", 1000uL),
                 settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
             ),
         )
@@ -1528,11 +1529,11 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `irrelevant node events queued behind address maintenance keep invoice available`() = test {
-        val received = Event.PaymentReceived("payment", "hash", 1000uL, emptyList())
-        val onchain = Event.OnchainTransactionReceived("txid", mock<TransactionDetails>())
+        val received = PaymentEvent.Received("payment", "hash", 1000uL)
+        val onchain = LdkNodeEvent(Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()))
         val updates = listOf(
-            NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)),
-            NodeEventUpdate(Event.SyncCompleted(SyncType.ONCHAIN_WALLET, 100u)),
+            NodeEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)),
+            NodeEventUpdate(LdkNodeEvent(Event.SyncCompleted(SyncType.ONCHAIN_WALLET, 100u))),
             NodeEventUpdate(received),
             NodeEventUpdate(received, settledReceiveInvoice = SettledReceiveInvoice(INVOICE_REPLACEMENT)),
             NodeEventUpdate(onchain),
@@ -1588,7 +1589,7 @@ class WalletRepoTest : BaseUnitTest() {
         val settlement = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.PaymentReceived("payment", "hash", 1000uL, emptyList()),
+                    PaymentEvent.Received("payment", "hash", 1000uL),
                     settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
                 ),
             )
@@ -1623,7 +1624,7 @@ class WalletRepoTest : BaseUnitTest() {
         val event = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    LdkNodeEvent(Event.OnchainTransactionReceived("txid", mock<TransactionDetails>())),
                     settledReceiveAddress = SettledReceiveAddress(ADDRESS),
                 ),
             )
@@ -1776,11 +1777,9 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `createWallet notes the new wallet as free of legacy routing data once it is created`() = test {
         whenever(keychain.saveString(any(), any())).thenReturn(Unit)
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
 
-        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
-            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
-            sut.createWallet(null)
-        }
+        val result = sut.createWallet(null)
 
         assertTrue(result.isSuccess)
         val inOrder = inOrder(keychain, lightningRepo)
@@ -1791,11 +1790,9 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `createWallet does not note a wallet it failed to create`() = test {
         whenever(keychain.saveString(any(), any())).thenThrow(IllegalStateException("keychain locked"))
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
 
-        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
-            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
-            sut.createWallet(null)
-        }
+        val result = sut.createWallet(null)
 
         assertTrue(result.isFailure)
         verify(lightningRepo, never()).markLegacyRoutingDataCleared(any())
@@ -2058,7 +2055,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `refreshBip21ForEvent should not refresh for other events`() = test {
         sut.refreshBip21ForEvent(
-            Event.PaymentSuccessful(
+            PaymentEvent.Successful(
                 paymentId = "",
                 paymentHash = "",
                 paymentPreimage = "",
@@ -2920,11 +2917,13 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
 
         sut.refreshBip21ForEvent(
-            Event.ChannelClosed(
-                channelId = "testChannelId",
-                userChannelId = "testUserChannelId",
-                counterpartyNodeId = null,
-                reason = null,
+            LdkNodeEvent(
+                Event.ChannelClosed(
+                    channelId = "testChannelId",
+                    userChannelId = "testUserChannelId",
+                    counterpartyNodeId = null,
+                    reason = null,
+                ),
             )
         )
 
@@ -2955,11 +2954,13 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.canReceive()).thenReturn(false)
 
         sut.refreshBip21ForEvent(
-            Event.ChannelClosed(
-                channelId = "testChannelId",
-                userChannelId = "testUserChannelId",
-                counterpartyNodeId = null,
-                reason = null
+            LdkNodeEvent(
+                Event.ChannelClosed(
+                    channelId = "testChannelId",
+                    userChannelId = "testUserChannelId",
+                    counterpartyNodeId = null,
+                    reason = null
+                ),
             )
         )
 
@@ -2974,11 +2975,13 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
 
         sut.refreshBip21ForEvent(
-            Event.ChannelClosed(
-                channelId = "testChannelId",
-                userChannelId = "testUserChannelId",
-                counterpartyNodeId = null,
-                reason = null
+            LdkNodeEvent(
+                Event.ChannelClosed(
+                    channelId = "testChannelId",
+                    userChannelId = "testUserChannelId",
+                    counterpartyNodeId = null,
+                    reason = null
+                ),
             )
         )
 
@@ -2993,11 +2996,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3013,11 +3015,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3036,11 +3037,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3060,11 +3060,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "unrelatedPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
         )
 
@@ -3080,11 +3079,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT")
 
         sut.refreshBip21ForEvent(
-            event = Event.PaymentReceived(
+            event = PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3101,9 +3099,11 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
 
         sut.refreshBip21ForEvent(
-            event = Event.OnchainTransactionReceived(
-                txid = "txid",
-                details = mock<TransactionDetails>(),
+            event = LdkNodeEvent(
+                Event.OnchainTransactionReceived(
+                    txid = "txid",
+                    details = mock<TransactionDetails>(),
+                ),
             ),
             settledReceiveAddress = SettledReceiveAddress(ADDRESS),
         )
@@ -3122,9 +3122,11 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS_NEW?lightning=$INVOICE")
 
         sut.refreshBip21ForEvent(
-            event = Event.OnchainTransactionReceived(
-                txid = "txid",
-                details = mock<TransactionDetails>(),
+            event = LdkNodeEvent(
+                Event.OnchainTransactionReceived(
+                    txid = "txid",
+                    details = mock<TransactionDetails>(),
+                ),
             ),
             settledReceiveAddress = SettledReceiveAddress(ADDRESS),
         )
@@ -3148,11 +3150,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3277,11 +3278,10 @@ class WalletRepoTest : BaseUnitTest() {
         sut.updateBip21Invoice(SATS, "note").getOrThrow()
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "testPaymentHash",
                 amountMsat = 1_000_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )
@@ -3371,11 +3371,10 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals("cachedHash", sut.walletState.value.bolt11PaymentHash)
 
         sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "testPaymentId",
                 paymentHash = "cachedHash",
                 amountMsat = 1_000_000uL,
-                customRecords = emptyList(),
             ),
             settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
         )

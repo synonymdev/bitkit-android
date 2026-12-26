@@ -29,7 +29,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -38,6 +37,7 @@ import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
 import to.bitkit.di.RepoModule
 import to.bitkit.models.BitcoinDisplayUnit
+import to.bitkit.models.Bolt11
 import to.bitkit.models.FxRate
 import to.bitkit.models.USD
 import to.bitkit.models.WidgetType
@@ -317,7 +317,7 @@ class CalculatorWidgetInputTest {
 
         @Provides
         fun provideQuickPayInvoiceParser(): QuickPayInvoiceParser = QuickPayInvoiceParser { bolt11 ->
-            runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
+            runCatching { Bolt11.parse(bolt11).paymentHash }.getOrNull()
         }
 
         @Provides

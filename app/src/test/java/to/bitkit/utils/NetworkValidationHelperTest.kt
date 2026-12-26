@@ -3,7 +3,7 @@ package to.bitkit.utils
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 
 class NetworkValidationHelperTest {
 

@@ -116,7 +116,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalStore
@@ -132,6 +131,7 @@ import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.ext.withWipeLock
+import to.bitkit.models.Network
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaimCodec
 import to.bitkit.models.PubkyAuthRequest

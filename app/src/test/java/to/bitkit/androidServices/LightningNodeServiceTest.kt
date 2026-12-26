@@ -58,14 +58,16 @@ import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.domain.commands.NotifyPendingPaymentResolved
 import to.bitkit.domain.commands.NotifyPendingPaymentResolvedHandler
 import to.bitkit.ext.notificationManager
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NotificationDetails
+import to.bitkit.models.PaymentEvent
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeEventHandler
 import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
-import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastQueueManager
@@ -362,11 +364,10 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         assertNotNull(capturedHandler, "Event handler should be captured")
 
-        val event = Event.PaymentReceived(
+        val event = PaymentEvent.Received(
             paymentId = "payment_id",
             paymentHash = "test_hash",
             amountMsat = 100000u,
-            customRecords = emptyList()
         )
 
         capturedHandler?.invoke(event)
@@ -399,11 +400,10 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentReceived(
+        val event = PaymentEvent.Received(
             paymentId = "payment_id_fg",
             paymentHash = "test_hash_fg",
             amountMsat = 200000u,
-            customRecords = emptyList()
         )
 
         capturedHandler?.invoke(event)
@@ -444,11 +444,10 @@ class LightningNodeServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         capturedHandler?.invoke(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment_id",
                 paymentHash = "test_hash",
                 amountMsat = 100000u,
-                customRecords = emptyList(),
             ),
         )
         testScheduler.advanceUntilIdle()
@@ -483,11 +482,10 @@ class LightningNodeServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         capturedHandler?.invoke(
-            Event.PaymentReceived(
+            PaymentEvent.Received(
                 paymentId = "payment_id",
                 paymentHash = "test_hash",
                 amountMsat = 100000u,
-                customRecords = emptyList(),
             ),
         )
         testScheduler.advanceUntilIdle()
@@ -505,11 +503,10 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentReceived(
+        val event = PaymentEvent.Received(
             paymentId = "payment_id",
             paymentHash = "test_hash",
             amountMsat = 100000u,
-            customRecords = emptyList()
         )
 
         capturedHandler?.invoke(event)
@@ -546,12 +543,14 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         val details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList())
         capturedHandler?.invoke(
-            Event.OnchainTransactionConfirmed(
-                txid = "confirmed_txid",
-                blockHash = "block_hash",
-                blockHeight = 100u,
-                confirmationTime = 0uL,
-                details = details,
+            LdkNodeEvent(
+                Event.OnchainTransactionConfirmed(
+                    txid = "confirmed_txid",
+                    blockHash = "block_hash",
+                    blockHeight = 100u,
+                    confirmationTime = 0uL,
+                    details = details,
+                ),
             ),
         )
         testScheduler.advanceUntilIdle()
@@ -580,12 +579,14 @@ class LightningNodeServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         capturedHandler?.invoke(
-            Event.OnchainTransactionConfirmed(
-                txid = "old_txid",
-                blockHash = "block_hash",
-                blockHeight = 1u,
-                confirmationTime = 0uL,
-                details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList()),
+            LdkNodeEvent(
+                Event.OnchainTransactionConfirmed(
+                    txid = "old_txid",
+                    blockHash = "block_hash",
+                    blockHeight = 1u,
+                    confirmationTime = 0uL,
+                    details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList()),
+                ),
             ),
         )
         testScheduler.advanceUntilIdle()
@@ -613,7 +614,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentSuccessful(
+        val event = PaymentEvent.Successful(
             paymentId = "payment_id",
             paymentHash = "test_hash",
             paymentPreimage = "preimage",
@@ -648,7 +649,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentFailed(
+        val event = PaymentEvent.Failed(
             paymentId = "payment_id",
             paymentHash = "test_hash",
             reason = null,
@@ -684,7 +685,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentSuccessful(
+        val event = PaymentEvent.Successful(
             paymentId = "payment_id",
             paymentHash = "test_hash",
             paymentPreimage = "preimage",
@@ -712,7 +713,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
         startService()
         testScheduler.advanceUntilIdle()
 
-        val event = Event.PaymentSuccessful(
+        val event = PaymentEvent.Successful(
             paymentId = "payment_id",
             paymentHash = "non_pending_hash",
             paymentPreimage = "preimage",

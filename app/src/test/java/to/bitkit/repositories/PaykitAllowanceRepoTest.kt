@@ -25,8 +25,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDetails
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.mockito.kotlin.any
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
@@ -38,6 +36,8 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PaykitAllowanceFixtures.ALLOWANCE_ID
 import to.bitkit.repositories.PaykitAllowanceFixtures.SECOND_ALLOWANCE_ID
@@ -71,7 +71,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     private val backupRepo = mock<BackupRepo>()
     private val executorEvents = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 8)
     private val spendBackups = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
-    private val nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 8)
+    private val paymentEvents = MutableSharedFlow<PaymentEvent>(extraBufferCapacity = 8)
     private val lightningState = MutableStateFlow(LightningState())
     private val isSparkSynced = MutableStateFlow(false)
     private val terms = fixtures.terms()
@@ -108,7 +108,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.STARTED)
         whenever(executor.isHandling(any())).thenReturn(false)
         whenever(executor.classifyAboveLimit(any(), any(), any())).thenReturn(false)
-        whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
+        whenever(lightningRepo.paymentEvents).thenReturn(paymentEvents)
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.isSparkSynced).thenReturn(isSparkSynced)
         whenever(activityRepo.setContact(any(), any(), any(), any())).thenReturn(Result.success(Unit))
@@ -1342,16 +1342,16 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `node payment events settle allowance attempts`() = test {
-        nodeEvents.emit(
-            Event.PaymentSuccessful(
+        paymentEvents.emit(
+            PaymentEvent.Successful(
                 paymentId = "payment-id",
                 paymentHash = PAYMENT_HASH,
                 paymentPreimage = "00".repeat(32),
                 feePaidMsat = 10uL,
             ),
         )
-        nodeEvents.emit(
-            Event.PaymentFailed(
+        paymentEvents.emit(
+            PaymentEvent.Failed(
                 paymentId = PAYMENT_HASH,
                 paymentHash = null,
                 reason = PaymentFailureReason.RETRIES_EXHAUSTED,

@@ -80,6 +80,7 @@ import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
 import to.bitkit.ext.uri
+import to.bitkit.models.Network
 import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
@@ -121,8 +122,9 @@ import kotlin.time.Instant
 import kotlin.time.TimeSource
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
+import org.lightningdevkit.ldknode.Network as LdkNetwork
 
-typealias NodeEventHandler = suspend (Event) -> Unit
+typealias LdkEventHandler = suspend (Event) -> Unit
 
 /** Tags the event-listener coroutine so a handler-triggered stop can skip joining its own job. */
 private class EventListenerContext : AbstractCoroutineContextElement(Key) {
@@ -141,7 +143,7 @@ internal fun nodeConfig(
     storageDirPath: String,
 ): Config = base.copy(
     storageDirPath = storageDirPath,
-    network = Env.network,
+    network = Env.network.toLdkNetwork(),
     trustedPeers0conf = emptyList(),
     anchorChannelsConfig = AnchorChannelsConfig(
         trustedPeersNoReserve = emptyList(),
@@ -151,6 +153,13 @@ internal fun nodeConfig(
     includeUntrustedPendingInSpendable = true,
     onchainWalletAccounts = emptyList(),
 )
+
+internal fun Network.toLdkNetwork(): LdkNetwork = when (this) {
+    Network.BITCOIN -> LdkNetwork.BITCOIN
+    Network.TESTNET -> LdkNetwork.TESTNET
+    Network.SIGNET -> LdkNetwork.SIGNET
+    Network.REGTEST -> LdkNetwork.REGTEST
+}
 
 /** Returns the stored peers with no channel and no claimable balance, or none while any sweep is pending. */
 internal fun idlePeerIds(
@@ -524,7 +533,7 @@ class LightningService internal constructor(
         )
     }
 
-    suspend fun start(timeout: Duration? = null, onEvent: NodeEventHandler? = null) {
+    suspend fun start(timeout: Duration? = null, onEvent: LdkEventHandler? = null) {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.debug("Starting node…", context = TAG)
@@ -1672,7 +1681,7 @@ class LightningService internal constructor(
     @Volatile
     private var shouldListenForEvents = true
 
-    suspend fun startEventListener(onEvent: NodeEventHandler? = null): Result<Unit> = runSuspendCatching {
+    suspend fun startEventListener(onEvent: LdkEventHandler? = null): Result<Unit> = runSuspendCatching {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
         // A re-arm requested from inside an event handler runs on the listener job itself: joining it
         // would deadlock and relaunching would double-poll the node. Skip re-arming and keep the
@@ -1693,7 +1702,7 @@ class LightningService internal constructor(
         }
     }
 
-    private suspend fun listenForEvents(node: Node, onEvent: NodeEventHandler? = null) = withContext(bgDispatcher) {
+    private suspend fun listenForEvents(node: Node, onEvent: LdkEventHandler? = null) = withContext(bgDispatcher) {
         // Key the loop on node identity, not just the shared flag: a handler-triggered stop nulls
         // and frees this node, and a racing start() could flip shouldListenForEvents back on. Without
         // the identity check the loop would call nextEventAsync() on the freed node.

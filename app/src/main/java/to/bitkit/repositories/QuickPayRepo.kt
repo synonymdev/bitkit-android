@@ -25,11 +25,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
@@ -42,6 +40,8 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.callbackAmountMsats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.supportPaymentRequest
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.QuickPayLedgerRecord
 import to.bitkit.models.QuickPayRecordPhase
@@ -736,9 +736,9 @@ class QuickPayRepo @Inject constructor(
         // Settled only when confirmed: once it succeeded, or once it failed with no attempt of it live on either rail.
         val event = runSuspendCatching { lightningRepo.settledSparkSendEvent(invoiceHash) }.getOrNull()
         val resolution = when (event) {
-            is Event.PaymentSuccessful if event.paymentHash == invoiceHash ->
+            is PaymentEvent.Successful if event.paymentHash == invoiceHash ->
                 PendingPaymentResolution.Success(invoiceHash)
-            is Event.PaymentFailed if event.paymentHash == invoiceHash ->
+            is PaymentEvent.Failed if event.paymentHash == invoiceHash ->
                 PendingPaymentResolution.Failure(invoiceHash, event.reason)
             else -> return
         }

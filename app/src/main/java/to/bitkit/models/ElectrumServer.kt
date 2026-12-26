@@ -1,7 +1,6 @@
 package to.bitkit.models
 
 import kotlinx.serialization.Serializable
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
 
 const val MAX_VALID_PORT = 65535

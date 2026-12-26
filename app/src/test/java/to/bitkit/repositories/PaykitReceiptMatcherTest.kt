@@ -9,10 +9,10 @@ import com.synonym.paykit.PaymentRequestRecord
 import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
 import org.junit.Test
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.mock
 import to.bitkit.ext.toHex
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import java.security.MessageDigest
@@ -120,7 +120,7 @@ class PaykitReceiptMatcherTest {
         network = Network.REGTEST,
     ) { value ->
         require(value == INVOICE)
-        mock<Bolt11Invoice> { on { paymentHash() }.thenReturn(HASH) }
+        Bolt11(paymentHash = HASH, amountMsat = null, network = Network.REGTEST, routeHintChannelIds = emptyList())
     }
 
     @Test

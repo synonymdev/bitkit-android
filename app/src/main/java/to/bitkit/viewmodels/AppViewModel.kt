@@ -96,14 +96,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.PaymentFailureReason
-import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.SyncType
-import org.lightningdevkit.ldknode.Txid
 import to.bitkit.App
 import to.bitkit.BuildConfig
 import to.bitkit.R
@@ -150,19 +146,24 @@ import to.bitkit.ext.walletId
 import to.bitkit.ext.watchUntil
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BITCOIN_SYMBOL
+import to.bitkit.models.Bolt11
 import to.bitkit.models.FeeRate
 import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwWallet
 import to.bitkit.models.HwWalletVendor
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAmountError
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPayment
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyContactLink
@@ -182,7 +183,8 @@ import to.bitkit.models.safe
 import to.bitkit.models.sanitizedDeeplinkLogValue
 import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
-import to.bitkit.models.toLdkNetwork
+import to.bitkit.models.toLogText
+import to.bitkit.models.toNetwork
 import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
@@ -308,7 +310,6 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.isStoppedAtSubmission
-import to.bitkit.utils.jsonLogOf
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.AppUpdateTimedSheet
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
@@ -677,12 +678,16 @@ class AppViewModel @Inject constructor(
         }
 
         fun isSettledBy(update: NodeEventUpdate): Boolean = when (val event = update.event) {
-            is Event.PaymentReceived ->
+            is PaymentEvent.Received ->
                 update.settledReceiveInvoice?.bolt11 in bolt11s || event.paymentHash in paymentHashes
 
-            is Event.OnchainTransactionReceived ->
-                update.settledReceiveAddress?.address in onchainAddresses ||
-                    event.details.outputs.any { it.scriptpubkeyAddress in onchainAddresses }
+            is LdkNodeEvent -> {
+                val received = event.event as? Event.OnchainTransactionReceived
+                received != null && (
+                    update.settledReceiveAddress?.address in onchainAddresses ||
+                        received.details.outputs.any { it.scriptpubkeyAddress in onchainAddresses }
+                    )
+            }
 
             else -> false
         }
@@ -2927,7 +2932,7 @@ class AppViewModel @Inject constructor(
         }
         val publicPaykitAdmission = publicPaykitPublicationAdmission(signIn)
         val walletGeneration = connectionRecovery.currentGeneration()
-        Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
+        Logger.debug("LDK-node event received in $TAG: ${event.toLogText()}", context = TAG)
 
         val receiveSheetToClose = receiveSheetContext?.takeIf { context ->
             context.isSettledBy(update) && _currentSheet.value === context.sheet
@@ -2936,43 +2941,44 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 when (event) {
-                    is Event.BalanceChanged -> handleBalanceChanged()
-                    is Event.ChannelClosed -> handleChannelClosed(event)
-                    is Event.ChannelPending -> handleChannelPending()
-                    is Event.ChannelReady -> handleChannelReady()
-                    is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(
-                        event,
-                        publicPaykitAdmission,
-                    )
-                    is Event.OnchainTransactionEvicted -> handleOnchainTransactionEvicted(event)
-                    is Event.OnchainTransactionReceived -> handleOnchainTransactionReceived(
-                        event,
-                        receiveSheetToClose,
-                        publicPaykitAdmission,
-                    )
-                    is Event.OnchainTransactionReorged -> handleOnchainTransactionReorged(event)
-                    is Event.OnchainTransactionReplaced -> handleOnchainTransactionReplaced(event)
-                    is Event.PaymentClaimable -> Unit
-                    is Event.PaymentFailed -> handlePaymentFailed(event)
-                    is Event.PaymentForwarded -> Unit
-                    is Event.PaymentReceived -> handlePaymentReceived(
+                    is PaymentEvent.Failed -> handlePaymentFailed(event)
+                    is PaymentEvent.Received -> handlePaymentReceived(
                         event,
                         receiveSheetToClose,
                         walletGeneration,
                         isPaykitIdentityCurrent,
                     )
-                    is Event.PaymentSuccessful -> handlePaymentSuccessful(event)
-                    is Event.ProbeFailed -> Unit
-                    is Event.ProbeSuccessful -> Unit
-                    is Event.SpliceFailed -> Unit
-                    is Event.SplicePending -> Unit
-                    is Event.SyncCompleted -> handleSyncCompleted(event, publicPaykitAdmission)
-                    is Event.SyncProgress -> Unit
+                    is PaymentEvent.Successful -> handlePaymentSuccessful(event)
+                    is LdkNodeEvent -> handleLdkNodeEvent(event, receiveSheetToClose, publicPaykitAdmission)
                 }
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 Logger.error("LDK event handler error", e, context = TAG)
             }
+        }
+    }
+
+    private suspend fun handleLdkNodeEvent(
+        nodeEvent: LdkNodeEvent,
+        receiveSheetToClose: ReceiveSheetContext?,
+        publicPaykitAdmission: () -> Boolean,
+    ) {
+        when (val event = nodeEvent.event) {
+            is Event.BalanceChanged -> handleBalanceChanged()
+            is Event.ChannelClosed -> handleChannelClosed(event)
+            is Event.ChannelPending -> handleChannelPending()
+            is Event.ChannelReady -> handleChannelReady()
+            is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(event, publicPaykitAdmission)
+            is Event.OnchainTransactionEvicted -> handleOnchainTransactionEvicted(event)
+            is Event.OnchainTransactionReceived -> handleOnchainTransactionReceived(
+                event,
+                receiveSheetToClose,
+                publicPaykitAdmission,
+            )
+            is Event.OnchainTransactionReorged -> handleOnchainTransactionReorged(event)
+            is Event.OnchainTransactionReplaced -> handleOnchainTransactionReplaced(event)
+            is Event.SyncCompleted -> handleSyncCompleted(event, publicPaykitAdmission)
+            else -> Unit
         }
     }
 
@@ -3319,7 +3325,7 @@ class AppViewModel @Inject constructor(
         canPublish: () -> Boolean,
     ) {
         activityRepo.handleOnchainTransactionConfirmed(event.txid, event.details)
-        notifyPaymentReceived(event)
+        notifyPaymentReceived(LdkNodeEvent(event))
         schedulePublicPaykitRefreshAfterActivitySync(canPublish)
     }
 
@@ -3337,7 +3343,7 @@ class AppViewModel @Inject constructor(
     ) {
         closeSettledReceiveSheet(receiveSheetToClose)
         val addresses = event.details.outputs.mapNotNull { it.scriptpubkeyAddress }
-        notifyPaymentReceived(event)
+        notifyPaymentReceived(LdkNodeEvent(event))
         privatePaykitRepo.handleOnchainActivity(addresses)
             .onFailure {
                 Logger.warn("Failed to rotate private Paykit address for '${event.txid}'", it, context = TAG)
@@ -3395,7 +3401,7 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun handlePaymentFailed(event: Event.PaymentFailed) {
+    private suspend fun handlePaymentFailed(event: PaymentEvent.Failed) {
         val outcome = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = event.paymentHash,
@@ -3460,7 +3466,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handlePaymentReceived(
-        event: Event.PaymentReceived,
+        event: PaymentEvent.Received,
         receiveSheetToClose: ReceiveSheetContext?,
         walletGeneration: Long?,
         isIdentityCurrent: () -> Boolean,
@@ -3520,7 +3526,7 @@ class AppViewModel @Inject constructor(
         hideSheet()
     }
 
-    private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
+    private suspend fun handlePaymentSuccessful(event: PaymentEvent.Successful) {
         val paymentHash = event.paymentHash
         viewModelScope.launch {
             paykitPaymentProofRepo.completeLightningPayment(paymentHash, event.paymentPreimage)
@@ -3606,11 +3612,11 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private suspend fun notifyPaymentReceived(event: Event) {
+    private suspend fun notifyPaymentReceived(event: LdkNodeEvent) {
         if (presentPaymentReceived(event)) reconcilePaykitReceipts()
     }
 
-    private suspend fun presentPaymentReceived(event: Event, canPresent: () -> Boolean = { true }): Boolean {
+    private suspend fun presentPaymentReceived(event: NodeEvent, canPresent: () -> Boolean = { true }): Boolean {
         val command = NotifyPaymentReceived.Command.from(event) ?: return false
         val sheet = prepareReceivedSheet(command, canPresent) ?: return false
         if (command is NotifyPaymentReceived.Command.Lightning) {
@@ -3738,7 +3744,7 @@ class AppViewModel @Inject constructor(
         testTag = "PaymentFailedToast",
     )
 
-    private suspend fun notifyPaymentSentOnLightning(event: Event.PaymentSuccessful): Result<Activity> {
+    private suspend fun notifyPaymentSentOnLightning(event: PaymentEvent.Successful): Result<Activity> {
         val paymentHash = event.paymentHash
         // TODO Temporary solution while LDK node doesn't return the sent value in the event
         return activityRepo.findActivityByPaymentId(
@@ -4037,7 +4043,7 @@ class AppViewModel @Inject constructor(
                 return
             }
 
-        if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toLdkNetwork(), Env.network)) {
+        if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toNetwork(), Env.network)) {
             showAddressValidationError(
                 titleRes = R.string.other__scan_err_decoding,
                 descriptionRes = R.string.other__scan__error__generic,
@@ -6630,7 +6636,7 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toLdkNetwork(), Env.network)) {
+        if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toNetwork(), Env.network)) {
             if (clearIncomingPaymentRequestTarget()) return
             toast(
                 type = Toast.ToastType.ERROR,
@@ -8543,9 +8549,9 @@ class AppViewModel @Inject constructor(
         // Recorded before the payment goes out, so a hold failing at any point stops the swap.
         pubkySwapsRouteRepo.watchHold(payment.swapId, holdPaymentHash)
         val holdFailure = viewModelScope.async(start = CoroutineStart.UNDISPATCHED) {
-            lightningRepo.nodeEvents.watchUntil {
+            lightningRepo.paymentEvents.watchUntil {
                 when (it) {
-                    is Event.PaymentFailed if it.paymentHash == holdPaymentHash -> WatchResult.Complete(it.reason)
+                    is PaymentEvent.Failed if it.paymentHash == holdPaymentHash -> WatchResult.Complete(it.reason)
                     else -> WatchResult.Continue()
                 }
             }
@@ -9100,13 +9106,13 @@ class AppViewModel @Inject constructor(
         val event = lightningRepo.settledSparkSendEvent(paymentHash) ?: return
         if (!pendingPaymentRepo.isPending(paymentHash)) return
         when (event) {
-            is Event.PaymentSuccessful if event.paymentHash == paymentHash -> {
+            is PaymentEvent.Successful if event.paymentHash == paymentHash -> {
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
                 syncContactForActivity(paymentHash, isPendingOnly = true)
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null))
             }
 
-            is Event.PaymentFailed if event.paymentHash == paymentHash -> {
+            is PaymentEvent.Failed if event.paymentHash == paymentHash -> {
                 releaseFailedSwapHold(paymentHash)
                 clearPendingContactPaymentContext(paymentHash)
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
@@ -9304,7 +9310,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun PaykitPaymentRequest.acceptsLightningInvoice(invoice: LightningInvoice): Boolean =
         withContext(bgDispatcher) {
-            val amountMsats = runCatching { Bolt11Invoice.fromStr(invoice.bolt11).amountMilliSatoshis() }
+            val amountMsats = runCatching { Bolt11.parse(invoice.bolt11).amountMsat }
                 .getOrElse { return@withContext false }
             acceptsLightningInvoiceAmountMsats(amountMsats, paykitPaymentTerms, Clock.System.now())
         }
@@ -9526,7 +9532,7 @@ class AppViewModel @Inject constructor(
         contactPublicKey: String? = null,
         paymentDeadlineAt: Instant? = null,
         beforeSendAttempt: suspend () -> Unit = {},
-        onBroadcast: suspend (Txid) -> Unit = {},
+        onBroadcast: suspend (String) -> Unit = {},
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
@@ -9555,7 +9561,7 @@ class AppViewModel @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         rechecksAtSubmission: Boolean = false,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> {
+    ): Result<String> {
         val sent = if (rechecksAtSubmission) {
             lightningRepo.payInvoiceRecheckedAtSubmission(
                 bolt11,
@@ -9567,9 +9573,9 @@ class AppViewModel @Inject constructor(
             lightningRepo.payInvoice(bolt11, amount, paymentDeadlineAt, onBeforeSend)
         }
         return sent.onSuccess { hash ->
-            fun outcome(event: Event): Result<PaymentId>? = when (event) {
-                is Event.PaymentSuccessful if event.paymentHash == hash -> Result.success(hash)
-                is Event.PaymentFailed if event.paymentHash == hash -> Result.failure(
+            fun outcome(event: PaymentEvent): Result<String>? = when (event) {
+                is PaymentEvent.Successful if event.paymentHash == hash -> Result.success(hash)
+                is PaymentEvent.Failed if event.paymentHash == hash -> Result.failure(
                     LightningPaymentFailedError(reason = event.reason, paymentRequest = bolt11)
                 )
 
@@ -9578,7 +9584,7 @@ class AppViewModel @Inject constructor(
             // Wait until matching payment event is received (with timeout for hold invoices)
             val result = coroutineScope {
                 val watch = async(start = CoroutineStart.UNDISPATCHED) {
-                    lightningRepo.nodeEvents.watchUntil(LightningRepo.SEND_LN_TIMEOUT) {
+                    lightningRepo.paymentEvents.watchUntil(LightningRepo.SEND_LN_TIMEOUT) {
                         outcome(it)?.let { result -> WatchResult.Complete(result) } ?: WatchResult.Continue()
                     }
                 }

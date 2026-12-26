@@ -7,8 +7,8 @@ import breez_sdk_spark.RecoverFundsResponse
 import breez_sdk_spark.RecoveryTransaction
 import breez_sdk_spark.RecoveryTxKind
 import com.synonym.bitkitcore.FeeRates
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.models.FeeRate
+import to.bitkit.models.Network
 import to.bitkit.models.safe
 import to.bitkit.utils.AppError
 import to.bitkit.utils.BlockTimeHelpers

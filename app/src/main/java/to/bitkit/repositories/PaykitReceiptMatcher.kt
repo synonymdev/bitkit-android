@@ -9,10 +9,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -104,7 +104,7 @@ internal object PaykitReceiptMatcher {
         onchainReceives: List<PaykitRecordedReceive>,
         usdtReceives: List<PaykitVerifiedUsdtReceive>,
         network: Network,
-        parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
+        parseInvoice: (String) -> Bolt11 = Bolt11::parse,
     ): List<PaykitReceiptCandidate> {
         val onchainByTxid = onchainReceives.associateBy { it.paymentId }
         val found = mutableListOf<PaykitReceiptCandidate>()
@@ -200,7 +200,7 @@ internal object PaykitReceiptMatcher {
         lightningReceives: Map<String, PaykitRecordedReceive>,
         onchainReceives: List<PaykitRecordedReceive>,
         network: Network,
-        parseInvoice: (String) -> Bolt11Invoice,
+        parseInvoice: (String) -> Bolt11,
     ): List<Pair<String, PaykitRecordedReceive>> {
         val terms = record.terms ?: return emptyList()
         val lightning = terms.paymentEndpoints.orEmpty()
@@ -208,7 +208,7 @@ internal object PaykitReceiptMatcher {
             .mapNotNull { (identifier, payload) ->
                 val endpoint = PublicPaykitRepo.parseEndpoint(identifier, payload, network)
                     ?.takeIf { it.methodId == MethodId.Bolt11 } ?: return@mapNotNull null
-                runCatching { parseInvoice(endpoint.value).paymentHash().lowercase() }.getOrNull()
+                runCatching { parseInvoice(endpoint.value).paymentHash.lowercase() }.getOrNull()
                     ?.let(lightningReceives::get)
                     ?.let { identifier to it }
             }

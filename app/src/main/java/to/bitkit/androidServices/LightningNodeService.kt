@@ -16,7 +16,6 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.Event
 import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.appwidget.AppWidgetRefreshReason
@@ -30,17 +29,18 @@ import to.bitkit.domain.commands.NotifyPendingPaymentResolved
 import to.bitkit.domain.commands.NotifyPendingPaymentResolvedHandler
 import to.bitkit.ext.activityManager
 import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NotificationDetails
+import to.bitkit.models.toLogText
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeEventHandler
 import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
-import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.ID_NOTIFICATION_NODE
 import to.bitkit.ui.MainActivity
 import to.bitkit.ui.pushNotification
 import to.bitkit.utils.Logger
-import to.bitkit.utils.jsonLogOf
 import javax.inject.Inject
 
 typealias Hook = (() -> Unit)?
@@ -79,7 +79,7 @@ class LightningNodeService : Service() {
     private var hasStartedNode = false
 
     private val nodeEventHandler: NodeEventHandler = { event ->
-        Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
+        Logger.debug("LDK-node event received in $TAG: ${event.toLogText()}", context = TAG)
         handlePaymentReceived(event)
         handlePendingPaymentResolved(event)
     }
@@ -102,7 +102,7 @@ class LightningNodeService : Service() {
         }
     }
 
-    private suspend fun handlePaymentReceived(event: Event) {
+    private suspend fun handlePaymentReceived(event: NodeEvent) {
         val command = NotifyPaymentReceived.Command.from(event, includeNotification = true) ?: return
 
         notifyPaymentReceivedHandler(command).onSuccess { result ->
@@ -128,7 +128,7 @@ class LightningNodeService : Service() {
         pushNotification(notification.title, notification.body)
     }
 
-    private suspend fun handlePendingPaymentResolved(event: Event) {
+    private suspend fun handlePendingPaymentResolved(event: NodeEvent) {
         val command = NotifyPendingPaymentResolved.Command.from(event) ?: return
 
         notifyPendingPaymentResolvedHandler(command).onSuccess {

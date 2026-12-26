@@ -33,7 +33,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
@@ -45,6 +44,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.paykitBalances
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.toCoreNetwork
@@ -291,8 +291,8 @@ class PubkySwapsRouteRepo @Inject constructor(
     private fun watchHoldFailures() {
         if (!isWatchingHolds.compareAndSet(false, true)) return
         scope.launch {
-            lightningRepo.nodeEvents.collect { event ->
-                val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
+            lightningRepo.paymentEvents.collect { event ->
+                val hash = (event as? PaymentEvent.Failed)?.paymentHash ?: return@collect
                 cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
                     Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
                     dropFailedSwap(it)

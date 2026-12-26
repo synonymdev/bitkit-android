@@ -58,7 +58,6 @@ import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -90,9 +89,13 @@ import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ElectrumServer
+import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NATIVE_WITNESS_TYPES
+import to.bitkit.models.Network
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
+import to.bitkit.models.PaymentEvent
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
@@ -101,6 +104,7 @@ import to.bitkit.models.satsToMsat
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoinSelectAlgorithm
 import to.bitkit.models.toCoreNetwork
+import to.bitkit.models.toNodeEvent
 import to.bitkit.models.toSettingsString
 import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
@@ -119,7 +123,6 @@ import to.bitkit.services.LnurlChannelResponse
 import to.bitkit.services.LnurlService
 import to.bitkit.services.LnurlWithdrawResponse
 import to.bitkit.services.NetworkGraphInfo
-import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
@@ -170,7 +173,8 @@ class LightningRepo @Inject constructor(
 
     private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
     val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
-    val nodeEvents = nodeEventUpdates.map { it.event }
+    val nodeEvents = nodeEventUpdates.mapNotNull { (it.event as? LdkNodeEvent)?.event }
+    val paymentEvents = nodeEventUpdates.mapNotNull { it.event as? PaymentEvent }
 
     /** Whether Spark is connected and can send and receive Lightning payments. */
     val isSparkReady: Flow<Boolean> get() = sparkRepo.state.map { it.isReady }.distinctUntilChanged()
@@ -265,7 +269,7 @@ class LightningRepo @Inject constructor(
 
     init {
         observeConnectivityForSyncRetry()
-        scope.launch { sparkRepo.nodeEvents.collect { onSparkEvent(it) } }
+        scope.launch { sparkRepo.paymentEvents.collect { onSparkEvent(it) } }
     }
 
     private fun observeConnectivityForSyncRetry() {
@@ -893,7 +897,7 @@ class LightningRepo @Inject constructor(
         val settledReceiveAddress: SettledReceiveAddress?
         when (event) {
             is Event.PaymentReceived -> {
-                settledReceiveInvoice = invalidateSettledReceiveInvoice(event)
+                settledReceiveInvoice = invalidateSettledReceiveInvoice(event.paymentHash)
                 settledReceiveAddress = null
                 val paymentId = event.paymentId ?: event.paymentHash
                 runCatching { coreService.activity.handlePaymentEvent(paymentId) }
@@ -918,32 +922,35 @@ class LightningRepo @Inject constructor(
                 settledReceiveAddress = null
             }
         }
+        val nodeEvent = event.toNodeEvent()
         _eventHandlers.toList().forEach {
-            runCatching { it.invoke(event) }
+            runCatching { it.invoke(nodeEvent) }
         }
         _nodeEventUpdates.emit(
             NodeEventUpdate(
-                event = event,
+                event = nodeEvent,
                 settledReceiveInvoice = settledReceiveInvoice,
                 settledReceiveAddress = settledReceiveAddress,
             ),
         )
     }
 
-    private suspend fun onSparkEvent(event: Event) {
+    private suspend fun onSparkEvent(event: PaymentEvent) {
         // An earlier Spark attempt's failure never fails a retry the node is paying.
-        if (event is Event.PaymentFailed && event.paymentHash?.let { isLdkSend(it) } == true) {
+        if (event is PaymentEvent.Failed && event.paymentHash?.let { isLdkSend(it) } == true) {
             Logger.info("Skipped Spark failure of '${event.paymentHash}', its retry went over a channel", context = TAG)
             return
         }
-        val settledReceiveInvoice = (event as? Event.PaymentReceived)?.let { invalidateSettledReceiveInvoice(it) }
+        val settledReceiveInvoice = (event as? PaymentEvent.Received)?.let {
+            invalidateSettledReceiveInvoice(it.paymentHash)
+        }
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(event) }
         }
         _nodeEventUpdates.emit(NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
     }
 
-    private suspend fun invalidateSettledReceiveInvoice(event: Event.PaymentReceived): SettledReceiveInvoice? {
+    private suspend fun invalidateSettledReceiveInvoice(paymentHash: String): SettledReceiveInvoice? {
         val cachedReceive = runSuspendCatching {
             cacheStore.data.first()
         }.onFailure {
@@ -957,7 +964,7 @@ class LightningRepo @Inject constructor(
         }.onFailure {
             Logger.error("Failed to parse cached receive invoice", it, context = TAG)
         }.getOrNull()
-        if (cachedPaymentHash != event.paymentHash) return null
+        if (cachedPaymentHash != paymentHash) return null
 
         val invalidated = runSuspendCatching {
             cacheStore.invalidateReceiveLightningInvoice(expectedBolt11 = cachedBolt11)
@@ -3604,14 +3611,14 @@ class LightningRepo @Inject constructor(
      * last went out on: a node send once it succeeded, or with [includeNodeFailure] once it failed with no attempt of
      * it live. The node lists no failure reason, so a caller that can still get the node's failure event leaves it out.
      */
-    suspend fun settledSparkSendEvent(paymentHash: String, includeNodeFailure: Boolean = true): Event? =
+    suspend fun settledSparkSendEvent(paymentHash: String, includeNodeFailure: Boolean = true): PaymentEvent? =
         if (isLdkSend(paymentHash)) {
             settledNodeSendEvent(paymentHash, includeNodeFailure)
         } else {
             sparkRepo.settledSendEvent(paymentHash)
         }
 
-    private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): Event? {
+    private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): PaymentEvent? {
         val key = paymentHash.lowercase()
         // Read before the row too, so a retry that ends while it is read still counts as live. The marks come first,
         // so a send they count as recorded is already admitted or in flight when liveness is read.
@@ -3627,7 +3634,7 @@ class LightningRepo @Inject constructor(
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
+            PaymentStatus.SUCCEEDED -> PaymentEvent.Successful(
                 payment.id,
                 kind.hash,
                 kind.preimage,
@@ -3637,7 +3644,7 @@ class LightningRepo @Inject constructor(
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
                     sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
-                Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
+                PaymentEvent.Failed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
             }
             PaymentStatus.PENDING -> null
         }
@@ -4244,8 +4251,10 @@ class PaymentAbortedBeforeSend : AppError("Payment aborted before send")
 class LnurlPayInvoiceMismatchError : AppError("The invoice did not match the requested payment. Payment cancelled.")
 class PaymentRoutingRefreshTimeoutError : AppError("Timeout waiting for payment routing data refresh")
 
+typealias NodeEventHandler = suspend (NodeEvent) -> Unit
+
 data class NodeEventUpdate(
-    val event: Event,
+    val event: NodeEvent,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
     val settledReceiveAddress: SettledReceiveAddress? = null,
 )

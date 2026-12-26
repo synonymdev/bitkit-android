@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.di.json as appJson
 
 internal object PaykitIssuerInterop {

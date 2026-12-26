@@ -71,7 +71,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -91,6 +90,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.walletId
 import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
+import to.bitkit.models.Network
 import to.bitkit.models.WalletScope
 import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.msatFloorOf

@@ -63,7 +63,6 @@ import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
@@ -110,9 +109,13 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.ElectrumServer
+import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
+import to.bitkit.models.PaymentEvent
+import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.toNodeEvent
 import to.bitkit.onchain.LdkOnchainBackend
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
@@ -126,10 +129,10 @@ import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.services.ElectrumProbeService
+import to.bitkit.services.LdkEventHandler
 import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
-import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
@@ -161,6 +164,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
+import org.lightningdevkit.ldknode.PaymentFailureReason as LdkPaymentFailureReason
 
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class LightningRepoTest : BaseUnitTest() {
@@ -353,13 +357,13 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a payment spark received reaches the node event stream`() = test {
         startNodeForTesting()
-        val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val events = mutableListOf<PaymentEvent>()
+        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
         runCurrent()
-        val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
+        val received = PaymentEvent.Received("hash", "hash", 1_000_000uL)
 
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(received)
+        (sparkRepo.paymentEvents as MutableSharedFlow<PaymentEvent>).emit(received)
         runCurrent()
 
         assertTrue(received in events)
@@ -380,7 +384,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `a refused start leaves the caller handler out of later events`() = test {
-        val received = mutableListOf<Event>()
+        val received = mutableListOf<NodeEvent>()
         val serviceHandler: NodeEventHandler = { received.add(it) }
         sut.setWiping(true)
         assertTrue(sut.start(eventHandler = serviceHandler).isFailure)
@@ -392,11 +396,11 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(received.isEmpty())
     }
 
-    private suspend fun startNodeAndCaptureEvents(): NodeEventHandler {
-        var capturedHandler: NodeEventHandler? = null
+    private suspend fun startNodeAndCaptureEvents(): LdkEventHandler {
+        var capturedHandler: LdkEventHandler? = null
         whenever { lightningService.start(anyOrNull(), any()) }.thenAnswer {
             @Suppress("UNCHECKED_CAST")
-            capturedHandler = it.arguments[1] as NodeEventHandler
+            capturedHandler = it.arguments[1] as LdkEventHandler
             Unit
         }
 
@@ -446,14 +450,14 @@ class LightningRepoTest : BaseUnitTest() {
         val blocktank = mock<BlocktankService>()
         whenever(coreService.blocktank).thenReturn(blocktank)
         whenever(blocktank.info(any())).thenReturn(null)
-        var nodeListener: NodeEventHandler? = null
+        var nodeListener: LdkEventHandler? = null
         val startGate = CompletableDeferred<Unit>()
         whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
             @Suppress("UNCHECKED_CAST")
-            nodeListener = it.arguments[1] as NodeEventHandler
+            nodeListener = it.arguments[1] as LdkEventHandler
             startGate.await()
         }
-        val received = mutableListOf<Event>()
+        val received = mutableListOf<NodeEvent>()
         val serviceHandler: NodeEventHandler = { received.add(it) }
 
         val foregroundStart = async { sut.start() }
@@ -466,7 +470,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(foregroundStart.await().isSuccess)
         assertTrue(serviceStart.await().isSuccess)
 
-        assertEquals(listOf<Event>(event), received)
+        assertEquals(listOf(event.toNodeEvent()), received)
     }
 
     @Test
@@ -665,7 +669,7 @@ class LightningRepoTest : BaseUnitTest() {
         resumeProcessing.complete(Unit)
         handling.await()
         val update = publishedUpdate.await()
-        assertEquals(event, update.event)
+        assertEquals(event.toNodeEvent(), update.event)
         assertEquals(
             SettledReceiveInvoice(bolt11 = bolt11),
             update.settledReceiveInvoice,
@@ -687,7 +691,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         try {
             assertTrue(outcome.isSuccess)
-            assertEquals(event, publishedUpdate.await().event)
+            assertEquals(event.toNodeEvent(), publishedUpdate.await().event)
         } finally {
             publishedUpdate.cancel()
         }
@@ -735,7 +739,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         verify(cacheStore, never()).invalidateReceiveLightningInvoice(any())
         val update = publishedUpdate.await()
-        assertEquals(event, update.event)
+        assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveInvoice)
         verify(activityService).handlePaymentEvent("payment-id")
     }
@@ -765,7 +769,7 @@ class LightningRepoTest : BaseUnitTest() {
         eventHandler(event)
 
         val update = publishedUpdate.await()
-        assertEquals(event, update.event)
+        assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveInvoice)
         verify(activityService).handlePaymentEvent("payment-id")
     }
@@ -786,7 +790,7 @@ class LightningRepoTest : BaseUnitTest() {
         eventHandler(event)
 
         val update = publishedUpdate.await()
-        assertEquals(event, update.event)
+        assertEquals(event.toNodeEvent(), update.event)
         assertEquals(SettledReceiveAddress(address), update.settledReceiveAddress)
         verify(cacheStore).invalidateReceiveOnchainAddress(address)
     }
@@ -806,7 +810,7 @@ class LightningRepoTest : BaseUnitTest() {
         eventHandler(event)
 
         val update = publishedUpdate.await()
-        assertEquals(event, update.event)
+        assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveAddress)
         verify(cacheStore, never()).invalidateReceiveOnchainAddress(any())
     }
@@ -2734,8 +2738,8 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `an earlier spark failure never settles a retry the node is paying`() = test {
         startNodeForTesting()
-        val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val events = mutableListOf<PaymentEvent>()
+        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
         runCurrent()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
@@ -2748,11 +2752,11 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
         assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>)
-            .emit(Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
+        (sparkRepo.paymentEvents as MutableSharedFlow<PaymentEvent>)
+            .emit(PaymentEvent.Failed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
         runCurrent()
 
-        assertTrue(events.none { it is Event.PaymentFailed })
+        assertTrue(events.none { it is PaymentEvent.Failed })
         assertNull(sut.settledSparkSendEvent("hash"))
         verify(sparkRepo, never()).settledSendEvent(any())
         assertFalse(sut.isSparkSend("hash"))
@@ -2761,8 +2765,8 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a spark retry of an invoice the node failed is the send that settles it`() = test {
         startNodeForTesting()
-        val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val events = mutableListOf<PaymentEvent>()
+        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
         runCurrent()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
@@ -2773,13 +2777,13 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success("hash"))
         sut.payInvoice("bolt11", 1_000uL).getOrThrow()
-        val succeeded = Event.PaymentSuccessful("hash", "hash", "preimage", 0uL)
+        val succeeded = PaymentEvent.Successful("hash", "hash", "preimage", 0uL)
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(succeeded)
+        (sparkRepo.paymentEvents as MutableSharedFlow<PaymentEvent>).emit(succeeded)
         runCurrent()
 
         assertTrue(sut.isSparkSend("hash"))
-        assertEquals(listOf<Event>(succeeded), events)
+        assertEquals(listOf<PaymentEvent>(succeeded), events)
     }
 
     @Test
@@ -3778,7 +3782,7 @@ class LightningRepoTest : BaseUnitTest() {
         // Its failure event was handled before the caller watched for it, so the caller reads the settled payment.
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
 
-        assertEquals("h", assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h")).paymentHash)
+        assertEquals("h", assertIs<PaymentEvent.Failed>(sut.settledSparkSendEvent("h")).paymentHash)
     }
 
     @Test
@@ -3847,15 +3851,15 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
 
         // The node's own success event fired before this send, so its caller reads the settled payment instead.
-        assertEquals("h", assertIs<Event.PaymentSuccessful>(sut.settledSparkSendEvent("h")).paymentHash)
+        assertEquals("h", assertIs<PaymentEvent.Successful>(sut.settledSparkSendEvent("h")).paymentHash)
         verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test
     fun `a late channel failure never fails a spark retry of the invoice`() = test {
         val onEvent = startNodeAndCaptureEvents()
-        val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val events = mutableListOf<PaymentEvent>()
+        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
         runCurrent()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
@@ -3864,30 +3868,30 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.isSparkSend("hash"))
 
         // The node's earlier attempt fails only after the retry went out on Spark.
-        onEvent(Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
+        onEvent(Event.PaymentFailed("hash", "hash", LdkPaymentFailureReason.UNEXPECTED_ERROR))
         runCurrent()
 
-        assertTrue(events.none { it is Event.PaymentFailed })
+        assertTrue(events.none { it is PaymentEvent.Failed })
     }
 
     @Test
     fun `a node failure arriving while spark sends the retry never fails it`() = test {
         val onEvent = startNodeAndCaptureEvents()
-        val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val events = mutableListOf<PaymentEvent>()
+        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
         runCurrent()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         // The node's earlier attempt fails while Spark is sending the retry, before Spark returns.
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             check(it.getArgument<suspend () -> Boolean>(4)())
-            onEvent(Event.PaymentFailed("h", "h", PaymentFailureReason.UNEXPECTED_ERROR))
+            onEvent(Event.PaymentFailed("h", "h", LdkPaymentFailureReason.UNEXPECTED_ERROR))
             Result.success("h")
         }
 
         sut.payInvoice("h", 1_000uL)
         runCurrent()
 
-        assertTrue(events.none { it is Event.PaymentFailed }, "an older node failure failed the Spark retry")
+        assertTrue(events.none { it is PaymentEvent.Failed }, "an older node failure failed the Spark retry")
     }
 
     @Test

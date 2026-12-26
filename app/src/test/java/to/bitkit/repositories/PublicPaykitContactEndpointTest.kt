@@ -8,10 +8,10 @@ import com.synonym.bitkitcore.paykitRouteFilterEndpoints
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.Network
 import org.mockito.MockedStatic
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import to.bitkit.models.Network
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 

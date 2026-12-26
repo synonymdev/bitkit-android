@@ -4,11 +4,10 @@ import com.synonym.bitkitcore.validateBitcoinAddress
 import com.synonym.paykit.PaymentRequestLifecycleState
 import com.synonym.paykit.PaymentRequestLocalRole
 import com.synonym.paykit.PaymentRequestRecord
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Currency
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.models.toLdkNetwork
+import to.bitkit.models.toNetwork
 
 @ConsistentCopyVisibility
 internal data class PaykitReceivedPaymentContacts private constructor(
@@ -21,7 +20,7 @@ internal data class PaykitReceivedPaymentContacts private constructor(
         fun from(
             records: List<PaymentRequestRecord>,
             network: Network,
-            parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
+            parseInvoice: (String) -> Bolt11 = Bolt11::parse,
         ): PaykitReceivedPaymentContacts {
             val addresses = mutableMapOf<String, MutableSet<String>>()
             val hashes = mutableMapOf<String, MutableSet<String>>()
@@ -41,8 +40,8 @@ internal data class PaykitReceivedPaymentContacts private constructor(
                             }
                             endpoint.methodId == MethodId.Bolt11 -> {
                                 val invoice = parseInvoice(value)
-                                if (invoice.currency() == currency(network)) {
-                                    hashes.getOrPut(invoice.paymentHash()) { mutableSetOf() }.add(contact)
+                                if (invoice.network == network) {
+                                    hashes.getOrPut(invoice.paymentHash) { mutableSetOf() }.add(contact)
                                 }
                             }
                         }
@@ -78,18 +77,11 @@ internal data class PaykitReceivedPaymentContacts private constructor(
         }
 
         private fun isValidAddress(value: String, network: Network): Boolean {
-            val addressNetwork = validateBitcoinAddress(value).network.toLdkNetwork()
+            val addressNetwork = validateBitcoinAddress(value).network.toNetwork()
             if (addressNetwork == network) return true
             if (addressNetwork != Network.TESTNET) return false
             return network == Network.SIGNET ||
                 (network == Network.REGTEST && value.firstOrNull() in listOf('2', 'm', 'n'))
-        }
-
-        private fun currency(network: Network): Currency = when (network) {
-            Network.BITCOIN -> Currency.BITCOIN
-            Network.TESTNET -> Currency.BITCOIN_TESTNET
-            Network.SIGNET -> Currency.SIGNET
-            Network.REGTEST -> Currency.REGTEST
         }
     }
 

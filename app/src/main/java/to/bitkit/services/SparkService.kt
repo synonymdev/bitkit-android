@@ -56,14 +56,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.Bolt11
+import to.bitkit.models.Network
 import to.bitkit.models.safe
 import to.bitkit.repositories.SparkExitRecovering
 import to.bitkit.utils.AppError
@@ -427,7 +427,7 @@ class SparkService @Inject constructor(
 
     /** Whether [bolt11] carries a Spark address, so a send preferring Spark pays it as a direct transfer. */
     fun carriesSparkAddress(bolt11: String): Boolean =
-        hasSparkAddressHint(Bolt11Invoice.fromStr(bolt11).routeHints().flatten().map { it.shortChannelId })
+        hasSparkAddressHint(Bolt11.parse(bolt11).routeHintChannelIds)
 
     /** Exports what a unilateral exit needs if the Spark operators stop cooperating; it can reach several MB. */
     suspend fun exportExitState(): String = requireSdk().exportUnilateralExitState().exitState

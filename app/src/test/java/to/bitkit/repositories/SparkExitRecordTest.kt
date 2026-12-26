@@ -16,7 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

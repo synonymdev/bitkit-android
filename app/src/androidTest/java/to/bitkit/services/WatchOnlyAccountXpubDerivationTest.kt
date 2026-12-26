@@ -5,7 +5,7 @@ import com.synonym.bitkitcore.AccountType
 import com.synonym.bitkitcore.deriveOnchainDescriptor
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.test.BaseAndroidTest
 import to.bitkit.test.annotations.CoreServiceIntegration

@@ -17,7 +17,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.Network
+import to.bitkit.models.Network
 import to.bitkit.repositories.EsploraSparkExitChain
 import to.bitkit.repositories.SparkExitFundingKey
 import to.bitkit.repositories.SparkExitQuote
