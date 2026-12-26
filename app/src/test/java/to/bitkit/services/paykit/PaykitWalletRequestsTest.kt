@@ -102,6 +102,7 @@ import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.PendingPaymentRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestItem
@@ -2162,6 +2163,20 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request never goes out from a wallet opened after its sign-in ended`() = runTest {
+        var isCurrent = true
+        val sut = createSut(openWallet = { wallet.also { isCurrent = false } })
+
+        val result = runCatching {
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList(), isCurrent = { isCurrent })
+        }
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(orders.load().isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
+    }
+
+    @Test
     fun `payments left open that can't be kept to be checked fail the caller`() = runTest {
         sut = createSut(effects = recordingEffects(onKeep = { _, _, _, _ -> throw AppError("full") }) { _, _ -> })
         sut.keepUnfinished()
@@ -2351,6 +2366,7 @@ class PaykitWalletRequestsTest {
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        leftRecords = Lazy { mock() },
         storeBackups = mock(),
         storeBackupStore = mock(),
         settingsStore = mock(),

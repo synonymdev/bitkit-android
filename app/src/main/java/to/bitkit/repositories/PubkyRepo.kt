@@ -1072,12 +1072,14 @@ class PubkyRepo @Inject constructor(
     /**
      * Pubky Ring removed Bitkit from [pubky]: its profile is disconnected as after a session that can't be restored,
      * and the user is told so. The identity stays saved, so its public profile still shows. Its session ends too, so
-     * nothing here acts for it any more.
+     * nothing here acts for it any more. This can come long after the removal, as once the wallet closed: an identity
+     * Ring approved again meanwhile stays signed in.
      */
     suspend fun disconnectRemovedIdentity(pubky: String): Result<Unit> = withContext(ioDispatcher) {
         identityChange {
             withInitializedLock<Unit> {
                 if (!PubkyPublicKeyFormat.matches(_publicKey.value, pubky)) return@withInitializedLock
+                if (!paykitWalletService.isRemovedByRing(pubky)) return@withInitializedLock
                 clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
                 _sessionRestorationFailed.update { true }
                 withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {

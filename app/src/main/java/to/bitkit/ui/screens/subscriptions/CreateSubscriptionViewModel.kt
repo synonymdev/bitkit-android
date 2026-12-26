@@ -156,7 +156,8 @@ class CreateSubscriptionViewModel @Inject constructor(
         val proposal = checkNotNull(sent.toSubscription())
         val before = _uiState.getAndUpdate {
             val isItsScreen = sending === started && (it.isCreating || it.created?.id == proposal.id)
-            if (isItsScreen) it.copy(isCreating = false, created = proposal) else it
+            val created = if (isCurrent(signIn)) proposal else it.created
+            if (isItsScreen) it.copy(isCreating = false, created = created) else it
         }
         when {
             viewModelScope.isActive || !isCurrent(signIn) -> Unit
