@@ -2831,6 +2831,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a Lightning payment made under an Allowance is known by its payment hash`() = runTest {
+        val failed = PaykitMethodAttempt.State.FAILED
+        sut.journal.begin(lightningAttempt().copy(attemptId = "automatic", paymentHash = "0a", allowance = "01"))
+        sut.journal.begin(
+            lightningAttempt().copy(attemptId = "failed", paymentHash = "0b", allowance = "01", state = failed)
+        )
+        sut.journal.begin(
+            lightningAttempt().copy(attemptId = "earlier", paymentHash = "0c", allowance = "01", state = failed)
+        )
+        sut.journal.begin(lightningAttempt().copy(attemptId = "by the user", paymentHash = "0c"))
+
+        val paid = listOf("0a", "0b", "0c", "0d").filter { sut.isAutomatic(it, isPaid = true) }
+        val unpaid = listOf("0A", "0b", "0c", "0d").filter { sut.isAutomatic(it, isPaid = false) }
+
+        assertEquals(listOf("0a"), paid)
+        assertEquals(listOf("0A", "0b"), unpaid)
+    }
+
+    @Test
     fun `the amount of a Lightning payment made for Paykit is known by its payment hash`() = runTest {
         sut.journal.begin(lightningAttempt())
         sut.journal.begin(

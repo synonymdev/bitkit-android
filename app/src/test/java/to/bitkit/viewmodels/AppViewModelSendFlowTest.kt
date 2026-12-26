@@ -398,6 +398,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
         on { isContact(any()) } doReturn false
         on { hasSentList(any()) } doReturn false
+        on { isAutomatic(any(), any()) } doReturn false
         on { changes } doReturn requestChanges
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
         on { refusal(any()) } doAnswer { (it.arguments.first() as? Refusal)?.result }
@@ -13990,6 +13991,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
         }
         collected.cancel()
+    }
+
+    @Test
+    fun `an Allowance's payment that ends while Send is open is left to the Allowance`() = test {
+        val told = stubPaymentMessages()
+        whenever { paykitRequests.isAutomatic(eq("0a"), any()) }.thenReturn(true)
+        openLightningSend(TestSend(isLink = false), hash = "02", sats = 2_000u)
+
+        sut.sendEffect.test {
+            emitNodeEvent(Event.PaymentSuccessful("0a", "0a", null, null))
+            emitNodeEvent(Event.PaymentFailed("0a", "0a", reason = null))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(emptyList(), told)
     }
 
     @Test

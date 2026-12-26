@@ -1676,10 +1676,11 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
-            // Paykit's answer tells the one of the contact in Send.
+            // Paykit's answer tells the one of the contact in Send, and an Allowance's one is left to its request.
             val isTold = closeActiveSendForFailedPayment(paymentHash, event.reason) ||
                 pendingPaymentRepo.isEndTold(paymentHash, isPaid = false) ||
-                contactPaymentHash().equals(paymentHash, ignoreCase = true)
+                contactPaymentHash().equals(paymentHash, ignoreCase = true) ||
+                paykitRequests.isAutomatic(paymentHash, isPaid = false)
             if (isTold) return
         }
         notifyPaymentFailed(event.reason)
@@ -1786,9 +1787,9 @@ class AppViewModel @Inject constructor(
         )
         refreshPaymentActivity(paymentHash)
         if (!pendingPaymentRepo.isPending(paymentHash)) {
-            if (!pendingPaymentRepo.isEndTold(paymentHash, isPaid = true)) {
-                notifyPaymentSentOnLightning(event, quickPay.requestId)
-            }
+            val isTold = pendingPaymentRepo.isEndTold(paymentHash, isPaid = true) ||
+                paykitRequests.isAutomatic(paymentHash, isPaid = true)
+            if (!isTold) notifyPaymentSentOnLightning(event, quickPay.requestId)
             return
         }
         val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.wasQuickPay, event.feePaidMsat)

@@ -812,6 +812,16 @@ class PaykitWalletRequests internal constructor(
             .getOrNull()
     }
 
+    /** Whether an Allowance made the Lightning payment of [paymentHash] that ended as [isPaid] says. */
+    suspend fun isAutomatic(paymentHash: String, isPaid: Boolean): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching {
+            journal.attempts().lastOrNull {
+                it.paymentHash.equals(paymentHash, ignoreCase = true) &&
+                    !(isPaid && it.state == PaykitMethodAttempt.State.FAILED)
+            }?.allowance != null
+        }.onFailure { Logger.warn("Failed to read who made '$paymentHash'", it, context = TAG) }.getOrDefault(false)
+    }
+
     /**
      * What a Lightning payment made for Paykit pays without its routing fee, rounded up as Send shows it; null for any
      * other payment.
