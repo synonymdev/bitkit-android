@@ -53,6 +53,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -142,6 +143,7 @@ import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
 import to.bitkit.models.ConvertedAmount
 import to.bitkit.models.FeeRate
@@ -15153,6 +15155,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request opened before a started node's channels are published is weighed against them`() = test {
+        for (isUsable in listOf(true, false)) {
+            val bolt11 = "lnbcrt1juststarted$isUsable"
+            clearInvocations(lightningRepo, toastManager)
+            stubJustStartedNode(bolt11, justStartedChannel(sats = 5_000u, isUsable = isUsable))
+
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+
+            val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+            assertEquals(SendRoute.Confirm, sheet.route, "usable: $isUsable")
+            assertTrue(sut.sendUiState.value.isAmountInputValid)
+            verify(toastManager, never()).enqueue(any())
+            verify(lightningRepo, times(if (isUsable) 0 else 1)).waitForUsableChannels(any())
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a request no channel of a node that just started can pay is refused without a wait`() = test {
+        for (channels in listOf(emptyList(), listOf(justStartedChannel(sats = 1_999u, isUsable = true)))) {
+            val bolt11 = "lnbcrt1juststartedshort${channels.size}"
+            clearInvocations(lightningRepo, toastManager)
+            stubJustStartedNode(bolt11, *channels.toTypedArray())
+
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+
+            assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route, "$channels")
+            verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+            verify(lightningRepo, never()).waitForUsableChannels(any())
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `a request opened after the node failed to start waits until it runs, then is weighed`() = test {
         val bolt11 = "lnbcrt1failednode"
         val state = stubFailedNode(bolt11)
@@ -15318,6 +15356,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         return nodeStarted
     }
+
+    // A node that runs, whose [channels] show only once they are read, and then can send once they are waited for.
+    private suspend fun stubJustStartedNode(bolt11: String, vararg channels: ChannelDetails) {
+        val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        val usable = channels.map { it.copy(isUsable = true) }.toImmutableList()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        whenever(lightningRepo.canSend(any()))
+            .thenAnswer { state.value.channels.totalNextOutboundHtlcLimitSats() >= 2_000u }
+        whenever(lightningRepo.refreshChannelsAndPeers(any())).doSuspendableAnswer {
+            state.update { it.copy(channels = channels.toList().toImmutableList()) }
+            it.getArgument<() -> Unit>(0).invoke()
+            Result.success(Unit)
+        }
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            state.update { it.copy(channels = usable) }
+        }
+        whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
+            val sats = state.value.channels.totalNextOutboundHtlcLimitSats()
+            balanceState.update { it.copy(maxSendLightningSats = sats) }
+        }
+    }
+
+    private fun justStartedChannel(sats: ULong, isUsable: Boolean) = createChannelDetails().copy(
+        isChannelReady = true,
+        isUsable = isUsable,
+        nextOutboundHtlcLimitMsat = sats * 1_000u,
+    )
 
     // A node whose start failed, with no other start coming, so nothing tells what the wallet can send.
     private suspend fun stubFailedNode(bolt11: String): MutableStateFlow<LightningState> {
