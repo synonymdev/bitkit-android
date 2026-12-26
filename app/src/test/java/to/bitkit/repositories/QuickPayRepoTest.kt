@@ -1437,13 +1437,77 @@ class QuickPayRepoTest : BaseUnitTest() {
         advanceTimeBy(1)
         sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
 
-        sut.forgetLatestPayment()
+        sut.resetForWipe()
 
         val second = QuickPaySession(requestId = "request")
         sut.attach(second).test {
             sut.payNow(second, request, canDispatch = { false })
             assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
         }
+    }
+
+    @Test
+    fun `an open payment isn't kept past a wipe, so the next wallet can pay its invoice`() = test {
+        val request = QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)
+        stubLnurlSends()
+        val first = QuickPaySession()
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        advanceTimeBy(1)
+        assertTrue(sut.hasOpen(TEST_HASH))
+
+        sut.resetForWipe()
+        cacheStore.reset()
+
+        assertFalse(sut.hasOpen(TEST_HASH))
+        val second = QuickPaySession()
+        sut.attach(second).test {
+            backgroundScope.launch { sut.payNow(second, request) }
+            advanceTimeBy(1)
+            verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(pendingPaymentRepo, never()).track(any())
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a payment that still waits to go out isn't sent after a wipe`() = test {
+        val nodeReady = CompletableDeferred<Unit>()
+        var isSent = false
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            withContext(NonCancellable) { nodeReady.await() }
+            isSent = it.getArgument<suspend () -> Boolean>(3)()
+            if (isSent) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
+        }
+        val session = QuickPaySession()
+        sut.attach(session)
+        backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)) }
+        advanceTimeBy(1)
+
+        sut.resetForWipe()
+        cacheStore.reset()
+        nodeReady.complete(Unit)
+        advanceTimeBy(1)
+
+        assertFalse(isSent)
+        assertEquals(0L, spentCents())
+    }
+
+    @Test
+    fun `an open settings check isn't kept past a wipe`() = test {
+        stubSettingsUpdate()
+        settingsData.value = pinSettings(quickPayAmount = 1)
+        sut.requestSettingsChange(QuickPayChange.Amount(20)).await().getOrThrow()
+        assertNotNull(sut.pendingSettingsChange.value)
+
+        sut.resetForWipe()
+        advanceTimeBy(1)
+
+        assertNull(sut.pendingSettingsChange.value)
     }
 
     private fun stubLnurlSends(): CompletableDeferred<Unit> {
