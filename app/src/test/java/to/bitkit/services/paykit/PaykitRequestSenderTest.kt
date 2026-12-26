@@ -194,7 +194,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nothing but Paykit's answer ends a send whose order is kept, which shows as queued after five seconds`() =
+    fun `nothing but Paykit's answer ends a send whose order is kept, which is shown without it after five seconds`() =
         test {
             val paykit = CompletableDeferred<PaykitSentRequest>()
             val send = start(paykit)

@@ -150,8 +150,8 @@ class CreateSubscriptionViewModel @Inject constructor(
         )
     }
 
-    // The sheet shows how the proposal stands. Once it is gone, a notice does, and says that it is queued only when
-    // Paykit has it.
+    // The sheet shows how the proposal stands. Once it is gone, a notice tells of one that failed, or that Paykit has
+    // and still has to deliver.
     private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
         val proposal = checkNotNull(sent.toSubscription())
         _uiState.update {
@@ -162,7 +162,7 @@ class CreateSubscriptionViewModel @Inject constructor(
         when {
             viewModelScope.isActive || !isCurrent(signIn) -> Unit
             proposal.hasFailed -> toastError(R.string.settings__support__title_unsuccess)
-            sending === started && proposal.isWithPaykit -> toastQueued()
+            sending === started && proposal.isWithPaykit && !proposal.isDelivered -> toastQueued()
         }
     }
 

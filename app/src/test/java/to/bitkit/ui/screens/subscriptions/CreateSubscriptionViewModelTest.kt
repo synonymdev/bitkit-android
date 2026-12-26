@@ -294,6 +294,26 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a proposal that is delivered already isn't told as queued after its sheet closed`() = test {
+        for (isShownFirst in listOf(true, false)) {
+            val paykit = CompletableDeferred<PaykitSentRequest>()
+            keepsThenAwaits(paykit)
+            val store = ViewModelStore()
+            store.sut().create(draft, PAYER)
+
+            ToastEventBus.events.test {
+                if (isShownFirst) advanceTimeBy(6.seconds)
+                store.clear()
+
+                paykit.complete(queued.copy(status = PaykitSentRequest.Status.REQUESTED))
+                advanceUntilIdle()
+
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
     fun `a proposal shown without Paykit's answer goes on to queued once that comes`() = test {
         val paykit = CompletableDeferred<PaykitSentRequest>()
         keepsThenAwaits(paykit)
