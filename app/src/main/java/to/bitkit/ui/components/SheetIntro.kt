@@ -15,17 +15,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.util.gradientBackground
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.Colors
 
 /** Width fraction used by intro sheet artwork. */
@@ -34,8 +41,8 @@ const val SHEET_INTRO_IMAGE_WIDTH_FRACTION = 0.8f
 /** The size of a one-colour icon that stands in for intro sheet artwork, centred in the artwork's slot. */
 private val SHEET_INTRO_ICON_SIZE = 160.dp
 
-/** Below this height under the top bar, pinned buttons would squeeze out the text, so they scroll with it. */
-private val SHEET_INTRO_MIN_PINNED_HEIGHT = 280.dp
+/** The space above the title. */
+private val SHEET_INTRO_TITLE_SPACE = 32.dp
 
 /**
  * A one-colour [icon] that stands in for intro sheet artwork where none exists, enlarged and centred in the artwork's
@@ -64,7 +71,7 @@ fun ColumnScope.SheetIntroIcon(
 
 /**
  * An intro sheet with its buttons pinned at the bottom. Where the sheet is too short, the artwork shrinks first, then
- * the title and description scroll above the buttons. In a very short window the buttons scroll with them.
+ * the title and description scroll above the buttons. Where that leaves no line of text in sight, all of it scrolls.
  */
 @Composable
 fun SheetIntro(
@@ -94,21 +101,31 @@ fun SheetIntro(
         SheetTopBar(navTitle, onBack = onBack)
 
         BoxWithConstraints {
-            // By the whole height below the top bar, not by what the buttons leave, so it can't flip back and forth.
-            val isPinned = maxHeight >= SHEET_INTRO_MIN_PINNED_HEIGHT
+            // The buttons are as tall wherever they are, so this can't flip back and forth. The tallest they were with
+            // these labels, as a loading spinner may be lower than its label.
+            var buttonsHeight by remember(maxWidth, continueText, cancelText) { mutableStateOf(0.dp) }
+            val density = LocalDensity.current
+            val titleLine = with(density) { AppTextStyles.Display.lineHeight.toDp() }
+            val isPinned = maxHeight >= buttonsHeight + SHEET_INTRO_TITLE_SPACE + titleLine
             val buttons = @Composable {
-                VerticalSpacer(32.dp)
-                SheetIntroButtons(
-                    continueText = continueText,
-                    onContinue = onContinue,
-                    continueLoading = continueLoading,
-                    cancelText = cancelText,
-                    onCancel = onCancel,
-                    testTag = "${testTag}Buttons",
-                    cancelTestTag = cancelTestTag,
-                    continueTestTag = continueTestTag,
-                )
-                VerticalSpacer(16.dp)
+                Column(
+                    modifier = Modifier.onSizeChanged {
+                        buttonsHeight = maxOf(buttonsHeight, with(density) { it.height.toDp() })
+                    }
+                ) {
+                    VerticalSpacer(32.dp)
+                    SheetIntroButtons(
+                        continueText = continueText,
+                        onContinue = onContinue,
+                        continueLoading = continueLoading,
+                        cancelText = cancelText,
+                        onCancel = onCancel,
+                        testTag = "${testTag}Buttons",
+                        cancelTestTag = cancelTestTag,
+                        continueTestTag = continueTestTag,
+                    )
+                    VerticalSpacer(16.dp)
+                }
             }
 
             Column(
@@ -136,14 +153,14 @@ fun SheetIntro(
                         }
                     }
 
-                    // Measured before the artwork, which gets what is left. A new description starts at its top.
-                    val scrollState = key(description) { rememberScrollState() }
+                    // Measured before the artwork, which gets what is left. A new text starts at its top.
+                    val scrollState = key(title, description) { rememberScrollState() }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(scrollState)
                     ) {
-                        VerticalSpacer(32.dp)
+                        VerticalSpacer(SHEET_INTRO_TITLE_SPACE)
                         Display(
                             text = title,
                             color = Colors.White,
