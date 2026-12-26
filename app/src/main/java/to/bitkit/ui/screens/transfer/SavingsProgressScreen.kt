@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
 import to.bitkit.models.SavingsProgressState
+import to.bitkit.ui.LocalDrawerState
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
@@ -43,16 +44,24 @@ import to.bitkit.ui.utils.withAccentBoldBright
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
 
+/**
+ * @param isCurrent whether the navigation shows this screen. It turns false as the screen is left, while the screen
+ * stays composed until its exit animation ends.
+ */
 @Composable
 fun SavingsProgressScreen(
     transfer: TransferViewModel,
     wallet: WalletViewModel,
+    isCurrent: Boolean,
     onContinueClick: () -> Unit = {},
 ) {
     val savingsProgress by transfer.savingsProgress.collectAsStateWithLifecycle()
     var progressState by rememberSaveable { mutableStateOf(SavingsProgressState.PROGRESS) }
 
-    LaunchedEffect(savingsProgress) {
+    // A result that comes while the screen is being left, or under the menu, stays for the next time it is seen.
+    val isVisible = isCurrent && LocalDrawerState.current?.isOpen != true
+
+    LaunchedEffect(savingsProgress, isVisible) {
         val result = savingsProgress
         if (result == SavingsProgressState.PROGRESS) return@LaunchedEffect
         if (result == null) {
@@ -60,14 +69,16 @@ fun SavingsProgressScreen(
             if (progressState == SavingsProgressState.PROGRESS) onContinueClick()
             return@LaunchedEffect
         }
+        if (!isVisible) return@LaunchedEffect
         wallet.refreshState()
         progressState = result
         transfer.onSavingsResultShown()
     }
 
-    DisposableEffect(Unit) {
-        transfer.onSavingsProgressOpen(true)
-        onDispose { transfer.onSavingsProgressOpen(false) }
+    DisposableEffect(isVisible) {
+        transfer.onSavingsProgressOpen(isVisible)
+        // A screen already left must not close the one opened after it.
+        onDispose { if (isVisible) transfer.onSavingsProgressOpen(false) }
     }
 
     SavingsProgressContent(

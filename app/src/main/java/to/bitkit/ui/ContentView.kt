@@ -1156,6 +1156,7 @@ private fun RootNavHost(
                 SavingsProgressScreen(
                     wallet = walletViewModel,
                     transfer = transferViewModel,
+                    isCurrent = navController.isCurrentEntry(it),
                     onContinueClick = { navController.navigateOnSavingsTransferExit() },
                 )
             }
@@ -2293,6 +2294,13 @@ fun NavController.navigateToBackupSettings() = navigateTo(Routes.BackupSettings)
 fun NavController.navigateToDevSettings() = navigateTo(Routes.DevSettings)
 
 fun NavController.navigateToTransferSavingsIntro() = navigateTo(Routes.SavingsIntro)
+
+/** Whether the navigation shows [entry]; false as soon as it is left, before its exit animation. */
+@Composable
+internal fun NavController.isCurrentEntry(entry: NavBackStackEntry): Boolean {
+    val current by currentBackStackEntryAsState()
+    return (current ?: currentBackStackEntry)?.id == entry.id
+}
 
 /** Opens Transfer to Savings, past the availability note when only Spark's balance moves: it lands at once. */
 fun NavController.navigateToTransferSavings(isSparkOnly: Boolean, transferViewModel: TransferViewModel) {

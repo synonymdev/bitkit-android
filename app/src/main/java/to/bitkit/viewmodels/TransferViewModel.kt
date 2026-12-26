@@ -222,22 +222,26 @@ class TransferViewModel @Inject constructor(
         } finally {
             _savingsProgress.update { result }
         }
-        toastSavingsFailure(result)
+        toastSavingsFailure(savingsFailureTexts(result, isSavingsProgressOpen))
     }
 
-    private suspend fun toastSavingsFailure(result: SavingsProgressState?) {
+    /** What a toast tells of a failed transfer's [result], next to what an open progress screen shows. */
+    private fun savingsFailureTexts(result: SavingsProgressState?, isProgressOpen: Boolean): List<Int> {
         val sparkFailed = R.string.lightning__savings_spark_failed.takeIf { _isSparkWithdrawFailed.value }
-        val descriptions = when {
-            result == SavingsProgressState.INTERRUPTED && isSavingsProgressOpen -> listOfNotNull(sparkFailed)
+        return when {
+            result == SavingsProgressState.INTERRUPTED && isProgressOpen -> listOfNotNull(sparkFailed)
             result == SavingsProgressState.INTERRUPTED ->
                 listOfNotNull(R.string.lightning__savings_interrupted__text, sparkFailed)
 
-            isSavingsProgressOpen -> emptyList()
+            isProgressOpen -> emptyList()
             result == SavingsProgressState.SPARK_FAILED_PARTIAL ->
                 listOf(R.string.lightning__savings_spark_failed_channels)
 
             else -> listOfNotNull(sparkFailed)
         }
+    }
+
+    private suspend fun toastSavingsFailure(descriptions: List<Int>) {
         if (descriptions.isEmpty()) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
@@ -246,9 +250,16 @@ class TransferViewModel @Inject constructor(
         )
     }
 
-    /** Whether the progress screen is open; without it, a toast tells all of a failed transfer's result. */
+    /** Whether the user sees the progress screen; without it, a toast tells all of a failed transfer's result. */
     fun onSavingsProgressOpen(isOpen: Boolean) {
+        val closes = isSavingsProgressOpen && !isOpen
         isSavingsProgressOpen = isOpen
+        val result = _savingsProgress.value
+        if (!closes || result == null || result == SavingsProgressState.PROGRESS) return
+        // The transfer ended just before the screen was left, which didn't show the result any more.
+        val untold = savingsFailureTexts(result, isProgressOpen = false) -
+            savingsFailureTexts(result, isProgressOpen = true).toSet()
+        viewModelScope.launch { toastSavingsFailure(untold) }
     }
 
     /** The progress screen showed the transfer's result, so Transfer to Savings opens for another one. */

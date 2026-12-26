@@ -571,6 +571,37 @@ class TransferViewModelTest : BaseUnitTest() {
         collecting.cancel()
     }
 
+    @Test
+    fun `a failure whose progress was left before showing it is told once in a toast`() = test {
+        whenever(clock.now()).thenReturn(Clock.System.now())
+        whenever(context.getString(R.string.lightning__savings_interrupted__text)).thenReturn("retried")
+        whenever(context.getString(R.string.lightning__savings_spark_failed)).thenReturn("spark stays")
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError(PAY_ERROR)), Result.success(Unit))
+        val toasts = mutableListOf<Toast>()
+        val collecting = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        sut.onSavingsProgressOpen(true)
+        finishTransfer()
+
+        // The screen is left in the frame the transfer ended, so it didn't take the result.
+        sut.onSavingsProgressOpen(false)
+        sut.onSavingsProgressOpen(false)
+        runCurrent()
+
+        assertEquals(listOf<String?>("spark stays", "retried"), toasts.map { it.description })
+        assertEquals(SavingsProgressState.INTERRUPTED, sut.savingsProgress.value)
+        sut.onSavingsProgressOpen(true)
+        sut.onSavingsResultShown()
+        sut.onSavingsProgressOpen(false)
+        runCurrent()
+        assertEquals(2, toasts.size, "a shown result was told again")
+        collecting.cancel()
+    }
+
     /** Past the time progress still shows after the closes. */
     private fun TestScope.finishTransfer() {
         advanceTimeBy(6.seconds)
