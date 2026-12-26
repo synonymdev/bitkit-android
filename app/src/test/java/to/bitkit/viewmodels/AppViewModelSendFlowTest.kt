@@ -12379,6 +12379,80 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fixed withdrawal receives the amount its confirmation shows`() = test {
+        whenever(coreService.decode("lnurl1chosen"))
+            .thenReturn(withdrawal("lnurl1chosen", min = 1_000_000uL, max = 50_000_000uL))
+        whenever(coreService.decode("lnurl1fixed"))
+            .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        advanceUntilIdle()
+        sut.onScanResult("lnurl1chosen")
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountChange(20_000u))
+        advanceUntilIdle()
+        assertEquals(20_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountEditable)
+
+        sut.onScanResult("lnurl1fixed")
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountEditable)
+        sut.setSendEvent(SendEvent.AmountChange(1_000u))
+        advanceUntilIdle()
+
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        sut.onConfirmWithdraw()
+        advanceUntilIdle()
+        verify(lightningRepo).createInvoiceMsats(eq(5_000_000uL), any(), any())
+    }
+
+    private fun withdrawal(uri: String, min: ULong, max: ULong) = Scanner.LnurlWithdraw(
+        LnurlWithdrawData(
+            uri = uri,
+            callback = "https://lnurl.test/withdraw",
+            k1 = uri,
+            defaultDescription = "withdraw",
+            minWithdrawable = min,
+            maxWithdrawable = max,
+            tag = "withdraw",
+        ),
+    )
+
+    @Test
+    fun `a fixed withdrawal keeps its amount`() = test {
+        keepsItsAmount(withdrawal("lnurl1fixedwithdrawal", min = 5_000_000uL, max = 5_000_000uL))
+    }
+
+    @Test
+    fun `a withdrawal whose range has one whole amount keeps it`() = test {
+        keepsItsAmount(withdrawal("lnurl1onewhole", min = 4_999_500uL, max = 5_000_500uL))
+    }
+
+    @Test
+    fun `a fixed LNURL payment keeps its amount`() = test {
+        val data = LnurlPayData("lnurl1fixed", "https://example.com", 5_000_000uL, 5_000_000uL, "[]", null, false, null)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        keepsItsAmount(Scanner.LnurlPay(data))
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    private suspend fun TestScope.keepsItsAmount(scan: Scanner) {
+        whenever(coreService.decode("lnurl1one")).thenReturn(scan)
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        advanceUntilIdle()
+        sut.onScanResult("lnurl1one")
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountReset)
+        advanceUntilIdle()
+
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isAmountEditable)
+    }
+
+    @Test
     fun `a fixed LNURL reviewed at another amount fetches no invoice`() = test {
         val data = LnurlPayData(
             uri = "lnurl1fixedreview",

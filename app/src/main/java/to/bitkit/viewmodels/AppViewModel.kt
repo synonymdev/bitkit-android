@@ -119,6 +119,7 @@ import to.bitkit.ext.channelId
 import to.bitkit.ext.claimableAtHeight
 import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
 import to.bitkit.ext.maxSendableSat
@@ -5991,7 +5992,7 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        if (isFixed || minWithdrawable == maxWithdrawable) {
+        if (data.hasOneAmount()) {
             delay(TRANSITION_SCREEN_MS)
             navigateToSendRoute(
                 fromMainScanner,
@@ -6177,6 +6178,7 @@ class AppViewModel @Inject constructor(
 
     private fun resetAmountInput() {
         _sendUiState.update { state ->
+            if (!state.isAmountEditable) return@update state
             state.copy(
                 amount = 0u,
                 isAmountInputValid = false,
@@ -9219,11 +9221,13 @@ data class SendUiState(
             it > 0u && !paykitUsesUsdt && payMethod == SendMethod.LIGHTNING
         }
 
-    /** The one amount an LNURL asks for; none beside a contact's other ways to pay, where the amount is entered. */
+    /** The one amount an LNURL has; none beside a contact's other ways to pay, where the amount is entered. */
     private val fixedLnurlAmount: ULong?
-        get() = (lnurl as? LnurlParams.LnurlPay)?.data
-            ?.takeIf { paykitRoute == null && it.isFixedAmount() }
-            ?.minSendableSat()
+        get() = when (lnurl) {
+            is LnurlParams.LnurlPay -> lnurl.data.takeIf { paykitRoute == null && it.isFixedAmount() }?.minSendableSat()
+            is LnurlParams.LnurlWithdraw -> lnurl.data.takeIf { it.hasOneAmount() }?.minWithdrawableSat()
+            null -> null
+        }
 
     val isHardwareFeeReady: Boolean
         get() = hardwareWalletId == null || (!onchainFeeUi.isLoading && !onchainFeeUi.requiresRefresh)
