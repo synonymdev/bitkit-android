@@ -16258,6 +16258,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
     }
 
+    @Test
+    fun `a first payment its subscription couldn't show where it goes waits for a swipe over that`() = test {
+        val found = lightningDestination("lnbcrt1firstunseen")
+        whenever { paykitRequests.periodDestinations(any()) }.thenReturn(listOf(found))
+
+        openFirstPayment(firstPeriod(), found, isKnown = false)
+        startFirstPayment()
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
+    }
+
     private fun firstPeriod(amount: Amount = PaykitBitcoin.amount(2_000u)) = incomingRequest(amount).copy(
         recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
         period = BillingPeriod(startsAt = 0uL, endsAt = 31.days.inWholeMilliseconds.toULong()),
@@ -16269,6 +16284,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         vararg shown: PaykitDestination,
         spendable: ULong = 100_000u,
         savings: ULong = 0u,
+        isKnown: Boolean = true,
     ) {
         shown.filter { it.rail == PaykitMethodAttempt.Rail.LIGHTNING }
             .forEach { stubLightningScan(bolt11 = it.payload, amountSats = 2_000u) }
@@ -16280,7 +16296,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
         sut.showSheet(accepted)
         advanceUntilIdle()
-        sut.openFirstPayment(PaykitFirstPayment(period, shown.toList()), from = accepted)
+        sut.openFirstPayment(PaykitFirstPayment(period, shown.toList().takeIf { isKnown }), from = accepted)
         advanceUntilIdle()
     }
 

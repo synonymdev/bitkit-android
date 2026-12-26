@@ -2885,8 +2885,9 @@ class AppViewModel @Inject constructor(
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
-            // The subscription's approval said nothing of a payment that may be made already, so the user reviews that.
-            val isApproved = isFirstPayment && destinations.none { it.isInDoubtSinceLoss }
+            // The subscription's approval said nothing of a payment that may be made already, nor of a destination it
+            // couldn't show, so the user reviews those.
+            val isApproved = isFirstPayment && known != null && destinations.none { it.isInDoubtSinceLoss }
             val payment = ContactPaymentContext(request.payee, request, destinations, isApproved)
             if (!resetSendState(payment = payment, selectedTags = tags, walletGeneration = walletGeneration)) {
                 return@launch
