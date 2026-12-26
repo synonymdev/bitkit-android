@@ -2199,14 +2199,18 @@ class PaykitWalletService @Inject constructor(
         )
     }
 
-    /** The payment method of the wallet opened next, which lets that one pay until a stop. */
+    /**
+     * The payment method of the wallet opened next, which lets that one pay until a stop. [usdt] follows the build: the
+     * user's USDT setting is checked when paying, so a toggle never reopens it.
+     */
     @VisibleForTesting
-    internal fun paymentMethod(): PaykitWalletPaymentMethod {
+    internal fun paymentMethod(
+        usdt: PaykitUsdtRail? = usdtRail.get().takeIf { Env.isUsdtEnabled },
+    ): PaykitWalletPaymentMethod {
         val closesBefore = closes.get()
         return PaykitWalletPaymentMethod(
             rails = rails.get(),
-            // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
-            usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
+            usdt = usdt,
             journal = requests.get().journal,
             scope = scope,
             isUsdtEnabled = requests.get().isUsdtEnabled,

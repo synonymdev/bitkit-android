@@ -1154,10 +1154,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     ): Map<String, Map<String, String>> {
         whenever(requests.journal).thenReturn(mock())
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
-        val usdt = mock<PaykitUsdtLiveRail>()
+        val usdt = mock<PaykitUsdtRail>()
         val file = PaykitJsonFile(folder.newFile().apply { delete() }, PaykitUsdtContacts.serializer) { emptyMap() }
         val contacts = PaykitUsdtContacts(file, enrolled)
-        val service = createSut(testDispatcher, usdtRail = usdt, usdtContacts = contacts)
+        val service = createSut(testDispatcher, usdtContacts = contacts)
         whenever(usdt.ownAddress()).thenReturn("0xown")
         whenever(usdt.verify(any(), any(), any())).doSuspendableAnswer {
             meanwhile(service)
@@ -1173,7 +1173,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             "attempt",
             PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
         )
-        assertEquals(9_000uL, service.paymentMethod().verify(proof))
+        assertEquals(9_000uL, service.paymentMethod(usdt).verify(proof))
         return contacts.backup()
     }
 
@@ -9526,7 +9526,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private fun createSut(
         ioDispatcher: CoroutineDispatcher,
         contactLists: PaykitContactLists = this.contactLists,
-        usdtRail: PaykitUsdtLiveRail = mock(),
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
     ) = PaykitWalletService(
         store = store,
@@ -9537,7 +9536,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         lightningRepo = Lazy { lightningRepo },
         requests = Lazy { requests },
         rails = Lazy { rails },
-        usdtRail = Lazy { usdtRail },
+        usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
