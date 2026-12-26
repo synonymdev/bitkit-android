@@ -101,17 +101,16 @@ fun SheetIntro(
         SheetTopBar(navTitle, onBack = onBack)
 
         BoxWithConstraints {
-            // The buttons are as tall wherever they are, so this can't flip back and forth. The tallest they were with
-            // these labels, as a loading spinner may be lower than its label.
-            var buttonsHeight by remember(maxWidth, continueText, cancelText) { mutableStateOf(0.dp) }
+            // The buttons are as tall wherever they are, so this can't flip back and forth.
+            var buttonsHeight by remember { mutableStateOf(0.dp) }
+            // The tallest the main one was with this label, as a loading spinner may be lower.
+            var continueHeight by remember(maxWidth, continueText) { mutableStateOf(0.dp) }
             val density = LocalDensity.current
             val titleLine = with(density) { AppTextStyles.Display.lineHeight.toDp() }
             val isPinned = maxHeight >= buttonsHeight + SHEET_INTRO_TITLE_SPACE + titleLine
             val buttons = @Composable {
                 Column(
-                    modifier = Modifier.onSizeChanged {
-                        buttonsHeight = maxOf(buttonsHeight, with(density) { it.height.toDp() })
-                    }
+                    modifier = Modifier.onSizeChanged { buttonsHeight = with(density) { it.height.toDp() } }
                 ) {
                     VerticalSpacer(32.dp)
                     SheetIntroButtons(
@@ -123,6 +122,11 @@ fun SheetIntro(
                         testTag = "${testTag}Buttons",
                         cancelTestTag = cancelTestTag,
                         continueTestTag = continueTestTag,
+                        continueModifier = Modifier
+                            .onSizeChanged {
+                                continueHeight = maxOf(continueHeight, with(density) { it.height.toDp() })
+                            }
+                            .heightIn(min = continueHeight),
                     )
                     VerticalSpacer(16.dp)
                 }
@@ -192,13 +196,14 @@ private fun SheetIntroButtons(
     testTag: String = "SheetIntroButtons",
     cancelTestTag: String = "SheetIntroCancel",
     continueTestTag: String = "SheetIntroContinue",
+    continueModifier: Modifier = Modifier,
 ) {
     if (cancelText == null || onCancel == null) {
         PrimaryButton(
             text = continueText,
             onClick = onContinue,
             isLoading = continueLoading,
-            modifier = modifier.testTag(continueTestTag)
+            modifier = modifier.then(continueModifier).testTag(continueTestTag)
         )
         return
     }
@@ -217,7 +222,7 @@ private fun SheetIntroButtons(
             text = continueText,
             onClick = onContinue,
             isLoading = continueLoading,
-            modifier = Modifier.testTag(continueTestTag)
+            modifier = continueModifier.testTag(continueTestTag)
         )
     }
 }

@@ -382,9 +382,9 @@ class AllowanceSheetTest {
 
                 verifyBlocking(walletAllowances) { propose(any(), any(), any(), any()) }
                 verify(walletAllowances, never().description("$name: $result")).onShown(any(), any())
-                if (isClosing) continue
 
-                // One it shows stays open, so it is seen after that.
+                // One it shows stays open, so it is seen after that, also once the user let go of a sheet half closed.
+                isClosing = false
                 isUnlocked.value = true
                 lifecycle.currentState = Lifecycle.State.RESUMED
                 composeRule.waitForIdle()

@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.subscriptions
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Test
 import org.mockito.kotlin.doReturn
@@ -135,6 +136,31 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         assertFalse(sut.isWorking.value)
         // The sign-in opens the wallet itself, and without one it can't open.
         verify(walletService, never()).launchStart()
+    }
+
+    @Test
+    fun `try again with an open wallet ends with the read of its payments, and the sign-in goes on by itself`() = test {
+        openToken.value = 1L
+        isFirstReadUnreached.value = true
+        awaitsSession.value = true
+        whenever(pubkyRepo.awaitIdentityReady()).doSuspendableAnswer {
+            isRestoringSession.value = true
+            awaitCancellation()
+        }
+        var read = CompletableDeferred<Unit>()
+        whenever(walletService.readAgain()).doSuspendableAnswer { read.await() }
+        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+
+        sut.onClickTryAgain()
+        assertTrue(sut.isWorking.value)
+        read.complete(Unit)
+        assertFalse(sut.isWorking.value)
+
+        read = CompletableDeferred()
+        sut.onClickTryAgain()
+        assertTrue(sut.isWorking.value)
+        verifyBlocking(walletService, times(2)) { readAgain() }
+        verifyBlocking(pubkyRepo) { awaitIdentityReady() }
     }
 
     @Test
