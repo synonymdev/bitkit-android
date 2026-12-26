@@ -3,10 +3,12 @@ package to.bitkit.ui.settings.lightning
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -33,14 +35,16 @@ import to.bitkit.R
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
+import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.MoneyCaptionB
+import to.bitkit.ui.components.MoneySSB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SparkBalanceBar
-import to.bitkit.ui.components.SyncNodeView
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.navigateToTransferFunding
@@ -52,6 +56,7 @@ import to.bitkit.ui.shared.util.shareZipFile
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
+import to.bitkit.ui.walletViewModel
 
 @Composable
 fun SpendingSettingsScreen(
@@ -59,6 +64,7 @@ fun SpendingSettingsScreen(
     viewModel: SpendingSettingsViewModel,
 ) {
     val context = LocalContext.current
+    val wallet = walletViewModel
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
@@ -73,7 +79,12 @@ fun SpendingSettingsScreen(
             viewModel.zipLogsForSharing { uri -> context.shareZipFile(uri) }
         },
         onClickSpark = { navController.navigateTo(Routes.SparkDetail) },
-        onRefresh = viewModel::onPullToRefresh,
+        // Starts Spark again, also with the node running.
+        onRetry = { wallet?.start() },
+        onRefresh = {
+            if (uiState.status == SpendingStatus.UNREACHABLE) wallet?.start()
+            viewModel.onPullToRefresh()
+        },
     )
 }
 
@@ -85,6 +96,7 @@ private fun Content(
     onClickFund: () -> Unit = {},
     onClickExportLogs: () -> Unit = {},
     onClickSpark: () -> Unit = {},
+    onRetry: () -> Unit = {},
     onRefresh: () -> Unit = {},
 ) {
     ScreenColumn(
@@ -96,53 +108,106 @@ private fun Content(
             actions = { DrawerNavIcon() },
         )
 
-        if (uiState.isConnecting) {
-            SyncNodeView(modifier = Modifier.fillMaxSize())
-            return@ScreenColumn
-        }
-
         PullToRefreshBox(
             isRefreshing = uiState.isRefreshing,
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize()
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .fillMaxSize()
-                    .then(if (uiState.spark != null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-            ) {
-                if (uiState.spark != null) {
-                    SparkItem(spark = uiState.spark, onClick = onClickSpark)
-                    FillHeight()
-                    VerticalSpacer(16.dp)
-                } else {
-                    EmptyStateContent(modifier = Modifier.weight(1f))
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        .padding(horizontal = 16.dp)
                 ) {
-                    SecondaryButton(
-                        text = stringResource(R.string.lightning__conn_button_export_logs),
-                        onClick = onClickExportLogs,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("export_logs_button")
-                    )
-                    if (uiState.spark == null) {
-                        PrimaryButton(
-                            text = stringResource(R.string.lightning__conn_onboarding_button),
-                            onClick = onClickFund,
+                    uiState.spendingSats?.let { SpendingBalance(sats = it) }
+                    uiState.spark?.let { SparkItem(spark = it, onClick = onClickSpark) }
+                    when (uiState.status) {
+                        SpendingStatus.CONNECTING -> Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            GradientCircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("SpendingConnecting")
+                            )
+                        }
+
+                        SpendingStatus.UNREACHABLE -> {
+                            SparkUnreachable()
+                            FillHeight()
+                        }
+
+                        SpendingStatus.LISTED -> FillHeight()
+                        SpendingStatus.EMPTY -> EmptyStateContent(modifier = Modifier.weight(1f))
+                    }
+                    VerticalSpacer(16.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SecondaryButton(
+                            text = stringResource(R.string.lightning__conn_button_export_logs),
+                            onClick = onClickExportLogs,
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("add_connection_button")
+                                .testTag("export_logs_button")
                         )
+                        if (uiState.status == SpendingStatus.EMPTY) {
+                            PrimaryButton(
+                                text = stringResource(R.string.lightning__conn_onboarding_button),
+                                onClick = onClickFund,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_connection_button")
+                            )
+                        } else if (uiState.status == SpendingStatus.UNREACHABLE) {
+                            PrimaryButton(
+                                text = stringResource(R.string.common__retry),
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("SpendingSettingsRetry")
+                            )
+                        }
                     }
+                    VerticalSpacer(16.dp)
                 }
-                VerticalSpacer(16.dp)
             }
         }
+    }
+}
+
+@Composable
+private fun SpendingBalance(sats: ULong) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp)
+            .testTag("SpendingSettingsBalance")
+    ) {
+        Caption13Up(text = stringResource(R.string.lightning__spending_label), color = Colors.White64)
+        VerticalSpacer(8.dp)
+        MoneySSB(sats = sats.toLong(), showSymbol = true)
+    }
+    HorizontalDivider()
+}
+
+/** Worded as Spark's row on App Status. */
+@Composable
+private fun SparkUnreachable() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp)
+            .testTag("SpendingSettingsUnreachable")
+    ) {
+        BodyMSB(text = stringResource(R.string.settings__status__spark__title))
+        BodyM(text = stringResource(R.string.settings__status__spark__error), color = Colors.Red)
     }
 }
 
@@ -252,7 +317,7 @@ private fun Preview() {
     AppThemeSurface {
         Content(
             uiState = SpendingSettingsUiState(
-                isConnecting = false,
+                status = SpendingStatus.LISTED,
                 spark = SparkUi(balanceSats = 580_000uL, isReceiving = true),
             )
         )
@@ -263,7 +328,7 @@ private fun Preview() {
 @Composable
 private fun PreviewEmpty() {
     AppThemeSurface {
-        Content(uiState = SpendingSettingsUiState(isConnecting = false))
+        Content(uiState = SpendingSettingsUiState(status = SpendingStatus.EMPTY))
     }
 }
 
@@ -272,5 +337,13 @@ private fun PreviewEmpty() {
 private fun PreviewConnecting() {
     AppThemeSurface {
         Content(uiState = SpendingSettingsUiState())
+    }
+}
+
+@Preview
+@Composable
+private fun PreviewUnreachable() {
+    AppThemeSurface {
+        Content(uiState = SpendingSettingsUiState(status = SpendingStatus.UNREACHABLE, spendingSats = 50_000uL))
     }
 }

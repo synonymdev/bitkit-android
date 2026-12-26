@@ -103,20 +103,12 @@ class HealthRepo @Inject constructor(
             else -> computeChannelsHealth(lightningState.channels)
         }
 
-        val sparkHealth = when {
-            !sparkState.isSupported -> null
-            !isOnline -> HealthState.ERROR
-            sparkState.isReady -> HealthState.READY
-            sparkState.hasStartFailed -> HealthState.ERROR
-            else -> HealthState.PENDING
-        }
-
         return AppHealthState(
             internet = internetHealth,
             electrum = electrumHealth,
             channels = channelsHealth,
             isLightningViaSpark = isLightningViaSpark,
-            spark = sparkHealth,
+            spark = sparkState.health(isOnline),
         )
     }
 
@@ -169,6 +161,15 @@ class HealthRepo @Inject constructor(
             updatedState.copy(app = updatedState.computeApp())
         }
     }
+}
+
+/** Spark's status, null where it is unsupported. */
+internal fun SparkState.health(isOnline: Boolean): HealthState? = when {
+    !isSupported -> null
+    !isOnline -> HealthState.ERROR
+    isReady -> HealthState.READY
+    hasStartFailed -> HealthState.ERROR
+    else -> HealthState.PENDING
 }
 
 data class AppHealthState(

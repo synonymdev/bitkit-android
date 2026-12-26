@@ -1,11 +1,9 @@
 package to.bitkit.utils
 
-import kotlinx.coroutines.CoroutineDispatcher
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.LogWriter
 import org.lightningdevkit.ldknode.Node
-import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -14,9 +12,7 @@ import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 private const val LDK = "LDK"
 
 @Singleton
-class LoggerLdk @Inject constructor(
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
+class LoggerLdk @Inject constructor() {
     companion object {
         private const val TAG = "LogDumperLdk"
     }

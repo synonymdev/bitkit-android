@@ -10,6 +10,8 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.models.BalanceState
+import to.bitkit.models.HealthState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.AppHealthState
 import to.bitkit.repositories.HealthRepo
@@ -20,11 +22,11 @@ import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpendingSettingsViewModelTest : BaseUnitTest() {
@@ -33,6 +35,8 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
     private val sparkRepo = mock<SparkRepo>()
 
     private val lightningState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+    private val balanceState = MutableStateFlow(BalanceState())
+    private val healthState = MutableStateFlow(AppHealthState())
     private val sparkState = MutableStateFlow(SparkState())
 
     @Before
@@ -42,17 +46,41 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `connects until the wallet runs, then shows no spark wallet`() = test {
+    fun `the spinner follows spark, not the node`() = test {
+        val sut = createViewModel()
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sparkState.value = SparkState(isSupported = true)
+        advanceUntilIdle()
+        assertEquals(SpendingStatus.CONNECTING, sut.uiState.value.status)
+
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        sparkState.value = SparkState(isSupported = true, hasStartFailed = true)
+        advanceUntilIdle()
+        assertEquals(SpendingStatus.UNREACHABLE, sut.uiState.value.status)
+    }
+
+    @Test
+    fun `spark is unreachable while the device is offline`() = test {
+        healthState.value = AppHealthState(internet = HealthState.ERROR)
+        sparkState.value = SparkState(isSupported = true)
         val sut = createViewModel()
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.isConnecting)
+        assertEquals(SpendingStatus.UNREACHABLE, sut.uiState.value.status)
+    }
 
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+    @Test
+    fun `is empty only with spark known to be unused and no channel funds`() = test {
+        val sut = createViewModel()
+        advanceUntilIdle()
+        assertEquals(SpendingStatus.EMPTY, sut.uiState.value.status)
+        assertNull(sut.uiState.value.spark)
+
+        balanceState.value = BalanceState(totalLightningSats = 50_000uL)
         advanceUntilIdle()
 
-        assertFalse(sut.uiState.value.isConnecting)
-        assertNull(sut.uiState.value.spark)
+        assertEquals(SpendingStatus.LISTED, sut.uiState.value.status)
+        assertEquals(50_000uL, sut.uiState.value.spendingSats)
     }
 
     @Test
@@ -65,7 +93,7 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
         lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
 
-        assertFalse(sut.uiState.value.isConnecting)
+        assertEquals(SpendingStatus.LISTED, sut.uiState.value.status)
         assertEquals(21_000uL, sut.uiState.value.spark?.balanceSats)
     }
 
@@ -81,6 +109,32 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.isRefreshing)
     }
 
+    @Test
+    fun `the balance shows beside spark only while channels hold part of it`() = test {
+        sparkState.value = SparkState(isSupported = true, isReady = true, hasReadState = true, balanceSats = 21_000uL)
+        balanceState.value = BalanceState(totalLightningSats = 21_000uL)
+        val sut = createViewModel()
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.spendingSats)
+
+        balanceState.value = BalanceState(totalLightningSats = 71_000uL)
+        advanceUntilIdle()
+
+        assertEquals(71_000uL, sut.uiState.value.spendingSats)
+        assertEquals(21_000uL, sut.uiState.value.spark?.balanceSats)
+    }
+
+    @Test
+    fun `channel funds show while spark is unreachable`() = test {
+        sparkState.value = SparkState(isSupported = true, hasStartFailed = true)
+        balanceState.value = BalanceState(totalLightningSats = 50_000uL)
+        val sut = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(SpendingStatus.UNREACHABLE, sut.uiState.value.status)
+        assertEquals(50_000uL, sut.uiState.value.spendingSats)
+    }
+
     private fun createViewModel() = SpendingSettingsViewModel(
         context = mock<Context>(),
         bgDispatcher = testDispatcher,
@@ -88,6 +142,7 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
         logsRepo = mock<LogsRepo>(),
         sparkRepo = sparkRepo,
         sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn MutableStateFlow(SparkExitState()) },
-        healthRepo = mock<HealthRepo> { on { healthState } doReturn MutableStateFlow(AppHealthState()) },
+        healthRepo = mock<HealthRepo> { on { healthState } doReturn this@SpendingSettingsViewModelTest.healthState },
+        walletRepo = mock<WalletRepo> { on { balanceState } doReturn this@SpendingSettingsViewModelTest.balanceState },
     )
 }

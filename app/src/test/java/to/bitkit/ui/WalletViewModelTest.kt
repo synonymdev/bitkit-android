@@ -46,7 +46,6 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
-import to.bitkit.ext.of
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
@@ -1167,7 +1166,6 @@ class WalletViewModelTest : BaseUnitTest() {
         anyOrNull(),
         anyOrNull(),
         anyOrNull(),
-        anyOrNull(),
         any(),
         any(),
         anyOrNull(),
@@ -1479,7 +1477,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -1980,7 +1977,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
-                anyOrNull(),
                 any(),
                 any(),
                 anyOrNull(),
@@ -2018,7 +2014,6 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -2047,7 +2042,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -2112,7 +2106,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 any(),
                 anyOrNull(),
                 any(),
-                anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
@@ -2478,7 +2471,6 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 anyOrNull(),
                 anyOrNull(),
-                anyOrNull(),
                 any(),
                 any(),
                 anyOrNull(),
@@ -2497,7 +2489,6 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -2509,7 +2500,6 @@ class WalletViewModelTest : BaseUnitTest() {
             any(),
             anyOrNull(),
             any(),
-            anyOrNull(),
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),

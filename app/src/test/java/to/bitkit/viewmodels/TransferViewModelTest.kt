@@ -152,6 +152,85 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed quote lets the channels move alone and leaves spark untouched`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS)).thenReturn(Result.failure(Exception("offline")))
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+        assertTrue(sut.isSparkFeeFailed.value)
+
+        val committed = sut.confirmSavingsSwipe(
+            channels = listOf(CHANNEL_A),
+            withdrawSpark = false,
+            shownSparkSats = 0uL,
+            shownFeeSats = null,
+        )
+
+        assertTrue(committed)
+        sut.closeConfirmedChannels()
+        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
+        verify(sparkRepo, never()).withdrawAll(any(), any())
+    }
+
+    @Test
+    fun `a quote that fails after a refused swipe also drops the transfer to the channels`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+        // Spark's balance changed while the user swiped, and pricing it again fails.
+        sparkState.value = SparkState(balanceSats = NEW_SPARK_SATS)
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS)).thenReturn(Result.failure(Exception("offline")))
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        sut.loadSparkWithdrawFee(NEW_SPARK_SATS)
+        advanceUntilIdle()
+
+        assertTrue(sut.isSparkFeeFailed.value)
+        assertNull(sut.sparkWithdrawFeeSats.value)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
+        sut.closeConfirmedChannels()
+        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
+    }
+
+    @Test
+    fun `a retried quote clears the failure`() = test {
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS))
+            .thenReturn(Result.failure(Exception("offline")), Result.success(SPARK_FEE))
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+        assertTrue(sut.isSparkFeeFailed.value)
+
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+
+        assertFalse(sut.isSparkFeeFailed.value)
+        assertEquals(SPARK_FEE, sut.sparkWithdrawFeeSats.value)
+    }
+
+    @Test
+    fun `a too small spark balance is not a failed quote`() = test {
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS))
+            .thenReturn(Result.failure(SparkError.WithdrawalTooSmall()))
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+
+        assertTrue(sut.isSparkWithdrawTooSmall.value)
+        assertFalse(sut.isSparkFeeFailed.value)
+    }
+
+    @Test
+    fun `the swipe resets when nothing is left to move`() = test {
+        val committed = sut.confirmSavingsSwipe(
+            channels = emptyList(),
+            withdrawSpark = false,
+            shownSparkSats = 0uL,
+            shownFeeSats = null,
+        )
+
+        assertFalse(committed)
+    }
+
+    @Test
     fun `the swipe withdraws spark at the fee it confirmed when spark is priced again before the withdrawal`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.loadSparkWithdrawFee(SPARK_SATS)

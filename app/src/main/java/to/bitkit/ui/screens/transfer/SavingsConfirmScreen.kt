@@ -81,11 +81,15 @@ fun SavingsConfirmScreen(
     val withdrawsSpark = pricesSpark && !isSparkTooSmall
     val isOnlySparkTooSmall = pricesSpark && isSparkTooSmall && openChannels.isEmpty()
 
-    val channelsAmount = openChannels.sumOf { it.amountOnClose }
-    val sparkAmount = if (withdrawsSpark) sparkSats else 0uL
-
     val sparkFeeSats by transfer.sparkWithdrawFeeSats.collectAsStateWithLifecycle()
     val isSparkFeePricing by transfer.isSparkFeePricing.collectAsStateWithLifecycle()
+    val isSparkFeeFailed by transfer.isSparkFeeFailed.collectAsStateWithLifecycle()
+
+    // Without a quote Spark's balance can't move, but the channels still can, so the transfer drops to them alone.
+    val isSparkQuoteFailed = withdrawsSpark && isSparkFeeFailed && !isSparkFeePricing && openChannels.isNotEmpty()
+
+    val channelsAmount = openChannels.sumOf { it.amountOnClose }
+    val sparkAmount = if (withdrawsSpark && !isSparkQuoteFailed) sparkSats else 0uL
 
     // Pull the latest node balances so a just-received payment is reflected in the amounts below.
     LaunchedEffect(Unit) {
@@ -103,14 +107,17 @@ fun SavingsConfirmScreen(
             sparkFeeSats = sparkFeeSats.takeIf { withdrawsSpark },
             // Spark's part moves only at the fee shown, so nothing is confirmed before it is priced.
             isSparkFeePricing = withdrawsSpark && isSparkFeePricing,
-            isSparkUnpriced = withdrawsSpark && sparkFeeSats == null || isOnlySparkTooSmall,
+            isSparkUnpriced = withdrawsSpark && sparkFeeSats == null && !isSparkQuoteFailed || isOnlySparkTooSmall,
+            isSparkQuoteFailed = isSparkQuoteFailed,
+            isSparkStaying = pricesSpark && sparkAmount == 0uL && openChannels.isNotEmpty(),
             isNothingToMove = openChannels.isEmpty() && !withdrawsSpark,
             isSparkTooSmall = isOnlySparkTooSmall,
             onBackClick = onBackClick,
             onAmountClick = { currency.switchUnit() },
             onSparkFeeRetry = { transfer.loadSparkWithdrawFee(sparkSats) },
             onSwipeConfirm = { shownSparkSats, shownFeeSats ->
-                transfer.confirmSavingsSwipe(openChannels, withdrawsSpark, shownSparkSats, shownFeeSats)
+                // Moves only what the swipe was made on: Spark's part goes only when the amount included it.
+                transfer.confirmSavingsSwipe(openChannels, shownSparkSats > 0uL, shownSparkSats, shownFeeSats)
                     .also { if (it) onConfirm() }
             },
         )
@@ -134,6 +141,8 @@ internal fun SavingsConfirmContent(
     sparkFeeSats: ULong?,
     isSparkFeePricing: Boolean,
     isSparkUnpriced: Boolean,
+    isSparkQuoteFailed: Boolean = false,
+    isSparkStaying: Boolean = false,
     isNothingToMove: Boolean = false,
     isSparkTooSmall: Boolean,
     onBackClick: () -> Unit = {},
@@ -202,6 +211,20 @@ internal fun SavingsConfirmContent(
                         }
                     }
 
+                    if (isSparkQuoteFailed) {
+                        VerticalSpacer(16.dp)
+                        SparkFeeError(onRetry = onSparkFeeRetry)
+                    }
+
+                    if (isSparkStaying) {
+                        VerticalSpacer(16.dp)
+                        BodyM(
+                            text = stringResource(R.string.lightning__savings_spark_failed),
+                            color = Colors.White64,
+                            modifier = Modifier.testTag("SavingsSparkStays"),
+                        )
+                    }
+
                     FillHeight()
                 }
             }
@@ -231,7 +254,7 @@ internal fun SavingsConfirmContent(
     }
 }
 
-/** Spark's withdrawal fee could not be priced; the swipe waits for it, so it can be retried here. */
+/** Spark's withdrawal fee could not be priced, so Spark's part can't move until it is retried here. */
 @Composable
 private fun SparkFeeError(onRetry: () -> Unit) {
     Row(

@@ -57,6 +57,10 @@ class TransferViewModel @Inject constructor(
     private val _isSparkFeePricing = MutableStateFlow(false)
     val isSparkFeePricing = _isSparkFeePricing.asStateFlow()
 
+    /** The last quote failed for any reason but a too small balance, and none runs since. */
+    private val _isSparkFeeFailed = MutableStateFlow(false)
+    val isSparkFeeFailed = _isSparkFeeFailed.asStateFlow()
+
     private val _isSparkWithdrawTooSmall = MutableStateFlow(false)
     val isSparkWithdrawTooSmall = _isSparkWithdrawTooSmall.asStateFlow()
 
@@ -88,6 +92,7 @@ class TransferViewModel @Inject constructor(
         sparkFeeJob?.cancel()
         sparkFeeBalanceSats = null
         _sparkWithdrawFeeSats.update { null }
+        _isSparkFeeFailed.update { false }
     }
 
     /** Prices Spark's withdrawal to savings for the confirm screen; null until priced or when it can't be. */
@@ -98,6 +103,7 @@ class TransferViewModel @Inject constructor(
         sparkFeeBalanceSats = balanceSats
         _sparkWithdrawFeeSats.update { null }
         _isSparkWithdrawTooSmall.update { false }
+        _isSparkFeeFailed.update { false }
         _isSparkFeePricing.update { true }
         val job = viewModelScope.launch {
             val address = sparkWithdrawAddress()
@@ -114,6 +120,7 @@ class TransferViewModel @Inject constructor(
                     Logger.warn("Failed to estimate Spark withdrawal fee", it, context = TAG)
                 }
             if (result?.isSuccess != true) sparkFeeBalanceSats = null
+            if (result?.isSuccess != true && !_isSparkWithdrawTooSmall.value) _isSparkFeeFailed.update { true }
         }
         sparkFeeJob = job
         job.invokeOnCompletion { if (sparkFeeJob === job) _isSparkFeePricing.update { false } }
@@ -131,7 +138,7 @@ class TransferViewModel @Inject constructor(
     /**
      * The swipe: commits the transfer only while Spark's withdrawal is still priced at the fee shown when the swipe
      * began, for the balance shown then. Returns false without committing when Spark's balance changed or is being
-     * priced again since, so the swipe resets instead of opening progress.
+     * priced again since, or when nothing is left to move, so the swipe resets instead of opening progress.
      */
     fun confirmSavingsSwipe(
         channels: List<ChannelDetails>,
@@ -139,6 +146,7 @@ class TransferViewModel @Inject constructor(
         shownSparkSats: ULong,
         shownFeeSats: ULong?,
     ): Boolean {
+        if (channels.isEmpty() && !withdrawSpark) return false
         if (withdrawSpark && !isSparkPricedAt(shownSparkSats, shownFeeSats)) {
             Logger.info("Refused the savings swipe as Spark changed since it was shown", context = TAG)
             return false

@@ -104,7 +104,6 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.ext.createChannelDetails
-import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.CoinSelectionPreference
@@ -1384,7 +1383,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         testScheduler.advanceUntilIdle()
 
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
         verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
     }
@@ -1466,7 +1465,7 @@ class LightningRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
         verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
     }
@@ -1635,7 +1634,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         testScheduler.advanceUntilIdle()
 
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
         verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
 
@@ -1934,7 +1933,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(lightningService, times(2)) {
-            setup(any(), anyOrNull(), anyOrNull(), eq(migration))
+            setup(any(), anyOrNull(), eq(migration))
         }
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
@@ -2045,7 +2044,7 @@ class LightningRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
         verifyLegacyRoutingDataKept()
         verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
-        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull()) }
     }
 
     @Test
@@ -2298,7 +2297,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.start().isSuccess)
 
         verifyLegacyRoutingDataKept()
-        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull()) }
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -5173,7 +5172,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<WipeInProgressError>(workerStart.exceptionOrNull())
         assertIs<WipeInProgressError>(serviceStart.exceptionOrNull())
         verify(sparkRepo, never()).start(any())
-        verifyBlocking(lightningService, never()) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { setup(any(), anyOrNull(), anyOrNull()) }
         verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
     }
 

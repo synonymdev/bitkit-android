@@ -3977,6 +3977,11 @@ class AppViewModel @Inject constructor(
             } else {
                 showHardwareOnchainOnlyValidationError()
             }
+            is Scanner.LnurlChannel, is Scanner.NodeId -> if (activeHardwareWalletId == null) {
+                toastUnsupportedConnection()
+            } else {
+                showHardwareOnchainOnlyValidationError()
+            }
             else -> if (activeHardwareWalletId == null) {
                 _sendUiState.update { it.copy(isAddressInputValid = true) }
             } else {
@@ -7462,13 +7467,15 @@ class AppViewModel @Inject constructor(
     private fun onScanUnsupportedConnection() {
         Logger.info("Refused a scanned Lightning node or channel request", context = TAG)
         hideSheet() // hide scan sheet if opened
-        toast(
-            type = Toast.ToastType.WARNING,
-            title = context.getString(R.string.other__connection_unsupported_title),
-            description = context.getString(R.string.other__connection_unsupported_text),
-            testTag = "ConnectionUnsupportedToast",
-        )
+        toastUnsupportedConnection()
     }
+
+    private fun toastUnsupportedConnection() = toast(
+        type = Toast.ToastType.WARNING,
+        title = context.getString(R.string.other__connection_unsupported_title),
+        description = context.getString(R.string.other__connection_unsupported_text),
+        testTag = "ConnectionUnsupportedToast",
+    )
 
     /** Whether the wallet is locked, or locked since the running scan started: whoever unlocked did not confirm it. */
     private fun scanCrossedLock(): Boolean =

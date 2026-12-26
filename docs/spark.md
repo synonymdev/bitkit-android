@@ -121,6 +121,8 @@ skips the availability screen.
   `Env.sparkSharesNodeChain`.
 - Channels close cooperatively and get a transfer record each; a close that keeps failing offers the Force Transfer
   sheet. See [transfer.md](transfer.md).
+- When the fee cannot be quoted and channels are open, the transfer moves the channels alone: the amount shows only their
+  funds, Spark keeps its balance, and Retry quotes again.
 
 The withdrawal's arrival in Savings is marked as a transfer, so it shows no received sheet.
 

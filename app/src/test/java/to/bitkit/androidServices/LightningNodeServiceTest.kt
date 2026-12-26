@@ -136,13 +136,12 @@ class LightningNodeServiceTest : BaseUnitTest() {
                     anyOrNull(),
                     anyOrNull(),
                     anyOrNull(),
-                    anyOrNull(),
                     any(),
                     any(),
                     anyOrNull(),
                 )
             } doAnswer {
-                capturedHandler = it.getArgument(5) as? NodeEventHandler
+                capturedHandler = it.getArgument(4) as? NodeEventHandler
                 Result.success(Unit)
             }
         }
@@ -244,7 +243,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
                     any(),
                     anyOrNull(),
                     any(),
-                    anyOrNull(),
                     anyOrNull(),
                     anyOrNull(),
                     anyOrNull(),
@@ -777,7 +775,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -789,7 +786,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
             any(),
             anyOrNull(),
             any(),
-            anyOrNull(),
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),

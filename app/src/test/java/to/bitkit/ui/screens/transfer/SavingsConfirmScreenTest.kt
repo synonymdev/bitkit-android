@@ -50,8 +50,32 @@ class SavingsConfirmScreenTest {
         composeRule.onNodeWithTag("SavingsSparkFeeRetry").assertDoesNotExist()
     }
 
+    @Test
+    fun `a failed quote with channels says spark stays, offers a retry and shows only the channel amount`() {
+        var retries = 0
+        setContent(
+            channelsAmount = 50_000u,
+            sparkAmount = 0u,
+            isSparkQuoteFailed = true,
+            isSparkStaying = true,
+            onSparkFeeRetry = { retries++ },
+        )
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+
+        composeRule.onNodeWithText("Bitkit couldn't get the fees", substring = true).assertExists()
+        composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
+        composeRule.onNodeWithText("stays in your spending balance", substring = true).assertExists()
+        composeRule.onNodeWithTag("SavingsSparkFeeRetry").performScrollTo().performClick()
+
+        assertEquals(1, retries)
+    }
+
     private fun setContent(
+        channelsAmount: ULong = 0u,
+        sparkAmount: ULong = 12_000u,
         isSparkFeePricing: Boolean = false,
+        isSparkQuoteFailed: Boolean = false,
+        isSparkStaying: Boolean = false,
         isSparkUnpriced: Boolean = false,
         isSparkTooSmall: Boolean = false,
         onSparkFeeRetry: () -> Unit = {},
@@ -59,11 +83,13 @@ class SavingsConfirmScreenTest {
         composeRule.setContent {
             AppThemeSurface {
                 SavingsConfirmContent(
-                    channelsAmount = 0u,
-                    sparkAmount = 12_000u,
+                    channelsAmount = channelsAmount,
+                    sparkAmount = sparkAmount,
                     sparkFeeSats = null,
                     isSparkFeePricing = isSparkFeePricing,
                     isSparkUnpriced = isSparkUnpriced,
+                    isSparkQuoteFailed = isSparkQuoteFailed,
+                    isSparkStaying = isSparkStaying,
                     isSparkTooSmall = isSparkTooSmall,
                     onSparkFeeRetry = onSparkFeeRetry,
                 )

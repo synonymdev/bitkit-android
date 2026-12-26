@@ -1,15 +1,15 @@
 <journey name="scanned connection request is not supported">
   <description>
     Bitkit no longer opens Lightning channels to other nodes. A node id, or an LNURL channel request, that the user
-    scans or enters closes the sheet and shows the "Not Supported" toast (testTag "ConnectionUnsupportedToast")
-    instead of opening a connection screen.
+    scans or enters shows the "Not Supported" toast (testTag "ConnectionUnsupportedToast") instead of opening a
+    connection screen. Entered by hand, it keeps Continue disabled; pasted or scanned, it closes the sheet.
 
     Precondition: onboarded dev build wallet with a positive on-chain Savings balance. Start on the wallet home screen.
   </description>
   <actions>
     <action>Tap Send (testTag "Send"), then Enter Manually (testTag "RecipientManual")</action>
-    <action>Enter `028a8910b0048630d4eb17af25668cdd7ea6f2d8ae20956e7a06e2ae46ebcb69fc@34.65.86.104:9400` in the recipient field (testTag "RecipientInput") and tap Continue (testTag "AddressContinue")</action>
-    <action>Verify the Send sheet closes and the toast (testTag "ConnectionUnsupportedToast") reads "Not Supported" and "Bitkit does not open Lightning connections to other nodes."</action>
-    <action>Verify the wallet home screen is shown, with no connection screen</action>
+    <action>Enter `028a8910b0048630d4eb17af25668cdd7ea6f2d8ae20956e7a06e2ae46ebcb69fc@34.65.86.104:9400` in the recipient field (testTag "RecipientInput")</action>
+    <action>Verify the toast (testTag "ConnectionUnsupportedToast") reads "Not Supported" and "Bitkit does not open Lightning connections to other nodes."</action>
+    <action>Verify Continue (testTag "AddressContinue") is disabled and no connection screen opens</action>
   </actions>
 </journey>

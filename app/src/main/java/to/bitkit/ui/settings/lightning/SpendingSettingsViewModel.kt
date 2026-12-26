@@ -35,6 +35,8 @@ import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.SparkWithdrawal
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.health
 import to.bitkit.ui.shared.toast.ToastEventBus
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
@@ -48,6 +50,7 @@ class SpendingSettingsViewModel @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val sparkExitRepo: SparkExitRepo,
     private val healthRepo: HealthRepo,
+    private val walletRepo: WalletRepo,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SpendingSettingsUiState())
@@ -60,19 +63,32 @@ class SpendingSettingsViewModel @Inject constructor(
     private fun observeState() {
         viewModelScope.launch(bgDispatcher) {
             combine(
-                lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
+                walletRepo.balanceState.map { it.totalLightningSats }.distinctUntilChanged(),
                 sparkRepo.state,
                 sparkExitRepo.state,
                 healthRepo.healthState.map { it.internet == HealthState.READY }.distinctUntilChanged(),
-            ) { isNodeRunning, sparkState, exitState, isOnline ->
+            ) { spendingSats, sparkState, exitState, isOnline ->
                 val spark = sparkState.toUi(
                     lightningRepo,
                     exitState.showsResult,
                     exitState.earlierAddresses,
                     isOnline,
                 )
-                // Spark starts with the node, so without it a missing Spark wallet may only not be loaded yet.
-                SpendingSettingsUiState(isConnecting = spark == null && !isNodeRunning, spark = spark)
+                // The balance Home shows holds more than Spark does, so channels hold the rest.
+                val hasFundsOutsideSpark = spendingSats > sparkState.shownSpendingSats
+                val health = sparkState.health(isOnline)
+                SpendingSettingsUiState(
+                    spark = spark,
+                    spendingSats = spendingSats.takeIf { hasFundsOutsideSpark },
+                    status = when {
+                        spark != null -> SpendingStatus.LISTED
+                        // Only a Spark wallet that was read, or a build without Spark, can be called empty.
+                        !sparkState.isReady && health == HealthState.PENDING -> SpendingStatus.CONNECTING
+                        !sparkState.isReady && health == HealthState.ERROR -> SpendingStatus.UNREACHABLE
+                        hasFundsOutsideSpark -> SpendingStatus.LISTED
+                        else -> SpendingStatus.EMPTY
+                    },
+                )
             }.collect { newState ->
                 _uiState.update { newState.copy(isRefreshing = it.isRefreshing) }
             }
@@ -111,10 +127,25 @@ class SpendingSettingsViewModel @Inject constructor(
 @Stable
 data class SpendingSettingsUiState(
     val isRefreshing: Boolean = false,
-    /** The Spark wallet is not known yet, so the screen cannot tell an empty one from one still loading. */
-    val isConnecting: Boolean = true,
+    val status: SpendingStatus = SpendingStatus.CONNECTING,
     val spark: SparkUi? = null,
+    /** The whole spending balance, shown while channels hold part of it. */
+    val spendingSats: ULong? = null,
 )
+
+enum class SpendingStatus {
+    /** Spark's wallet is not known yet, so it may hold funds. */
+    CONNECTING,
+
+    /** Spark failed to start or the device is offline, so it may hold funds. */
+    UNREACHABLE,
+
+    /** The spending funds are listed. */
+    LISTED,
+
+    /** Spark is known to be unused, and no other spending funds exist. */
+    EMPTY,
+}
 
 /** The Spark wallet behind the spending balance, present once it holds a balance or a deposit. */
 data class SparkUi(

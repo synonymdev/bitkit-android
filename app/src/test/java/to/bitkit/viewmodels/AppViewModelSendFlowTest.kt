@@ -11731,7 +11731,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
-            anyOrNull(),
             any(),
             any(),
             anyOrNull(),
@@ -12621,7 +12620,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a scanned node id or channel request closes the scanner and says it is not supported`() = test {
+    fun `a scanned or typed node id or channel request says it is not supported`() = test {
         val nodeUri = "02abc@127.0.0.1:9735"
         val lnurl = "lnurl1channelrequest"
         val channelRequest = com.synonym.bitkitcore.LnurlChannelData(
@@ -12642,6 +12641,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             verify(toastManager).enqueue(check { assertEquals("ConnectionUnsupportedToast", it.testTag) })
             assertNull(sut.currentSheet.value)
+
+            clearInvocations(toastManager)
+            sut.setSendEvent(SendEvent.AddressChange(input))
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals("ConnectionUnsupportedToast", it.testTag) })
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
         }
     }
 
