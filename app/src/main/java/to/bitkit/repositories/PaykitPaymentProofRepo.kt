@@ -860,9 +860,10 @@ class PaykitPaymentProofRepo @Inject constructor(
      * request's started proof is removed when there is one; an attempt without a payer has none to remove.
      */
     private suspend fun finishSpentElsewhere(attempt: OnchainSendAttempt) {
-        val hasPayer = attempt.requestId != null && !attempt.payerIdentity.isNullOrBlank()
-        if (hasPayer) {
-            attempt.requestId?.let { allowanceExecutor.get().onchainSendReleased(attempt.payerIdentity, it) }
+        val requestId = attempt.requestId
+        val hasPayer = requestId != null && !attempt.payerIdentity.isNullOrBlank()
+        if (requestId != null && hasPayer) {
+            allowanceExecutor.get().onchainSendReleased(attempt.payerIdentity, requestId)
         }
         val removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean =
             { if (hasPayer) removeOriginalShopProofs(it) else true }
