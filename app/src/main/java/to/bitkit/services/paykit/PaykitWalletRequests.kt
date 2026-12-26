@@ -2724,12 +2724,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // It stays with the first request whose proof names it, as one transfer never shows with two.
+    // It stays with the first request whose proof names it, as one transfer never shows with two. A paid request keeps
+    // what paid it, whatever an older proof names.
     private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
         mutateOrders(wallet) { orders ->
             if (orders.any { it.usdtReceived?.transfer == received.transfer }) return@mutateOrders orders
             orders.map {
-                if (it.requestHash == hash && it.receiptMsgId == null) it.copy(usdtReceived = received) else it
+                val isOpen = it.receiptMsgId == null && it.status != PaykitSentRequest.Status.PAID
+                if (it.requestHash == hash && isOpen) it.copy(usdtReceived = received) else it
             }
         }
 

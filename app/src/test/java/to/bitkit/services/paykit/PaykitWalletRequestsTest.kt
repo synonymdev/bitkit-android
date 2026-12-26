@@ -4358,6 +4358,38 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a paid request keeps the usdt transfer that paid it when an older proof names another one`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val paid = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.PAID,
+            usdtUnits = 5uL,
+            usdtReceived = credited,
+        )
+        whenever(wallet.payeeActivity())
+            .thenReturn(activityList(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onUsdtReceived("a1", PaykitUsdtReceived("0xab:2", units = 4uL, receivedAtMs = 8L))
+            null
+        }
+        // Its receipt can still be missing here, as after a restore.
+        for (receiptMsgId in listOf("receipt", null)) {
+            orders.save(listOf(paid.copy(receiptMsgId = receiptMsgId)))
+
+            sut.followOrders(wallet)
+
+            val order = orders.load().single()
+            assertEquals(credited, order.usdtReceived, "$receiptMsgId")
+            assertEquals(PaykitSentRequest.Status.PAID, order.status, "$receiptMsgId")
+        }
+    }
+
+    @Test
     fun `usdt whose receipt couldn't be kept is verified only on the pass that keeps both`() = runTest {
         orders.save(
             listOf(PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)),
