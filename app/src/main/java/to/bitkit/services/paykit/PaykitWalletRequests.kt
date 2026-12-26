@@ -696,7 +696,8 @@ class PaykitWalletRequests internal constructor(
                 .takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
                 ?.let {
                     // One the user ended asks for nothing any more.
-                    if (isBlocked(request, blocked) || key in ended) it else withPeriodsBeforeLoss(it, nowMs, wallet)
+                    if (isBlocked(request, blocked) || key in ended) return@let it
+                    withPeriodsBeforeLoss(it, request, nowMs, wallet)
                 }
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
@@ -715,17 +716,25 @@ class PaykitWalletRequests internal constructor(
             recurring to sentRequests(blocked)
         }
 
-    // One past its deadline is paid by nobody any more, so it stays as it is.
+    // One past its deadline is paid by nobody any more, so it stays as it is. One whose payment gets ready here is in
+    // doubt all the same until Paykit pays it.
     private suspend fun withPeriodsBeforeLoss(
         subscription: PaykitIncomingRequest,
+        request: RecurringRequest,
         nowMs: Long,
         wallet: NativeWallet,
     ): PaykitIncomingRequest {
-        val open = subscription.duePayments().filter { due -> due.expiresAtMs?.let { it <= nowMs } != true }
+        val attempted = subscription.attemptedPeriods
+        val unpaid = request.periods.filter { it.mayBePaid && !it.beingPaidHere }.map { it.billingPeriod }.toSet()
+        val open = subscription.copy(attemptedPeriods = attempted - unpaid).duePayments()
+            .filter { due -> due.expiresAtMs?.let { it <= nowMs } != true }
         val inDoubt = inDoubtSinceLoss(open, wallet)
         if (inDoubt.isEmpty()) return subscription
         val periods = open.filter { it.key in inDoubt }.mapNotNull { it.period }.toSet()
-        return subscription.copy(periodsBeforeLoss = periods)
+        return subscription.copy(
+            openAttemptedPeriods = subscription.openAttemptedPeriods + periods.intersect(attempted),
+            periodsBeforeLoss = periods,
+        )
     }
 
     /**
