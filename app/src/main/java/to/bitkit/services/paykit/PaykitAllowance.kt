@@ -193,6 +193,11 @@ data class PaykitAllowanceState(
     val goneAtMs: Map<String, Long> = emptyMap(),
     /** The Allowances the user ended, or withdrew before they were accepted, until Paykit lists them as over. */
     val endingAllowances: Set<String> = emptySet(),
+    /**
+     * The user's last try to set an Allowance for a contact, by the bytes of its key as hex, while they don't know how
+     * that ended, also as the app ended: it may have gone out, or there was one already.
+     */
+    val openTries: Map<String, PaykitAllowanceTry> = emptyMap(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new
@@ -231,6 +236,27 @@ data class PaykitAllowanceState(
     companion object {
         /** How far ahead of this phone's clock Paykit lets a contact's be. */
         private val CLOCK_TOLERANCE = 5.minutes
+    }
+}
+
+/**
+ * What the user picked at a try to set an Allowance, and the IDs of those they had [seen] listed then, as they may not
+ * have looked at what the list shows since. Without [limits] nothing went out, as there was an Allowance already.
+ */
+@Serializable
+data class PaykitAllowanceTry(
+    val seen: List<String>,
+    val perPaymentSats: ULong?,
+    val monthlySats: ULong?,
+    val limits: PaykitAllowanceLimits?,
+) {
+    companion object {
+        fun of(seen: List<String>, terms: AllowanceTerms, limits: PaykitAllowanceLimits) = PaykitAllowanceTry(
+            seen = seen,
+            perPaymentSats = terms.perPaymentAmount?.let { PaykitBitcoin.sats(it.maximum) },
+            monthlySats = terms.periodLimits.singleOrNull()?.amountLimit?.let(PaykitBitcoin::sats),
+            limits = limits,
+        )
     }
 }
 

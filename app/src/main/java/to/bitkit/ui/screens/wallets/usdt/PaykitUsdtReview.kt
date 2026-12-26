@@ -92,8 +92,9 @@ fun PaykitUsdtReview(
         isAutomatic = false
     }
     LaunchedEffect(state.quote, state.error) {
+        if (recipient == null) return@LaunchedEffect
         if (state.quote == null && state.error == R.string.usdt__error_expired && uiState.isPaymentRequest) {
-            viewModel.requote(requireNotNull(uiState.usdtRecipient), uiState.paykitAmount, UsdtDestination.ARBITRUM)
+            viewModel.requote(recipient, uiState.paykitAmount, UsdtDestination.ARBITRUM)
         }
     }
     LaunchedEffect(state.submitted, lifecycle) {
@@ -152,11 +153,7 @@ fun PaykitUsdtReview(
                         onBack = back,
                         onReview = {
                             isAutomatic = false
-                            viewModel.quote(
-                                requireNotNull(uiState.usdtRecipient),
-                                uiState.paykitAmount,
-                                UsdtDestination.ARBITRUM
-                            )
+                            recipient?.let { viewModel.quote(it, uiState.paykitAmount, UsdtDestination.ARBITRUM) }
                         },
                         onConfirm = {
                             isAutomatic = false

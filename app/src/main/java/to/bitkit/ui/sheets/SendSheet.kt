@@ -341,7 +341,8 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
 /** Shows [route] in place of the review, PIN or signing of the send before it. */
 internal fun NavController.navigateOverSendApproval(route: SendRoute) {
     // QuickPay that is shown takes the next payment itself.
-    if (currentDestination?.hasRoute(route::class) == true) return navigateTo(route)
+    val isReused = route == SendRoute.QuickPay && currentDestination?.hasRoute<SendRoute.QuickPay>() == true
+    if (isReused) return navigateTo(route)
     leaveSendApproval()
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
@@ -406,6 +407,12 @@ fun SendSheet(
     val context = LocalContext.current
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
+    // The entries whose screen holds the sheet, two while one takes the other's place.
+    val lockingEntries = remember { mutableSetOf<String>() }
+    val onEntryLockChange = { entryId: String, isLocked: Boolean ->
+        if (isLocked) lockingEntries += entryId else lockingEntries -= entryId
+        onConfirmLockChange(lockingEntries.isNotEmpty())
+    }
     val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
     val isOffline by remember { derivedStateOf { connectivityState != ConnectivityState.CONNECTED } }
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
@@ -657,7 +664,7 @@ fun SendSheet(
                         onEvent = { appViewModel.setSendEvent(it) },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.UsdtReview> {
+                composableWithDefaultTransitions<SendRoute.UsdtReview> { entry ->
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     PaykitUsdtReview(
                         uiState = uiState,
@@ -668,7 +675,7 @@ fun SendSheet(
                             }
                         },
                         onDone = { appViewModel.hideSheet() },
-                        onLockChange = onConfirmLockChange,
+                        onLockChange = { isLocked -> onEntryLockChange(entry.id, isLocked) },
                         autoPayContent = autoPayContent,
                     )
                 }
@@ -834,7 +841,7 @@ fun SendSheet(
                         onClickTag = { tag -> appViewModel.removeTag(tag) },
                         onNavigateToPin = { navController.navigateTo(SendRoute.PinCheck) },
                         isSwipeRunning = isSwipeRunning,
-                        onLockChange = onConfirmLockChange,
+                        onLockChange = { isLocked -> onEntryLockChange(it.id, isLocked) },
                         onApprovalChange = { isApproving -> isConfirmApproving = isApproving },
                         onSwipeRelease = appViewModel::onSendSwipeRelease,
                         autoPayContent = autoPayContent,

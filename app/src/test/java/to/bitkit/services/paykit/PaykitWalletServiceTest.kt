@@ -2294,6 +2294,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `each identity keeps to its own wait, also after another one was asked to wait`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val waits = mapOf(SECRET_KEY to 60.seconds, "bb" to 90.seconds)
+        for ((key, wait) in waits) {
+            val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn wait.inWholeMilliseconds.toULong() }
+            whenever(pubkyRepo.ensureDispatchSession(eq(key), any())).thenReturn(Result.success(Unit))
+            whenever(pubkyService.publicKeyFromSecret(key)).thenAnswer { throw WalletException.RetryLater(limited) }
+        }
+        repeat(2) { round ->
+            for ((key, wait) in waits) {
+                whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(key)
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+                assertEquals(wait, service.askedToWait, "$round")
+                service.signOut()
+            }
+        }
+        for (key in waits.keys) verifyBlocking(pubkyService) { publicKeyFromSecret(key) }
+    }
+
+    @Test
     fun `a wait holds also when the start it came for is cancelled before it ends`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn 60_000uL }

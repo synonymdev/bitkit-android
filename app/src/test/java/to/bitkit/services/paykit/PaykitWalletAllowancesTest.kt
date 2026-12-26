@@ -24,8 +24,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -65,6 +68,7 @@ class PaykitWalletAllowancesTest {
         private val IDENTITY = ByteArray(32) { 5 }
         private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
         private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+        private val OTHER_LIMITS = PaykitAllowanceLimits(perPaymentUsd = 10, monthlyUsd = 100)
         private val ALREADY_SET = PaykitAllowanceError.AlreadySet(RECORD.toHex())
     }
 
@@ -101,25 +105,26 @@ class PaykitWalletAllowancesTest {
     private var wasReadWhole = true
     private var readsWhole = false
     private var requestsOf: (String) -> Set<String> = { emptySet() }
-    private val sut by lazy {
-        PaykitWalletAllowances(
-            wallet = { openWallet },
-            journal = journal,
-            walletBackup = walletBackup,
-            ioDispatcher = Dispatchers.Unconfined,
-            isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
-            receive = {
-                onReceive()
-                wasReadWhole = wasReadWhole || readsWhole
-            },
-            wasReadWhole = { wasReadWhole },
-            onUnlisted = { wasReadWhole = false },
-            requestsOf = { requestsOf(it) },
-            onStoreChanged = { storeChanges++ },
-            onMessageLeft = { messagesLeft += it },
-            isWalletExpected = { isWalletExpected },
-        )
-    }
+    private val sut by lazy { create() }
+
+    // Also as after the app was closed, when only the files are left.
+    private fun create() = PaykitWalletAllowances(
+        wallet = { openWallet },
+        journal = journal,
+        walletBackup = walletBackup,
+        ioDispatcher = Dispatchers.Unconfined,
+        isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
+        receive = {
+            onReceive()
+            wasReadWhole = wasReadWhole || readsWhole
+        },
+        wasReadWhole = { wasReadWhole },
+        onUnlisted = { wasReadWhole = false },
+        requestsOf = { requestsOf(it) },
+        onStoreChanged = { storeChanges++ },
+        onMessageLeft = { messagesLeft += it },
+        isWalletExpected = { isWalletExpected },
+    )
 
     @Test
     fun `a ledger alarm stands until Paykit or the wallet is done with it`() = runTest {
@@ -260,8 +265,140 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
         assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
         val nextTerms = PaykitWalletAllowances.terms(perPaymentSats = 5_010uL, monthlySats = 50_100uL)
-        assertEquals(ALREADY_SET, sut.propose(CONTACT, nextTerms, LIMITS).exceptionOrNull())
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, nextTerms, OTHER_LIMITS).exceptionOrNull())
         assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `a found allowance takes no dollars of the try when its contact proposed it or it has its own`() = runTest {
+        val theirs = allowance(AllowanceStatus.ACCEPTED).copy(terms = TERMS)
+        val mine = theirs.copy(proposedHere = true)
+        val noAnswer = noAnswer()
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
+        whenever(wallet.allowances()).thenReturn(allowanceList(theirs))
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
+        assertNull(sut.entries.value?.single()?.limits)
+
+        walletBackup.update { it.withAllowanceLimits(IDENTITY, RECORD.toHex(), LIMITS) }
+        whenever(wallet.allowances()).thenReturn(allowanceList(mine))
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
+        assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `an allowance found without a try before takes no dollars, however often the user tries`() = runTest {
+        val elsewhere = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        whenever(wallet.allowances()).thenReturn(allowanceList(elsewhere))
+
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS, listed).exceptionOrNull())
+
+        assertNull(sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `a try whose outcome nobody knew when the app was closed is still found before another goes out`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        val noAnswer = noAnswer()
+        val calls = mapOf<String, suspend () -> SentAllowance>(
+            "without an answer" to { throw noAnswer },
+            "during the call" to { awaitCancellation() },
+        )
+        readsWhole = true
+        for ((name, call) in calls) {
+            clearInvocations(wallet)
+            walletBackup.update { PaykitWalletBackup() }
+            whenever(wallet.allowances()).thenReturn(allowanceList())
+            doSuspendableAnswer { call() }.whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+            val proposal = launch { create().propose(CONTACT, TERMS, LIMITS) }
+            runCurrent()
+            proposal.cancelAndJoin()
+
+            // The list has it by the next start.
+            whenever(wallet.allowances()).thenReturn(allowanceList(proposed))
+            repeat(2) {
+                val next = create()
+                assertEquals(ALREADY_SET, next.propose(CONTACT, TERMS, OTHER_LIMITS, listed).exceptionOrNull(), name)
+                assertEquals(LIMITS, next.entries.value?.single()?.limits, name)
+            }
+            verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+            create().onEarlierShown(CONTACT)
+            doReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
+                .whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+            assertTrue(create().propose(CONTACT, TERMS, LIMITS, listed).isSuccess, "The user wants another: $name")
+            assertTrue(create().propose(CONTACT, TERMS, LIMITS, listed).isSuccess, "The one before went out: $name")
+        }
+    }
+
+    @Test
+    fun `a proposal that surely didn't go out leaves an earlier try as it was, and none without one`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        val refused = WalletException.Recovery(mock())
+        readsWhole = true
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw refused }
+        assertEquals(refused, create().propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        assertEquals(emptyMap(), journal.read().openTries)
+
+        val noAnswer = noAnswer()
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        assertEquals(noAnswer, create().propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        val open = journal.read().openTries
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw refused }
+        assertEquals(refused, create().propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
+        assertEquals(open, journal.read().openTries)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(proposed))
+        val next = create()
+        assertEquals(ALREADY_SET, next.propose(CONTACT, TERMS, OTHER_LIMITS, listed).exceptionOrNull())
+        assertEquals(LIMITS, next.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `no proposal goes out that a next try couldn't look for`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        File(folder.root, "allowances.json").writeText("no json")
+
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isFailure)
+
+        verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an answer that comes after a sign-out leaves no try to the identity that signs in next`() = runTest {
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            throw noAnswer()
+        }
+        val proposal = launch { sut.propose(CONTACT, TERMS, LIMITS) }
+        runCurrent()
+
+        // The store goes with what lies beside it, and the next identity opens its own.
+        openWallet = null
+        sut.reset()
+        File(folder.root, "allowances.json").delete()
+        val theirs = allowance(AllowanceStatus.ACCEPTED).copy(terms = TERMS)
+        val next = mock<NativeWallet> {
+            onBlocking { identity() } doReturn ByteArray(32) { 6 }
+            onBlocking { allowanceResume(any()) } doReturn AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD)
+            onBlocking { allowances() } doReturn allowanceList(theirs)
+            onBlocking { proposeExecutableAllowance(any(), any(), any()) } doReturn
+                SentAllowance(ByteArray(8) { 4 }, "id", "message", mock())
+        }
+        openWallet = next
+        answer.complete(Unit)
+        proposal.join()
+
+        wasReadWhole = true
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex())).isSuccess)
     }
 
     @Test

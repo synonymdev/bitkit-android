@@ -364,6 +364,20 @@ class SendErrorNavigationTest {
         assertNull(navController.previousBackStackEntry)
     }
 
+    @Test
+    fun `another withdrawal opens on a screen of its own`() {
+        setContent()
+        show(listOf(SendRoute.WithdrawConfirm))
+        val earlier = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.WithdrawConfirm) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true)
+        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
+        assertNull(navController.previousBackStackEntry)
+    }
+
     /** Leaves only [screens] open, the last one on top. */
     private fun show(screens: List<SendRoute>) {
         composeRule.runOnUiThread {
