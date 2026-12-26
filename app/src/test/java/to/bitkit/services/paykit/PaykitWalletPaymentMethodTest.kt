@@ -1111,7 +1111,27 @@ class PaykitWalletPaymentMethodTest {
         advanceTimeBy(5.minutes)
 
         // The lookups of all open payments are at 5, 15, 35, 75 and 155 seconds, as without the recent one.
-        assertEquals(listOf(2L, 4, 5) + (7L..61 step 2) + listOf(75L, 155), lookedUpAt)
+        assertEquals(((2L..58 step 2) + listOf(5L, 15, 35, 75, 155)).sorted(), lookedUpAt)
+        following.cancel()
+    }
+
+    @Test
+    fun `a usdt lookup without an answer holds up no other payment`() = runTest {
+        val usdt = FakeUsdt()
+        val sut = method(usdt, clock = clockOf(testScheduler))
+        rails.payError = IllegalStateException("timeout")
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        rails.plan = usdtPlan(feeCap = 100uL)
+        assertEquals(MethodOutcome.Pending, sut.pay(usdtPayment("usdt")))
+        usdt.onTransfer = { awaitCancellation() }
+
+        val following = launch { sut.followOpenAttempts(journal.open) }
+        advanceTimeBy(3.seconds)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        rails.paymentChanges.emit(Unit)
+        runCurrent()
+
+        assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
         following.cancel()
     }
 
