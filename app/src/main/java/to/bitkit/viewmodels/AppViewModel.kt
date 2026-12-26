@@ -667,6 +667,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var contactAttempt: Pair<Long, String>? = null
 
+    /** The payment whose success Send opened since it began to pay [activeContactPayment]. */
+    private var openedSuccess: String? = null
+
     // The key of the request whose review last said that it expired.
     private var keyToldExpired: String? = null
 
@@ -3658,6 +3661,7 @@ class AppViewModel @Inject constructor(
     ): Result<PaykitPayment> = runSuspendCatching {
         isContactPaymentUnderWay = true
         contactAttempt = null
+        openedSuccess = null
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
         val screen = object : PaykitPaymentScreen {
             override fun isShown() = session == sendSession
@@ -3801,7 +3805,13 @@ class AppViewModel @Inject constructor(
         val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
         if (rank == PaykitOutcomeRank.FAILED) return showFailedContactPayment(attempt, session)
         val (paymentId, isOnchain) = shownPayment(attempt)
+        // The node can report a Lightning payment before Paykit does.
+        val isSuccessOpen = openedSuccess == paymentId
         if (rank != PaykitOutcomeRank.PAID) {
+            if (isSuccessOpen) {
+                attempt?.let { pendingPaymentRepo.showedEnd(it.attemptId, isPaid = true) }
+                return
+            }
             // Only a Lightning payment, a swap's hold payment included, reports its end to the pending screen.
             val isObserved = !isOnchain && paymentId.isNotEmpty()
             if (isObserved) pendingPaymentRepo.track(paymentId, attempt?.attemptId)
@@ -3832,8 +3842,8 @@ class AppViewModel @Inject constructor(
                 sats = state.amount.toLong(),
                 isLoadingDetails = isOnchain,
             ),
-            // The node can report a Lightning payment before Paykit does.
             allowDuplicateHash = true,
+            navigate = !isSuccessOpen,
         )
         if (!isOnchain) return
         activityRepo.syncActivities()
@@ -8517,6 +8527,7 @@ class AppViewModel @Inject constructor(
             }
             return
         }
+        openedSuccess = details.paymentHashOrTxId
         _successSendUiState.update { details }
         linkHardwareContactPayment(details)
         if (navigate) setSendEffect(SendEffect.PaymentSuccess)
