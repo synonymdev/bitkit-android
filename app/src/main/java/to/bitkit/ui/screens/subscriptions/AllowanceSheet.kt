@@ -110,11 +110,14 @@ fun AllowanceSheet(
     }
     LaunchedEffect(viewModel, subject) {
         val contact = subject as? Subject.Contact ?: return@LaunchedEffect
-        val earlier = viewModel.foundEarlier.first { it.contact == contact }
-        // In a sheet that slides out the user doesn't get to see it, so the next try shows it.
-        if (!currentIsClosing()) viewModel.onEarlierShown(contact)
-        earlierId = earlier.id
+        earlierId = viewModel.foundEarlier.first { it.contact == contact }.id
     }
+    // In a sheet that slides out, or without its details, the user doesn't get to see one, so the next try shows it.
+    val onShown = { contact: String?, id: String? ->
+        if (contact != null && id != null && !currentIsClosing()) viewModel.onShown(contact, id)
+    }
+    val listedEarlierId = earlierId?.takeIf { id -> uiState.isLoaded && uiState.allowances.any { it.id == id } }
+    LaunchedEffect(viewModel, listedEarlierId) { onShown(contactKey, listedEarlierId) }
     LaunchedEffect(viewModel, shown, subject) {
         // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
         val actions = when (shown) {
@@ -122,7 +125,8 @@ fun AllowanceSheet(
             is AllowanceRoute.Review -> setOf(Action.ACCEPT, Action.DECLINE)
             is AllowanceRoute.Details -> setOf(Action.END)
         }
-        viewModel.wentThrough.first { it.subject == subject && it.action in actions }
+        val done = viewModel.wentThrough.first { it.subject == subject && it.action in actions }
+        onShown(contactKey, done.newId)
         leave()
     }
     // Also one from a sheet closed before this one.

@@ -17,22 +17,31 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitWalletService
 import javax.inject.Inject
 
-/** Whether the wallet stayed closed because something couldn't be reached, and the way to open it now. */
+/**
+ * Whether the wallet stayed closed, or a new one unread, because something couldn't be reached, and the way to try that
+ * again now.
+ */
 @HiltViewModel
 class WalletUnreachedViewModel @Inject constructor(
     private val walletService: PaykitWalletService,
     private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
+    // Null while none is open.
+    private val isOpenUnread = combine(
+        walletService.openToken,
+        walletService.isFirstReadUnreached,
+    ) { openToken, isFirstReadUnreached -> if (openToken == 0L) null else isFirstReadUnreached }
+
     /** Also while it is tried again. An open wallet whose session couldn't be checked has its lists. */
     val isUnreached: StateFlow<Boolean> = combine(
-        walletService.openToken,
+        isOpenUnread,
         walletService.mayOpenLater,
         walletService.startsInProgress,
         pubkyRepo.awaitsSession,
         pubkyRepo.isRestoringSession,
-    ) { openToken, mayOpenLater, starts, awaitsSession, isRestoringSession ->
+    ) { isOpenUnread, mayOpenLater, starts, awaitsSession, isRestoringSession ->
         when {
-            openToken != 0L -> false
+            isOpenUnread != null -> isOpenUnread
             mayOpenLater -> true
             !awaitsSession -> false
             // What was known before stands until the try ends: a wallet set up here opens without the session.
@@ -43,24 +52,28 @@ class WalletUnreachedViewModel @Inject constructor(
 
     private val _isWorking = MutableStateFlow(false)
 
-    /** Whether the user asked for it to open and that isn't over. */
+    /** Whether the user asked to try again and that isn't over. */
     val isWorking: StateFlow<Boolean> = _isWorking.asStateFlow()
 
     fun onClickTryAgain() {
         if (!_isWorking.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            if (pubkyRepo.awaitsSession.value) {
+            when {
                 // The sign-in goes on with the wallet, which can't open before it.
-                pubkyRepo.awaitIdentityReady()
-            } else {
-                walletService.awaitMayStart()
-                when (walletService.startsInProgress.value) {
-                    0 -> walletService.launchStart().join()
-                    // One that is under way already does what the user asks for.
-                    else -> walletService.startsInProgress.first { it == 0 }
-                }
+                pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
+                walletService.openToken.value != 0L -> walletService.readAgain()
+                else -> openWallet()
             }
             _isWorking.update { false }
+        }
+    }
+
+    private suspend fun openWallet() {
+        walletService.awaitMayStart()
+        when (walletService.startsInProgress.value) {
+            0 -> walletService.launchStart().join()
+            // One that is under way already does what the user asks for.
+            else -> walletService.startsInProgress.first { it == 0 }
         }
     }
 }

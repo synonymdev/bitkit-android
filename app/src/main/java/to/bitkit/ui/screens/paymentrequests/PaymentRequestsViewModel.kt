@@ -105,7 +105,8 @@ class PaymentRequestsViewModel @Inject constructor(
                 copy(
                     incoming = incoming(incoming.filter { it.period == null }, periods),
                     sent = sent.toImmutableList(),
-                    legacyPayments = legacyPayments.toImmutableMap(),
+                    legacyPayments = legacyPayments.orEmpty().toImmutableMap(),
+                    awaitsLegacyPayments = legacyPayments == null,
                     checks = checks,
                 )
             },
@@ -194,6 +195,7 @@ class PaymentRequestsViewModel @Inject constructor(
         incoming = persistentListOf(),
         sent = persistentListOf(),
         legacyPayments = persistentMapOf(),
+        awaitsLegacyPayments = false,
         checks = persistentListOf(),
         hasLoaded = hasLoaded,
     )
@@ -257,6 +259,8 @@ data class PaymentRequestsUiState(
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
     /** The payments of Bitkit 3.2, by their IDs. */
     val legacyPayments: ImmutableMap<String, LegacyPaykitPayment> = persistentMapOf(),
+    /** Whether there are some that can't be shown yet. */
+    val awaitsLegacyPayments: Boolean = false,
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
@@ -266,7 +270,7 @@ data class PaymentRequestsUiState(
     val loadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */
-    val isLoadingScreen: Boolean get() = !hasLoaded && items.isEmpty()
+    val isLoadingScreen: Boolean get() = (!hasLoaded || awaitsLegacyPayments) && items.isEmpty()
 
     val items: ImmutableList<PaymentRequestItem>
         get() = (

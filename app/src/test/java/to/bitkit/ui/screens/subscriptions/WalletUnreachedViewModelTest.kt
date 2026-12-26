@@ -10,6 +10,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
@@ -22,10 +23,12 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     private val mayOpenLater = MutableStateFlow(false)
     private val openToken = MutableStateFlow(0L)
     private val startsInProgress = MutableStateFlow(0)
+    private val isFirstReadUnreached = MutableStateFlow(false)
     private val walletService = mock<PaykitWalletService> {
         on { mayOpenLater } doReturn mayOpenLater
         on { openToken } doReturn openToken
         on { startsInProgress } doReturn startsInProgress
+        on { isFirstReadUnreached } doReturn isFirstReadUnreached
     }
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
@@ -90,6 +93,31 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         openToken.value = 1L
         startsInProgress.value = 0
         assertFalse(sut.isUnreached.value, "Open")
+    }
+
+    @Test
+    fun `an open wallet is unreached while its first read is, which try again makes`() = test {
+        openToken.value = 1L
+        // Its contacts can't be read either.
+        startsInProgress.value = 1
+        val read = CompletableDeferred<Unit>()
+        whenever(walletService.readAgain()).doSuspendableAnswer { read.await() }
+        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        assertFalse(sut.isUnreached.value)
+
+        isFirstReadUnreached.value = true
+        assertTrue(sut.isUnreached.value)
+
+        repeat(2) { sut.onClickTryAgain() }
+        verifyBlocking(walletService) { readAgain() }
+        assertTrue(sut.isWorking.value)
+        assertTrue(sut.isUnreached.value, "Trying again")
+
+        isFirstReadUnreached.value = false
+        read.complete(Unit)
+        assertFalse(sut.isWorking.value)
+        assertFalse(sut.isUnreached.value)
+        verify(walletService, never()).launchStart()
     }
 
     @Test

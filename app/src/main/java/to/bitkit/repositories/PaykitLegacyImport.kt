@@ -197,12 +197,13 @@ class PaykitLegacyImport @Inject constructor(
 
     /**
      * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
-     * no server; none until the open wallet knows who is blocked, which then tells the request lists to reload.
+     * no server; null while there are some and the open wallet doesn't know yet who is blocked, which then tells the
+     * request lists to reload.
      */
-    suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
+    suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment>? {
         val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
         if (rows.isEmpty()) return emptyMap()
-        val blocked = wallet.blockedPeers() ?: return emptyMap()
+        val blocked = wallet.blockedPeers() ?: return null
         return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
             .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
             .toMap()

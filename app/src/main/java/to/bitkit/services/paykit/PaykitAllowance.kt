@@ -194,8 +194,9 @@ data class PaykitAllowanceState(
     /** The Allowances the user ended, or withdrew before they were accepted, until Paykit lists them as over. */
     val endingAllowances: Set<String> = emptySet(),
     /**
-     * The user's last try to set an Allowance for a contact, by the bytes of its key as hex, while they don't know how
-     * that ended, also as the app ended: it may have gone out, or there was one already.
+     * The user's last try to set an Allowance for a contact until they saw how that ended, also as the app ended: it
+     * may have gone out, or there was one already. By the keys of the wallet's identity and of the contact, as the
+     * file can stay for the next identity.
      */
     val openTries: Map<String, PaykitAllowanceTry> = emptyMap(),
 ) {
@@ -241,7 +242,8 @@ data class PaykitAllowanceState(
 
 /**
  * What the user picked at a try to set an Allowance, and the IDs of those they had [seen] listed then, as they may not
- * have looked at what the list shows since. Without [limits] nothing went out, as there was an Allowance already.
+ * have looked at what the list shows since. [allowanceId] is the one it set, once that is known. Without [limits]
+ * nothing went out, and it is the one there was already.
  */
 @Serializable
 data class PaykitAllowanceTry(
@@ -249,7 +251,19 @@ data class PaykitAllowanceTry(
     val perPaymentSats: ULong?,
     val monthlySats: ULong?,
     val limits: PaykitAllowanceLimits?,
+    val allowanceId: String? = null,
 ) {
+    /** Whether [allowance] is the one of this try: while its ID isn't known, one proposed here with these limits. */
+    fun isOf(allowance: PaykitAllowance): Boolean = if (allowanceId != null) {
+        allowance.id == allowanceId
+    } else {
+        allowance.isProposedByMe && allowance.perPaymentMaxSats == perPaymentSats &&
+            allowance.monthlyLimitSats == monthlySats
+    }
+
+    /** What is left of this try once the user saw the Allowance with [id]: nothing after its own. */
+    fun afterShown(id: String): PaykitAllowanceTry? = if (id == allowanceId) null else copy(seen = seen + id)
+
     companion object {
         fun of(seen: List<String>, terms: AllowanceTerms, limits: PaykitAllowanceLimits) = PaykitAllowanceTry(
             seen = seen,

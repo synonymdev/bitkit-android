@@ -2748,11 +2748,13 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** The payments of Bitkit 3.2 by their IDs, for the requests' history. */
-    suspend fun legacyPayments(): Map<String, LegacyPaykitPayment> {
-        val signIn = currentSignIn() ?: return emptyMap()
+    /** The payments of Bitkit 3.2 by their IDs, for the requests' history. Null while some can't be shown yet. */
+    suspend fun legacyPayments(): Map<String, LegacyPaykitPayment>? {
         return runSuspendCatching {
-            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(signIn.publicKey)) }
+            // A wallet that opened before the sign-in shows what it has.
+            val publicKey = currentSignIn()?.publicKey ?: paykitWalletService.openIdentity()
+                ?: return@runSuspendCatching emptyMap<String, LegacyPaykitPayment>()
+            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(publicKey)) }
         }.onFailure {
             Logger.warn("Failed to read the payments of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.getOrDefault(emptyMap())
