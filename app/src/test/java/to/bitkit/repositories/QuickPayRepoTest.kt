@@ -1510,6 +1510,24 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertNull(sut.pendingSettingsChange.value)
     }
 
+    @Test
+    fun `a payment that ends names the request it belongs to`() = test {
+        stubLnurlSends()
+        for ((requestId, bolt11) in listOf("first" to TEST_BOLT11, "follows" to TEST_BOLT11, "other" to NEXT_BOLT11)) {
+            val session = QuickPaySession(requestId = requestId)
+            sut.attach(session)
+            backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u)) }
+            advanceTimeBy(1)
+        }
+
+        val paid = sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+        val failed = sut.signalCompletion(paymentId = null, paymentHash = NEXT_HASH, success = false)
+
+        assertEquals("follows", paid.requestId)
+        assertEquals("other", failed.requestId)
+        assertNull(sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true).requestId)
+    }
+
     private fun stubLnurlSends(): CompletableDeferred<Unit> {
         val invoices = listOf(TEST_BOLT11, NEXT_BOLT11).map { bolt11 ->
             LightningInvoice(
