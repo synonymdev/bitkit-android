@@ -483,7 +483,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         for (loss in losses) {
             saveSignerId()
-            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss)
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss) { true }
 
             val start = steps.accountStarts.last()
             assertSame(loss, start.loss)
@@ -501,7 +501,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             walletBackup.update { it.withSignerId(IDENTITY_BYTES, byteArrayOf(5)) }
             restoreApp()
 
-            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
             sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
 
             assertContentEquals(SAVED_SIGNER_ID, steps.accountStarts.single().signerId)
@@ -515,13 +515,13 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         restoreApp()
         steps.startError = WalletException.OutcomeUnknown(mock<WalletFailure>())
         assertFailsWith<WalletException.OutcomeUnknown> {
-            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
         }
         assertNull(walletBackup.load().signerId(IDENTITY_BYTES))
         assertEquals(SAVED_SIGNER_ID.toHex(), stateStore.state?.missingSignerId)
 
         steps.startError = null
-        sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+        sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
 
         assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId.toHex() })
         assertEquals(List(2) { LOSS }, steps.accountStarts.map { it.loss })
@@ -533,7 +533,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         for (named in listOf(null, LOSS)) {
             saveSignerId()
-            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, named)
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, named) { true }
 
             assertEquals(listOf(named, FOUND_LOSS), steps.accountStarts.takeLast(2).map { it.loss })
             assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
@@ -594,7 +594,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         restoreApp(signerId = null)
 
         assertFailsWith<WalletException.SignerRestoreRequired> {
-            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS)
+            sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
         }
 
         assertTrue(steps.accountStarts.isEmpty())
@@ -662,7 +662,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
-    private suspend fun startWithoutLoss() = sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss = null)
+    private suspend fun startWithoutLoss() =
+        sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, loss = null) { true }
 
     private fun restoreApp(signerId: ByteArray? = SAVED_SIGNER_ID) {
         stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, signerId)
