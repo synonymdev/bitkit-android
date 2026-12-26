@@ -128,7 +128,8 @@ private fun AllowancesContent(
         @Composable {
             AutomaticPaymentsPaused(
                 pause = pause.reason,
-                isWorking = uiState.isResuming,
+                isWorking = uiState.isResuming && !uiState.isResumingLong,
+                isEnabled = !uiState.isResumingLong,
                 onClickResume = { onClickResume(pause) },
             )
         }
@@ -222,6 +223,7 @@ private fun AllowancesEmptyState(
 private fun AutomaticPaymentsPaused(
     pause: PaykitAllowancePause,
     isWorking: Boolean,
+    isEnabled: Boolean,
     onClickResume: () -> Unit,
 ) {
     val description = stringResource(
@@ -241,6 +243,7 @@ private fun AutomaticPaymentsPaused(
             text = stringResource(R.string.subscriptions__allowances_paused_resume),
             onClick = onClickResume,
             isLoading = isWorking,
+            enabled = isEnabled,
             size = ButtonSize.Small,
             testTag = "AllowancesResume",
         )

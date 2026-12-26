@@ -13,15 +13,18 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -49,12 +52,14 @@ import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitPausedAllowances
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import java.io.IOException
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -62,6 +67,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -492,6 +498,34 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         verify(walletAllowances).resumeAutomaticPayments(shown.allowances)
         assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `a resume that takes long stops showing it and can't be asked for again until its answer`() = test {
+        val shown = pauseOf(PaykitAllowancePause.RESTORED, mock())
+        pause.value = shown
+        for (result in listOf(Result.failure(IOException()), Result.success(Unit))) {
+            clearInvocations(walletAllowances)
+            val answer = CompletableDeferred<Unit>()
+            walletAllowances.stub {
+                onBlocking { resumeAutomaticPayments(any()) } doSuspendableAnswer {
+                    answer.await()
+                    result
+                }
+            }
+
+            sut.resumeAutomaticPayments(shown)
+            advanceTimeBy(ANSWER_WAIT - 1.seconds)
+            assertTrue(loadedState().run { isResuming && !isResumingLong }, "Its button shows it first")
+            advanceTimeBy(1.seconds)
+            assertTrue(loadedState().run { isResuming && isResumingLong })
+            sut.resumeAutomaticPayments(shown)
+            verify(walletAllowances).resumeAutomaticPayments(any())
+
+            answer.complete(Unit)
+            runCurrent()
+            assertFalse(loadedState().run { isResuming || isResumingLong }, "It can be asked for again")
+        }
     }
 
     @Test

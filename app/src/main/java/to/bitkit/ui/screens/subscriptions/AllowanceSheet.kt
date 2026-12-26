@@ -93,6 +93,12 @@ fun AllowanceSheet(
         is AllowanceRoute.Details -> Subject.Allowance(route.entryId)
     }
     var isLeaving by remember(route) { mutableStateOf(false) }
+    val leave = {
+        if (!isLeaving) {
+            isLeaving = true
+            onClose()
+        }
+    }
     LaunchedEffect(viewModel, route, subject) {
         // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
         val actions = when (route) {
@@ -101,12 +107,17 @@ fun AllowanceSheet(
             is AllowanceRoute.Details -> setOf(Action.END)
         }
         viewModel.wentThrough.first { it.subject == subject && it.action in actions }
-        isLeaving = true
-        onClose()
+        leave()
     }
     // Also one from a sheet closed before this one.
     val action = subject?.let { uiState.underWay[it] }
     val isWorking = action != null || isLeaving
+    CloseUnanswered(
+        // A new one is in no list yet that would show it.
+        awaited = subject?.takeIf { route !is AllowanceRoute.Set && action != null },
+        isUnderWay = viewModel::isUnderWay,
+        onClose = leave,
+    )
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
     if (!uiState.isLoaded && route !is AllowanceRoute.Set) {

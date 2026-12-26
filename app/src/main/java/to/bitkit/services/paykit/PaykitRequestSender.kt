@@ -39,8 +39,11 @@ class PaykitRequestSender @Inject constructor(
         /** How long all that comes before the order may take together, such as its invoice, addresses and icon. */
         private val PREPARATION_LIMIT = 10.seconds
 
-        /** How long the user waits for Paykit's answer once the order is kept, before it is shown as queued. */
-        private val ANSWER_WAIT = 5.seconds
+        /**
+         * How long the user waits for Paykit's answer once the order is kept, before it is shown as queued. The sheets
+         * and buttons of subscriptions and Allowances wait as long for the answer to theirs.
+         */
+        val ANSWER_WAIT = 5.seconds
     }
 
     private val scope = appScope(ioDispatcher, TAG)
