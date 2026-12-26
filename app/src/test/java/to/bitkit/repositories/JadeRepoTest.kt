@@ -397,6 +397,25 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test(timeout = 30_000)
+    fun `a connect waits until a disconnect that hangs has reached its limit`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+        val disconnect = launch { sut.disconnect() }
+
+        val connect = async { sut.autoReconnect(preferredTransport = TransportType.USB) }
+        advanceTimeBy(9_000)
+        runCurrent()
+        verify(jadeService, never()).connect(any(), any(), any())
+
+        assertTrue(connect.await().isSuccess)
+        assertTrue(disconnect.isCompleted)
+        verify(jadeService).connect(any(), any(), any())
+    }
+
+    @Test(timeout = 30_000)
     fun `a stale session disconnect ends although the core disconnect hangs`() = test {
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
         whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }

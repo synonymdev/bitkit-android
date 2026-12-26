@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -141,6 +142,7 @@ class JadeRepo @Inject constructor(
      * never delays one.
      */
     private val disconnectNoticeMutex = Mutex()
+    private val disconnectsInFlight = MutableStateFlow(0)
 
     /** Orders the reads and saves of the stored Jade list, so one writer never saves over another's change. */
     private val knownDevicesMutex = Mutex()
@@ -499,12 +501,18 @@ class JadeRepo @Inject constructor(
     }
 
     // bitkit-core's disconnect can hang behind the device's running call, and some callers cannot be cancelled
-    // meanwhile. So the caller waits for it for a limited time only, and it goes on in the repo's scope.
+    // meanwhile. So the caller waits for it for a limited time only, and it goes on in the repo's scope. It is
+    // counted for that time, and a connect starts when none is counted, see awaitDisconnects.
     private suspend fun disconnectCore() {
-        val call = scope.async { runCatching { jadeService.disconnect() } }
-        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT) { call.await() }
-            ?: throw AppError("Reconnect Hardware Device")
-        result.getOrThrow()
+        disconnectsInFlight.update { it + 1 }
+        try {
+            val call = scope.async { runCatching { jadeService.disconnect() } }
+            val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT) { call.await() }
+                ?: throw AppError("Reconnect Hardware Device")
+            result.getOrThrow()
+        } finally {
+            disconnectsInFlight.update { it - 1 }
+        }
     }
 
     suspend fun disconnect(): Result<Unit> = withContext(ioDispatcher) {
@@ -1158,8 +1166,14 @@ class JadeRepo @Inject constructor(
         }
     }
 
-    /** Waits out an external disconnect notification, per [disconnectNoticeMutex]. */
-    private suspend fun awaitDisconnectNotice() = disconnectNoticeMutex.withLock { }
+    /**
+     * Waits out an external disconnect notification, per [disconnectNoticeMutex], and the disconnects asked of
+     * bitkit-core that have not ended, each of which has a limit.
+     */
+    private suspend fun awaitDisconnectNotice() {
+        disconnectNoticeMutex.withLock { }
+        disconnectsInFlight.first { it == 0 }
+    }
 
     private fun isConnectInProgress(): Boolean = _state.value.let { it.isConnecting || it.isAutoReconnecting }
 
