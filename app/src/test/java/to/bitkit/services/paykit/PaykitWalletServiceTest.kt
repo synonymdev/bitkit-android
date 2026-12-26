@@ -6367,6 +6367,62 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `try again reads the feed only once the wait a server asked for is over`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        var wait: ULong? = 20_000uL
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            throw WalletException.RetryLater(mock<WalletFailure> { on { retryAfterMs() } doReturn wait })
+        }
+        fun tryAgain() = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        var again = tryAgain()
+        wait = 50_000uL
+        advanceTimeBy(14.seconds)
+        assertEquals(listOf(0L), reads)
+        assertFalse(again.isCompleted)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(0L, 20L), reads)
+        assertTrue(again.isCompleted)
+
+        // The next one that Bitkit makes by itself names no wait, which ends none.
+        wait = null
+        advanceTimeBy(30.seconds)
+        assertEquals(listOf(0L, 20L, 50L), reads)
+        again = tryAgain()
+        advanceTimeBy(18.seconds)
+        assertFalse(again.isCompleted)
+        assertEquals(listOf(0L, 20L, 50L), reads)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(0L, 20L, 50L, 70L), reads)
+        assertTrue(again.isCompleted)
+    }
+
+    @Test
+    fun `try again ends at once while nothing reads the feed`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        fun assertEndsAtOnce(state: String) {
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            runCurrent()
+            assertTrue(again.isCompleted, state)
+        }
+        assertEndsAtOnce("Not open")
+
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { throw WalletException.Closed() }
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        assertEndsAtOnce("The wallet ended by itself")
+
+        service.shutdown()
+        assertEndsAtOnce("Closed")
+    }
+
+    @Test
     fun `the open wallet tells whose it is before the sign-in, and not once that ended`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         assertNull(service.openIdentity())
