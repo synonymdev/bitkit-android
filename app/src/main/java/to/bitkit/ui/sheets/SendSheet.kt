@@ -407,6 +407,12 @@ fun SendSheet(
     val context = LocalContext.current
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
+    // The entries whose screen holds the sheet, two while one takes the other's place.
+    val lockingEntries = remember { mutableSetOf<String>() }
+    val onEntryLockChange = { entryId: String, isLocked: Boolean ->
+        if (isLocked) lockingEntries += entryId else lockingEntries -= entryId
+        onConfirmLockChange(lockingEntries.isNotEmpty())
+    }
     val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
     val isOffline by remember { derivedStateOf { connectivityState != ConnectivityState.CONNECTED } }
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
@@ -658,7 +664,7 @@ fun SendSheet(
                         onEvent = { appViewModel.setSendEvent(it) },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.UsdtReview> {
+                composableWithDefaultTransitions<SendRoute.UsdtReview> { entry ->
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     PaykitUsdtReview(
                         uiState = uiState,
@@ -669,7 +675,7 @@ fun SendSheet(
                             }
                         },
                         onDone = { appViewModel.hideSheet() },
-                        onLockChange = onConfirmLockChange,
+                        onLockChange = { isLocked -> onEntryLockChange(entry.id, isLocked) },
                         autoPayContent = autoPayContent,
                     )
                 }
@@ -835,7 +841,7 @@ fun SendSheet(
                         onClickTag = { tag -> appViewModel.removeTag(tag) },
                         onNavigateToPin = { navController.navigateTo(SendRoute.PinCheck) },
                         isSwipeRunning = isSwipeRunning,
-                        onLockChange = onConfirmLockChange,
+                        onLockChange = { isLocked -> onEntryLockChange(it.id, isLocked) },
                         onApprovalChange = { isApproving -> isConfirmApproving = isApproving },
                         onSwipeRelease = appViewModel::onSendSwipeRelease,
                         autoPayContent = autoPayContent,

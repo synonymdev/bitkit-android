@@ -1,6 +1,8 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -31,6 +33,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
+import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.HwSendResult
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
@@ -40,6 +43,7 @@ import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
+import to.bitkit.viewmodels.SettingsViewModel
 import to.bitkit.viewmodels.WalletViewModel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -107,6 +111,63 @@ class SendSheetNavigationTest {
         composeRule.waitForIdle()
 
         verify(app).hideSheet()
+    }
+
+    @Test
+    fun `a review that leaves doesn't let go of the sheet while the one in its place holds it`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val send = MutableStateFlow(SendUiState())
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn send
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(true)
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        val settings = mock<SettingsViewModel> {
+            on { isPinEnabled } doReturn MutableStateFlow(false)
+            on { isPinForPaymentsEnabled } doReturn MutableStateFlow(false)
+            on { isBiometricEnabled } doReturn MutableStateFlow(false)
+        }
+        val locks = mutableListOf<Boolean>()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true, LocalSettingsViewModel provides settings) {
+                AppThemeSurface {
+                    SendSheet(
+                        app,
+                        wallet,
+                        hardware,
+                        startDestination = SendRoute.Confirm,
+                        onConfirmLockChange = { locks += it },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(false, locks.last())
+
+        // Both are shown while the second takes the place of the first, and it pays by itself.
+        composeRule.mainClock.autoAdvance = false
+        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm))
+        send.value = SendUiState(
+            payMethod = SendMethod.LIGHTNING,
+            isInitialSubscriptionPayment = true,
+            initialSubscriptionPaymentAutoStartPending = true,
+        )
+        composeRule.mainClock.advanceTimeUntil { locks.last() }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertEquals(true, locks.last())
+
+        effects.tryEmit(SendEffect.NavigateToComingSoon)
+        composeRule.waitForIdle()
+        assertEquals(false, locks.last())
     }
 
     @Test
