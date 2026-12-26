@@ -2350,11 +2350,11 @@ class PaykitWalletRequests internal constructor(
         applyOutcomes(others, wallet) { it is PaymentOutcome.Uncertain }
     }
 
-    /** The payments that Paykit couldn't tell of, until it told how they ended. */
-    fun uncertainPayments(): Set<String> = runCatching { ledger.load() }
+    /** The payments that Paykit couldn't tell of, until it told how they ended. Null while they can't be read. */
+    fun uncertainPayments(): Set<String>? = runCatching { ledger.load() }
         .onFailure { Logger.warn("Failed to read what Paykit told of its payments", it, context = TAG) }
-        .getOrDefault(emptyMap())
-        .filterValues { it == PaykitOutcomeRank.NEEDS_CHECK }.keys
+        .getOrNull()
+        ?.filterValues { it == PaykitOutcomeRank.NEEDS_CHECK }?.keys
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     private suspend fun applyOutcomes(

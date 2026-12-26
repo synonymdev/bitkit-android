@@ -4531,6 +4531,13 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `which payments paykit can't tell of isn't known while their file can't be read`() = runTest {
+        File(folder.root, "outcomes.json").writeText("damaged")
+
+        assertNull(sut.uncertainPayments())
+    }
+
+    @Test
     fun `no outcomes reads no payments`() = runTest {
         sut.handleOutcomes(emptyList(), wallet)
 

@@ -555,6 +555,10 @@ object PaykitStopReason {
 internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
     events.any { (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.BatchRefused }
 
+/** Whether a message in the feed waits for another record. */
+internal fun WalletReceiveReport.hasDeferred(): Boolean =
+    events.any { (it.data as? WalletEventData.Inbox)?.event is InboxEvent.ProtocolDeferred }
+
 /** Where one read of the feed ended. */
 enum class PaykitFeedReadEnd {
     /** At the end of the feed, with every record listed and everything this wallet kept sent. */
@@ -578,14 +582,12 @@ enum class PaykitFeedReadEnd {
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val isDeferred = report.events.map { it.data }
-                .any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
             return when {
                 // Entries a refused certificate or a missing key holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
                 report.recordsUnlisted != null || report.scopeKeysAwaited || keepsBatches(report) -> INCOMPLETE
-                isDeferred -> DEFERRED
+                report.hasDeferred() -> DEFERRED
                 else -> COMPLETE
             }
         }
