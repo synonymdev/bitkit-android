@@ -1138,6 +1138,26 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a journal that fails to be read once leaves a usdt payment just made looked up`() = runTest {
+        val usdt = FakeUsdt()
+        rails.plan = usdtPlan(feeCap = 100uL)
+        assertEquals(MethodOutcome.Pending, method(usdt, clock = clockOf(testScheduler)).pay(usdtPayment("attempt")))
+        val spied = spy(journal)
+        doThrow(IllegalStateException("disk full")).doCallRealMethod().whenever(spied).recentUsdt(any())
+        journal = spied
+        val sut = method(usdt, clock = clockOf(testScheduler))
+        val lookedUpAt = mutableListOf<Long>()
+        usdt.onTransfer = { lookedUpAt += testScheduler.currentTime / 1_000 }
+
+        val following = launch { sut.followOpenAttempts(journal.open) }
+        advanceTimeBy(9.seconds)
+
+        // The lookup of all open payments is at 5 seconds.
+        assertEquals(listOf(4L, 5, 6, 8), lookedUpAt)
+        following.cancel()
+    }
+
+    @Test
     fun `a usdt lookup without an answer leaves the payment open as soon as the wallet closes`() = runTest {
         val scope = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest")
         for (step in listOf("transfer", "proof")) {

@@ -921,9 +921,9 @@ class PaykitWalletPaymentMethod(
         var turn = 0
         while (true) {
             delay(RECENT_LOOKUP_PAUSE)
-            val recent = runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrDefault(emptyList())
-                .filter { it.attemptId in open }
-                .ifEmpty { return }
+            // One that can't be read now says nothing of what is recent.
+            val attempts = runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrNull() ?: continue
+            val recent = attempts.filter { it.attemptId in open }.ifEmpty { return }
             runSuspendCatching { payment(recent[turn++ % recent.size].attemptId) }
         }
     }
