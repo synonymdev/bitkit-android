@@ -10566,6 +10566,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message tells the success of a payment that Send doesn't show`() = test {
+        val lnurl = "lnurl1quickpayopen"
+        val data = LnurlPayData(lnurl, "https://example.com", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val row = mock<LightningActivity> { on { value } doReturn 1_000uL }
+        val sent = mock<BitkitActivity.Lightning> { on { v1 } doReturn row }
+        val told = mutableListOf<String?>()
+        enableQuickPay()
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.thenReturn(Result.success(sent))
+        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0).testTag }
+        sut.onScanResult(lnurl)
+        advanceUntilIdle()
+        assertNotNull(sut.quickPayData.value)
+
+        sut.sendEffect.test {
+            emitNodeEvent(Event.PaymentSuccessful("0a", "0a", paymentPreimage = null, feePaidMsat = null))
+            advanceUntilIdle()
+            expectNoEvents()
+            assertEquals(listOf<String?>("PendingPaymentSucceededToast"), told)
+
+            whenever {
+                quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+            }.thenReturn(QuickPayCompletionOutcome(sessionNotified = true))
+            emitNodeEvent(Event.PaymentSuccessful("0b", "0b", paymentPreimage = null, feePaidMsat = null))
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            assertEquals(1, told.size, "The payment of the open send shows its own screen")
+        }
+    }
+
+    @Test
     fun `unrelated failure still toasts while QuickPay send is open`() = test {
         val bolt11 = "lnbcrt1quickpayunrelated"
         whenever(context.getString(R.string.wallet__toast_payment_failed_title)).thenReturn("Payment failed")
