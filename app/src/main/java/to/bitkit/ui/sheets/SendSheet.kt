@@ -524,11 +524,10 @@ fun SendSheet(
     LaunchedEffect(startDestination) {
         // always reset state on new user-initiated send
         if (startDestination == SendRoute.Recipient) {
-            if (!appViewModel.resetSendState(hardwareWalletId = hardwareWalletId)) {
+            if (!appViewModel.beginSend(hardwareWalletId)) {
                 appViewModel.hideSheet()
                 return@LaunchedEffect
             }
-            appViewModel.resetQuickPay()
             routingCacheResetAttempted = false
         }
     }
@@ -1107,6 +1106,7 @@ fun SendSheet(
                     val request = displayedRequest ?: return@composableWithDefaultTransitions
                     key(request.id) {
                         SendQuickPayScreen(
+                            requestId = request.id,
                             quickPayData = request.data,
                             replaysOpenPayment = request.replaysOpenPayment,
                             isRequestActive = quickPayRequest?.id == request.id,
