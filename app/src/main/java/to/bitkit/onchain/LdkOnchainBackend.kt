@@ -1,24 +1,46 @@
 package to.bitkit.onchain
 
 import com.synonym.bitkitcore.AddressType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.SpendableUtxo
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.safe
+import to.bitkit.repositories.OnchainSendAbandonSyncError
+import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.isOnchainSyncAfter
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.LightningService
 import to.bitkit.services.toBitkitAddressType
 import to.bitkit.utils.AppError
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * The on-chain wallet of ldk-node. Every call forwards to [LightningService], which keeps its queueing and its waits,
  * and every failure passes through as [LightningService] threw it.
  */
+@OptIn(ExperimentalTime::class)
 @Singleton
+@Suppress("TooManyFunctions")
 class LdkOnchainBackend @Inject constructor(
     private val lightningService: LightningService,
 ) : OnchainBackend {
+    // For the sync a cancel asks for, which ignores cancellation and must not hold the caller past its limit.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override suspend fun balance(): OnchainBalance {
         val balances = lightningService.balances ?: throw AppError("Balances not available")
         return OnchainBalance(balances.totalOnchainBalanceSats, balances.spendableOnchainBalanceSats)
@@ -99,17 +121,99 @@ class LdkOnchainBackend @Inject constructor(
         utxosToSpend = utxos?.map { it.toLdkUtxo() },
     )
 
-    override suspend fun sendAllFee(address: String, satsPerVByte: ULong): ULong =
-        lightningService.estimateSendAllFee(address, satsPerVByte)
+    /** ldk-node leaves no coin out of a send of everything, and estimates it only for the whole wallet. */
+    override suspend fun quoteSendAll(
+        address: String,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+    ): OnchainSendAllQuote {
+        require(utxos == null) { "ldk-node sends everything from the whole wallet" }
+        val fee = lightningService.estimateSendAllFee(address, satsPerVByte)
+        val spendable = lightningService.balances?.spendableOnchainBalanceSats ?: 0uL
+        return OnchainSendAllQuote(
+            feeSats = fee,
+            recipientAmountSats = spendable.safe() - fee.safe(),
+            leftOutInputs = 0u,
+            leftOutSats = 0uL,
+        )
+    }
 
-    override suspend fun cpfpFeeRate(parentTxid: String, urgent: Boolean): ULong =
-        lightningService.calculateCpfpFeeRate(parentTxid, urgent).toSatPerVbCeil()
+    override suspend fun cpfpFeeRate(parentTxid: String): ULong =
+        lightningService.calculateCpfpFeeRate(parentTxid, urgent = true).toSatPerVbCeil()
 
-    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): String =
-        lightningService.bumpFeeByRbf(txid, satsPerVByte)
+    override suspend fun prepareSend(
+        address: String,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend =
+        lightningService.prepareOnchainSend(address, amountSats, satsPerVByte, utxos, false, walletIndex, deadline)
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong?, destination: String?): String =
-        lightningService.accelerateByCpfp(txid, satsPerVByte, destination)
+    /** [utxos] must be null: ldk-node sends everything from the whole wallet and keeps its reserve. */
+    override suspend fun prepareSendAll(
+        address: String,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend {
+        require(utxos == null) { "ldk-node sends everything from the whole wallet" }
+        return lightningService.prepareOnchainSend(address, 0uL, satsPerVByte, null, true, walletIndex, deadline)
+    }
+
+    /** The same amount from exactly the original coins. The saved coins are never replaced from a fresh list. */
+    override suspend fun prepareRetry(
+        attempt: OnchainSendAttempt,
+        satsPerVByte: ULong,
+        deadline: Instant?,
+    ): PreparedOnchainSend = lightningService.prepareOnchainSend(
+        attempt.address,
+        attempt.amountSats,
+        satsPerVByte,
+        requireNotNull(attempt.originalInputs),
+        false,
+        attempt.walletIndex,
+        deadline,
+    )
+
+    override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend =
+        lightningService.prepareRelease(attempt)
+
+    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome =
+        OnchainSendOutcome.Accepted(lightningService.bumpFeeByRbf(txid, satsPerVByte))
+
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome =
+        OnchainSendOutcome.Accepted(lightningService.accelerateByCpfp(txid, satsPerVByte, destination))
+
+    /** Accepted when the node knows the only transaction or a confirmed one, with its fee when it can be told. */
+    override suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus =
+        lightningService.onchainBroadcastStatus(txids)
+
+    /** Syncs the on-chain wallet, then checks that none of the attempt's candidates reached the mempool or chain. */
+    override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean =
+        candidatesNeverReachedNetwork(attempt, ABANDON_SYNC_TIMEOUT)
+
+    suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt, timeout: Duration): Boolean {
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
+        // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
+        val previousSync = lightningService.status?.latestOnchainWalletSyncTimestamp ?: 0uL
+        // The sync blocks and ignores cancellation, so it runs apart and the wait keeps its limit.
+        val requestedSyncSucceeded = AtomicBoolean(false)
+        scope.launch { if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true) }
+        withTimeoutOrNull(timeout) {
+            while (true) {
+                val latestSync = lightningService.status?.latestOnchainWalletSyncTimestamp
+                if (isOnchainSyncAfter(latestSync, previousSync, requestedSyncSucceeded.get())) break
+                delay(500.milliseconds)
+            }
+        } ?: throw OnchainSendAbandonSyncError()
+        return lightningService.walletKnowsNoCandidate(attempt)
+    }
+
+    override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? =
+        lightningService.confirmedOnchainSpender(coins, notIn)
 
     private fun OnchainAccount.firstAccountType(): AddressType {
         require(accountIndex == 0u) { "Only the first account of an address type is served here" }
@@ -131,3 +235,5 @@ internal fun OnchainCoinSelection.toLdkAlgorithm(): CoinSelectionAlgorithm = whe
 
 private fun AddressDerivationInfo.toOnchainAddress(keychain: OnchainKeychain) =
     OnchainAddress(address, index.toUInt(), keychain)
+
+private val ABANDON_SYNC_TIMEOUT = 30.seconds

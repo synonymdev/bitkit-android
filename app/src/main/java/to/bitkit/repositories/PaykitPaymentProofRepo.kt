@@ -45,8 +45,10 @@ import to.bitkit.models.PaykitRequestPayment
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.SparkError
@@ -659,9 +661,12 @@ class PaykitPaymentProofRepo @Inject constructor(
         val periodStartsAt = attempt.requestId?.billingPeriodStartsAt
         when {
             identity != null && attempt.canBeAbandoned && attempt.releaseApproved -> true
-            identity == null || record == null -> false
+            identity == null -> false
+            // A request whose record is gone can no longer be paid. A cancel cannot lose or double money: it is
+            // built only once no transaction of the attempt reached the network.
+            record == null -> attempt.canBeAbandoned
             periodStartsAt != null -> recurringPeriodHasEnded(record, attempt, periodStartsAt)
-            record.paymentProofs.isNotEmpty() -> false
+            // A record that carries a proof ends like any other, by its state or its deadline.
             else -> oneTimeRequestHasEnded(record, identity)
         }
     }
@@ -776,41 +781,94 @@ class PaykitPaymentProofRepo @Inject constructor(
     }
 
     /**
-     * Releases an unresolved Shop payment whose request has ended once [neverReachedNetwork] shows that none of its
-     * transactions reached the mempool or the chain. Its original proof is removed so the request stays unpaid.
+     * Whether a confirmed transaction that is none of [attempt]'s own spent one of its coins without paying its
+     * address, so that none of its transactions can confirm. For every kind of send. False when no such transaction
+     * can be named: a coin that is only missing from the spendable coins proves nothing.
+     */
+    suspend fun isSpentWithoutPayment(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
+        if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty()) return@withContext false
+        val spender = lightningRepo.confirmedOnchainSpender(attempt) ?: return@withContext false
+        spender.paidSats(attempt.address) == null
+    }
+
+    /**
+     * Cancels an unresolved payment. A confirmed transaction that spent one of its coins decides first: one that
+     * pays the address is the payment, which is settled and never cancelled; one that does not ends the attempt
+     * without a transaction, for every kind of send. Otherwise the request must have ended and [wallet] must show
+     * that none of the attempt's transactions reached the mempool or the chain; then its coins are sent back to the
+     * wallet. The original proof is removed so the request stays unpaid.
      */
     suspend fun abandonUnbroadcastOnchainPayment(
         attempt: OnchainSendAttempt,
-        wallet: OnchainReleasing,
+        wallet: OnchainSendWallet,
         approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            if (!onchainRequestHasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
-            val pendingRelease = attempt.releaseTxid
-            if (pendingRelease != null && wallet.walletKnowsTransaction(pendingRelease)) {
-                return@runSuspendCatching finishRelease(attempt)
-            }
-            if (!wallet.onchainCandidatesNeverReachedNetwork(attempt)) {
+            val spender = lightningRepo.confirmedOnchainSpender(attempt)
+            if (spender != null) {
+                if (spender.paidSats(attempt.address) == null) return@runSuspendCatching finishSpentElsewhere(attempt)
+                lightningRepo.settleOnchainSend()
                 throw OnchainSendAbandonRefusedError(requestOpen = false)
             }
-            // Approve before anything changes, so a cancel cut short after the proof is removed can still finish.
-            val approved = if (attempt.releaseApproved) attempt else lightningRepo.approveOnchainRelease(attempt)
-            approved ?: throw OnchainSendBlockedError(attempt)
-            // No candidate is known, yet a coin is spent: an earlier release, or another transaction, already made
-            // the original unconfirmable, including one whose ID a restart or a restore lost.
-            if (wallet.originalCoinSpentElsewhere(approved)) return@runSuspendCatching finishRelease(approved)
-            val prepared = wallet.prepareRelease(approved)
+            if (!onchainRequestHasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
+            // The cancel is work on the attempt: until it ends, nothing the wallet tells is written, so the
+            // transaction it replaces is never taken for the payment.
+            OnchainSendWork.run { releaseCoins(attempt, wallet, approveRelease) }
+        }
+    }
+
+    private suspend fun releaseCoins(
+        attempt: OnchainSendAttempt,
+        wallet: OnchainSendWallet,
+        approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
+    ) {
+        val pendingRelease = attempt.releaseTxid
+        if (pendingRelease != null &&
+            wallet.broadcastStatus(listOf(pendingRelease)) is OnchainBroadcastStatus.Accepted
+        ) {
+            return finishRelease(attempt)
+        }
+        if (!wallet.candidatesNeverReachedNetwork(attempt)) {
+            throw OnchainSendAbandonRefusedError(requestOpen = false)
+        }
+        // Approve before anything changes, so a cancel cut short after the proof is removed can still finish.
+        val approved = if (attempt.releaseApproved) attempt else lightningRepo.approveOnchainRelease(attempt)
+        approved ?: throw OnchainSendBlockedError(attempt)
+        val prepared = wallet.prepareCancel(approved)
+        val outcome = try {
+            // Every original coin a cancel spends is one no candidate can spend; it must pay more than each.
             check(releaseOutbids(prepared.receipt, approved))
             approveRelease(prepared.receipt)
             val recorded = lightningRepo.recordOnchainRelease(approved, prepared.receipt.txid)
                 ?: throw OnchainSendBlockedError(attempt)
-            when (prepared.broadcast()) {
-                is OnchainSendOutcome.Accepted -> finishRelease(recorded)
-                // A conflicting candidate may be in a mempool; keep the guard until a sync resolves it.
-                is OnchainSendOutcome.Rejected -> throw OnchainSendAbandonRefusedError(requestOpen = false)
-                is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
-            }
+            recorded to prepared.broadcast()
+        } finally {
+            // Frees the coins on every exit that sent nothing. It does nothing once the cancel was handed over.
+            prepared.release()
         }
+        when (outcome.second) {
+            is OnchainSendOutcome.Accepted -> finishRelease(outcome.first)
+            // A conflicting candidate may be in a mempool; keep the guard until a sync resolves it.
+            is OnchainSendOutcome.Rejected -> throw OnchainSendAbandonRefusedError(requestOpen = false)
+            is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
+        }
+    }
+
+    /**
+     * Ends an attempt whose coin another confirmed transaction spent, without a transaction and without a fee. The
+     * request's started proof is removed when there is one; an attempt without a payer has none to remove.
+     */
+    private suspend fun finishSpentElsewhere(attempt: OnchainSendAttempt) {
+        val hasPayer = attempt.requestId != null && !attempt.payerIdentity.isNullOrBlank()
+        if (hasPayer) {
+            attempt.requestId?.let { allowanceExecutor.get().onchainSendReleased(attempt.payerIdentity, it) }
+        }
+        val removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean =
+            { if (hasPayer) removeOriginalShopProofs(it) else true }
+        if (!lightningRepo.closeOnchainSendSpentElsewhere(attempt, removeOriginalProof)) {
+            throw OnchainSendBlockedError(attempt)
+        }
+        Logger.info("Ended on-chain payment '${attempt.txid}': another transaction spent its coins", context = TAG)
     }
 
     /** Removes the original proof, then the attempt, once its release reached the network. */
@@ -1662,8 +1720,16 @@ class PaykitPaymentProofRepo @Inject constructor(
         paymentStarted && kind == PaykitPaymentProofKind.Onchain && requestId == attempt.requestId &&
             attempt.payerIdentity != null && PubkyPublicKeyFormat.matches(identity, attempt.payerIdentity) &&
             onchainWalletId == attempt.walletId && onchainAddress == attempt.address &&
-            onchainAmountSats == attempt.amountSats &&
+            attempt.coversProofAmount(onchainAmountSats) &&
             (paymentIdentifier == null || attempt.candidateTxids.any { it.equals(paymentIdentifier, true) })
+
+    /**
+     * The proof was started for what the attempt was asked to pay, and the payment covers it. A payment found as a
+     * transaction the journal did not build may pay more or less than asked: a proof is written only when it covers
+     * the asked amount. One that pays less keeps its started proof and gets none.
+     */
+    private fun OnchainSendAttempt.coversProofAmount(proofAmountSats: ULong?): Boolean =
+        proofAmountSats == amountSats && paidSats >= amountSats
 
     private fun OnchainSendAttempt?.matchesPositiveShopProof(proof: PendingPaykitPaymentProof): Boolean =
         this != null && hasPositiveEvidence && requestId == proof.requestId &&

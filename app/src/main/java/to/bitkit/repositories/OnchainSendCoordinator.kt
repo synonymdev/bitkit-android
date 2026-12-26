@@ -6,10 +6,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSendWallet
+import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import kotlin.time.Instant
 
 /** Rust converts sat/vB to sat/kwu by multiplying by 250; validate before the unchecked FFI factory. */
@@ -32,40 +36,22 @@ interface OnchainPreparedSender {
     ): PreparedOnchainSend
 }
 
-/** Thin boundary for the additive native prepare API, implemented in LightningService once matching bindings exist. */
-interface OnchainPreparationProtocol {
-    suspend fun prepareFixed(
-        address: String,
-        amountSats: ULong,
-        feeRateSatsPerVByte: ULong,
-        inputs: List<OnchainOutpoint>?,
-        walletIndex: Int,
-        paymentDeadlineAt: Instant? = null,
-    ): PreparedOnchainSend
-
-    suspend fun prepareMax(
-        address: String,
-        retainReserves: Boolean,
-        feeRateSatsPerVByte: ULong,
-        walletIndex: Int,
-        paymentDeadlineAt: Instant? = null,
-    ): PreparedOnchainSend
-}
-
+/** Prepares through the wallet behind the journal. */
 class OnchainPreparedSenderAdapter(
-    private val native: OnchainPreparationProtocol,
+    private val wallet: OnchainSendWallet,
     private val initialInputs: List<OnchainOutpoint>? = null,
 ) : OnchainPreparedSender {
     override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend {
         val prepared = if (attempt.isMaxAmount) {
-            native.prepareMax(attempt.address, true, attempt.feeRateSatsPerVByte, attempt.walletIndex)
+            wallet.prepareSendAll(attempt.address, attempt.feeRateSatsPerVByte, null, attempt.walletIndex, null)
         } else {
-            native.prepareFixed(
+            wallet.prepareSend(
                 attempt.address,
                 attempt.amountSats,
                 attempt.feeRateSatsPerVByte,
                 initialInputs,
                 attempt.walletIndex,
+                null,
             )
         }
         if (!attempt.isMaxAmount && initialInputs != null) {
@@ -82,43 +68,93 @@ class OnchainPreparedSenderAdapter(
     ): PreparedOnchainSend {
         val inputs = requireNotNull(attempt.originalInputs)
         require(inputs.isNotEmpty() && inputs.distinct().size == inputs.size)
-        return native.prepareFixed(
-            attempt.address,
-            attempt.amountSats,
-            feeRateSatsPerVByte,
-            inputs,
-            attempt.walletIndex,
-            paymentDeadlineAt,
-        )
+        return wallet.prepareRetry(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
     }
 }
 
 class OnchainSendCoordinator(
     private val store: OnchainSendAttemptStore,
     private val sender: OnchainPreparedSender,
+    private val wallet: OnchainSendWallet,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     private val mutex = Mutex()
 
+    /**
+     * Asks the wallet what became of the attempt's transactions and writes what it tells. Returns the attempt as
+     * it stands afterwards, or null when there is none.
+     * - A transaction the wallet names as the payment makes the attempt accepted, with its fee. One the journal did
+     *   not know joins its candidates.
+     * - A confirmed transaction that is none of the attempt's, spends one of its coins and pays its address is the
+     *   payment, with the value it really pays. One that does not pay the address ends nothing here.
+     * - A record without an outcome turns a pending attempt into an unknown one.
+     * It never removes an attempt and never concludes that nothing was sent. While a send, a retry or a cancel of
+     * this process works on the attempt it writes nothing: that operation records its own outcome.
+     */
+    suspend fun settle(): OnchainSendAttempt? = withContext(ioDispatcher) {
+        if (OnchainSendWork.isRunning) return@withContext null
+        val attempt = store.current() ?: return@withContext null
+        // An attempt of a released version may name its transaction without listing it.
+        val txids = attempt.candidateTxids.ifEmpty { listOfNotNull(attempt.txid) }
+        if (!attempt.isUnresolved || txids.isEmpty()) return@withContext attempt
+        val status = runSuspendCatching { wallet.broadcastStatus(txids) }
+            .getOrElse { return@withContext attempt }
+        when (status) {
+            is OnchainBroadcastStatus.Accepted ->
+                store.settleAccepted(attempt, status.txid, status.feeSats) ?: store.current()
+
+            OnchainBroadcastStatus.Unknown,
+            OnchainBroadcastStatus.Dropped -> settleSpender(store.settleUnknown(attempt) ?: attempt)
+
+            OnchainBroadcastStatus.Unlisted -> settleSpender(attempt)
+        }
+    }
+
+    private suspend fun settleSpender(attempt: OnchainSendAttempt): OnchainSendAttempt? {
+        val spender = confirmedSpender(attempt) ?: return attempt
+        val paidSats = spender.paidSats(attempt.address)?.takeIf { it > 0uL } ?: return attempt
+        return store.settleAccepted(attempt, spender.txid, spender.feeSats, paidSats) ?: store.current()
+    }
+
+    /**
+     * The confirmed transaction, none of the attempt's own and not its cancel, that spent one of its coins. Null
+     * when none can be named: a coin that is only missing from the spendable coins proves nothing.
+     */
+    suspend fun confirmedSpender(attempt: OnchainSendAttempt): OnchainSpender? {
+        val coins = attempt.originalInputs.orEmpty()
+        if (coins.isEmpty()) return null
+        return runSuspendCatching {
+            wallet.confirmedSpender(coins, attempt.candidateTxids + listOfNotNull(attempt.releaseTxid))
+        }.getOrNull()
+    }
+
     suspend fun sendInitial(attempt: OnchainSendAttempt): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
         runSuspendCatching {
             mutex.withLock {
-                val original = store.current()
-                if (original?.attemptId != attempt.attemptId || original.walletId != attempt.walletId) {
-                    throw OnchainSendBlockedError(original)
-                }
-                if (original.hasPositiveEvidence || original.candidateTxids.isNotEmpty()) {
-                    throw OnchainSendBlockedError(original)
-                }
-                val prepared = sender.prepareInitial(original)
-                store.retainPreparedReceipt(
-                    original.attemptId,
-                    original.walletIndex,
-                    prepared.receipt.copy(feeRateSatsPerVByte = original.feeRateSatsPerVByte),
-                    isRecovery = false,
-                )
-                submit(original, prepared)
+                OnchainSendWork.run { sendInitialLocked(attempt) }
             }
+        }
+    }
+
+    private suspend fun sendInitialLocked(attempt: OnchainSendAttempt): OnchainSendOutcome {
+        val original = store.current()
+        if (original?.attemptId != attempt.attemptId || original.walletId != attempt.walletId) {
+            throw OnchainSendBlockedError(original)
+        }
+        if (original.hasPositiveEvidence || original.candidateTxids.isNotEmpty()) {
+            throw OnchainSendBlockedError(original)
+        }
+        val prepared = sender.prepareInitial(original)
+        try {
+            store.retainPreparedReceipt(
+                original.attemptId,
+                original.walletIndex,
+                prepared.receipt.copy(feeRateSatsPerVByte = original.feeRateSatsPerVByte),
+                isRecovery = false,
+            )
+            return submit(original, prepared)
+        } finally {
+            prepared.release()
         }
     }
 
@@ -132,37 +168,26 @@ class OnchainSendCoordinator(
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
         val result = runSuspendCatching {
             mutex.withLock {
-                val attempt = store.current()
-                if (attempt?.attemptId != attemptId || attempt.walletId != walletId) {
-                    throw OnchainSendBlockedError(attempt)
+                // Read before the retry counts as work on the attempt: a payment the wallet already holds is
+                // settled, and then nothing is built.
+                runSuspendCatching { settle() }
+                OnchainSendWork.run {
+                    retryLocked(
+                        attemptId,
+                        walletId,
+                        feeRateSatsPerVByte,
+                        paymentDeadlineAt,
+                        approvePrepared,
+                        authorizeOriginal,
+                    )
                 }
-                if (attempt.hasPositiveEvidence) {
-                    return@withLock OnchainSendOutcome.Accepted(requireNotNull(attempt.txid))
-                }
-                if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty() ||
-                    attempt.candidateTxids.isEmpty()
-                ) {
-                    throw OnchainSendBlockedError(attempt)
-                }
-                require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
-                val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
-                approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
-                val retained = store.retainPreparedReceipt(
-                    attempt.attemptId,
-                    attempt.walletIndex,
-                    prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte),
-                    isRecovery = true,
-                )
-                try {
-                    authorizeOriginal(retained)
-                } catch (error: Throwable) {
-                    store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
-                    throw error
-                }
-                submit(retained, prepared, recoveryOriginal = attempt)
             }
         }
-        if (result.isFailure) {
+        // What the wallet told while the retry ran was not written, so it is read once the retry has ended: after
+        // an outcome that is not known, and before an error is shown for coins that changed.
+        val isUnknown = result.getOrNull() is OnchainSendOutcome.Unknown
+        if (result.isFailure || isUnknown) runSuspendCatching { settle() }
+        if (result.isFailure || isUnknown) {
             val winner = runSuspendCatching {
                 if (result.exceptionOrNull() is OnchainSendPendingError) {
                     store.currentDurable()
@@ -175,6 +200,45 @@ class OnchainSendCoordinator(
             }
         }
         result
+    }
+
+    private suspend fun retryLocked(
+        attemptId: String,
+        walletId: String,
+        feeRateSatsPerVByte: ULong,
+        paymentDeadlineAt: Instant?,
+        approvePrepared: suspend (OnchainPreparedReceipt) -> Unit,
+        authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
+    ): OnchainSendOutcome {
+        val attempt = store.current()
+        if (attempt?.attemptId != attemptId || attempt.walletId != walletId) {
+            throw OnchainSendBlockedError(attempt)
+        }
+        if (attempt.hasPositiveEvidence) return OnchainSendOutcome.Accepted(requireNotNull(attempt.txid))
+        if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty() || attempt.candidateTxids.isEmpty()) {
+            throw OnchainSendBlockedError(attempt)
+        }
+        require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
+        val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
+        try {
+            approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
+            val retained = store.retainPreparedReceipt(
+                attempt.attemptId,
+                attempt.walletIndex,
+                prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte),
+                isRecovery = true,
+            )
+            try {
+                authorizeOriginal(retained)
+            } catch (error: Throwable) {
+                store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
+                throw error
+            }
+            return submit(retained, prepared, recoveryOriginal = attempt)
+        } finally {
+            // Frees the coins on every exit that sent nothing. It does nothing once the transaction was handed over.
+            prepared.release()
+        }
     }
 
     private suspend fun submit(
@@ -195,7 +259,10 @@ class OnchainSendCoordinator(
                 }
             }
         }.getOrElse { error ->
-            if (!nativeDispatchEntered && recoveryOriginal != null) {
+            // Nothing was sent: the wallet's broadcast was not entered, or the wallet says so by this error. Only
+            // the candidate this retry added goes; the attempt and every earlier candidate stay.
+            val nothingSent = !nativeDispatchEntered || error is PreparedOnchainSendRefused
+            if (nothingSent && recoveryOriginal != null) {
                 store.discardUnsubmittedRetryCandidate(recoveryOriginal, prepared.receipt.txid)
             }
             val winner = runSuspendCatching { store.current() }.getOrNull()
@@ -203,6 +270,9 @@ class OnchainSendCoordinator(
                 winner.hasPositiveEvidence
             ) {
                 return OnchainSendOutcome.Accepted(requireNotNull(winner.txid))
+            }
+            if (recoveryOriginal != null && error is PreparedOnchainSendRefused) {
+                throw OnchainSendNotDispatchedError(error)
             }
             throw OnchainSendPendingError(error, prepared.receipt.txid)
         }

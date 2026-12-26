@@ -1173,6 +1173,8 @@
     <string name="wallet__send_pending__abandon_pending">De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.</string>
     <string name="wallet__send_pending__abandon_refused">Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.</string>
     <string name="wallet__send_pending__abandon_release">De munten van deze betaling terugsturen naar je wallet? Netwerkkosten: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Betaling verwijderd. Een andere transactie heeft de munten uitgegeven.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Een andere bevestigde transactie heeft de munten van deze betaling uitgegeven, dus deze betaling kan nooit worden bevestigd. Verwijderen verstuurt niets en kost geen fee.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit kon niet synchroniseren met het netwerk. Controleer je verbinding en probeer het opnieuw.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Overboekingen naar je bestedingssaldo zijn niet meer beschikbaar. Bitkit controleert eerst het netwerk en stuurt de munten van deze overboeking dan terug naar je wallet, zodat de oorspronkelijke overboeking nooit bevestigd wordt. Dit kost netwerkkosten.</string>
     <string name="wallet__send_pending__description">Deze betaling duurt iets langer dan verwacht. U kunt Bitkit blijven gebruiken.</string>

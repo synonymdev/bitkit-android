@@ -1020,6 +1020,8 @@
     <string name="wallet__send_pending__abandon_pending">Anulowanie zostało wysłane, ale nie jest jeszcze potwierdzone. Otwórz tę płatność ponownie później, aby zakończyć anulowanie.</string>
     <string name="wallet__send_pending__abandon_refused">Ta płatność nadal może dotrzeć do sieci, więc nie można jej anulować.</string>
     <string name="wallet__send_pending__abandon_release">Czy odesłać monety z tej płatności do Twojego portfela? Opłata sieciowa: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Płatność usunięta. Inna transakcja wydała jej monety.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Inna potwierdzona transakcja wydała monety tej płatności, więc ta płatność nigdy nie zostanie potwierdzona. Jej usunięcie niczego nie wysyła i nie kosztuje opłaty.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit nie mógł zsynchronizować się z siecią. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Przelewy na saldo wydatków nie są już dostępne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tego przelewu do Twojego portfela, aby pierwotny przelew nigdy nie został potwierdzony. Wiąże się to z opłatą sieciową.</string>
     <string name="wallet__send_to">Do</string>

@@ -193,6 +193,7 @@ fun ActivityDetailScreen(
                 var showAddTagSheet by remember { mutableStateOf(false) }
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
+                var isOpenSendCandidate by remember { mutableStateOf(false) }
                 var crossChain by remember(item.rawId()) { mutableStateOf<CrossChainTransferRecord?>(null) }
                 // Keyed on the stored delivery too, so one a backup merge settles reaches the open screen.
                 LaunchedEffect(item.rawId(), (item as? Activity.Lightning)?.v1?.crossChain) {
@@ -207,6 +208,7 @@ fun ActivityDetailScreen(
                             item.v1.txId,
                             isSent = item.v1.txType == PaymentType.SENT,
                         )
+                        isOpenSendCandidate = detailViewModel.isOpenSendCandidate(item.v1.txId)
                         boostTxDoesExist = if (item.v1.boostTxIds.isNotEmpty()) {
                             detailViewModel.getBoostTxDoesExist(item.v1.boostTxIds)
                         } else {
@@ -215,6 +217,7 @@ fun ActivityDetailScreen(
                     } else {
                         isCpfpChild = false
                         isSparkWithdrawal = false
+                        isOpenSendCandidate = false
                         boostTxDoesExist = persistentMapOf()
                     }
                 }
@@ -261,6 +264,7 @@ fun ActivityDetailScreen(
                         isCpfpChild = isCpfpChild,
                         isHardware = uiState.isHardwareActivity,
                         isSparkWithdrawal = isSparkWithdrawal,
+                        isOpenSendCandidate = isOpenSendCandidate,
                         crossChain = crossChain,
                         showContactActions = isPaykitEnabled &&
                             (!uiState.isHardwareActivity || assignedContact != null),
@@ -355,6 +359,8 @@ private fun ActivityDetailContent(
     isCpfpChild: Boolean = false,
     isHardware: Boolean = false,
     isSparkWithdrawal: Boolean = false,
+    // A transaction of the unresolved send: Payment Pending has its retry, so it is not boosted from here.
+    isOpenSendCandidate: Boolean = false,
     crossChain: CrossChainTransferRecord? = null,
     showContactActions: Boolean = true,
     boostTxDoesExist: ImmutableMap<String, Boolean> = persistentMapOf(),
@@ -696,7 +702,7 @@ private fun ActivityDetailContent(
                         }
                     }
                 }
-                val shouldEnable = !isSparkWithdrawal &&
+                val shouldEnable = !isSparkWithdrawal && !isOpenSendCandidate &&
                     shouldEnableBoostButton(item, isCpfpChild, isHardware, boostTxDoesExist, hasPendingBoost)
                 PrimaryButton(
                     text = stringResource(

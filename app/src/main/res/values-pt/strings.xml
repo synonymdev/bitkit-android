@@ -877,6 +877,8 @@
     <string name="wallet__send_pending__abandon_pending">O cancelamento foi enviado, mas ainda não foi confirmado. Volte a abrir este pagamento mais tarde para concluir o cancelamento.</string>
     <string name="wallet__send_pending__abandon_refused">Este pagamento ainda pode chegar à rede, pelo que não pode ser cancelado.</string>
     <string name="wallet__send_pending__abandon_release">Devolver as moedas deste pagamento à sua carteira? Taxa de rede: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Pagamento removido. Outra transação gastou as suas moedas.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Outra transação confirmada gastou as moedas deste pagamento, pelo que este pagamento nunca poderá ser confirmado. Removê-lo não envia nada e não tem taxa.</string>
     <string name="wallet__send_pending__abandon_sync">A Bitkit não conseguiu sincronizar com a rede. Verifique a ligação e tente novamente.</string>
     <string name="wallet__send_pending__abandon_transfer_note">As transferências para o saldo de gastos já não estão disponíveis. A Bitkit verifica primeiro a rede e depois devolve as moedas desta transferência à sua carteira, para que a transferência original nunca seja confirmada. Isto tem uma taxa de rede.</string>
     <string name="wallet__send_to">Para</string>

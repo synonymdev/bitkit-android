@@ -23,6 +23,7 @@ import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
@@ -309,8 +310,13 @@ class BoostTransactionViewModel @Inject constructor(
             originalTxId = activity.v1.txId,
             destinationAddress = walletRepo.getOnchainAddress(),
         ).fold(
-            onSuccess = { newTxId ->
-                handleCpfpSuccess(activity, newTxId)
+            onSuccess = { outcome ->
+                when (outcome) {
+                    is OnchainSendOutcome.Rejected ->
+                        handleError("CPFP boost refused: ${outcome.reason}", origin = activity)
+
+                    else -> handleCpfpSuccess(activity, outcome.txid, outcome is OnchainSendOutcome.Unknown)
+                }
             },
             onFailure = { error ->
                 handleError("CPFP boost failed", error, activity)
@@ -318,8 +324,9 @@ class BoostTransactionViewModel @Inject constructor(
         )
     }
 
-    private suspend fun handleCpfpSuccess(origin: Activity.Onchain, newTxId: String) {
-        Logger.debug("Boost successful. newTxId: $newTxId", context = TAG)
+    // A child whose outcome is not known is listed and spends its coins: the parent is marked, the sheet says pending.
+    private suspend fun handleCpfpSuccess(origin: Activity.Onchain, newTxId: String, isUnknown: Boolean) {
+        Logger.debug("Boost sent, outcome known: ${!isUnknown}. newTxId: $newTxId", context = TAG)
         val result = handleCPFPUpdate(origin.v1, newTxId)
         result.onFailure { error ->
             Logger.warn("Boost successful but activity update failed", error, context = TAG)
@@ -327,7 +334,10 @@ class BoostTransactionViewModel @Inject constructor(
 
         if (activity === origin) {
             _uiState.update { it.copy(boosting = false) }
-            setBoostTransactionEffect(BoostTransactionEffects.OnBoostSuccess, origin)
+            setBoostTransactionEffect(
+                if (isUnknown) BoostTransactionEffects.OnBoostPending else BoostTransactionEffects.OnBoostSuccess,
+                origin,
+            )
         }
 
         // Fire-and-forget sync to keep UI responsive even if LDK sync hangs.

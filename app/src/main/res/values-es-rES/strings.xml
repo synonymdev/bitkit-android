@@ -1177,6 +1177,8 @@
     <string name="wallet__send_pending__abandon_pending">La cancelación se ha enviado, pero aún no se ha confirmado. Vuelve a abrir este pago más tarde para completar la cancelación.</string>
     <string name="wallet__send_pending__abandon_refused">Este pago aún podría llegar a la red, por lo que no se puede cancelar.</string>
     <string name="wallet__send_pending__abandon_release">¿Devolver las monedas de este pago a tu billetera? Comisión de red: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Pago eliminado. Otra transacción ha gastado sus monedas.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Otra transacción confirmada ha gastado las monedas de este pago, por lo que este pago nunca podrá confirmarse. Eliminarlo no envía nada y no tiene comisión.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit no ha podido sincronizarse con la red. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>

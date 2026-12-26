@@ -1151,6 +1151,8 @@
     <string name="wallet__send_pending__abandon_pending">أُرسل الإلغاء لكنه لم يتأكد بعد. افتح هذه الدفعة مجددًا لاحقًا لإتمام الإلغاء.</string>
     <string name="wallet__send_pending__abandon_refused">قد تصل هذه الدفعة إلى الشبكة، لذا لا يمكن إلغاؤها.</string>
     <string name="wallet__send_pending__abandon_release">هل تريد إعادة عملات هذه الدفعة إلى محفظتك؟ رسوم الشبكة: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">تمت إزالة الدفعة. أنفقت معاملة أخرى عملاتها.</string>
+    <string name="wallet__send_pending__abandon_spent_note">أنفقت معاملة مؤكدة أخرى عملات هذه الدفعة، لذلك لا يمكن تأكيد هذه الدفعة أبدًا. إزالتها لا ترسل شيئًا ولا تكلف أي رسوم.</string>
     <string name="wallet__send_pending__abandon_sync">تعذّرت مزامنة Bitkit مع الشبكة. تحقّق من اتصالك وحاول مجددًا.</string>
     <string name="wallet__send_pending__abandon_transfer_note">لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>

@@ -35,6 +35,8 @@ data class ActiveOnchainAttemptBackup(
     val transfer: Transfer? = null,
     // A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     val sparkFunding: Boolean? = null,
+    // What the payment found really pays, when that is not the asked amount. The same key as in the iOS backup.
+    val paidAmountSats: String? = null,
 ) {
     @Serializable
     data class Wallet(val kind: String = "software", val network: String, val binding: String, val sourceIndex: String)
@@ -137,6 +139,7 @@ data class ActiveOnchainAttemptBackup(
             candidateMiningFees = restoredMiningFees,
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
+            paidAmountSats = paidAmountSats?.let(::unsigned),
         )
     }
 
@@ -170,6 +173,7 @@ data class ActiveOnchainAttemptBackup(
                 payerIdentity = attempt.payerIdentity,
                 address = attempt.address,
                 amountSats = attempt.amountSats.toString(),
+                paidAmountSats = attempt.paidAmountSats?.toString(),
                 isMaxAmount = attempt.isMaxAmount,
                 status = when (attempt.evidence) {
                     OnchainSendEvidence.Pending -> "pending"

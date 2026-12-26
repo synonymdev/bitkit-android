@@ -1176,6 +1176,8 @@
     <string name="wallet__send_pending__abandon_pending">La cancel·lació s\'ha enviat, però encara no s\'ha confirmat. Torna a obrir aquest pagament més endavant per completar la cancel·lació.</string>
     <string name="wallet__send_pending__abandon_refused">Aquest pagament encara podria arribar a la xarxa i, per tant, no es pot cancel·lar.</string>
     <string name="wallet__send_pending__abandon_release">Vols retornar les monedes d\'aquest pagament a la teva cartera? Comissió de xarxa: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Pagament eliminat. Una altra transacció n\'ha gastat les monedes.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Una altra transacció confirmada ha gastat les monedes d\'aquest pagament, de manera que aquest pagament no es podrà confirmar mai. Eliminar-lo no envia res i no té cap comissió.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit no s\'ha pogut sincronitzar amb la xarxa. Comprova la connexió i torna-ho a provar.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferències al saldo de despesa ja no estan disponibles. Bitkit primer comprova la xarxa i després retorna les monedes d\'aquesta transferència a la teva cartera perquè la transferència original no es pugui confirmar mai. Això té una comissió de xarxa.</string>
     <string name="wallet__send_pending__nav_title">Pagament pendent</string>

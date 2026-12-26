@@ -35,6 +35,7 @@ class LdkError(private val inner: LdkException) : AppError("Unknown LDK error.")
 
     override val message get() = inner.message ?: super.message
     val compactType get() = inner.compactType
+    val nodeException: NodeException? get() = (inner as? LdkException.Node)?.exception
     val isKvStoreSetupFailed get() = (inner as? LdkException.Build)?.exception is BuildException.KvStoreSetupFailed
 
     sealed interface LdkException {

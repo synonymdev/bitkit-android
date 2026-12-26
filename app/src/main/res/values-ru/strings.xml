@@ -1195,6 +1195,8 @@
     <string name="wallet__send_pending__abandon_pending">Отмена отправлена, но ещё не подтверждена. Откройте этот платёж позже, чтобы завершить отмену.</string>
     <string name="wallet__send_pending__abandon_refused">Этот платёж ещё может попасть в сеть, поэтому его нельзя отменить.</string>
     <string name="wallet__send_pending__abandon_release">Вернуть монеты этого платежа в ваш кошелёк? Сетевая комиссия: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Платёж удалён. Его монеты потратила другая транзакция.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Другая подтверждённая транзакция потратила монеты этого платежа, поэтому этот платёж уже не может быть подтверждён. Его удаление ничего не отправляет и не требует комиссии.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit не удалось синхронизироваться с сетью. Проверьте подключение и попробуйте снова.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Переводы на баланс расходов больше недоступны. Bitkit сначала проверяет сеть, а затем возвращает монеты этого перевода в ваш кошелёк, чтобы исходный перевод никогда не подтвердился. За это взимается сетевая комиссия.</string>
     <string name="wallet__send_pending__description">Этот платеж занимает больше времени, чем ожидалось. Вы можете продолжать использовать Bitkit.</string>

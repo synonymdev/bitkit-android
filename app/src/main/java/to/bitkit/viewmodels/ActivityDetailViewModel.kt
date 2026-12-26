@@ -289,6 +289,9 @@ class ActivityDetailViewModel @Inject constructor(
 
     suspend fun isSparkWithdrawal(txId: String, isSent: Boolean): Boolean = sparkRepo.isWithdrawal(txId, isSent)
 
+    /** Whether [txId] is a transaction of the on-chain send that is still unresolved. */
+    suspend fun isOpenSendCandidate(txId: String): Boolean = rbfBoostRepo.isOpenSendCandidate(txId)
+
     /**
      * The USDT delivery of a payment from Spending to a USDT address, from Spark or else as stored on the activity,
      * then each update Spark reports for it, as its

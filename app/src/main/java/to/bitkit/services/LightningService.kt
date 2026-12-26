@@ -86,9 +86,11 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.onchain.toLdkUtxo
@@ -1186,22 +1188,6 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun observedOriginalSendFee(attempt: OnchainSendAttempt): ULong? {
-        check(attempt.hasPositiveEvidence && attempt.walletIndex == currentWalletIndex)
-        val originalNode = node ?: throw ServiceError.NodeNotSetup()
-        val txid = requireNotNull(attempt.txid)
-        check(txid.lowercase() in attempt.candidateTxids)
-        return callOnchainSend {
-            check(currentWalletIndex == attempt.walletIndex && node === originalNode)
-            val details = originalNode.getTransactionDetails(txid) ?: return@callOnchainSend null
-            val fee = exactOriginalSendFee(details, requireNotNull(attempt.originalInputs)) {
-                originalNode.getTransactionDetails(it)
-            }
-            check(currentWalletIndex == attempt.walletIndex && node === originalNode)
-            fee
-        }
-    }
-
     /**
      * Whether the wallet knows none of the attempt's candidates while it still knows the transactions its coins
      * came from. A candidate that reached the mempool or the chain spends wallet coins, so a sync adds it.
@@ -1217,15 +1203,76 @@ class LightningService internal constructor(
         }
     }
 
-    /** Whether one of the original's coins is no longer spendable, so a transaction the wallet knows spent it. */
-    suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean {
-        val original = attempt.originalInputs.orEmpty()
-        if (original.isEmpty()) return false
-        val spendable = listSpendableOutputs().getOrThrow()
-            .map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) }
-            .toSet()
-        return original.any { it !in spendable }
+    /**
+     * What the node knows of an attempt's transactions, [txids]: accepted when it knows the only one, or a confirmed
+     * one among several, with the fee when its inputs' transactions are known. Otherwise unlisted.
+     */
+    suspend fun onchainBroadcastStatus(txids: List<String>): OnchainBroadcastStatus {
+        val originalNode = node ?: return OnchainBroadcastStatus.Unlisted
+        if (txids.isEmpty()) return OnchainBroadcastStatus.Unlisted
+        val confirmed = confirmedOnchainHeights().keys
+        return callOnchainSend {
+            if (node !== originalNode) return@callOnchainSend OnchainBroadcastStatus.Unlisted
+            val winner = txids.firstOrNull { it.lowercase() in confirmed }
+                ?: txids.singleOrNull()?.takeIf { originalNode.getTransactionDetails(it) != null }
+            val details = winner?.let { originalNode.getTransactionDetails(it) }
+                ?: return@callOnchainSend OnchainBroadcastStatus.Unlisted
+            val fee = runCatching {
+                exactOriginalSendFee(details, details.inputs.map { OnchainOutpoint(it.txid, it.vout) }) {
+                    originalNode.getTransactionDetails(it)
+                }
+            }.getOrNull()
+            OnchainBroadcastStatus.Accepted(winner.lowercase(), fee)
+        }
     }
+
+    /**
+     * Looks through the confirmed on-chain payments for one outside [notIn] that spends one of [coins]. Only when a
+     * coin is no longer spendable. Not read: a payment in a block below the lowest block of the coins' own
+     * transactions, and one an earlier call read and found to spend none of the coins.
+     */
+    suspend fun confirmedOnchainSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? {
+        val originalNode = node ?: return null
+        val wanted = coins.toSet()
+        if (wanted.isEmpty()) return null
+        val spendable = listSpendableOutputs().getOrThrow().map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) }
+        if (spendable.containsAll(wanted)) return null
+        val heights = confirmedOnchainHeights()
+        // A spender cannot be in a block below the one that holds the coin it spends.
+        val lowest = wanted.mapNotNull { heights[it.txid.lowercase()] }.minOrNull() ?: return null
+        val excluded = notIn.map { it.lowercase() }.toSet()
+        val known = unrelatedToCoins.takeIf { it.first == wanted }?.second.orEmpty()
+        val toRead = heights.filter { (txid, height) -> height >= lowest && txid !in excluded && txid !in known }
+            .entries.sortedByDescending { it.value }.map { it.key }
+        return callOnchainSend {
+            if (node !== originalNode) return@callOnchainSend null
+            val read = mutableSetOf<String>()
+            val spender = toRead.firstNotNullOfOrNull { txid ->
+                val details = originalNode.getTransactionDetails(txid) ?: return@firstNotNullOfOrNull null
+                if (details.inputs.none { OnchainOutpoint(it.txid, it.vout) in wanted }) {
+                    read += txid
+                    return@firstNotNullOfOrNull null
+                }
+                details.takeIf { it.outputs.all { output -> output.value >= 0 } }?.let { txid to it }
+            }
+            unrelatedToCoins = wanted to (known + read)
+            spender?.let { (txid, details) ->
+                val fee = runCatching {
+                    exactOriginalSendFee(details, details.inputs.map { OnchainOutpoint(it.txid, it.vout) }) {
+                        originalNode.getTransactionDetails(it)
+                    }
+                }.getOrNull()
+                val outputs = details.outputs.map { OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong()) }
+                OnchainSpender(txid, fee, outputs)
+            }
+        }
+    }
+
+    /** The confirmed on-chain payments with the height of their block, by txid in lower case. */
+    private suspend fun confirmedOnchainHeights(): Map<String, UInt> = listPayments().orEmpty().mapNotNull { payment ->
+        val kind = payment.kind as? PaymentKind.Onchain ?: return@mapNotNull null
+        (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid.lowercase() to it.height }
+    }.toMap()
 
     suspend fun getTransactionDetails(txid: String, walletIndex: Int): TransactionDetails? {
         val originalNode = node ?: return null
@@ -1236,11 +1283,6 @@ class LightningService internal constructor(
         }
         if (currentWalletIndex != walletIndex || node !== originalNode) return null
         return details
-    }
-
-    suspend fun walletKnowsTransaction(txid: String): Boolean {
-        val originalNode = node ?: return false
-        return callOnchainSend { originalNode.getTransactionDetails(txid) != null }
     }
 
     /**
@@ -1287,6 +1329,10 @@ class LightningService internal constructor(
         }
         throw lastError
     }
+
+    // The confirmed payments already read and found to spend none of these coins.
+    @Volatile
+    private var unrelatedToCoins: Pair<Set<OnchainOutpoint>, Set<String>> = emptySet<OnchainOutpoint>() to emptySet()
 
     internal suspend fun <T> callOnchainSend(block: suspend () -> T): T =
         ServiceQueue.LDK.background(ldkQueue) { runSuspendCatching { block() } }.getOrThrow()
