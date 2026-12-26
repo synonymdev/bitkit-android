@@ -33,9 +33,11 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val RECEIPTS = "receipts"
         private const val SENT_REQUESTS = "sentRequests"
         private const val STATUS = "status"
+        private const val REQUESTED = "requested"
         private const val PAID = "paid"
         private const val PAID_AT = "paidAt"
         private const val RECEIPT = "receipt"
+        private val UNPAYABLE = setOf("failed", "cancelled")
         private val PAYMENT_FIELDS = setOf(STATUS, PAID_AT, "paidWith", "usdtReceived")
         private const val ALLOWANCES = "allowances"
         private const val SUBSCRIPTIONS = "subscriptions"
@@ -318,8 +320,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
      * and the one saved later stays. USDT contacts, sent requests, Locks readers, what the user chose for Allowances
      * and subscriptions and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a
-     * request is paid as the one that knows so says, a payment ends as the one that knows more of it says and a name
-     * replaces a missing one, and a part this version doesn't know as a whole.
+     * request is paid or ended as the one that knows so says, a payment ends as the one that knows more of it says and
+     * a name replaces a missing one, and a part this version doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -327,7 +329,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name == SENT_REQUESTS -> own.withPaidOf(theirs).withMissing(theirs)
+                name == SENT_REQUESTS -> own.withEndsOf(theirs).withMissing(theirs)
                 name in MERGED_BY_ENTRY -> own.withMissing(theirs)
                 name == LEGACY_IMPORT -> own.withMissing(theirs).withLegacyOf(theirs)
                 own is JsonNull -> theirs
@@ -347,21 +349,27 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         else -> this
     }
 
-    // The sent requests, each paid as [other] has it where only that knows of its payment.
-    private fun JsonElement.withPaidOf(other: JsonElement): JsonElement {
+    // The sent requests, each paid or ended as [other] has it where only that knows so.
+    private fun JsonElement.withEndsOf(other: JsonElement): JsonElement {
         if (this !is JsonObject || other !is JsonObject) return this
         return JsonObject(
             mapValues { (identity, saved) ->
                 val theirs = other[identity] as? JsonObject
                 if (saved !is JsonObject || theirs == null) return@mapValues saved
-                JsonObject(saved.mapValues { (id, own) -> own.paidAs(theirs[id]) })
+                JsonObject(saved.mapValues { (id, own) -> own.endedAs(theirs[id]) })
             }
         )
     }
 
-    private fun JsonElement.paidAs(other: JsonElement?): JsonElement {
-        if (this !is JsonObject || other !is JsonObject || isPaid() || !other.isPaid()) return this
-        return JsonObject(this + other.filterKeys { it in PAYMENT_FIELDS })
+    private fun JsonElement.endedAs(other: JsonElement?): JsonElement {
+        if (this !is JsonObject || other !is JsonObject || isPaid()) return this
+        val isRequested = get(STATUS)?.text == REQUESTED
+        val known = when {
+            other.isPaid() -> PAYMENT_FIELDS
+            isRequested && other[STATUS]?.text in UNPAYABLE -> setOf(STATUS)
+            else -> emptySet()
+        }
+        return JsonObject(this + other.filterKeys { it in known })
     }
 
     // The status alone doesn't say so: the iOS app keeps a payment without a proof beside it.

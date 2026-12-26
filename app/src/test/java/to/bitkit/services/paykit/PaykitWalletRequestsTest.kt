@@ -5284,6 +5284,45 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    // Its record reads requested on every phone, though nobody can pay it any more.
+    @Test
+    fun `a request that ended with its app is canceled after a restore, whichever comes first`() = runTest {
+        stubSending()
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
+        val sent = sendCoffee()
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent()))
+        sut.onAppRemoved("0102", wallet)
+        val canceled = PaykitSentRequest.Status.CANCELLED
+        val copy = checkNotNull(PaykitBackedUpRequest.of(orders.load().single())?.toOrder("backup"))
+        for (isReadFirst in listOf(true, false)) {
+            orders.save(emptyList())
+            if (isReadFirst) followFeedRead()
+            val listed = List(if (isReadFirst) 1 else 0) { PaykitSentRequest.Status.REQUESTED }
+            assertEquals(listed, orders.load().map { it.status })
+
+            sut.restore(listOf(copy), wallet)
+            assertEquals(listOf(canceled), orders.load().map { it.status }, "Read first: $isReadFirst")
+            followFeedRead()
+            assertEquals(listOf(canceled), orders.load().map { it.status }, "Read first: $isReadFirst")
+        }
+
+        // What the payer did counts more, whether this phone knows of it before or after.
+        val answered = listOf(
+            PaykitSentRequest.Status.ACCEPTED,
+            PaykitSentRequest.Status.PROOF_RECEIVED,
+            PaykitSentRequest.Status.PAID,
+        )
+        for (status in answered) {
+            orders.save(listOf(sent.copy(status = status)))
+            sut.restore(listOf(copy), wallet)
+            assertEquals(listOf(status), orders.load().map { it.status })
+        }
+        orders.save(listOf(copy))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(recordOfLastSent(PayeeStatus.ACCEPTED)))
+        followFeedRead()
+        assertEquals(listOf(PaykitSentRequest.Status.ACCEPTED), orders.load().map { it.status })
+    }
+
     // Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     @Test
     fun `a request that never went out hides no later one of the same terms`() = runTest {

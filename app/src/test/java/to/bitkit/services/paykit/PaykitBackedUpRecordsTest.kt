@@ -414,6 +414,26 @@ class PaykitBackedUpRecordsTest {
     }
 
     @Test
+    fun `a request ended as the one of two backups that knows so says, unless it was paid`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject - "receipt"
+        val open = paid - "usdtReceived" + ("status" to JsonPrimitive("requested"))
+        for (status in listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.CANCELLED)) {
+            val ended = open + ("status" to JsonPrimitive(status.name.lowercase()))
+            for ((other, expected) in listOf(open to status, paid to PaykitSentRequest.Status.PAID)) {
+                for (backup in listOf(merged(other, ended), merged(ended, other))) {
+                    orders.save(emptyList())
+                    saved.update { backup }
+
+                    sut.restore(wallet)
+
+                    assertEquals(listOf(expected), orders.load().map { it.status }, "$status")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a request with its receipt takes the usdt transfer from a copy with the same one only`() = runTest {
         enroll(IDENTITY)
         val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject

@@ -667,6 +667,9 @@ data class PaykitSentRequest(
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
 ) {
     companion object {
+        /** What Paykit's record of a request doesn't tell: the payer never got it, or its app was removed. */
+        private val UNPAYABLE = setOf(Status.FAILED, Status.CANCELLED)
+
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
         private val DOLLAR_PAYMENT_GRACE = 24.hours
 
@@ -771,8 +774,7 @@ data class PaykitSentRequest(
             status = when {
                 isPaidUnknown || receipted.receiptMsgId != null -> Status.PAID
                 isUnclear && status == Status.SENDING -> other.status
-                // Paykit's record doesn't tell that the payer never got it.
-                status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
+                status == Status.REQUESTED && other.status in UNPAYABLE -> other.status
                 else -> status
             },
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
