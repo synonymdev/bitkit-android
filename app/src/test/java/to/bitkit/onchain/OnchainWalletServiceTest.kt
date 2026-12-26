@@ -18,6 +18,7 @@ import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -2675,14 +2676,48 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertEquals("bcrt1q0", sut.newAddress().address)
         verify(wallet, times(1)).fullScan(anyOrNull())
-        // After the scan and at the end of its sync, then once per sync
-        verify(pump, times(4)).hideUnlisted(wallet)
+        // Once per sync, at its end
+        verify(pump, times(3)).hideUnlisted(wallet)
 
         isFailing = false
         sut.sync()
 
         assertEquals(true, floorStore.load(0)?.unlistedHidden)
         verify(wallet, times(1)).fullScan(anyOrNull())
+    }
+
+    @Test
+    fun `a sync that joined a scan does not wait for the look, which is taken once`() = test {
+        val wallet = wallet()
+        val scanning = Hold()
+        val looking = Hold()
+        var isScanHeld = true
+        whenever(wallet.fullScan(200u)).doSuspendableAnswer {
+            if (isScanHeld) scanning.pass()
+            fullScanResult()
+        }
+        whenever(pump.hideUnlisted(any())).doSuspendableAnswer {
+            looking.pass()
+            emptyList()
+        }
+        stubOpen(wallet)
+        openImported(200u)
+        val syncs = listOf(async { sut.sync() }, async { sut.sync() })
+        scanning.reached.await()
+        isScanHeld = false
+
+        scanning.release()
+        looking.reached.await()
+
+        // One takes the look and the other is back
+        assertEquals(1, syncs.count { it.isCompleted })
+        looking.release()
+        syncs.awaitAll()
+        sut.sync()
+        sut.fullScan()
+
+        verify(wallet, times(2)).fullScan(200u)
+        verify(pump, times(1)).hideUnlisted(any())
     }
 
     @Test

@@ -236,6 +236,9 @@ class OnchainWalletService @Inject constructor(
     // wiped, and the pump's own turn is only ever taken inside this one.
     private val storeTurn = Mutex()
 
+    // Held by the caller that takes the look for unlisted activities. Another caller does not wait for it.
+    private val unlistedLook = Mutex()
+
     // A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
     // leave the wallet on a server the settings do not name.
     private val serverChange = Mutex()
@@ -361,8 +364,8 @@ class OnchainWalletService @Inject constructor(
             val lookAgain = paid == OwedScan.JOINED || (paid == OwedScan.STARTED && importMayReveal)
             if (paid == OwedScan.STARTED) importMayReveal = false
         } while (lookAgain)
-        // For a look that failed after its scan: tried again here, with no scan of its own
-        if (record(open).isUnlistedOwed()) storeTurn.withLock { hideUnlistedLocked(open) }
+        // Here and not in the scan, which other syncs join: they would wait for the look and its reads too
+        hideUnlistedOnce(open)
     }
 
     // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
@@ -404,6 +407,7 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         val requested = (stopGap ?: DEFAULT_STOP_GAP).coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)
         scan(open, maxOf(requested, record(open).requiredGap ?: 0u))
+        hideUnlistedOnce(open)
     }
 
     /**
@@ -1099,7 +1103,6 @@ class OnchainWalletService @Inject constructor(
         }
         // Also after a scan that failed: it may have stored events before it did
         drain(open)
-        if (scanned.isSuccess) storeTurn.withLock { hideUnlistedLocked(open) }
         scanned.getOrThrow()
     }
 
@@ -1128,6 +1131,20 @@ class OnchainWalletService @Inject constructor(
     // the store may not list everything the wallet has.
     // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
     // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
+    //
+    // It runs after the full scan a caller asked for and at the end of every sync, never inside the scan itself.
+    private suspend fun hideUnlistedOnce(open: OpenedWallet) {
+        val isOwed = runSuspendCatching { record(open).isUnlistedOwed() }.getOrDefault(false)
+        // A caller that finds the look being taken leaves it to that one: a sync that joined a scan returns without
+        // waiting for the look of the sync that started it
+        if (!isOwed || !unlistedLook.tryLock()) return
+        try {
+            storeTurn.withLock { hideUnlistedLocked(open) }
+        } finally {
+            unlistedLook.unlock()
+        }
+    }
+
     private suspend fun hideUnlistedLocked(open: OpenedWallet) {
         if (opened !== open) return
         runSuspendCatching {
