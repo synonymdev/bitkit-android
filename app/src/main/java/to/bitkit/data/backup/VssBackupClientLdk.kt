@@ -2,11 +2,13 @@ package to.bitkit.data.backup
 
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.LdkNamespace
+import com.synonym.vssclient.LdkOnchainRevealIndex
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssLdkDelete
 import com.synonym.vssclient.vssLdkGet
 import com.synonym.vssclient.vssLdkListKeys
+import com.synonym.vssclient.vssLdkOnchainRevealIndexes
 import com.synonym.vssclient.vssNewLdkClientWithLnurlAuth
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.TimeoutCancellationException
@@ -123,6 +125,36 @@ class VssBackupClientLdk @Inject constructor(
                     keys.forEach { vssLdkDelete(key = it, namespace = LdkNamespace.Default) }
                 }
             }
+        }
+    }
+
+    /**
+     * Reads the last address indexes ldk-node revealed for the accounts named by [storageSuffixes], from the wallet
+     * data ldk-node keeps in its store. It writes nothing and needs no node. [mnemonic] and [passphrase] must be the
+     * ones of the wallet the client is set up for; the call fails for any other. The answer has one record for each
+     * suffix, which says whether an index was read, none is stored, or the stored one cannot be read. The indexes are
+     * not logged.
+     */
+    suspend fun ldkOnchainRevealIndexes(
+        storageSuffixes: List<String>,
+        mnemonic: String,
+        passphrase: String?,
+        walletIndex: Int = 0,
+    ): Result<List<LdkOnchainRevealIndex>> = withContext(ioDispatcher) {
+        Logger.verbose("VSS LDK 'ldkOnchainRevealIndexes' call for '${storageSuffixes.size}' account(s)", context = TAG)
+        runSuspendCatching {
+            coordinator.withWallet {
+                setup(walletIndex).onFailure {
+                    if (it is TimeoutCancellationException) throw BackupClientSetupTimeout(it)
+                }.getOrThrow()
+                coordinator.withClient(VssClientCoordinator.Domain.LDK) {
+                    vssLdkOnchainRevealIndexes(storageSuffixes, mnemonic, passphrase)
+                }
+            }
+        }.onSuccess {
+            Logger.verbose("VSS LDK 'ldkOnchainRevealIndexes' success - '${it.size}' account(s)", context = TAG)
+        }.onFailure {
+            Logger.verbose("VSS LDK 'ldkOnchainRevealIndexes' error", it, context = TAG)
         }
     }
 

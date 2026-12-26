@@ -28,9 +28,11 @@ import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.Logger
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
 /** What the service writes to the log on its failure paths, read back from the log itself. */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class OnchainWalletServiceLogTest {
@@ -40,6 +42,8 @@ class OnchainWalletServiceLogTest {
         const val XPUB = "tpubFAKE0000000000000000000000000000000000000000000000000000"
         const val SEED_XPUB = "tpubSEED0000000000000000000000000000000000000000000000000000"
         const val STORE_PATH = "/no_backup/onchain/regtest/wallet0"
+        const val KEY_SHAPED_XPUB =
+            "tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4Fy"
     }
 
     private val keychain = mock<Keychain>()
@@ -95,6 +99,8 @@ class OnchainWalletServiceLogTest {
             watchOnlyAccountStore = watchOnlyAccountStore,
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
             core = core,
+            ldkIndexReader = mock(),
+            clock = Clock.System,
         )
 
         val result = sut.open(0, null)
@@ -109,6 +115,61 @@ class OnchainWalletServiceLogTest {
         assertTrue("Failed to stop" in output)
         listOf(MNEMONIC, PASSPHRASE, XPUB, "legal winner", "tpub").forEach { secret ->
             assertFalse(secret in output, "The log has '$secret'")
+        }
+    }
+
+    @Test
+    fun `the import logs no index, mnemonic, passphrase or key`() = runTest(dispatcher) {
+        val reader = mock<OnchainLdkIndexReader>()
+        val wallet = FakeWallet.create(listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT))
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(MNEMONIC)
+        whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(PASSPHRASE)
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever(watchOnlyAccountStore.load()).thenReturn(emptyList())
+        whenever(core.storagePath(any())).thenReturn(STORE_PATH)
+        whenever(core.storeExists(any())).thenReturn(false)
+        whenever(core.open(any(), anyOrNull(), any(), any(), any())).thenReturn(wallet.mock)
+        val answers = ArrayDeque<Any>(
+            listOf(
+                OnchainWalletException.Internal("bad key $KEY_SHAPED_XPUB"),
+                listOf(
+                    OnchainLdkRevealIndex("native_segwit", 31_337u),
+                    OnchainLdkRevealIndex("taproot", 104_242u),
+                    OnchainLdkRevealIndex.absent("nested_segwit"),
+                    OnchainLdkRevealIndex.unreadable("legacy"),
+                ),
+            )
+        )
+        whenever(reader.read(any(), any(), any(), anyOrNull())).thenAnswer {
+            when (val answer = answers.removeFirst()) {
+                is Throwable -> throw answer
+                else -> answer
+            }
+        }
+        val sut = OnchainWalletService(
+            ioDispatcher = dispatcher,
+            keychain = keychain,
+            settingsStore = settingsStore,
+            watchOnlyAccountStore = watchOnlyAccountStore,
+            floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
+            core = core,
+            ldkIndexReader = reader,
+            clock = Clock.System,
+        )
+
+        val result = sut.open(0, 20u)
+        sut.sync()
+        sut.importLdkIndexes()
+        sut.sync()
+        val address = sut.newAddress()
+
+        val output = ShadowLog.getLogs().joinToString("\n") { "${it.msg} ${it.throwable}" } + result
+        assertTrue(address.index == 31_338u)
+        assertTrue("Failed to import the address indexes of ldk-node" in output)
+        assertTrue("Refused the index ldk-node stored for 'taproot:0'" in output)
+        assertTrue("Imported the address indexes of ldk-node" in output)
+        listOf("31337", "31338", "104242", MNEMONIC, PASSPHRASE, KEY_SHAPED_XPUB, "legal winner", "tpub").forEach {
+            assertFalse(it in output, "The log has '$it'")
         }
     }
 }

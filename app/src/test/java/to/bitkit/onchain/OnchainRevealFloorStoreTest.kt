@@ -100,7 +100,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         assertEquals(1_000u, lost.requiredGap)
         assertTrue(lost.isStoreCreated)
         assertEquals(
-            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u),
+            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u, importOwed = true),
             lostOnchainWalletFloors(),
         )
         assertTrue(scanned.requireGap(1_000u).scanned(50u, listOf(TAPROOT)).isScanOwed(TAPROOT))
@@ -195,8 +195,9 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
         val store = OnchainRevealFloorStore(InMemoryDataStore(read))
 
-        assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u), store.load(0))
-        assertEquals(OnchainWalletFloors(requiredGap = 200u), store.load(1))
+        // Records from before the import existed: with a gap they owe it
+        assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u, importOwed = true), store.load(0))
+        assertEquals(OnchainWalletFloors(requiredGap = 200u, importOwed = true), store.load(1))
     }
 
     @Test
