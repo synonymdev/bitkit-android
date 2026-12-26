@@ -205,8 +205,8 @@ class WipeWalletUseCase @Inject constructor(
         coreService.wipeData().getOrThrow()
         db.clearAllTables()
         requiredStep(WipeStep.SETTINGS) { settingsStore.reset() }
+        quickPayRepo.resetForWipe()
         cacheStore.reset()
-        quickPayRepo.forgetLatestPayment()
         watchOnlyAccountRepo.clear()
         widgetsStore.reset()
         step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }

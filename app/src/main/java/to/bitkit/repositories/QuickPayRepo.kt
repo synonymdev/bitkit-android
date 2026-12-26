@@ -136,8 +136,18 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
-    /** Forgets how the latest payment ended, for a wallet that is wiped. */
-    suspend fun forgetLatestPayment() = mutex.withLock { latestOp = null }
+    /** Ends and forgets every payment and an open settings check, for a wallet that is wiped. */
+    suspend fun resetForWipe() {
+        cancelSettingsChange()
+        mutex.withLock {
+            opsByKey.values.forEach { it.job?.cancel() }
+            opsByKey.clear()
+            latestOp = null
+            unsentRefunds.clear()
+            unackedFailures.clear()
+            sessionFlows.clear()
+        }
+    }
 
     fun acknowledge(session: QuickPaySession) {
         unackedFailures.remove(session.id)
