@@ -1,0 +1,64 @@
+package to.bitkit.onchain
+
+import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.PaymentKind
+import org.lightningdevkit.ldknode.TransactionDetails
+import to.bitkit.models.WalletScope
+import to.bitkit.services.LightningService
+import javax.inject.Inject
+import javax.inject.Singleton
+import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
+import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
+import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
+
+/** Reads the on-chain wallet of ldk-node. */
+@Singleton
+class LdkOnchainReader @Inject constructor(
+    private val lightningService: LightningService,
+) : OnchainReader {
+    override val lastSyncTime: ULong? get() = lightningService.status?.latestOnchainWalletSyncTimestamp
+
+    override fun balanceReading(): OnchainBalanceReading? = lightningService.balances?.toReading()
+
+    override suspend fun walletTxids(): Set<String>? =
+        onchainPayments()?.mapTo(mutableSetOf()) { it.txid.lowercase() }
+
+    override suspend fun confirmationHeight(txid: String): UInt? =
+        onchainPayments()?.firstOrNull { it.txid.equals(txid, ignoreCase = true) }
+            ?.let { (it.status as? ConfirmationStatus.Confirmed)?.height ?: 0u }
+
+    override suspend fun transactionDetails(txid: String, walletIndex: Int): BitkitCoreTransactionDetails? =
+        lightningService.getTransactionDetails(txid, walletIndex)?.toCoreDetails(txid)
+
+    private suspend fun onchainPayments(): List<PaymentKind.Onchain>? =
+        lightningService.listPayments()?.map { it.kind }?.filterIsInstance<PaymentKind.Onchain>()
+}
+
+internal fun BalanceDetails.toReading() =
+    OnchainBalanceReading(this, OnchainBalance(totalOnchainBalanceSats, spendableOnchainBalanceSats))
+
+/** The same transaction in the form the default wallet's activities are stored with. */
+internal fun TransactionDetails.toCoreDetails(txid: String) = BitkitCoreTransactionDetails(
+    walletId = WalletScope.default,
+    txId = txid,
+    amountSats = amountSats,
+    inputs = inputs.map {
+        BitkitCoreTxInput(
+            txid = it.txid,
+            vout = it.vout,
+            scriptsig = it.scriptsig,
+            witness = it.witness,
+            sequence = it.sequence,
+        )
+    },
+    outputs = outputs.map {
+        BitkitCoreTxOutput(
+            scriptpubkey = it.scriptpubkey,
+            scriptpubkeyType = it.scriptpubkeyType,
+            scriptpubkeyAddress = it.scriptpubkeyAddress,
+            value = it.value,
+            n = it.n,
+        )
+    },
+)

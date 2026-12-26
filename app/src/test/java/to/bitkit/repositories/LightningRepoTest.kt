@@ -117,6 +117,7 @@ import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.toNodeEvent
 import to.bitkit.onchain.LdkOnchainBackend
+import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
@@ -124,6 +125,7 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.toOnchainUtxo
+import to.bitkit.onchain.toReading
 import to.bitkit.services.ActivityService
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.BlocktankService
@@ -239,6 +241,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -3995,6 +3998,7 @@ class LightningRepoTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         lightningService = lightningService,
         onchainBackend = LdkOnchainBackend(lightningService),
+        onchainReader = LdkOnchainReader(lightningService),
         settingsStore = settingsStore,
         coreService = coreService,
         keychain = keychain,
@@ -4122,6 +4126,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -4845,8 +4850,19 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `getBalances should return null when node is not running`() = test {
-        assertNull(sut.getBalances())
+    fun `the state holds the balances and the last on-chain sync only while the node runs`() = test {
+        val nodeStatus = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1_700_000_000uL }
+        whenever(lightningService.status).thenReturn(nodeStatus)
+        whenever(lightningService.balances).thenReturn(spendableBalance(80_000uL))
+
+        sut.syncState()
+        assertNull(sut.lightningState.value.balances)
+        assertNull(sut.lightningState.value.lastOnchainSyncTime)
+
+        startNodeForTesting()
+        sut.syncState()
+        assertEquals(spendableBalance(80_000uL).toReading(), sut.lightningState.value.balances)
+        assertEquals(1_700_000_000uL, sut.lightningState.value.lastOnchainSyncTime)
     }
 
     @Test
@@ -5690,6 +5706,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -6154,6 +6171,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -6568,6 +6586,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6643,6 +6662,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6729,6 +6749,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut = LightningRepo(
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
+            onchainReader = LdkOnchainReader(lightningService),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,

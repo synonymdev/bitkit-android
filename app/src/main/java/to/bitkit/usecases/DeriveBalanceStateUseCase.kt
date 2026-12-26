@@ -7,7 +7,6 @@ import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.LightningBalance
-import org.lightningdevkit.ldknode.PaymentKind
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.di.BgDispatcher
@@ -23,6 +22,7 @@ import to.bitkit.models.TransferType
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toBalance
+import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkExitRepo
@@ -46,7 +46,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
 ) {
     suspend operator fun invoke(): Result<BalanceState> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val (balanceDetails, walletTxids) = getBalancesWithWalletTxids()
+            val (reading, walletTxids) = getBalancesWithWalletTxids()
+            val (balanceDetails, onchainBalance) = reading
             val channels = lightningRepo.getChannels().orEmpty()
             val activeTransfers = transferRepo.activeTransfers.first()
 
@@ -56,11 +57,11 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val coopCloseSavingsSats = getCoopCloseTransferSats(activeTransfers, channels, balanceDetails)
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
-            val totalOnchainSats = balanceDetails.totalOnchainBalanceSats
+            val totalOnchainSats = onchainBalance.totalSats
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
-            val maxSendOnchainSats = getMaxSendAmount(balanceDetails)
+            val maxSendOnchainSats = getMaxSendAmount(onchainBalance.spendableSats)
             val spark = sparkRepo.state.value
             val exit = sparkExitRepo.state.value
             val sparkSats = spark.shownSpendingSats.safe() + (exit.outsideExitSats ?: 0uL).safe()
@@ -138,14 +139,14 @@ class DeriveBalanceStateUseCase @Inject constructor(
      * Listing payments waits for a running wallet sync while balances are read at once, so the balances are read
      * between two listings and kept only when both listings match: a sweep the wallet holds is then in both or neither.
      */
-    private suspend fun getBalancesWithWalletTxids(): Pair<BalanceDetails, Set<String>> {
-        val balances = lightningRepo.getBalancesAsync().getOrThrow()
-        if (balances.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
+    private suspend fun getBalancesWithWalletTxids(): Pair<OnchainBalanceReading, Set<String>> {
+        val balances = lightningRepo.getBalanceReading().getOrThrow()
+        if (balances.node.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
             return balances to emptySet()
         }
         var txids = getWalletTxids()
         repeat(SNAPSHOT_TRIES) {
-            val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
+            val balancesBetween = lightningRepo.getBalanceReading().getOrThrow()
             val txidsAfter = getWalletTxids()
             if (txidsAfter == txids) return balancesBetween to txids
             txids = txidsAfter
@@ -153,10 +154,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
         error("The wallet's payments changed on every read of the balances")
     }
 
-    private suspend fun getWalletTxids(): Set<String> {
-        val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
-        return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
-    }
+    private suspend fun getWalletTxids(): Set<String> =
+        checkNotNull(lightningRepo.walletTxids()) { "Could not list the wallet's payments" }
 
     /**
      * Once LDK hands a closed channel's claim to its sweeper, the claim leaves the Lightning balances, and the sweep
@@ -240,8 +239,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
         return amount
     }
 
-    private suspend fun getMaxSendAmount(balanceDetails: BalanceDetails): ULong {
-        val spendableOnchainSats = balanceDetails.spendableOnchainBalanceSats
+    private suspend fun getMaxSendAmount(spendableOnchainSats: ULong): ULong {
         if (spendableOnchainSats == 0uL) return 0u
 
         val fallback = (spendableOnchainSats.toDouble() * FALLBACK_FEE_PERCENT).toULong()

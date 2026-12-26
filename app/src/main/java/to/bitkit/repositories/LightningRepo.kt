@@ -53,7 +53,6 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
-import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
@@ -105,10 +104,12 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
@@ -147,6 +148,7 @@ class LightningRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val lightningService: LightningService,
     private val onchainBackend: OnchainBackend,
+    private val onchainReader: OnchainReader,
     private val settingsStore: SettingsStore,
     private val coreService: CoreService,
     private val keychain: Keychain,
@@ -1416,6 +1418,7 @@ class LightningRepo @Inject constructor(
                 _lightningState.update {
                     LightningState(
                         nodeStatus = it.nodeStatus,
+                        lastOnchainSyncTime = it.lastOnchainSyncTime,
                         nodeLifecycleState = it.nodeLifecycleState,
                     )
                 }
@@ -2456,14 +2459,14 @@ class LightningRepo @Inject constructor(
 
     /** Confirmations of an on-chain transaction this wallet sent or received, 0 while unconfirmed. */
     suspend fun onchainConfirmations(txid: String): UInt? = withContext(bgDispatcher) {
-        val kind = lightningService.listPayments()
-            ?.map { it.kind }
-            ?.filterIsInstance<PaymentKind.Onchain>()
-            ?.firstOrNull { it.txid.equals(txid, ignoreCase = true) } ?: return@withContext null
-        val confirmed = kind.status as? ConfirmationStatus.Confirmed ?: return@withContext 0u
+        val height = onchainReader.confirmationHeight(txid) ?: return@withContext null
+        if (height == 0u) return@withContext 0u
         val tip = _lightningState.value.block()?.height ?: return@withContext null
-        if (tip < confirmed.height) 0u else tip - confirmed.height + 1u
+        if (tip < height) 0u else tip - height + 1u
     }
+
+    /** The transactions the on-chain wallet lists, in lower case. Null when it has no list. */
+    suspend fun walletTxids(): Set<String>? = withContext(bgDispatcher) { onchainReader.walletTxids() }
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
@@ -3416,6 +3419,7 @@ class LightningRepo @Inject constructor(
             it.copy(
                 nodeId = getNodeId().orEmpty(),
                 nodeStatus = getStatus(),
+                lastOnchainSyncTime = getLastOnchainSyncTime(),
                 peers = getPeers().orEmpty().toImmutableList(),
                 channels = getChannels().orEmpty().toImmutableList(),
                 balances = getBalances(),
@@ -3547,8 +3551,17 @@ class LightningRepo @Inject constructor(
             runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
         }.getOrNull()?.also { lastKnownNodeId = it }
 
-    fun getBalances(): BalanceDetails? =
-        if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.balances else null
+    private fun getBalances(): OnchainBalanceReading? =
+        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.balanceReading() else null
+
+    private fun getLastOnchainSyncTime(): ULong? =
+        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.lastSyncTime else null
+
+    /** The on-chain and the Lightning balances of one reading. */
+    suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {
+        onchainReader.balanceReading()?.let { Result.success(it) }
+            ?: Result.failure(AppError("Balances not available"))
+    }
 
     suspend fun getBalancesAsync(): Result<BalanceDetails> = executeWhenNodeRunning("getBalancesAsync") {
         lightningService.balances?.let { Result.success(it) }
@@ -4251,7 +4264,10 @@ data class LightningState(
     val nodeLifecycleState: NodeLifecycleState = NodeLifecycleState.Stopped,
     val peers: ImmutableList<PeerDetails> = persistentListOf(),
     val channels: ImmutableList<ChannelDetails> = persistentListOf(),
-    val balances: BalanceDetails? = null,
+    val balances: OnchainBalanceReading? = null,
+
+    /** When the on-chain wallet last synced, on an earlier run too, in seconds since 1970. */
+    val lastOnchainSyncTime: ULong? = null,
     val isSyncingWallet: Boolean = false,
 
     /** Whether the node, built already, is starting: this is when it first connects to Electrum. */
@@ -4281,7 +4297,7 @@ data class LightningState(
      */
     val hasSavingsHistory: Boolean
         get() = nodeLifecycleState.isRunning() &&
-            (lastSuccessfulSyncAt != null || nodeStatus?.latestOnchainWalletSyncTimestamp != null)
+            (lastSuccessfulSyncAt != null || lastOnchainSyncTime != null)
 }
 
 data class ProbeDispatch(

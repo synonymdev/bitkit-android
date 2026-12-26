@@ -29,6 +29,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.test.BaseUnitTest
 import javax.inject.Provider
 import kotlin.test.assertEquals
@@ -51,7 +52,17 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
     private val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     private val cache = mock<CacheStore>()
     private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), Provider { mock() }) }
+    private val sut by lazy {
+        ActivityService(
+            mock(),
+            cache,
+            lightning,
+            mock(),
+            LdkOnchainReader(lightning),
+            mock(),
+            Provider { mock() },
+        )
+    }
 
     /** The activities in the database, by id. */
     private val saved = mutableMapOf<String, OnchainActivity>()
