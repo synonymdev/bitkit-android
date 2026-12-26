@@ -41,6 +41,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -414,7 +415,10 @@ class PaykitWalletPaymentMethod(
      */
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
-    /** Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail. */
+    /**
+     * Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail and waits
+     * for no USDT server.
+     */
     private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
     companion object {
@@ -432,6 +436,8 @@ class PaykitWalletPaymentMethod(
 
         /** The pause between the lookups of recent USDT payments, one at a time as the servers limit the requests. */
         private val RECENT_LOOKUP_PAUSE = 2.seconds
+
+        private val CLOSING_POLL = 250.milliseconds
 
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
@@ -897,17 +903,22 @@ class PaykitWalletPaymentMethod(
      */
     suspend fun followOpenAttempts(attempts: Flow<Set<String>>) = attempts.collectLatest { open ->
         if (open.isEmpty()) return@collectLatest
-        val changed = Channel<Unit>(Channel.CONFLATED)
         coroutineScope {
-            launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
             launch { followRecentUsdt(open) }
-            var pause = FIRST_LOOKUP_PAUSE
-            while (true) {
-                val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
-                // One that can't be looked up now stays open.
-                open.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
-                pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
-            }
+            // Each on its own, as a USDT server that doesn't answer holds up the lookup of its payment.
+            open.forEach { launch { follow(it) } }
+        }
+    }
+
+    private suspend fun follow(attemptId: String) = coroutineScope {
+        val changed = Channel<Unit>(Channel.CONFLATED)
+        launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
+        var pause = FIRST_LOOKUP_PAUSE
+        while (true) {
+            val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
+            // One that can't be looked up now stays open.
+            runSuspendCatching { payment(attemptId) }
+            pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
         }
     }
 
@@ -920,9 +931,9 @@ class PaykitWalletPaymentMethod(
         var turn = 0
         while (true) {
             delay(RECENT_LOOKUP_PAUSE)
-            val recent = runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrDefault(emptyList())
-                .filter { it.attemptId in open }
-                .ifEmpty { return }
+            // One that can't be read now says nothing of what is recent.
+            val attempts = runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrNull() ?: continue
+            val recent = attempts.filter { it.attemptId in open }.ifEmpty { return }
             runSuspendCatching { payment(recent[turn++ % recent.size].attemptId) }
         }
     }
@@ -1027,7 +1038,8 @@ class PaykitWalletPaymentMethod(
         val usdt = usdt ?: return MethodOutcome.Pending
         // Nothing is sent before the transfer ID is saved, so once `pay` stopped without one nothing went out.
         val transferId = attempt.usdtTransferId ?: return endUnpaid(lookup, "never sent")
-        val transfer = runSuspendCatching { usdt.transfer(transferId) }.getOrElse { return MethodOutcome.Pending }
+        val transfer = runSuspendCatching { untilClosing { usdt.transfer(transferId) } }
+            .getOrElse { return MethodOutcome.Pending }
             ?: return endUnpaid(lookup, "never sent")
         return when (transfer.status) {
             PaykitUsdtTransfer.Status.FAILED -> endUnpaid(lookup, "usdt transfer failed")
@@ -1035,7 +1047,7 @@ class PaykitWalletPaymentMethod(
             PaykitUsdtTransfer.Status.CONFIRMED -> {
                 val payer = attempt.usdtPayer ?: return MethodOutcome.Pending
                 val payee = attempt.usdtPayee ?: return MethodOutcome.Pending
-                val proof = runSuspendCatching { usdt.proof(transferId, payer, payee) }.getOrNull()
+                val proof = runSuspendCatching { untilClosing { usdt.proof(transferId, payer, payee) } }.getOrNull()
                     ?: return MethodOutcome.Pending
                 saveAfterSend(attempt.attemptId) {
                     it.copy(
@@ -1046,6 +1058,18 @@ class PaykitWalletPaymentMethod(
                 }?.let(::paidOutcome) ?: MethodOutcome.Pending
             }
         }
+    }
+
+    /**
+     * What [ask] answers. Throws once the wallet closes, as its shutdown waits for the lookups Paykit makes, and
+     * nothing cancels those. One that begins later doesn't ask at all.
+     */
+    private suspend fun <T> untilClosing(ask: suspend () -> T): T = coroutineScope {
+        val answer = async(start = CoroutineStart.LAZY) { ask() }
+        do {
+            if (!isWalletOpen()) throw MethodException.Unknown("wallet closed")
+        } while (withTimeoutOrNull(CLOSING_POLL) { answer.join() } == null)
+        answer.await()
     }
 
     private fun endUnpaid(lookup: Lookup, reason: String, failure: PaykitPaymentFailure? = null): MethodOutcome {

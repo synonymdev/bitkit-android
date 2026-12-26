@@ -362,6 +362,46 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `history waits while a payment that began during the refresh is pending for less than a minute`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        val sent = outgoing(timestamp = 1_800_000_000uL)
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(sent))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        now += 59.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+        assertEquals(listOf(sent), repo.state.value.transfers)
+
+        now += 1.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+    }
+
+    @Test
+    fun `history syncs in the refresh after the one that found a payment just made confirmed`() = test {
+        val clock = object : Clock { override fun now() = Instant.fromEpochSeconds(1_800_000_010) }
+        val sent = outgoing(timestamp = 1_800_000_000uL)
+        val confirmed = sent.copy(status = UsdtTransferStatus.CONFIRMED)
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(listOf(sent))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+        assertEquals(listOf(confirmed), repo.state.value.transfers)
+
+        whenever(wallet.history()).thenReturn(listOf(confirmed))
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet).syncHistory()
+        assertTrue(repo.state.value.historyComplete)
+    }
+
+    @Test
     fun `pending submission stays successful when subsequent history is unreadable`() = test {
         val quote = quote()
         whenever(service.wallet()).thenReturn(wallet)
@@ -771,6 +811,17 @@ class UsdtRepoTest : BaseUnitTest() {
         assertFalse(listOf(received).hasPendingSend("0xabc"))
         assertFalse(listOf(sent(UsdtTransferStatus.PENDING, recipient = "0xdef")).hasPendingSend("0xabc"))
     }
+
+    private suspend fun stubHistorySync() {
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.balance()).thenReturn(1_000_000uL)
+        whenever(wallet.syncHistory()).thenReturn(true)
+    }
+
+    private fun outgoing(timestamp: ULong) =
+        incoming("sent").copy(isIncoming = false, status = UsdtTransferStatus.PENDING, timestamp = timestamp)
 
     private fun incoming(id: String) = UsdtTransfer(
         sender = null,
