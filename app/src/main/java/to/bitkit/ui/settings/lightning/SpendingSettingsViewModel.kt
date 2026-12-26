@@ -80,6 +80,7 @@ class SpendingSettingsViewModel @Inject constructor(
                 val isSparkUnreachable = !sparkState.isReady && health == HealthState.ERROR
                 SpendingSettingsUiState(
                     spark = spark,
+                    sparkHealth = health,
                     isSparkUnreachable = isSparkUnreachable,
                     spendingSats = spendingSats.takeIf { hasFundsOutsideSpark },
                     status = when {
@@ -134,6 +135,8 @@ data class SpendingSettingsUiState(
     val isRefreshing: Boolean = false,
     val status: SpendingStatus = SpendingStatus.CONNECTING,
     val spark: SparkUi? = null,
+    /** Spark's connection, null in a build without Spark. */
+    val sparkHealth: HealthState? = null,
     /** Spark failed to start or the device is offline, so it can be retried, also while an exit keeps it listed. */
     val isSparkUnreachable: Boolean = false,
     /** The whole spending balance, shown while channels hold part of it. */

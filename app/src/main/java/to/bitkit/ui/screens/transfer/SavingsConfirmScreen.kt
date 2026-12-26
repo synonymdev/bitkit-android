@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -77,20 +78,21 @@ fun SavingsConfirmScreen(
     val sparkSats = sparkState.spendingSats
 
     val isSparkTooSmall by transfer.isSparkWithdrawTooSmall.collectAsStateWithLifecycle()
-    // A Spark balance too small to move is left out, so the channels still move.
     val pricesSpark = sparkSats > 0uL
-    val withdrawsSpark = pricesSpark && !isSparkTooSmall
-    val isOnlySparkTooSmall = pricesSpark && isSparkTooSmall && openChannels.isEmpty()
 
     val sparkFeeSats by transfer.sparkWithdrawFeeSats.collectAsStateWithLifecycle()
     val isSparkFeePricing by transfer.isSparkFeePricing.collectAsStateWithLifecycle()
     val isSparkFeeFailed by transfer.isSparkFeeFailed.collectAsStateWithLifecycle()
 
-    // Until Spark is priced its balance can't move, but the channels still can, so the transfer drops to them alone.
-    val isSparkQuoteFailed = withdrawsSpark && isSparkFeeFailed && !isSparkFeePricing && openChannels.isNotEmpty()
-
-    val channelsAmount = openChannels.sumOf { it.amountOnClose }
-    val sparkAmount = sparkSatsToMove(sparkSats, sparkFeeSats, isSparkTooSmall, hasChannels = openChannels.isNotEmpty())
+    val uiState = savingsConfirmUiState(
+        channelsAmount = openChannels.sumOf { it.amountOnClose },
+        hasChannels = openChannels.isNotEmpty(),
+        sparkSats = sparkSats,
+        sparkFeeSats = sparkFeeSats,
+        isSparkTooSmall = isSparkTooSmall,
+        isPricing = isSparkFeePricing,
+        hasQuoteFailed = isSparkFeeFailed,
+    )
 
     // Pull the latest node balances so a just-received payment is reflected in the amounts below.
     LaunchedEffect(Unit) {
@@ -103,17 +105,7 @@ fun SavingsConfirmScreen(
 
     Box {
         SavingsConfirmContent(
-            channelsAmount = channelsAmount,
-            sparkAmount = sparkAmount,
-            sparkFeeSats = sparkFeeSats.takeIf { withdrawsSpark },
-            // Spark's part moves only at the fee shown, so nothing is confirmed before it is priced.
-            isSparkFeePricing = sparkAmount > 0uL && isSparkFeePricing,
-            isSparkUnpriced = sparkAmount > 0uL && sparkFeeSats == null || isOnlySparkTooSmall,
-            isSparkQuoteFailed = isSparkQuoteFailed,
-            isSparkStaying = pricesSpark && sparkAmount == 0uL && openChannels.isNotEmpty(),
-            isSparkPending = withdrawsSpark && !isSparkQuoteFailed,
-            isNothingToMove = openChannels.isEmpty() && !withdrawsSpark,
-            isSparkTooSmall = isOnlySparkTooSmall,
+            uiState = uiState,
             onBackClick = onBackClick,
             onAmountClick = { currency.switchUnit() },
             onSparkFeeRetry = { transfer.loadSparkWithdrawFee(sparkSats) },
@@ -136,33 +128,65 @@ fun SavingsConfirmScreen(
     }
 }
 
-/** Spark's part of the transfer: none while its fee is not priced and channels can move without it. */
-internal fun sparkSatsToMove(
+/** One moment of the confirm screen, kept as it was once its swipe is accepted. */
+@Immutable
+internal data class SavingsConfirmUiState(
+    val channelsAmount: ULong = 0uL,
+    /** Spark's part of the transfer: none while its fee is not priced and channels can move without it. */
+    val sparkAmount: ULong = 0uL,
+    val sparkFeeSats: ULong? = null,
+    /** Spark's part moves only at the fee shown, so a transfer that includes it waits for the price. */
+    val isSparkFeePricing: Boolean = false,
+    val isSparkUnpriced: Boolean = false,
+    val isSparkQuoteFailed: Boolean = false,
+    val isSparkStaying: Boolean = false,
+    val isSparkPending: Boolean = false,
+    val isNothingToMove: Boolean = false,
+    val isSparkTooSmall: Boolean = false,
+)
+
+internal fun savingsConfirmUiState(
+    channelsAmount: ULong,
+    hasChannels: Boolean,
     sparkSats: ULong,
     sparkFeeSats: ULong?,
     isSparkTooSmall: Boolean,
-    hasChannels: Boolean,
-): ULong = if (isSparkTooSmall || sparkFeeSats == null && hasChannels) 0uL else sparkSats
+    isPricing: Boolean,
+    hasQuoteFailed: Boolean,
+): SavingsConfirmUiState {
+    // A Spark balance too small to move is left out, so the channels still move.
+    val withdrawsSpark = sparkSats > 0uL && !isSparkTooSmall
+    // Until Spark is priced its balance can't move, but the channels still can, so the transfer drops to them alone.
+    val sparkAmount = if (withdrawsSpark && (sparkFeeSats != null || !hasChannels)) sparkSats else 0uL
+    val isSparkQuoteFailed = withdrawsSpark && hasQuoteFailed && !isPricing && hasChannels
+    val isOnlySparkTooSmall = sparkSats > 0uL && isSparkTooSmall && !hasChannels
+    return SavingsConfirmUiState(
+        channelsAmount = channelsAmount,
+        sparkAmount = sparkAmount,
+        sparkFeeSats = sparkFeeSats.takeIf { withdrawsSpark },
+        isSparkFeePricing = sparkAmount > 0uL && isPricing,
+        isSparkUnpriced = sparkAmount > 0uL && sparkFeeSats == null || isOnlySparkTooSmall,
+        isSparkQuoteFailed = isSparkQuoteFailed,
+        isSparkStaying = sparkSats > 0uL && sparkAmount == 0uL && hasChannels,
+        isSparkPending = withdrawsSpark && !isSparkQuoteFailed,
+        isNothingToMove = !hasChannels && !withdrawsSpark,
+        isSparkTooSmall = isOnlySparkTooSmall,
+    )
+}
 
 @Composable
 internal fun SavingsConfirmContent(
-    channelsAmount: ULong,
-    sparkAmount: ULong,
-    sparkFeeSats: ULong?,
-    isSparkFeePricing: Boolean,
-    isSparkUnpriced: Boolean,
-    isSparkQuoteFailed: Boolean = false,
-    isSparkStaying: Boolean = false,
-    isSparkPending: Boolean = false,
-    isNothingToMove: Boolean = false,
-    isSparkTooSmall: Boolean,
+    uiState: SavingsConfirmUiState,
     onBackClick: () -> Unit = {},
     onAmountClick: () -> Unit = {},
     onSparkFeeRetry: () -> Unit = {},
     onSwipeConfirm: (shownSparkSats: ULong, shownFeeSats: ULong?) -> Boolean = { _, _ -> true },
 ) {
     val scope = rememberCoroutineScope()
-    val headlineAmount = channelsAmount.safe() + sparkAmount.safe()
+    // What was shown when the swipe was accepted, so a quote that lands before progress opens changes nothing.
+    var acceptedState by remember { mutableStateOf<SavingsConfirmUiState?>(null) }
+    val shownState = acceptedState ?: uiState
+    val headlineAmount = shownState.channelsAmount.safe() + shownState.sparkAmount.safe()
     ScreenColumn {
         AppTopBar(
             titleText = stringResource(R.string.lightning__transfer__nav_title),
@@ -196,7 +220,7 @@ internal fun SavingsConfirmContent(
                     VerticalSpacer(16.dp)
                     MoneyDisplay(sats = headlineAmount.toLong(), onClick = onAmountClick)
 
-                    if (sparkFeeSats != null || isSparkFeePricing) {
+                    if (shownState.sparkFeeSats != null || shownState.isSparkFeePricing) {
                         VerticalSpacer(16.dp)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -204,15 +228,15 @@ internal fun SavingsConfirmContent(
                         ) {
                             FeeInfo(
                                 label = stringResource(R.string.lightning__savings_confirm__spark_fee),
-                                amount = (sparkFeeSats ?: 0uL).toLong(),
-                                isLoading = isSparkFeePricing,
+                                amount = (shownState.sparkFeeSats ?: 0uL).toLong(),
+                                isLoading = shownState.isSparkFeePricing,
                             )
                         }
                     }
 
-                    if (isSparkUnpriced && !isSparkFeePricing) {
+                    if (shownState.isSparkUnpriced && !shownState.isSparkFeePricing) {
                         VerticalSpacer(16.dp)
-                        if (isSparkTooSmall) {
+                        if (shownState.isSparkTooSmall) {
                             BodyM(
                                 text = stringResource(R.string.lightning__savings_confirm__amount_too_low),
                                 color = Colors.Red,
@@ -222,16 +246,16 @@ internal fun SavingsConfirmContent(
                         }
                     }
 
-                    if (isSparkQuoteFailed) {
+                    if (shownState.isSparkQuoteFailed) {
                         VerticalSpacer(16.dp)
                         SparkFeeError(onRetry = onSparkFeeRetry)
                     }
 
-                    if (isSparkStaying) {
+                    if (shownState.isSparkStaying) {
                         VerticalSpacer(16.dp)
                         BodyM(
                             text = stringResource(
-                                if (isSparkPending) {
+                                if (shownState.isSparkPending) {
                                     R.string.lightning__savings_confirm__spark_pending
                                 } else {
                                     R.string.lightning__savings_spark_failed
@@ -246,25 +270,25 @@ internal fun SavingsConfirmContent(
                 }
             }
 
-            var isLoading by remember { mutableStateOf(false) }
+            val isLoading = acceptedState != null
             // Read at swipe time, as the swipe's gesture keeps the lambda from the composition it started in.
-            val shownSpark by rememberUpdatedState(sparkAmount to sparkFeeSats)
+            val swipedState by rememberUpdatedState(shownState)
             val commitSwipe by rememberUpdatedState(onSwipeConfirm)
             // A swipe under way when Spark joins or leaves the transfer starts over, so it approves what is shown.
-            key(sparkAmount > 0uL) {
+            key(shownState.sparkAmount > 0uL) {
                 SwipeToConfirm(
                     text = stringResource(R.string.lightning__transfer__swipe),
-                    loading = isLoading || isSparkFeePricing,
-                    enabled = !isSparkUnpriced && !isNothingToMove,
+                    loading = isLoading || shownState.isSparkFeePricing,
+                    enabled = !shownState.isSparkUnpriced && !shownState.isNothingToMove,
                     confirmed = isLoading,
                     color = Colors.Brand,
                     onConfirm = {
-                        val (shownSparkSats, shownFeeSats) = shownSpark
+                        val accepted = swipedState
                         scope.launch {
-                            isLoading = true
+                            acceptedState = accepted
                             delay(300)
                             // Spark changed since the swipe began: reset the swipe so the new fee is approved first.
-                            if (!commitSwipe(shownSparkSats, shownFeeSats)) isLoading = false
+                            if (!commitSwipe(accepted.sparkAmount, accepted.sparkFeeSats)) acceptedState = null
                         }
                     }
                 )
@@ -302,12 +326,11 @@ private fun SparkFeeError(onRetry: () -> Unit) {
 private fun SavingsConfirmScreenPreview() {
     AppThemeSurface {
         SavingsConfirmContent(
-            channelsAmount = 50_123u,
-            sparkAmount = 12_000u,
-            sparkFeeSats = 1_470u,
-            isSparkFeePricing = false,
-            isSparkUnpriced = false,
-            isSparkTooSmall = false,
+            uiState = SavingsConfirmUiState(
+                channelsAmount = 50_123u,
+                sparkAmount = 12_000u,
+                sparkFeeSats = 1_470u,
+            ),
         )
     }
 }

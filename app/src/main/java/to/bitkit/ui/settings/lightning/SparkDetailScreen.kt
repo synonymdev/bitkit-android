@@ -171,13 +171,15 @@ private fun Content(
 }
 
 @Composable
-private fun SparkStatusRow(status: HealthState, exitStep: ExitStep?) {
+private fun SparkStatusRow(status: HealthState?, exitStep: ExitStep?) {
     val (text, color, background) = when {
         exitStep == ExitStep.FUNDING -> Triple(R.string.settings__status__exit__funding, Colors.Yellow, Colors.Yellow16)
         exitStep == ExitStep.RUNNING -> Triple(R.string.settings__status__spark__exit, Colors.Yellow, Colors.Yellow16)
         status == HealthState.READY -> Triple(R.string.lightning__order_state__open, Colors.Green, Colors.Green16)
         status == HealthState.PENDING ->
             Triple(R.string.settings__status__spark__pending, Colors.Yellow, Colors.Yellow16)
+        status == null ->
+            Triple(R.string.wallet__payment_request_status_unavailable, Colors.White64, Colors.White16)
         else -> Triple(R.string.settings__status__spark__error, Colors.Red, Colors.Red16)
     }
     Row(

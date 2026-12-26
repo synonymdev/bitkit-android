@@ -1,5 +1,6 @@
 package to.bitkit.ui.settings.lightning
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -10,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.models.HealthState
 import to.bitkit.repositories.SparkDeposit
 import to.bitkit.ui.components.SparkBalanceBar
 import to.bitkit.ui.theme.AppThemeSurface
@@ -80,6 +82,24 @@ class SparkDetailScreenTest {
         setBar(isReceiving = false)
 
         composeRule.onNodeWithText("no limit").assertDoesNotExist()
+    }
+
+    @Test
+    fun `an unread spark shows its state instead of a balance`() {
+        val health = mutableStateOf<HealthState?>(null)
+        composeRule.setContent {
+            AppThemeSurface {
+                SparkItem(spark = SparkUi(balanceSats = null), health = health.value, onClick = {})
+            }
+        }
+        // A build without Spark, which an earlier exit's addresses keep listed
+        composeRule.onNodeWithText("Unavailable").assertExists()
+
+        health.value = HealthState.ERROR
+        composeRule.onNodeWithText("Offline...").assertExists()
+
+        health.value = HealthState.PENDING
+        composeRule.onNodeWithText("Connecting...").assertExists()
     }
 
     private fun setDeposit(depositUi: SparkDepositUi, onOpenTx: (String) -> Unit = {}) {

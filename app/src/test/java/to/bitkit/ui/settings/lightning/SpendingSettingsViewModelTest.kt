@@ -181,6 +181,12 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
 
         assertEquals(0uL, sut.uiState.value.spark?.balanceSats)
         assertFalse(sut.uiState.value.isSparkUnreachable)
+
+        sparkState.value = SparkState(isSupported = false)
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.sparkHealth, "a build without spark connects or is offline")
+        assertFalse(sut.uiState.value.isSparkUnreachable, "offered a retry that cannot help")
     }
 
     private fun createViewModel() = SpendingSettingsViewModel(

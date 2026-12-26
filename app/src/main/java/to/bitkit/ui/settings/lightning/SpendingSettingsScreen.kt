@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import to.bitkit.R
+import to.bitkit.models.HealthState
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
@@ -117,7 +118,7 @@ private fun Content(
                 ) {
                     uiState.spendingSats?.let { SpendingBalance(sats = it) }
                     uiState.spark?.let {
-                        SparkItem(spark = it, isUnreachable = uiState.isSparkUnreachable, onClick = onClickSpark)
+                        SparkItem(spark = it, health = uiState.sparkHealth, onClick = onClickSpark)
                     }
                     when (uiState.status) {
                         SpendingStatus.CONNECTING -> Box(
@@ -208,9 +209,9 @@ private fun SparkUnreachable() {
 }
 
 @Composable
-private fun SparkItem(
+internal fun SparkItem(
     spark: SparkUi,
-    isUnreachable: Boolean,
+    health: HealthState?,
     onClick: () -> Unit,
 ) {
     Column(
@@ -243,7 +244,14 @@ private fun SparkItem(
                 isReceiving = spark.isReceiving,
             )
 
-            isUnreachable -> BodyM(text = stringResource(R.string.settings__status__spark__error), color = Colors.Red)
+            health == null -> BodyM(
+                text = stringResource(R.string.wallet__payment_request_status_unavailable),
+                color = Colors.White64,
+            )
+
+            health == HealthState.ERROR ->
+                BodyM(text = stringResource(R.string.settings__status__spark__error), color = Colors.Red)
+
             else -> BodyM(text = stringResource(R.string.settings__status__spark__pending), color = Colors.Yellow)
         }
         VerticalSpacer(16.dp)

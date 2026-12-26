@@ -20,6 +20,7 @@ import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.settings.appStatus.ExitStep
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class SparkDetailViewModelTest : BaseUnitTest() {
     private val healthState = MutableStateFlow(AppHealthState())
@@ -111,13 +112,13 @@ class SparkDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `status is offline while spark's health is unknown`() = test {
+    fun `status is neither offline nor connecting in a build without spark`() = test {
         whenever(sparkRepo.depositAddress()).thenReturn(Result.success("bcrt1qaddress"))
         healthState.value = AppHealthState(spark = null)
 
         val sut = createSut()
 
-        assertEquals(HealthState.ERROR, sut.uiState.value.status)
+        assertNull(sut.uiState.value.status)
     }
 
     @Test
