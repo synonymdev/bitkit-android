@@ -850,6 +850,7 @@ class QuickPayRepo @Inject constructor(
             kind = kind,
             invoicePaymentHash = record.invoicePaymentHash,
             sessionNotified = sessionNotified,
+            requestId = op?.requestId,
         )
     }
 
@@ -1217,6 +1218,8 @@ data class QuickPayCompletionOutcome(
     val kind: QuickPayCompletionKind = QuickPayCompletionKind.NONE,
     val invoicePaymentHash: String? = null,
     val sessionNotified: Boolean = false,
+    /** The request that the payment belongs to, if it's known here. */
+    val requestId: String? = null,
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE
 

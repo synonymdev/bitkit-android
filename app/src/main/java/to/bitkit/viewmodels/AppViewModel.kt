@@ -3444,11 +3444,11 @@ class AppViewModel @Inject constructor(
         return activePaykitSwapRoute?.holdPaymentHash ?: decodedInvoice?.paymentHash?.toHex()
     }
 
-    /** Whether Send shows another payment than [paymentId], known as its own by the request [quickPay]. */
-    private fun isOfAnotherSend(paymentId: String, quickPay: QuickPayRequest? = null): Boolean {
+    /** Whether Send shows another payment than [paymentId], made by QuickPay for the request [quickPayId] if set. */
+    private fun isOfAnotherSend(paymentId: String, quickPayId: String? = null): Boolean {
         if (_currentSheet.value !is Sheet.Send) return false
         val shown = _sendUiState.value.lightningPaymentHash()
-            ?: return quickPay == null || quickPay.id != _quickPayData.value?.id
+            ?: return quickPayId == null || quickPayId != _quickPayData.value?.id
         return !shown.equals(paymentId, ignoreCase = true)
     }
 
@@ -3547,7 +3547,6 @@ class AppViewModel @Inject constructor(
             paykitPaymentProofRepo.completeLightningPayment(paymentHash, event.paymentPreimage)
             refreshIncomingPaykitPaymentRequests()
         }
-        val quickPayRequest = _quickPayData.value
         val quickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,
@@ -3558,7 +3557,7 @@ class AppViewModel @Inject constructor(
         // An automatic Allowance payment settles headlessly; the allowance repo posts its notice and contact tag.
         if (isAutomaticAllowancePayment(paymentHash)) return
         if (!pendingPaymentRepo.isPending(paymentHash)) {
-            notifyPaymentSentOnLightning(event, quickPayRequest.takeIf { quickPay.sessionNotified })
+            notifyPaymentSentOnLightning(event, quickPay.requestId)
             return
         }
         // Send may show another payment by now, so only this one's contact counts.
@@ -3768,7 +3767,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun notifyPaymentSentOnLightning(
         event: Event.PaymentSuccessful,
-        quickPay: QuickPayRequest?,
+        quickPayId: String?,
     ): Result<Activity> {
         val paymentHash = event.paymentHash
         // TODO Temporary solution while LDK node doesn't return the sent value in the event
@@ -3778,7 +3777,7 @@ class AppViewModel @Inject constructor(
             txType = PaymentType.SENT,
             retry = true
         ).onSuccess { activity ->
-            val isReplaced = isOfAnotherSend(paymentHash, quickPay)
+            val isReplaced = isOfAnotherSend(paymentHash, quickPayId)
             onSendSuccess(
                 NewTransactionSheetDetails(
                     type = NewTransactionSheetType.LIGHTNING,
@@ -6229,7 +6228,6 @@ class AppViewModel @Inject constructor(
             clearCancelledContactContext(contactPaymentContext)
             return@withContext
         }
-        resetQuickPay()
 
         val fromMainScanner = isMainScanner
         if (
@@ -9651,7 +9649,6 @@ class AppViewModel @Inject constructor(
         val sheet = currentSheet.value
         if (sheet != null && sheet === begunSendSheet) return true
         if (!resetSendState(hardwareWalletId = hardwareWalletId)) return false
-        resetQuickPay()
         begunSendSheet = sheet
         return true
     }
@@ -10149,6 +10146,7 @@ class AppViewModel @Inject constructor(
         paykitReviewedAmount = null
         paykitAmountConversion = PaykitAmountConversion()
         paykitPaymentTerms = null
+        resetQuickPay()
         _sendUiState.update {
             SendUiState(
                 session = sendSession,
