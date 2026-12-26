@@ -74,6 +74,9 @@ class UsdtRepo @Inject constructor(
     private var nextRefresh = 0L
     private var rateLimitedUntil = 0L
 
+    /** When the last payment was sent here, in seconds by this phone's clock. A block can be dated by another one. */
+    private var lastSentAt = 0L
+
     /**
      * Before the first complete history sync, a confirmed receipt counts as new only if its block
      * time is after this point (first refresh of a wallet, or the start of a restore). Older entries
@@ -139,7 +142,7 @@ class UsdtRepo @Inject constructor(
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
                     // With those from before the refresh, as the block that just confirmed one can be dated after now.
-                    if (history && !isSendPresented && !(saved + _state.value.transfers).hasJustSent()) {
+                    if (history && !isSendPresented && !hasJustSent(saved + _state.value.transfers)) {
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
@@ -171,11 +174,13 @@ class UsdtRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment was made in the last minute. The history sync can take longer than 20 seconds, and until it
-     * ends the payment can't be looked up and gets no proof, also once it is confirmed.
+     * Whether a payment was made in the last minute, also one in [transfers] from before the app started. The history
+     * sync can take longer than 20 seconds, and until it ends the payment can't be looked up and gets no proof, also
+     * once it is confirmed.
      */
-    private fun List<UsdtTransfer>.hasJustSent() = any {
-        !it.isIncoming && clock.now().epochSeconds - it.timestamp.toLong() in 0L until 60L
+    private fun hasJustSent(transfers: List<UsdtTransfer>): Boolean {
+        val sentAt = transfers.filterNot { it.isIncoming }.map { it.timestamp.toLong() } + lastSentAt
+        return sentAt.any { clock.now().epochSeconds - it in 0L until 60L }
     }
 
     private fun List<UsdtTransfer>.receiptIds() =
@@ -343,6 +348,7 @@ class UsdtRepo @Inject constructor(
                 restoreReceiptsSince = null
                 nextRefresh = 0L
                 rateLimitedUntil = 0L
+                lastSentAt = 0L
             }
         }
     }
@@ -390,6 +396,7 @@ class UsdtRepo @Inject constructor(
         runSuspendCatching {
             beforeSend()
             quote.requireValidForSubmission(clock.now())
+            lastSentAt = clock.now().epochSeconds
             send(quote, submissionDeadline).also { transfer ->
                 _state.update {
                     it.copy(
@@ -412,6 +419,7 @@ class UsdtRepo @Inject constructor(
         beforeSend: () -> Unit = {},
     ) = paymentOperation {
         beforeSend()
+        lastSentAt = clock.now().epochSeconds
         runSuspendCatching {
             this.send(quoteId, submissionDeadline).also { transfer ->
                 _state.update {
