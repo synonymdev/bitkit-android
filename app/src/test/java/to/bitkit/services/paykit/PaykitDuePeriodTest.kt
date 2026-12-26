@@ -55,6 +55,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.time.TimeSource
 
 /** What reading the feed pays by itself, and does with a subscription period that is due, on the wallet's own parts. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -331,6 +332,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         storeBackupStore = mock(),
         settingsStore = settingsStore,
         accountLoss = PaykitAccountLoss(mock(), testDispatcher),
+        timeSource = TimeSource.Monotonic,
         ioDispatcher = testDispatcher,
     )
 

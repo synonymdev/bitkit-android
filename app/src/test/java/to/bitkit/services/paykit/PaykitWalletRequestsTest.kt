@@ -138,6 +138,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletRequestsTest {
@@ -705,6 +706,7 @@ class PaykitWalletRequestsTest {
         whenever(service.warnedPayments()).thenReturn(emptyList())
         val pubkyRepo = mock<PubkyRepo> {
             on { publicKey } doReturn MutableStateFlow(null)
+            on { awaitsSession } doReturn MutableStateFlow(false)
             on { contactsLoadVersion } doReturn MutableStateFlow(0L)
             on { contacts } doReturn MutableStateFlow(emptyList())
             on { namedContacts } doReturn MutableStateFlow(emptyList())
@@ -2961,6 +2963,7 @@ class PaykitWalletRequestsTest {
         storeBackupStore = mock(),
         settingsStore = mock(),
         accountLoss = PaykitAccountLoss(mock(), ioDispatcher),
+        timeSource = TimeSource.Monotonic,
         ioDispatcher = ioDispatcher,
     )
 

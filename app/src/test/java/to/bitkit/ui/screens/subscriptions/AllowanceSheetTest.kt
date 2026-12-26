@@ -355,6 +355,27 @@ class AllowanceSheetTest {
         verifyBlocking(targetsRepo) { loadContactsIfNeeded() }
     }
 
+    @Test
+    fun `a new allowance asks for a contact only once the contacts were read and there is none`() {
+        val none = PaykitPaymentRequestTargets(emptyList(), PaykitPaymentRequestTargetsStatus.Loading)
+        val targets = MutableStateFlow(none)
+        whenever(targetsRepo.targets).thenReturn(targets)
+        show(AllowanceRoute.Set(emptyList()))
+        val failed = string(R.string.wallet__payment_request_recipient_failed)
+        val noContacts = string(R.string.subscriptions__allowance_no_contacts)
+        composeRule.onNodeWithTag("AllowanceContactsLoading").assertExists()
+        composeRule.onNodeWithText(noContacts).assertDoesNotExist()
+
+        targets.value = none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
+        composeRule.onNodeWithText(failed).assertExists()
+        composeRule.onNodeWithTag("AllowanceContactsLoading").assertDoesNotExist()
+        composeRule.onNodeWithText(noContacts).assertDoesNotExist()
+
+        targets.value = none.copy(status = PaykitPaymentRequestTargetsStatus.Loaded)
+        composeRule.onNodeWithText(noContacts).assertExists()
+        composeRule.onNodeWithText(failed).assertDoesNotExist()
+    }
+
     private fun stubLeo() {
         val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))

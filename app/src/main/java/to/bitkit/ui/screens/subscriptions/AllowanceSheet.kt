@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +44,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.first
 import to.bitkit.R
 import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
@@ -56,6 +58,7 @@ import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.MoneyCaptionB
 import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.PrimaryButton
@@ -161,6 +164,7 @@ fun AllowanceSheet(
                 LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
                 AllowanceSetFlow(
                     contacts = uiState.contacts,
+                    contactsStatus = uiState.contactsStatus,
                     contactKey = contactKey,
                     isWorking = isWorking,
                     onContactChange = { contactKey = it },
@@ -213,6 +217,7 @@ fun AllowanceSheet(
 @Composable
 private fun AllowanceSetFlow(
     contacts: ImmutableList<PubkyProfile>,
+    contactsStatus: PaykitPaymentRequestTargetsStatus,
     contactKey: String?,
     isWorking: Boolean,
     onContactChange: (String?) -> Unit,
@@ -223,6 +228,7 @@ private fun AllowanceSetFlow(
     if (contact == null) {
         AllowanceContactContent(
             contacts = contacts,
+            status = contactsStatus,
             onClickContact = { onContactChange(it.publicKey) },
             modifier = Modifier.sheetHeight()
         )
@@ -243,15 +249,35 @@ private fun AllowanceSetFlow(
 @Composable
 private fun AllowanceContactContent(
     contacts: ImmutableList<PubkyProfile>,
+    status: PaykitPaymentRequestTargetsStatus,
     onClickContact: (PubkyProfile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AllowanceSheetColumn(modifier = modifier) {
         SheetTopBar(titleText = stringResource(R.string.subscriptions__allowance_choose_contact))
-        if (contacts.isEmpty()) {
+        if (contacts.isEmpty() && status == PaykitPaymentRequestTargetsStatus.Loading) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                GradientCircularProgressIndicator(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("AllowanceContactsLoading")
+                )
+            }
+        } else if (contacts.isEmpty()) {
             VerticalSpacer(16.dp)
             BodyM(
-                text = stringResource(R.string.subscriptions__allowance_no_contacts),
+                text = stringResource(
+                    if (status == PaykitPaymentRequestTargetsStatus.Failed) {
+                        R.string.wallet__payment_request_recipient_failed
+                    } else {
+                        R.string.subscriptions__allowance_no_contacts
+                    }
+                ),
                 color = Colors.White64,
             )
             FillHeight()
@@ -582,6 +608,7 @@ private fun Preview() {
                         imageUrl = null,
                     ),
                 ),
+                status = PaykitPaymentRequestTargetsStatus.Loaded,
                 onClickContact = {},
                 modifier = Modifier.sheetHeight()
             )
@@ -596,6 +623,7 @@ private fun Preview2() {
         BottomSheetPreview {
             AllowanceContactContent(
                 contacts = persistentListOf(),
+                status = PaykitPaymentRequestTargetsStatus.Loaded,
                 onClickContact = {},
                 modifier = Modifier.sheetHeight()
             )

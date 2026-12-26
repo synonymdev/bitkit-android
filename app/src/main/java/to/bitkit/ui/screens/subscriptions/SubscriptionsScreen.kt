@@ -154,6 +154,7 @@ fun SubscriptionsScreen(
     val contactList = contacts.toImmutableList()
     val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
     val pausedCard = walletPausedCard()
+    val unreached = walletUnreached()
 
     AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
         SubscriptionsContent(
@@ -165,6 +166,7 @@ fun SubscriptionsScreen(
             showAllowances = showAllowances,
             pendingPaymentRequestCount = pendingPaymentRequestCount,
             walletPausedCard = pausedCard,
+            walletUnreached = unreached,
             onSubscription = { subscription ->
                 if (subscription.isPayer && subscription.isProposalVisible(now)) {
                     onReview(subscription.id)
@@ -183,6 +185,7 @@ fun SubscriptionsScreen(
                         onAllowance(route)
                     },
                     walletPausedCard = pausedCard,
+                    walletUnreached = unreached,
                     viewModel = allowancesViewModel,
                 )
             },
@@ -202,6 +205,7 @@ internal fun SubscriptionsContent(
     showAllowances: Boolean = true,
     pendingPaymentRequestCount: Int = 0,
     walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
@@ -240,6 +244,7 @@ internal fun SubscriptionsContent(
                     testTag = "SubscriptionsLoading",
                     topPadding = headerHeight + 32.dp,
                     walletPausedCard = walletPausedCard,
+                    walletUnreached = walletUnreached,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (!hasVisibleSubscriptions) {

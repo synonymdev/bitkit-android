@@ -96,9 +96,11 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         onBlocking { warnedPayments() } doReturn emptyList()
     }
     private val publicKey = MutableStateFlow<String?>("pubkyowner")
+    private val awaitsSession = MutableStateFlow(false)
     private val contactsLoadVersion = MutableStateFlow(0L)
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn publicKey
+        on { awaitsSession } doReturn awaitsSession
         on { contactsLoadVersion } doReturn contactsLoadVersion
         on { namedContacts } doReturn MutableStateFlow(emptyList())
         on { legacyPayments() } doReturn emptyMap()
@@ -771,6 +773,21 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an identity that waits for its session may have contacts to ask`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        publicKey.value = null
+        awaitsSession.value = true
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertFalse(sut.hasNoContacts.value)
+
+        awaitsSession.value = false
+        advanceUntilIdle()
+        assertTrue(sut.hasNoContacts.value)
+    }
+
+    @Test
     fun `loads a subscription's due and paid periods beside requests, and sent subscriptions elsewhere`() = test {
         val paid = BillingPeriod(0uL, 10uL)
         val due = BillingPeriod(10uL, 20uL)
@@ -837,6 +854,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     }
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn MutableStateFlow(null)
+        on { awaitsSession } doReturn MutableStateFlow(false)
         on { contactsLoadVersion } doReturn MutableStateFlow(0L)
         on { namedContacts } doReturn MutableStateFlow(emptyList())
         on { legacyPayments() } doReturn emptyMap()

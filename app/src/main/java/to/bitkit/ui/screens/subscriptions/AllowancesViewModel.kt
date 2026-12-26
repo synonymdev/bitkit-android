@@ -36,12 +36,14 @@ import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.models.USD
 import to.bitkit.models.USD_SYMBOL
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
@@ -131,13 +133,16 @@ class AllowancesViewModel @Inject constructor(
     }
 
     // Who can be asked is checked over the network, which the Allowances never wait for.
-    private val contactChoices: Flow<ImmutableList<PubkyProfile>> = combine(
+    private val contactChoices: Flow<ContactChoices> = combine(
         pubkyRepo.contacts,
-        targetsRepo.targets.map { it.targets }.onStart { emit(emptyList()) },
-    ) { contacts, targets ->
-        targets.mapNotNull { target ->
+        targetsRepo.targets.onStart {
+            emit(PaykitPaymentRequestTargets(emptyList(), PaykitPaymentRequestTargetsStatus.Loading))
+        },
+    ) { contacts, (targets, status) ->
+        val choices = targets.mapNotNull { target ->
             contacts.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, target.publicKey) }
-        }.map { it.withNameFallback() }.toImmutableList()
+        }
+        ContactChoices(choices.map { it.withNameFallback() }.toImmutableList(), status)
     }
 
     // A fresh subscriber starts from the unloaded state, so a sheet never renders a stale entry list.
@@ -150,12 +155,13 @@ class AllowancesViewModel @Inject constructor(
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
             if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
-    ) { allowances, contacts, progress, authorization, pause ->
+    ) { allowances, choices, progress, authorization, pause ->
         val listed = allowances ?: persistentListOf()
         AllowancesUiState(
             isLoaded = allowances != null,
             allowances = listed,
-            contacts = contacts,
+            contacts = choices.contacts,
+            contactsStatus = choices.status,
             underWay = progress.underWay,
             isResuming = Subject.PausedAllowances in progress.underWay,
             isResumingLong = progress.isResumingLong,
@@ -442,6 +448,11 @@ class AllowancesViewModel @Inject constructor(
     private fun usdValue(sats: ULong): BigDecimal? =
         currencyRepo.convertSatsToFiat(sats.toDisplaySats(), USD).getOrNull()?.value
 
+    private class ContactChoices(
+        val contacts: ImmutableList<PubkyProfile>,
+        val status: PaykitPaymentRequestTargetsStatus,
+    )
+
     private class Progress(
         val underWay: ImmutableMap<Subject, Action>,
         val isResumingLong: Boolean,
@@ -454,6 +465,8 @@ data class AllowancesUiState(
     val isLoaded: Boolean = false,
     val allowances: ImmutableList<AllowanceUi> = persistentListOf(),
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
+    /** Whether [contacts] were read, so that none of them means there is none. */
+    val contactsStatus: PaykitPaymentRequestTargetsStatus = PaykitPaymentRequestTargetsStatus.Loading,
     /** The answers and changes that aren't over yet, by what each is about. */
     val underWay: ImmutableMap<Subject, Action> = persistentMapOf(),
     /** Automatic payments are being resumed, which can't be asked for again meanwhile. */

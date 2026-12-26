@@ -74,6 +74,7 @@ import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.subscriptions.ListLoading
 import to.bitkit.ui.screens.subscriptions.walletPausedCard
+import to.bitkit.ui.screens.subscriptions.walletUnreached
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -200,6 +201,7 @@ fun PaymentRequestsScreen(
         showsNavigationBar = showsNavigationBar,
         topPadding = topPadding,
         walletPausedCard = walletPausedCard(),
+        walletUnreached = walletUnreached(),
     )
 }
 
@@ -216,6 +218,7 @@ internal fun PaymentRequestsContent(
     showsNavigationBar: Boolean = true,
     topPadding: Dp = 0.dp,
     walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
 ) {
     val items = uiState.listed
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
@@ -241,6 +244,7 @@ internal fun PaymentRequestsContent(
                     testTag = "PaymentRequestsLoading",
                     topPadding = topPadding + 24.dp,
                     walletPausedCard = walletPausedCard,
+                    walletUnreached = walletUnreached,
                     modifier = Modifier.weight(1f)
                 )
 

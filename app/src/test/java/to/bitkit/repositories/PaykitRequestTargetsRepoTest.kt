@@ -31,6 +31,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.PubkyFileNotFoundError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import java.util.Base64
@@ -71,6 +72,12 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     private val pubkyService = mock<PubkyService>()
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
+    private val startsInProgress = MutableStateFlow(0)
+    private val mayOpenLater = MutableStateFlow(false)
+    private val walletService = mock<PaykitWalletService> {
+        on { startsInProgress } doReturn startsInProgress
+        on { mayOpenLater } doReturn mayOpenLater
+    }
 
     @Before
     fun setUp() {
@@ -91,6 +98,7 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         pubkyService = pubkyService,
         pubkyStore = pubkyStore,
         settingsStore = settingsStore,
+        walletService = walletService,
         ioDispatcher = testDispatcher,
         arePaymentsAvailable = arePaymentsAvailable,
     )
@@ -224,6 +232,27 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
 
         publicKey.update { null }
         assertEquals(failed, settled(createSut()))
+    }
+
+    @Test
+    fun `contacts are still loading while the wallet opens for the first time, not while it tries again`() = test {
+        val failed = NONE.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
+        val loading = NONE.copy(status = PaykitPaymentRequestTargetsStatus.Loading)
+        loadVersion.update { 0L }
+        startsInProgress.update { 1 }
+        val sut = createSut()
+        assertEquals(loading, sut.targets.first())
+        // As at a start of the app, before the identity's session is there.
+        publicKey.update { null }
+        assertEquals(loading, sut.targets.first())
+        publicKey.update { "pubky$ANNA" }
+
+        mayOpenLater.update { true }
+        startsInProgress.update { 0 }
+        assertEquals(failed, sut.targets.first())
+
+        startsInProgress.update { 1 }
+        assertEquals(failed, sut.targets.first(), "Tries again")
     }
 
     @Test

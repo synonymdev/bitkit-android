@@ -8,14 +8,19 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.theme.AppThemeSurface
@@ -113,6 +118,61 @@ class SubscriptionsOverviewTest {
         uiState = SubscriptionsUiState(hasLoaded = true)
         composeRule.onNodeWithText(empty).assertExists()
         composeRule.onNodeWithTag("SubscriptionsLoading").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the overview says when the wallet couldn't open, and goes on by itself once it is open`() {
+        val mayOpen = MutableStateFlow(false)
+        val open = MutableStateFlow(0L)
+        val wallet = mock<PaykitWalletService> {
+            on { mayOpenLater } doReturn mayOpen
+            on { openToken } doReturn open
+            on { startsInProgress } doReturn MutableStateFlow(1)
+        }
+        val pubky = mock<PubkyRepo> {
+            on { awaitsSession } doReturn MutableStateFlow(false)
+            on { isRestoringSession } doReturn MutableStateFlow(false)
+        }
+        val viewModel = WalletUnreachedViewModel(wallet, pubky)
+        var uiState by mutableStateOf(SubscriptionsUiState())
+        composeRule.setContent {
+            AppThemeSurface {
+                SubscriptionsContent(
+                    uiState = uiState,
+                    contacts = persistentListOf(),
+                    now = Instant.parse("2027-01-15T08:00:00Z"),
+                    onBack = {},
+                    onSubscription = {},
+                    onCreateSubscription = {},
+                    walletUnreached = walletUnreached(viewModel),
+                )
+            }
+        }
+        val unreached = composeRule.activity.getString(R.string.pubky_auth__identity_unavailable_desc)
+        val empty = composeRule.activity.getString(R.string.subscriptions__empty_description)
+        composeRule.onNodeWithTag("SubscriptionsLoading").assertExists()
+        composeRule.onNodeWithText(unreached).assertDoesNotExist()
+
+        mayOpen.value = true
+        composeRule.onNodeWithText(unreached).assertExists()
+        composeRule.onNodeWithText("Try Again").assertExists()
+        composeRule.onNodeWithTag("SubscriptionsLoading").assertDoesNotExist()
+        composeRule.onNodeWithText(empty).assertDoesNotExist()
+
+        uiState = SubscriptionsUiState(persistentListOf(checkNotNull(created.toSubscription())), hasLoaded = false)
+        composeRule.onNodeWithTag("SubscriptionMetrics").assertExists()
+        composeRule.onNodeWithText(unreached).assertDoesNotExist()
+
+        uiState = SubscriptionsUiState()
+        composeRule.onNodeWithText(unreached).assertExists()
+
+        mayOpen.value = false
+        open.value = 1L
+        composeRule.onNodeWithTag("SubscriptionsLoading").assertExists()
+        composeRule.onNodeWithText(unreached).assertDoesNotExist()
+
+        uiState = SubscriptionsUiState(hasLoaded = true)
+        composeRule.onNodeWithText(empty).assertExists()
     }
 
     @Test
