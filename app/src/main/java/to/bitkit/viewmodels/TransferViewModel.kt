@@ -84,6 +84,10 @@ class TransferViewModel @Inject constructor(
     private val _isSparkWithdrawFailed = MutableStateFlow(false)
     val isSparkWithdrawFailed = _isSparkWithdrawFailed.asStateFlow()
 
+    /** From the commit until Spark's withdrawal and the closes ended; no other savings transfer commits meanwhile. */
+    private val _isSavingsTransferRunning = MutableStateFlow(false)
+    val isSavingsTransferRunning = _isSavingsTransferRunning.asStateFlow()
+
     /** Opens Transfer to Savings with nothing left from an earlier visit that ended before the swipe. */
     fun beginSavingsTransfer() {
         // A wallet wipe keeps this view model, so an address kept from before may belong to the wiped wallet.
@@ -138,7 +142,8 @@ class TransferViewModel @Inject constructor(
     /**
      * The swipe: commits the transfer only while Spark's withdrawal is still priced at the fee shown when the swipe
      * began, for the balance shown then. Returns false without committing when Spark's balance changed or is being
-     * priced again since, or when nothing is left to move, so the swipe resets instead of opening progress.
+     * priced again since, when nothing is left to move or while another transfer runs, so the swipe resets instead of
+     * opening progress.
      */
     fun confirmSavingsSwipe(
         channels: List<ChannelDetails>,
@@ -151,8 +156,7 @@ class TransferViewModel @Inject constructor(
             Logger.info("Refused the savings swipe as Spark changed since it was shown", context = TAG)
             return false
         }
-        onTransferToSavingsConfirm(channels, withdrawSpark, confirmedSparkFeeSats = shownFeeSats)
-        return true
+        return onTransferToSavingsConfirm(channels, withdrawSpark, confirmedSparkFeeSats = shownFeeSats)
     }
 
     private fun isSparkPricedAt(balanceSats: ULong, feeSats: ULong?): Boolean =
@@ -165,20 +169,22 @@ class TransferViewModel @Inject constructor(
     /**
      * Commit the transfer: closes [channels] and withdraws Spark's balance when [withdrawSpark]. Spark's withdrawal
      * pays at most [confirmedSparkFeeSats], the fee shown when the user confirmed, even if the screen prices it again
-     * after.
+     * after. Returns false without committing while another transfer runs.
      */
     fun onTransferToSavingsConfirm(
         channels: List<ChannelDetails>,
         withdrawSpark: Boolean,
         confirmedSparkFeeSats: ULong? = _sparkWithdrawFeeSats.value,
-    ) {
+    ): Boolean {
+        if (_isSavingsTransferRunning.value) return false
+        _isSavingsTransferRunning.update { true }
         _isSparkWithdrawFailed.update { false }
-        // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice.
-        if (sparkWithdrawJob?.isActive != true) sparkWithdrawJob = null
+        sparkWithdrawJob = null
         closeJob = null
         channelsToClose = channels
         withdrawsSpark = withdrawSpark
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
+        return true
     }
 
     /** Whether Transfer to Savings closes channels, rather than only withdrawing Spark's balance. */
@@ -189,12 +195,15 @@ class TransferViewModel @Inject constructor(
      * confirmed transfer, in viewModelScope, so leaving the progress screen during the withdrawal skips no close.
      */
     suspend fun closeConfirmedChannels(): List<ChannelDetails> {
-        // Read when the job starts, so a transfer confirmed while it runs never changes what it closes.
+        // Read when the job starts, as an earlier transfer's close retries change it during the withdrawal.
         val channels = channelsToClose
-        val withdraws = withdrawsSpark
         val job = closeJob ?: viewModelScope.async {
-            if (withdraws) withdrawSparkToSavings()
-            closeChannels(channels)
+            try {
+                if (withdrawsSpark) withdrawSparkToSavings()
+                closeChannels(channels)
+            } finally {
+                _isSavingsTransferRunning.update { false }
+            }
         }.also { closeJob = it }
         return job.await()
     }

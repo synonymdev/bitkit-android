@@ -83,6 +83,7 @@ fun SavingsConfirmScreen(
     val sparkFeeSats by transfer.sparkWithdrawFeeSats.collectAsStateWithLifecycle()
     val isSparkFeePricing by transfer.isSparkFeePricing.collectAsStateWithLifecycle()
     val isSparkFeeFailed by transfer.isSparkFeeFailed.collectAsStateWithLifecycle()
+    val isTransferRunning by transfer.isSavingsTransferRunning.collectAsStateWithLifecycle()
 
     val uiState = savingsConfirmUiState(
         channelsAmount = openChannels.sumOf { it.amountOnClose },
@@ -92,7 +93,7 @@ fun SavingsConfirmScreen(
         isSparkTooSmall = isSparkTooSmall,
         isPricing = isSparkFeePricing,
         hasQuoteFailed = isSparkFeeFailed,
-    )
+    ).copy(isTransferRunning = isTransferRunning)
 
     // Pull the latest node balances so a just-received payment is reflected in the amounts below.
     LaunchedEffect(Unit) {
@@ -143,6 +144,8 @@ internal data class SavingsConfirmUiState(
     val isSparkPending: Boolean = false,
     val isNothingToMove: Boolean = false,
     val isSparkTooSmall: Boolean = false,
+    /** An earlier transfer still runs, so the swipe waits for its end. */
+    val isTransferRunning: Boolean = false,
 )
 
 internal fun savingsConfirmUiState(
@@ -278,7 +281,7 @@ internal fun SavingsConfirmContent(
             key(shownState.sparkAmount > 0uL) {
                 SwipeToConfirm(
                     text = stringResource(R.string.lightning__transfer__swipe),
-                    loading = isLoading || shownState.isSparkFeePricing,
+                    loading = isLoading || shownState.isSparkFeePricing || shownState.isTransferRunning,
                     enabled = !shownState.isSparkUnpriced && !shownState.isNothingToMove,
                     confirmed = isLoading,
                     color = Colors.Brand,

@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.transfer
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,6 +149,8 @@ internal fun SavingsProgressContent(
 ) {
     val inProgress = progressState == SavingsProgressState.PROGRESS
     val isSparkFailed = progressState.isSparkFailed
+    // Nothing leaves the screen while the transfer runs, so it can't be started a second time.
+    BackHandler(enabled = inProgress) {}
     ScreenColumn(
         modifier = modifier.testTag(
             when (progressState) {
@@ -173,7 +176,7 @@ internal fun SavingsProgressContent(
             },
             onBackClick = null,
             actions = {
-                DrawerNavIcon()
+                if (!inProgress) DrawerNavIcon()
             },
         )
         Column(

@@ -143,6 +143,21 @@ class SavingsConfirmScreenTest {
         assertEquals(listOf<Pair<ULong, ULong?>>(SPARK_SATS to SPARK_FEE), swipes)
     }
 
+    @Test
+    fun `the swipe waits while another transfer runs`() {
+        val uiState = mutableStateOf(state(sparkFeeSats = SPARK_FEE).copy(isTransferRunning = true))
+        val swipes = mutableListOf<Pair<ULong, ULong?>>()
+        setContent(uiState, onSwipeConfirm = { sats, fee -> swipes.add(sats to fee) })
+        composeRule.mainClock.autoAdvance = false
+
+        drag(steps = 15)
+        release()
+        composeRule.mainClock.advanceTimeBy(1_000)
+
+        assertTrue(isSwipeSpinning())
+        assertEquals(emptyList(), swipes)
+    }
+
     private fun isSwipeSpinning() = composeRule.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate))
         .fetchSemanticsNodes().isNotEmpty()
 

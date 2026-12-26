@@ -421,48 +421,49 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a new savings transfer leaves an earlier one's channels to close`() = test {
+    fun `no savings transfer is committed while one runs, whatever its screen does`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         val withdrawn = CompletableDeferred<Result<Unit>>()
         whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
-        sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val first = launch { sut.closeConfirmedChannels() }
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        assertTrue(sut.isSavingsTransferRunning.value, "the transfer runs from its commit")
+        val progress = launch { sut.closeConfirmedChannels() }
         runCurrent()
-        first.cancel()
+        progress.cancel()
 
-        // A second transfer is confirmed while the first still waits on Spark's withdrawal.
-        sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = false)
-        sut.closeConfirmedChannels()
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_A), true, SPARK_SATS, SPARK_FEE))
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
+        sut.beginSavingsTransfer()
+        assertFalse(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
         withdrawn.complete(Result.success(Unit))
         advanceUntilIdle()
 
-        verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
-        verify(lightningRepo, times(1)).closeChannel(CHANNEL_B, false, null)
+        verify(sparkRepo, times(1)).withdrawAll(any(), any())
+        verify(lightningRepo, times(1)).closeChannel(CHANNEL_A, false, null)
+        verify(lightningRepo, never()).closeChannel(CHANNEL_B, false, null)
+        assertFalse(sut.isSavingsTransferRunning.value)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_B), false, 0uL, null))
     }
 
     @Test
-    fun `a second savings confirm never sends spark's withdrawal again`() = test {
-        sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
-        sut.loadSparkWithdrawFee(SPARK_SATS)
-        advanceUntilIdle()
-        sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val first = launch { sut.closeConfirmedChannels() }
-        runCurrent()
-        first.cancel()
+    fun `another savings transfer can be committed after one failed`() = test {
+        whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError(PAY_ERROR)))
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
 
-        // The transfer is confirmed again while its withdrawal is still going out.
-        sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = true)
-        val second = launch { sut.closeConfirmedChannels() }
-        runCurrent()
-        withdrawn.complete(Result.success(Unit))
-        advanceUntilIdle()
-        second.join()
+        assertEquals(listOf(CHANNEL_A), sut.closeConfirmedChannels())
 
-        verify(sparkRepo, times(1)).withdrawAll(any(), any())
+        assertFalse(sut.isSavingsTransferRunning.value)
+        assertTrue(sut.confirmSavingsSwipe(listOf(CHANNEL_A), false, 0uL, null))
+    }
+
+    @Test
+    fun `a refused savings swipe starts no transfer`() = test {
+        assertFalse(sut.confirmSavingsSwipe(emptyList(), true, SPARK_SATS, SPARK_FEE))
+
+        assertFalse(sut.isSavingsTransferRunning.value)
     }
 
     private companion object {
