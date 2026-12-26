@@ -444,6 +444,24 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `accepting an allowance that Paykit has as accepted already is no error`() = runTest {
+        val failure = mock<WalletFailure> { on { code() } doReturn "already_accepted" }
+        whenever(wallet.acceptExecutableAllowance(any(), any())).thenAnswer { throw WalletException.NotSent(failure) }
+        whenever(wallet.acceptAllowance(any())).thenAnswer { throw WalletException.NotSent(failure) }
+        for (view in listOf(allowance(AllowanceStatus.PROPOSED), offer())) {
+            whenever(wallet.allowances()).thenReturn(allowanceList(view))
+            sut.refresh()
+            storeChanges = 0
+
+            assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+
+            assertEquals(1, storeChanges)
+        }
+        verify(wallet).acceptExecutableAllowance(any(), any())
+        verify(wallet).acceptAllowance(any())
+    }
+
+    @Test
     fun `nothing is accepted or resumed while what was asked for before can't be noted`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED)))
         sut.refresh()
