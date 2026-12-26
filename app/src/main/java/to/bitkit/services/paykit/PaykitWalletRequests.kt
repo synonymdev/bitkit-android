@@ -2253,14 +2253,18 @@ class PaykitWalletRequests internal constructor(
         refreshReceipts(wallet)
     }
 
-    /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
-    suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
+    /**
+     * Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more.
+     * [onAnswered] gets the wallet's answer before anything else happens with it.
+     */
+    suspend fun receive(wallet: NativeWallet, onAnswered: (WalletReceiveReport) -> Unit = {}): WalletReceiveReport {
         val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
         return try {
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
+                onAnswered(report)
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 val end = PaykitFeedReadEnd.of(report)
                 if (PaykitFeedReadEnd.hasAllOwn(report)) wholeRead = WholeRead(wallet, begun.begun)

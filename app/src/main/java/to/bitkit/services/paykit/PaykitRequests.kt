@@ -561,6 +561,9 @@ internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
 internal fun WalletReceiveReport.hasDeferred(): Boolean =
     events.any { (it.data as? WalletEventData.Inbox)?.event is InboxEvent.ProtocolDeferred }
 
+/** Whether it got to the end of the feed, with the records listed and no message left waiting. */
+internal fun WalletReceiveReport.isWhole(): Boolean = recordsUnlisted == null && !more && !stopped && !hasDeferred()
+
 /** Where one read of the feed ended. */
 enum class PaykitFeedReadEnd {
     /** At the end of the feed, with every record listed and everything this wallet kept sent. */
