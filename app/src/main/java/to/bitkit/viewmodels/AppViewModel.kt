@@ -501,9 +501,15 @@ class AppViewModel @Inject constructor(
     private val sendEvents = MutableSharedFlow<SendEvent>()
     private var amountContinuePending = false
 
-    /** Bumped when Amount is left, before the queue reaches the reset, so a Continue still waiting can tell. */
+    /**
+     * Bumped when Amount is left or a contact's amount or balance changes, before the queue reaches that, so a Continue
+     * still waiting can tell.
+     */
     private var amountResets = 0L
     private var fundingSourceSwitchPending = false
+
+    /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
+    private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
 
     @Volatile
@@ -562,7 +568,16 @@ class AppViewModel @Inject constructor(
     /** Amount left the back stack, by any Back or a predictive gesture, so a waiting Continue stops. */
     fun onAmountLeft() {
         amountResets++
+        contactQuoteJob?.cancel()
     }
+
+    /** Another amount or balance was picked, so a contact's quote and the Continue that waits for it end. */
+    private fun endContactQuote() {
+        if (activeContactPayment != null) onAmountLeft()
+    }
+
+    private fun isNewAmount(amount: ULong): Boolean =
+        _sendUiState.value.run { !paykitUsesUsdt && isAmountEditable && this.amount != amount }
 
     fun setSendEvent(event: SendEvent) {
         if (preparedFeeReview != null && event.changesReviewedSend()) return
@@ -572,7 +587,9 @@ class AppViewModel @Inject constructor(
                 amountContinuePending = true
             }
 
-            SendEvent.AmountReset -> amountResets++
+            SendEvent.AmountReset -> onAmountLeft()
+            is SendEvent.AmountChange -> if (isNewAmount(event.amount)) endContactQuote()
+            is SendEvent.AmountMax -> if (isNewAmount(event.amount)) endContactQuote()
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
@@ -580,6 +597,7 @@ class AppViewModel @Inject constructor(
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
                 fundingSourceSwitchPending = true
+                endContactQuote()
             }
 
             else -> Unit
@@ -3432,6 +3450,21 @@ class AppViewModel @Inject constructor(
         return PaykitRouteOutcome.REFUSED
     }
 
+    /**
+     * Runs [block], which asks where the active contact payment goes and what that costs, and ends it with null once
+     * the user leaves or changes the payment, or did since [resets] was read. Only for what comes before a swipe.
+     */
+    private suspend fun <T : Any> quoteContact(resets: Long, block: suspend () -> T): T? = coroutineScope {
+        if (resets != amountResets) return@coroutineScope null
+        val session = sendSession
+        val quote = async { block() }.also { contactQuoteJob = it }
+        quote.join()
+        contactQuoteJob = null
+        if (!quote.isCancelled) return@coroutineScope quote.await()
+        _sendUiState.update { if (it.session == session) it.copy(isLoading = false) else it }
+        null
+    }
+
     private suspend fun toastSpendingRefusal(route: PaykitRouteUi, quote: PaykitSpendingQuote?) {
         val asked = route.lightningSats ?: route.onchainSats ?: 0uL
         val isBalanceShort = quote is PaykitSpendingQuote.BalanceShort || !canSpendingCover(route, asked)
@@ -3474,18 +3507,22 @@ class AppViewModel @Inject constructor(
     }
 
     /** After another balance was picked: shows how it pays, and its own review when the asset changed. */
-    private suspend fun onContactPaymentSourceChanged(previous: SendUiState) {
+    private suspend fun onContactPaymentSourceChanged(previous: SendUiState, resets: Long) {
         val payment = activeContactPayment ?: return
         val session = sendSession
         // The swipe waits until the review shows where the new balance pays a contact, and for what fee.
         _sendUiState.update { it.copy(isContactRouteLoading = true) }
-        val isShown = !isContactPaymentReviewed || previewContactPayment(payment, session) != null
-        if (isShown) routeSpendingPayment()
+        val isShown = quoteContact(resets) {
+            val isPreviewed = !isContactPaymentReviewed || previewContactPayment(payment, session) != null
+            if (isPreviewed) routeSpendingPayment()
+            isPreviewed
+        }
         // Another payment that took Send over meanwhile keeps its own screens.
         if (session != sendSession) return
         _sendUiState.update {
-            it.copy(isContactRouteLoading = false, isAmountInputValid = isShown && it.isAmountInputValid)
+            it.copy(isContactRouteLoading = false, isAmountInputValid = isShown == true && it.isAmountInputValid)
         }
+        if (isShown == null) return
         estimateLightningRoutingFeesIfNeeded()
         if (session != sendSession) return
         val current = _sendUiState.value
@@ -4383,8 +4420,8 @@ class AppViewModel @Inject constructor(
                 isMaxAmount = it.isMaxAmount && amount == it.amount,
                 isHardwareMax = it.isHardwareMax && amount == it.amount,
                 confirmedWarnings = persistentListOf(),
-                // It was quoted for the amount before.
-                paykitRoute = it.paykitRoute?.copy(spendingOnchain = null),
+                // Another amount needs a quote of its own.
+                paykitRoute = if (amount == it.amount) it.paykitRoute else it.paykitRoute?.copy(spendingOnchain = null),
             )
         }
         updateCanSwitchWallet()
@@ -4486,6 +4523,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
+        val resets = amountResets
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment) return
         val nextSource = nextFundingSource(current, requested) ?: return
@@ -4535,7 +4573,7 @@ class AppViewModel @Inject constructor(
             )
         }
         updateCanSwitchWallet()
-        onContactPaymentSourceChanged(current)
+        onContactPaymentSourceChanged(current, resets)
     }
 
     private fun nextFundingSource(current: SendUiState, requested: SendFundingSource?): SendFundingSource? {
@@ -4725,7 +4763,7 @@ class AppViewModel @Inject constructor(
         val session = sendSession
         val resets = amountResets
 
-        // Back or a dismiss while Continue waits leaves this amount behind, so Continue stops.
+        // Back, a dismiss or a contact's new amount while Continue waits leaves this amount behind, so Continue stops.
         fun isAmountLeft() = session != sendSession || resets != amountResets
 
         if (_sendUiState.value.paykitUsesUsdt) return reviewUsdtAmount(::isAmountLeft)
@@ -4763,8 +4801,11 @@ class AppViewModel @Inject constructor(
             return
         }
         activeContactPayment?.let {
-            if (previewContactPayment(it, session) == null || isAmountLeft()) return
-            if (routeSpendingPayment() != PaykitRouteOutcome.READY || isAmountLeft()) return
+            val outcome = quoteContact(resets) {
+                if (previewContactPayment(it, session) == null) return@quoteContact PaykitRouteOutcome.STALE
+                routeSpendingPayment()
+            }
+            if (outcome != PaykitRouteOutcome.READY || isAmountLeft()) return
             isContactPaymentReviewed = true
         }
 
@@ -7645,6 +7686,7 @@ class AppViewModel @Inject constructor(
 
     private fun endSendSession() {
         sendSession++
+        contactQuoteJob?.cancel()
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
