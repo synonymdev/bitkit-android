@@ -1110,6 +1110,57 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the deferred stop comes once the payments just made are finished`() = test {
+        startNodeForTesting()
+        val finished = CompletableDeferred<Unit>()
+        whenever(nodeStopWork.finishRecentPayments()).doSuspendableAnswer { finished.await() }
+
+        sut.stopDebounced()
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS * 2)
+        verifyBlocking(nodeStopWork) { finishRecentPayments() }
+        verify(lightningService, never()).stop()
+        verify(nodeStopWork, never()).cancel()
+
+        finished.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        verify(lightningService).stop()
+        verify(nodeStopWork).cancel()
+    }
+
+    @Test
+    fun `a foreground ends the time for the payments just made and keeps the node running`() = test {
+        startNodeForTesting()
+        var hasEnded = false
+        whenever(nodeStopWork.finishRecentPayments()).doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                hasEnded = true
+            }
+        }
+        sut.stopDebounced()
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS * 2)
+        verifyBlocking(nodeStopWork) { finishRecentPayments() }
+
+        sut.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(hasEnded)
+        verify(lightningService, never()).stop()
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a stop that isn't deferred leaves payments just made no time`() = test {
+        startNodeForTesting()
+
+        sut.stop()
+
+        verify(lightningService).stop()
+        verifyBlocking(nodeStopWork, never()) { finishRecentPayments() }
+    }
+
+    @Test
     fun `a second deferred stop keeps the work it queued`() = test {
         startNodeForTesting()
         sut.stopDebounced()

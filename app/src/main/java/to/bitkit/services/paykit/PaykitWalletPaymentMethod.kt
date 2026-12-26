@@ -430,6 +430,9 @@ class PaykitWalletPaymentMethod(
         private val FIRST_LOOKUP_PAUSE = 5.seconds
         private val LONGEST_LOOKUP_PAUSE = 10.minutes
 
+        /** The pause between the lookups of recent USDT payments, one at a time as the servers limit the requests. */
+        private val RECENT_LOOKUP_PAUSE = 2.seconds
+
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
          * device only.
@@ -897,6 +900,7 @@ class PaykitWalletPaymentMethod(
         val changed = Channel<Unit>(Channel.CONFLATED)
         coroutineScope {
             launch { rails.paymentChanges.collect { changed.trySend(Unit) } }
+            launch { followRecentUsdt(open) }
             var pause = FIRST_LOOKUP_PAUSE
             while (true) {
                 val hasChanged = withTimeoutOrNull(pause) { changed.receive() } != null
@@ -904,6 +908,22 @@ class PaykitWalletPaymentMethod(
                 open.forEach { attemptId -> runSuspendCatching { payment(attemptId) } }
                 pause = if (hasChanged) FIRST_LOOKUP_PAUSE else (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
             }
+        }
+    }
+
+    /**
+     * Looks up those of [open] that are recent USDT payments in turn, until none is recent any more. The lookups of all
+     * and Paykit can look up the same one meanwhile. That does no harm: the USDT wallet answers each in turn how the
+     * one transfer ended, and the journal tells of that end only once.
+     */
+    private suspend fun followRecentUsdt(open: Set<String>) {
+        var turn = 0
+        while (true) {
+            delay(RECENT_LOOKUP_PAUSE)
+            val recent = runSuspendCatching { journal.recentUsdt(clock.nowMs()) }.getOrDefault(emptyList())
+                .filter { it.attemptId in open }
+                .ifEmpty { return }
+            runSuspendCatching { payment(recent[turn++ % recent.size].attemptId) }
         }
     }
 

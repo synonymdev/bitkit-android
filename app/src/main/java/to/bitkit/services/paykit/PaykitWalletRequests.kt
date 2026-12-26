@@ -173,6 +173,9 @@ class PaykitWalletRequests internal constructor(
         const val OUTCOMES_FILE = "outcomes.json"
         private const val SUBSCRIBED = "subscribed"
 
+        /** The pause between two looks at whether Paykit knows how the recent payments ended. */
+        private val RECENT_PAUSE = 1.seconds
+
         private const val CANCELLED = "cancelled"
         private const val REJECTED = "rejected"
         private const val ALREADY_PAID = "already_paid"
@@ -2468,6 +2471,23 @@ class PaykitWalletRequests internal constructor(
         runCatching { journal.attempts() }
             .onFailure { Logger.warn("Failed to read the Paykit payments still open", it, context = TAG) }
         return journal.open
+    }
+
+    /** Whether a USDT payment was just made, see [PaykitMethodJournal.recentUsdt]. */
+    fun hasRecentUsdt(): Boolean = journal.recentUsdt(clock.nowMs()).isNotEmpty()
+
+    /** Waits until [wallet] knows how each USDT payment just made ended, or until none is recent any more. */
+    suspend fun awaitRecentUsdt(wallet: NativeWallet) {
+        while (true) {
+            val recent = journal.recentUsdt(clock.nowMs())
+            val entries = payments(wallet).associateBy { it.attemptId }
+            // While the call that makes one runs, the payments last read lack it.
+            val isAnyUnknown = recent.any {
+                it.state == PaykitMethodAttempt.State.SUBMITTING || entries[it.attemptId]?.isBehind(it.state) ?: true
+            }
+            if (!isAnyUnknown) return
+            delay(RECENT_PAUSE)
+        }
     }
 
     /** Waits until the payment of [attemptId] is known to have ended and returns it, or null when none is kept. */

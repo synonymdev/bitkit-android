@@ -41,6 +41,10 @@ data class PaykitPaymentNews(
 internal val PaymentEntry.isOpen: Boolean
     get() = stage != PaymentStage.FINISHED && stage != PaymentStage.ABANDONED
 
+/** Whether Paykit lacks the [result] the payment method knows, also of one paid after all that failed for Paykit. */
+internal fun PaymentEntry.isBehind(result: PaykitMethodAttempt.State): Boolean =
+    isOpen || result == PaykitMethodAttempt.State.PAID && !paidByMethod
+
 /**
  * The payments Paykit couldn't tell of, also before. [wholeReads] are those of its feed the wallet had answered by
  * then, as what the next one brings can decide them.
@@ -176,9 +180,6 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
 
     private fun List<PaymentEntry>.open(): Set<String> = filter { it.isOpen }.map { it.attemptId }.toSet()
 
-    // Whether the payment method knows a result that Paykit doesn't: also of one paid after all that failed there.
-    private fun PaymentEntry.isBehind(results: Map<String, PaykitMethodAttempt.State>): Boolean {
-        val result = results[attemptId] ?: return false
-        return isOpen || result == PaykitMethodAttempt.State.PAID && !paidByMethod
-    }
+    private fun PaymentEntry.isBehind(results: Map<String, PaykitMethodAttempt.State>): Boolean =
+        results[attemptId]?.let { isBehind(it) } ?: false
 }
