@@ -642,7 +642,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a scan that ends after its store was replaced again pays nothing`() = test {
+    fun `a scan that runs when its store is replaced again is ended and pays nothing`() = test {
         givenUsedWallet()
         val first = wallet()
         val second = wallet()
@@ -661,12 +661,12 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         )
         sut.open(0, null)
 
-        val scan = launch { sut.sync() }
+        val scan = async { runCatching { sut.sync() } }
         scanning.await()
         sut.open(0, null)
         release.complete(Unit)
-        scan.join()
 
+        assertTrue(scan.await().exceptionOrNull() is OnchainWalletNotOpen)
         assertEquals(WIDEST_STOP_GAP, owedGap())
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
     }
@@ -1306,6 +1306,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u))
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
+            // The scan tries again before it starts, and that fails too
+            .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenReturn(Unit)
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
         sut.open(0, null)
@@ -1318,8 +1320,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertNull(owedGap(SEGWIT))
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
-        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         verify(wallet, times(2)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         verify(wallet, never()).newAddressInfoForAccount(OnchainAddressType.TAPROOT, 0u)
         sut.sync()
         assertNull(owedGap(TAPROOT))

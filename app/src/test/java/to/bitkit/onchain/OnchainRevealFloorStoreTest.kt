@@ -252,7 +252,9 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
 
             assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
             assertFalse(file.exists())
-            store.update(1) { it?.raise(SEGWIT, 4u) }
+            assertEquals(4u, store.update(1) { it?.raise(SEGWIT, 4u) }?.floorOf(SEGWIT))
+            assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
+            assertTrue(file.exists(), "in ${file.parentFile?.list()?.filter { "floors" in it }}")
 
             val written = OnchainRevealFloorSerializer.readFrom(file.inputStream())
             assertEquals(7u, written.wallets["0"]?.floorOf(SEGWIT))
