@@ -671,6 +671,9 @@ data class PaykitSentRequest(
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
 ) {
     companion object {
+        /** What Paykit's record of a request doesn't tell: the payer never got it, or its app was removed. */
+        private val UNPAYABLE = setOf(Status.FAILED, Status.CANCELLED)
+
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
         private val DOLLAR_PAYMENT_GRACE = 24.hours
 
@@ -768,22 +771,24 @@ data class PaykitSentRequest(
     fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
         val isUnclear = isSendUnclear && other.requestHash != null
         val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.status == Status.PAID
-        // It says what paid the request. Paykit's record may not be on this phone to say so, nor that it is paid.
-        val receipted = if (receiptMsgId == null && other.receiptMsgId != null) other else this
+        // The one that says what paid the request, a receipt first. Paykit's record may not be on this phone to say so,
+        // nor that it is paid.
+        val paid = if (receiptMsgId == null && (isPaidUnknown || other.receiptMsgId != null)) other else this
+        // A restored one has no message on this phone that says how its send ended.
+        val isOpen = status == Status.REQUESTED || status == Status.SENDING && msgId == null
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
             status = when {
-                isPaidUnknown || receipted.receiptMsgId != null -> Status.PAID
+                isPaidUnknown || paid.receiptMsgId != null -> Status.PAID
                 isUnclear && status == Status.SENDING -> other.status
-                // Paykit's record doesn't tell that the payer never got it.
-                status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
+                isOpen && other.status in UNPAYABLE -> other.status
                 else -> status
             },
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
-            receiptMsgId = receipted.receiptMsgId,
-            usdtReceived = receipted.usdtReceived
-                ?: other.usdtReceived.takeIf { receipted.receiptMsgId == other.receiptMsgId },
+            receiptMsgId = paid.receiptMsgId,
+            usdtReceived = paid.usdtReceived
+                ?: (usdtReceived ?: other.usdtReceived).takeIf { receiptMsgId == other.receiptMsgId },
         )
     }
 
