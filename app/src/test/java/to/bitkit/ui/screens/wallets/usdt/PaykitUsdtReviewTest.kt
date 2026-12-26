@@ -80,6 +80,47 @@ class PaykitUsdtReviewTest {
     }
 
     @Test
+    fun `a review on its way out asks for no other quote once its own ran out`() {
+        val state = MutableStateFlow(UsdtSendState(busy = true))
+        val viewModel = mock<UsdtViewModel>()
+        whenever(viewModel.wallet).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever(viewModel.settings).thenReturn(MutableStateFlow(SettingsData()))
+        whenever(viewModel.state).thenReturn(state)
+        val request = SendUiState(isPaymentRequest = true, paykitAmount = "5")
+        val usdt = request.copy(paykitUsesUsdt = true, usdtRecipient = "0xabc")
+        var uiState by mutableStateOf(usdt)
+        composeRule.setContent {
+            AppThemeSurface {
+                PaykitUsdtReview(
+                    uiState = uiState,
+                    app = mock(),
+                    onBack = {},
+                    onDone = {},
+                    onLockChange = {},
+                    viewModel = viewModel,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        for (next in listOf(usdt.copy(paykitUsesUsdt = false), request)) {
+            composeRule.runOnUiThread {
+                uiState = next
+                state.value = UsdtSendState(error = R.string.usdt__error_expired)
+            }
+            composeRule.waitForIdle()
+            ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+            composeRule.onNodeWithTag("UsdtRetryQuote").performClick()
+            composeRule.waitForIdle()
+            composeRule.runOnUiThread { state.value = UsdtSendState(busy = true) }
+            composeRule.waitForIdle()
+        }
+
+        verify(viewModel, never()).requote(any(), any(), any())
+        verify(viewModel, never()).quote(any(), any(), any(), any(), any())
+    }
+
+    @Test
     fun `the result shows once the payment was submitted, until the review closes`() {
         val state = MutableStateFlow(UsdtSendState(busy = true))
         val viewModel = mock<UsdtViewModel>()
