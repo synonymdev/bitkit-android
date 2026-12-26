@@ -214,12 +214,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val openAttempts = MutableStateFlow(emptySet<String>())
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
     private val methodJournal = mock<PaykitMethodJournal>()
+
+    // What the requests do with the answer to a read before they hand it on.
+    private var afterAnswer: suspend () -> Unit = {}
     private val requests = mock<PaykitWalletRequests> {
         on { onRead(any(), any()) } doReturn PaykitFeedReadEnd.COMPLETE
         on { openPayments() } doReturn openAttempts
         on { journal } doReturn methodJournal
         on { paymentNews } doReturn paymentNews
-        onBlocking { receive(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).receive() }
+        onBlocking { receive(any(), any()) } doSuspendableAnswer {
+            val report = it.getArgument<NativeWallet>(0).receive()
+            it.getArgument<(WalletReceiveReport) -> Unit>(1)(report)
+            afterAnswer()
+            report
+        }
         onBlocking { followDeliveries(any()) } doReturn false
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
@@ -4691,10 +4699,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             if (reads > 1) delay(20.seconds)
             report()
         }
-        whenever(wallet.unacknowledgedEvents()).doSuspendableAnswer {
-            if (reads == 2) delay(15.seconds)
-            emptyList()
-        }
+        afterAnswer = { if (reads == 2) delay(15.seconds) }
         val payment = paymentEntry { PaymentStage.PAYING }
         whenever(wallet.payments()).thenReturn(listOf(payment))
         val resumedAt = mutableListOf<Long>()

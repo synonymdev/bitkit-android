@@ -27,6 +27,9 @@ class PaykitPaymentResumesTest {
     private val news = MutableStateFlow(PaykitPaymentNews())
     private val sut = PaykitPaymentResumes(news)
     private val wholeReads = MutableStateFlow(1L)
+
+    // The whole reads the wallet answered that are still handled.
+    private var readsAhead = 0
     private var payments: List<PaymentEntry>? = emptyList()
     private var reads = 0
     private val resumedAt = mutableListOf<Long>()
@@ -224,6 +227,26 @@ class PaykitPaymentResumesTest {
     }
 
     @Test
+    fun `a question that fails while a whole read is still handled is made up for after the one after it`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING))
+        readsAhead = 1
+        var asked = 0
+        follow { setOf("first").takeIf { ++asked != 2 } }
+        news.update { it.copy(returns = 1) }
+        runCurrent()
+        assertEquals(listOf(0L, 0), resumed(), "The second one failed")
+
+        readsAhead = 0
+        repeat(2) {
+            advanceTimeBy(10.seconds)
+            wholeReads.update { it + 1 }
+            runCurrent()
+        }
+
+        assertEquals(listOf(20L), resumed())
+    }
+
+    @Test
     fun `a payment called uncertain is asked for after the next whole read also when the payments didn't load`() =
         runTest {
             payments = null
@@ -345,7 +368,7 @@ class PaykitPaymentResumesTest {
         return emptySet()
     }
 
-    private fun named(attemptIds: Set<String>) = PaykitUncertainPayments(attemptIds, wholeReads.value)
+    private fun named(attemptIds: Set<String>) = PaykitUncertainPayments(attemptIds, wholeReads.value + readsAhead)
 
     private fun resumed() = resumedAt.toList().also { resumedAt.clear() }
 
