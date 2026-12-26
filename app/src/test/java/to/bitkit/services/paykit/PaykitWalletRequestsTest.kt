@@ -3179,6 +3179,7 @@ class PaykitWalletRequestsTest {
         val payment = mock<PaymentEntry> {
             on { attemptId } doReturn "attempt"
             on { this.stage } doAnswer { stage }
+            on { paidByMethod } doReturn true
         }
         whenever(wallet.payments()).thenReturn(listOf(payment))
         val sut = createSut(clock = clock)
@@ -3216,6 +3217,36 @@ class PaykitWalletRequestsTest {
         assertTrue(waiting.isActive)
 
         sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+        advanceTimeBy(2.seconds)
+        assertTrue(waiting.isCompleted)
+    }
+
+    @Test
+    fun `a paid usdt payment is awaited while paykit lacks it or takes it for failed`() = runTest {
+        val clock = mock<Clock> { on { now() } doReturn Instant.fromEpochMilliseconds(1_000) }
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val sut = createSut(clock = clock)
+        sut.journal.begin(usdtAttempt("attempt", createdAtMs = 0))
+        val waiting = launch { sut.awaitRecentUsdt(wallet) }
+        runCurrent()
+
+        // The call that pays still runs, so the payments last read lack it.
+        sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+        advanceTimeBy(5.seconds)
+        assertTrue(waiting.isActive)
+
+        var isKnown = false
+        val payment = mock<PaymentEntry> {
+            on { attemptId } doReturn "attempt"
+            on { stage } doReturn PaymentStage.FINISHED
+            on { paidByMethod } doAnswer { isKnown }
+        }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        sut.expireReads()
+        advanceTimeBy(5.seconds)
+        assertTrue(waiting.isActive)
+
+        isKnown = true
         advanceTimeBy(2.seconds)
         assertTrue(waiting.isCompleted)
     }

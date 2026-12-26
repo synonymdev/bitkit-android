@@ -2398,9 +2398,12 @@ class PaykitWalletRequests internal constructor(
     suspend fun awaitRecentUsdt(wallet: NativeWallet) {
         while (true) {
             val recent = journal.recentUsdt(clock.nowMs())
-            val open = payments(wallet).filter { it.isOpen }.map { it.attemptId }
-            // While it is being made, the payments last read can lack it.
-            if (recent.none { it.state == PaykitMethodAttempt.State.SUBMITTING || it.attemptId in open }) return
+            val entries = payments(wallet).associateBy { it.attemptId }
+            // While the call that makes one runs, the payments last read lack it.
+            val isAnyUnknown = recent.any {
+                it.state == PaykitMethodAttempt.State.SUBMITTING || entries[it.attemptId]?.isBehind(it.state) ?: true
+            }
+            if (!isAnyUnknown) return
             delay(RECENT_PAUSE)
         }
     }
