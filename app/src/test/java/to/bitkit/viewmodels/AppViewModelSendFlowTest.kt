@@ -16524,6 +16524,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request on savings is paid at the first swipe also when the wallet can't name its coins`() = test {
+        val onchain = onchainDestination(2_000u)
+        val onchainInfo = mock<IBtInfoOnchain>()
+        val btInfo = mock<IBtInfo>()
+        whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 3u, mid = 2u, slow = 1u))
+        whenever(btInfo.onchain).thenReturn(onchainInfo)
+        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever { lightningRepo.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("Insufficient funds")))
+        whenever { lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()) }
+            .thenReturn(Result.success(153uL))
+        whenever { lightningRepo.calculateTotalFeeAtRate(eq(onchain.payload), any(), any(), anyOrNull()) }
+            .thenReturn(Result.success(141uL))
+        openRequest(incomingRequest(), onchain)
+        assertEquals(141L, sut.sendUiState.value.onchainFeeUi.sats)
+        assertNull(sut.sendUiState.value.onchainFeeUi.coins)
+        stubPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        clearInvocations(toastManager)
+
+        confirmCurrentPayment()
+
+        assertEquals(141uL, paidPlan().savingsFeeCapSats)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a request whose payment isn't settled opens pending and is never shown as failed`() = test {
         val bolt11 = "lnbcrt1pendingrequest"
         stubLightningScan(bolt11, 2_000u)
