@@ -154,7 +154,7 @@ internal fun nodeConfig(
     onchainWalletAccounts = emptyList(),
 )
 
-private fun Network.toLdkNetwork(): LdkNetwork = when (this) {
+internal fun Network.toLdkNetwork(): LdkNetwork = when (this) {
     Network.BITCOIN -> LdkNetwork.BITCOIN
     Network.TESTNET -> LdkNetwork.TESTNET
     Network.SIGNET -> LdkNetwork.SIGNET
