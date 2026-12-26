@@ -142,7 +142,7 @@ class UsdtViewModel @Inject constructor(
     var isSendPresented: Boolean
         get() = repo.isSendPresented
         set(value) {
-            repo.isSendPresented = value
+            repo.setSendPresented(this, value)
             if (!value) {
                 // A new payment flow quotes afresh, from either source.
                 preparedQuote = null

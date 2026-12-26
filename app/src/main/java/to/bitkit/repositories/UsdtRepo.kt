@@ -69,7 +69,13 @@ class UsdtRepo @Inject constructor(
     /** Core gives a quote once, so those given since the app started are kept for a payment made later on one. */
     private val quotes = ConcurrentHashMap<String, UsdtQuote>()
 
-    @Volatile var isSendPresented = false
+    /** The USDT sends on screen, two while one takes the other's place. */
+    private val sendPresenters = ConcurrentHashMap.newKeySet<Any>()
+    val isSendPresented get() = sendPresenters.isNotEmpty()
+
+    fun setSendPresented(presenter: Any, isPresented: Boolean) {
+        if (isPresented) sendPresenters.add(presenter) else sendPresenters.remove(presenter)
+    }
 
     private var nextRefresh = 0L
     private var rateLimitedUntil = 0L
