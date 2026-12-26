@@ -2852,7 +2852,7 @@ class PaykitWalletService @Inject constructor(
     /**
      * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
      * of, now or before, as it says so only until that is acknowledged. While those from before can't be read they are
-     * the [known] ones. Null when it couldn't ask, or named none and what it learned wasn't handled.
+     * the [known] ones. Null when it couldn't ask, or when there is none and what it learned wasn't handled.
      */
     private suspend fun resumePayments(
         wallet: NativeWallet,
@@ -2880,10 +2880,9 @@ class PaykitWalletService @Inject constructor(
             Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
         }.isSuccess
         return resumed
-            ?.takeIf { isHandled || it.attemptIds.isNotEmpty() }
             ?.let { it.copy(attemptIds = it.attemptIds + (requests.get().uncertainPayments() ?: known)) }
             // The payment method tells nothing once the node stopped under it.
-            ?.takeIf { isNodeRunning() }
+            ?.takeIf { (isHandled || it.attemptIds.isNotEmpty()) && isNodeRunning() }
     }
 
     /**
