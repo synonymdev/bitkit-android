@@ -5255,6 +5255,36 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(null, HASH.toHex()), orders.load().map { it.requestHash }, "The record is of another one")
     }
 
+    // Two requests that take USDT alone have the same address, so with the same note nothing else tells them apart.
+    @Test
+    fun `a record with another expiry is listed as another request`() = runTest {
+        stubSending()
+        val price = PaykitRequestPrice(PaykitAmount(PaykitAsset.USD, 550uL), emptyList())
+        val expiresAtMs = 1_800_000_000_000L
+        sut.sendRequest(PAYER, price, "coffee", expiresAtMs, listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xab")))
+        val unclear = orders.load().single()
+            .copy(requestHash = null, msgId = null, status = PaykitSentRequest.Status.SENDING)
+        val expiries = listOf(
+            expiresAtMs to true,
+            // An order from the backup of an iPhone can be a millisecond off.
+            expiresAtMs - 1 to true,
+            expiresAtMs + 60_000 to false,
+            null to false,
+        )
+        for ((expiry, isIts) in expiries) {
+            val record = recordOfLastSent().copy(proposalExpiresAtMs = expiry?.toULong())
+            whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+            orders.save(listOf(unclear))
+
+            followFeedRead()
+
+            val shown = orders.load().map { it.requestHash to it.status }
+            val requested = HASH.toHex() to PaykitSentRequest.Status.REQUESTED
+            val unsent = null to PaykitSentRequest.Status.FAILED
+            assertEquals(if (isIts) listOf(requested) else listOf(unsent, requested), shown, "$expiry")
+        }
+    }
+
     @Test
     fun `a request to a blocked contact listed from its record stays hidden`() = runTest {
         stubSending()

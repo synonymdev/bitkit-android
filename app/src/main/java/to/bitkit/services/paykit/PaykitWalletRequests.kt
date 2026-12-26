@@ -2001,14 +2001,19 @@ class PaykitWalletRequests internal constructor(
         return orders.any {
             it.id in inFlight && it.amount == order.amount && it.note == order.note && it.invoice == order.invoice &&
                 it.address == order.address && it.recurrence == order.recurrence &&
+                isSameExpiry(it.expiresAtMs?.toULong(), order.expiresAtMs?.toULong()) &&
                 PubkyPublicKeyFormat.matches(it.payer, order.payer)
         }
     }
 
+    // An order from the backup of an iPhone has its time rounded to the millisecond, where its terms have it cut off.
+    private fun isSameExpiry(one: ULong?, other: ULong?): Boolean =
+        if (one == null || other == null) one == other else maxOf(one, other) - minOf(one, other) <= 1uL
+
     /**
      * The record of [order]'s request, by the payment reference it was sent with. A note is the reference of every
-     * request that carries it, so the payer, the amount and the order's own invoice or address, or a subscription's
-     * periods, must be the record's too, and one that another order holds is not this one's.
+     * request that carries it, so the payer, the amount, the expiry and the order's own invoice or address, or a
+     * subscription's periods, must be the record's too, and one that another order holds is not this one's.
      */
     private fun recordOf(
         order: PaykitSentRequest,
@@ -2026,6 +2031,7 @@ class PaykitWalletRequests internal constructor(
             hash != null && hash !in linked && record.paymentReference == reference &&
                 record.recurring == (order.recurrence != null) && record.recurrence == order.recurrence &&
                 record.payer.contentEquals(peer) && record.amount == amount &&
+                isSameExpiry(record.proposalExpiresAtMs, order.expiresAtMs?.toULong()) &&
                 bitcoin.toSet() == setOfNotNull(order.invoice, order.address)
         }
     }
