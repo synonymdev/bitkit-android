@@ -46,6 +46,13 @@ class OnchainWalletNativeTest {
         const val SECOND_RECEIVE_ADDRESS = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"
         const val FIRST_CHANGE_ADDRESS = "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el"
 
+        /**
+         * The receive address at index 19 of this mnemonic on mainnet. ldk-node's own test data stores the index 19
+         * for a wallet whose last revealed address is this one (vss-rust-client-ffi `src/ldk_onchain/vectors.json`).
+         */
+        const val LDK_INDEX = 19u
+        const val LDK_LAST_REVEALED_ADDRESS = "bc1q27yd7vz8m5kz230wuyncfe3pyazez6ah58yzy0"
+
         /** Nothing listens here. Opening must not connect, and no test syncs. */
         const val UNREACHABLE_ELECTRUM_URL = "tcp://127.0.0.1:9"
 
@@ -133,6 +140,38 @@ class OnchainWalletNativeTest {
             assertEquals(0u, thirdAddress.index)
             assertEquals(firstAddress.address, thirdAddress.address)
             assertEquals(5u, afterReveal.index)
+        }
+    }
+
+    /**
+     * The import of ldk-node's indexes reveals up to the stored index with this call. The stored index is the last
+     * address ldk-node revealed and not the next one, so the store's next address has to be the one after it.
+     */
+    @Test
+    fun aRevealToTheIndexLdkNodeStoredTakesThatAddressAndTheNextOneFollowsIt(): Unit = runBlocking {
+        withTimeout(TIMEOUT) {
+            val first = openMainnet()
+            first.revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, LDK_INDEX)
+            val last = first.addressInfoForAccountAtIndex(
+                OnchainAddressType.NATIVE_SEGWIT,
+                0u,
+                OnchainKeychainKind.EXTERNAL,
+                LDK_INDEX,
+            )
+            // A second import of the same index changes nothing
+            first.revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, LDK_INDEX)
+            val next = first.newAddressInfoForAccount(OnchainAddressType.NATIVE_SEGWIT, 0u)
+            first.stop()
+
+            val second = openMainnet()
+            val afterReopen = second.newAddressInfoForAccount(OnchainAddressType.NATIVE_SEGWIT, 0u)
+            second.stop()
+
+            assertEquals(LDK_LAST_REVEALED_ADDRESS, last.address)
+            assertEquals(LDK_INDEX, last.index)
+            assertEquals(LDK_INDEX + 1u, next.index)
+            assertNotEquals(LDK_LAST_REVEALED_ADDRESS, next.address)
+            assertEquals(LDK_INDEX + 2u, afterReopen.index)
         }
     }
 

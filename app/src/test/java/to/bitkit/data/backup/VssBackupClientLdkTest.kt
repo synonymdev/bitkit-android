@@ -1,5 +1,8 @@
 package to.bitkit.data.backup
 
+import com.synonym.vssclient.LdkOnchainIndexState
+import com.synonym.vssclient.LdkOnchainRevealIndex
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.vssDeriveStoreId
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -13,6 +16,7 @@ import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class VssBackupClientLdkTest : BaseUnitTest() {
@@ -74,6 +78,56 @@ class VssBackupClientLdkTest : BaseUnitTest() {
 
             assertTrue(result.isSuccess)
             assertNull(result.getOrNull())
+        }
+    }
+
+    @Test
+    fun `the read of ldk-node's indexes sets the client up and passes on what it is given`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
+        val answer = listOf(
+            LdkOnchainRevealIndex("native_segwit", LdkOnchainIndexState.Read(30u, 12u, null)),
+            LdkOnchainRevealIndex("taproot", LdkOnchainIndexState.Absent),
+        )
+        val calls = mutableListOf<String>()
+        var arguments: List<Any?>? = null
+        mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
+            calls += invocation.method.name
+            when (invocation.method.name) {
+                "vssDeriveStoreId" -> "captured-store"
+                "vssLdkOnchainRevealIndexes" -> {
+                    arguments = invocation.arguments.take(3)
+                    answer
+                }
+
+                else -> null
+            }
+        }.use {
+            val result = sut.ldkOnchainRevealIndexes(listOf("native_segwit", "taproot"), TEST_MNEMONIC, "passphrase")
+
+            assertEquals(answer, result.getOrThrow())
+            assertEquals(listOf(listOf("native_segwit", "taproot"), TEST_MNEMONIC, "passphrase"), arguments)
+            // Nothing but the setup and the read: the call writes and deletes nothing
+            assertEquals(
+                listOf("vssDeriveStoreId", "vssNewLdkClientWithLnurlAuth", "vssLdkOnchainRevealIndexes"),
+                calls,
+            )
+        }
+    }
+
+    @Test
+    fun `a failed read of ldk-node's indexes is returned as it is`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
+        val failure = VssException.InvalidData("could not decrypt ldk-node's schema version")
+        mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
+            when (invocation.method.name) {
+                "vssDeriveStoreId" -> "captured-store"
+                "vssLdkOnchainRevealIndexes" -> throw failure
+                else -> null
+            }
+        }.use {
+            val result = sut.ldkOnchainRevealIndexes(listOf("native_segwit"), TEST_MNEMONIC, null)
+
+            assertSame(failure, result.exceptionOrNull())
         }
     }
 
