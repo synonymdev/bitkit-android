@@ -13550,10 +13550,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubSentActivity()
         val link = reviewAndGetLink()
         val invoice = lightningInvoice("lnbcrt1onscreen", 1_000u)
+        val unused = invoice.copy(paymentHash = byteArrayOf(0x0e))
         val lnurl = LnurlPayData("lnurl", "https://example.com", 1_000uL, 5_000_000uL, "[]", null, false, null)
         val sends = listOf(
             Triple("savings", SendUiState(payMethod = SendMethod.ONCHAIN), "0a"),
-            Triple("its invoice", SendUiState(payMethod = SendMethod.ONCHAIN, decodedInvoice = invoice), "010203"),
+            Triple("its invoice", SendUiState(payMethod = SendMethod.ONCHAIN, decodedInvoice = unused), "0e"),
             Triple("invoice", SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice), "0b"),
             Triple("lnurl", SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlPay(lnurl)), "0c"),
             Triple("its own", SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice), "010203"),
@@ -13673,7 +13674,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         confirmCurrentPayment()
 
         assertTrue(sut.beginSend(hardwareWalletId = null))
+        stubSentActivity()
         sut.sendEffect.test {
+            emitNodeEvent(Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null))
             paid.complete(Result.success("010203"))
             advanceUntilIdle()
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
