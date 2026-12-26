@@ -216,19 +216,24 @@ class PaykitLegacyImport @Inject constructor(
         null
     }
 
-    /** Calls [show] for [plans] unless it was before, and saves that with whether the import is done. */
-    suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) = saving.withLock {
-        if (_endedPlans.value !== plans) return@withLock
+    /**
+     * Calls [show] for [plans] unless it was before, and saves that with whether the import is done. [show] returns
+     * once the user sees it, which can take a while; when it is canceled, or a wipe comes first, nothing is saved.
+     */
+    suspend fun tellEndedPlans(plans: EndedPlans, show: suspend () -> Unit) {
+        if (_endedPlans.value !== plans) return
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(plans.publicKey)) { "Invalid Pubky public key" }
         // The wallet's other phone may have shown it since, which its backup says. While that can't be read it
         // stays due.
-        val isShown = savedParts()?.isLegacyNoticeShown(identity) == true
-        _endedPlans.value = null
-        if (!isShown) show()
+        if (savedParts()?.isLegacyNoticeShown(identity) != true) show()
         withContext(NonCancellable) {
-            walletBackup.update {
-                val told = it.withLegacyNoticeShown(identity)
-                if (plans.isAllElseIn) told.withLegacyImportDone(identity) else told
+            saving.withLock {
+                if (_endedPlans.value !== plans) return@withLock
+                _endedPlans.value = null
+                walletBackup.update {
+                    val told = it.withLegacyNoticeShown(identity)
+                    if (plans.isAllElseIn) told.withLegacyImportDone(identity) else told
+                }
             }
         }
     }
@@ -308,7 +313,16 @@ class PaykitLegacyImport @Inject constructor(
             secretKey.getOrThrow()?.let { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
         current.getOrNull()?.let {
-            return Source(importState(it), publicKey, isComplete = true, receipts = it.receipts, isNew = true)
+            val state = importState(it)
+            // A notice that was due stays due, however long it waited.
+            val hadSubscription = state.hadSubscription || lastRead?.hadSubscription == true
+            return Source(
+                state.copy(hadSubscription = hadSubscription),
+                publicKey,
+                isComplete = true,
+                receipts = it.receipts,
+                isNew = true,
+            )
         }
         current.onFailure {
             contacts.requireCurrent()

@@ -14,6 +14,8 @@ import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -1196,6 +1198,72 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertNull(sut.endedPlans.value)
         assertTrue(isDone())
         assertTrue(walletBackup.load().isLegacyNoticeShown(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!))
+    }
+
+    @Test
+    fun `a notice counts as shown only once it is on screen, and an import doesn't wait for that`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val waiting = launch { sut.tellEndedPlans(sut.endedPlans.value!!) { awaitCancellation() } }
+        runCurrent()
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+        assertFalse(walletBackup.load().isLegacyNoticeShown(identity))
+
+        // The app is killed while another toast is in front of it: the next start finds it due again.
+        waiting.cancelAndJoin()
+        assertFalse(walletBackup.load().isLegacyNoticeShown(identity))
+        assertFalse(isDone())
+        sut = createSut()
+        assertTrue(sut.run(list))
+        val isOnScreen = CompletableDeferred<Unit>()
+        val telling = launch { sut.tellEndedPlans(sut.endedPlans.value!!) { isOnScreen.await() } }
+        runCurrent()
+        assertFalse(isDone())
+        isOnScreen.complete(Unit)
+        telling.join()
+        assertTrue(walletBackup.load().isLegacyNoticeShown(identity))
+
+        // Killed after that, it isn't due any more.
+        sut = createSut()
+        assertTrue(sut.run(list))
+        assertNull(sut.endedPlans.value)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice that waits over the end of the period stays due`() = test {
+        // Only a payment tells of the subscription, which counts as running for one more period.
+        keep(export = false)
+        reader.server = { state(emptyList(), attempts = listOf(legacyAttempt("a", SAVED, "r", JUNE))) }
+        now = Instant.parse("2026-07-30T23:59:59Z")
+        sut.run(list)
+        assertNotNull(sut.endedPlans.value)
+
+        now = Instant.parse("2026-07-31T00:00:01Z")
+        sut = createSut()
+        sut.run(list)
+        sut.tellEndedPlans(assertNotNull(sut.endedPlans.value)) {}
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice that waits while the app is wiped saves nothing`() = test {
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val isOnScreen = CompletableDeferred<Unit>()
+        val telling = launch { sut.tellEndedPlans(sut.endedPlans.value!!) { isOnScreen.await() } }
+        runCurrent()
+
+        sut.resetForWipe()
+        isOnScreen.complete(Unit)
+        telling.join()
+
+        assertFalse(isDone())
+        assertFalse(walletBackup.load().isLegacyNoticeShown(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!))
     }
 
     @Test
