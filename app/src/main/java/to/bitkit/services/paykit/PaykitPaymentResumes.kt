@@ -129,18 +129,20 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             val named = resume(uncertain)
             val entries = if (named != null) payments() else null
             open = entries?.open()
-            if (entries == null) {
-                // What failed after a read, or for one Paykit couldn't tell of, is made up for after the next one.
-                uncertainSince = reads.takeIf { uncertainSince != null || !named.isNullOrEmpty() }
+            if (named == null) {
+                // A question that failed after a read is made up for after the next one.
+                uncertainSince = reads.takeIf { uncertainSince != null }
                 return
             }
             val before = uncertain
-            uncertain = named.orEmpty() intersect open.orEmpty()
+            // Each one named counts as open while the payments aren't known, so that it isn't new again after that.
+            uncertain = if (entries == null) named else named intersect open.orEmpty()
             uncertainSince = when {
                 uncertain.isEmpty() -> null
                 awaitsRead || !before.containsAll(uncertain) -> reads
                 else -> uncertainSince?.takeIf { it == reads }
             }
+            if (entries == null) return
             val now = news.value
             // A payment that began meanwhile may be missing in what was read, and Paykit may lack a result that came
             // after it asked.

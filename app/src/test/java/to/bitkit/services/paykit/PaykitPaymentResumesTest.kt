@@ -232,10 +232,12 @@ class PaykitPaymentResumesTest {
 
             payments = listOf(payment("first", PaymentStage.PAYING))
             advanceTimeBy(10.seconds)
-            wholeReads.update { it + 1 }
-            runCurrent()
+            repeat(2) {
+                wholeReads.update { it + 1 }
+                runCurrent()
+            }
 
-            assertEquals(listOf(10L), resumed(), "Not only after a pause")
+            assertEquals(listOf(10L), resumed(), "Not only after a pause, and once")
         }
 
     @Test
