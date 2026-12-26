@@ -16,6 +16,7 @@ import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -378,6 +379,104 @@ class JadeRepoTest : BaseUnitTest() {
         verify(jadeService).connect(eq(JadeTransportKind.SERIAL), eq(USB_PATH), any())
         verify(jadeService, times(1)).connect(any(), any(), any())
         verify(jadeTransport).disconnectDevice(USB_PATH)
+    }
+
+    @Test(timeout = 30_000)
+    fun `disconnect ends with the device disconnected although the core disconnect hangs`() = test {
+        val sut = connectedReadyRepo()
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+
+        val disconnect = async { sut.disconnect() }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertTrue(disconnect.isCompleted)
+        assertEquals("Reconnect Hardware Device", disconnect.await().exceptionOrNull()?.message)
+        assertNull(sut.state.value.connected)
+        verify(jadeTransport).disconnectDevice(USB_PATH)
+    }
+
+    @Test(timeout = 30_000)
+    fun `a connect waits until a disconnect that hangs has reached its limit`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+        val disconnect = launch { sut.disconnect() }
+
+        val connect = async { sut.autoReconnect(preferredTransport = TransportType.USB) }
+        advanceTimeBy(9_000)
+        runCurrent()
+        verify(jadeService, never()).connect(any(), any(), any())
+
+        assertTrue(connect.await().isSuccess)
+        assertTrue(disconnect.isCompleted)
+        verify(jadeService).connect(any(), any(), any())
+    }
+
+    @Test(timeout = 30_000)
+    fun `an auto-reconnect fails when the disconnect before it hangs`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.isConnected() }.thenReturn(true)
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val result = sut.autoReconnect(preferredTransport = TransportType.USB)
+
+        assertEquals("Reconnect Hardware Device", result.exceptionOrNull()?.message)
+        verify(jadeService, never()).connect(any(), any(), any())
+        assertFalse(sut.state.value.isAutoReconnecting)
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelling a pending connection ends although the core cancel hangs, and a connect goes ahead`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        whenever { jadeService.cancel() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val cancel = async { sut.cancelPendingConnection(knownUsb.id) }
+        val connect = async { sut.autoReconnect(preferredTransport = TransportType.USB) }
+        advanceTimeBy(9_000)
+        runCurrent()
+        assertFalse(cancel.isCompleted)
+        verify(jadeService, never()).connect(any(), any(), any())
+
+        assertTrue(cancel.await().isSuccess)
+        assertTrue(connect.await().isSuccess)
+        verify(jadeService).disconnect()
+    }
+
+    @Test(timeout = 30_000)
+    fun `a forced reconnect fails when its own disconnect hangs`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val result = sut.connectKnownDevice(knownUsb.id, forceSession = true)
+
+        assertEquals("Reconnect Hardware Device", result.exceptionOrNull()?.message)
+        verify(jadeService, never()).connect(any(), any(), any())
+        verify(jadeService, times(1)).disconnect()
+        assertFalse(sut.state.value.isConnecting)
+    }
+
+    @Test(timeout = 30_000)
+    fun `a stale session disconnect ends although the core disconnect hangs`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.disconnect() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createRepo()
+
+        val disconnect = async { sut.disconnectStaleSession(knownUsb.id) }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertTrue(disconnect.isCompleted)
+        assertTrue(disconnect.await().isFailure)
+        assertNull(sut.state.value.connected)
+        verify(jadeTransport).disconnectDevice(knownUsb.path)
     }
 
     @Test

@@ -22,11 +22,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -36,6 +38,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -2129,6 +2132,290 @@ class TrezorRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals(otherDeviceId, sut.state.value.connectedDeviceId())
         verify(trezorService, never()).disconnect()
+    }
+
+    @Test
+    fun `connect should wait for a stale session disconnect in flight`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+
+        // bitkit-core holds a disconnect until the device's running operation ends, and then cancels every connect
+        val staleDisconnect = launch { sut.disconnectStaleSession(DEVICE_ID) }
+        disconnecting.await()
+        val connect = async { sut.connectKnownDevice(otherDeviceId) }
+        runCurrent()
+
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
+
+        disconnected.complete(Unit)
+        staleDisconnect.join()
+
+        assertTrue(connect.await().isSuccess)
+        verify(trezorService).connect(eq(otherDeviceId), any())
+        assertEquals(otherDeviceId, sut.state.value.connectedDeviceId())
+    }
+
+    @Test(timeout = 30_000)
+    fun `connect should wait for a disconnect that hangs until its limit and then go ahead`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+        val hungDisconnect = launch { sut.disconnect() }
+        disconnecting.await()
+
+        val waiting = async { sut.connectKnownDevice(otherDeviceId) }
+        advanceTimeBy(9_000)
+        runCurrent()
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
+        advanceTimeBy(1_001)
+        runCurrent()
+
+        assertTrue(hungDisconnect.isCompleted)
+        assertTrue(waiting.await().isSuccess)
+        verify(trezorService, times(1)).disconnect()
+        // The late end of the disconnect in bitkit-core leaves the new session alone
+        disconnected.complete(Unit)
+        runCurrent()
+        assertNotNull(sut.state.value.connected)
+    }
+
+    @Test(timeout = 30_000)
+    fun `disconnect should reset the state and the wallet mode although the connect after it fails`() = test {
+        val knownA = mockKnownDevice(id = "device-a", path = "/a")
+        val deviceA = mockDeviceInfo(id = "device-a", path = "/a")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownA))
+        whenever(trezorService.scan()).thenReturn(listOf(deviceA))
+        whenever(trezorService.connect(eq("device-a"), any()))
+            .thenReturn(features)
+            .thenThrow(RuntimeException("boom"))
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            awaitCancellation()
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(sut.connectKnownDevice("device-a").isSuccess)
+        val hungDisconnect = launch { sut.disconnect() }
+        disconnecting.await()
+
+        val failing = sut.connectKnownDevice("device-a")
+
+        assertTrue(failing.isFailure)
+        assertTrue(hungDisconnect.isCompleted)
+        assertNull(sut.state.value.connected)
+        verify(trezorUiHandler, atLeastOnce()).setWalletMode(TrezorWalletMode.STANDARD)
+        verify(trezorService, times(2)).connect(eq("device-a"), any())
+    }
+
+    @Test(timeout = 30_000)
+    fun `disconnect should close the old device's transport when the connect after it is to another device`() = test {
+        val knownA = mockKnownDevice(id = "device-a", path = "/a")
+        val knownB = mockKnownDevice(id = "device-b", path = "/b")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownA, knownB))
+        whenever(trezorService.scan()).thenReturn(
+            listOf(mockDeviceInfo(id = "device-a", path = "/a"), mockDeviceInfo(id = "device-b", path = "/b"))
+        )
+        whenever(trezorService.connect(any(), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            awaitCancellation()
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(sut.connectKnownDevice("device-a").isSuccess)
+        val hungDisconnect = launch { sut.disconnect() }
+        disconnecting.await()
+
+        val other = sut.connectKnownDevice("device-b")
+
+        assertTrue(other.isSuccess)
+        assertTrue(hungDisconnect.isCompleted)
+        assertEquals("device-b", sut.state.value.connected?.id)
+        inOrder(trezorTransport, trezorService) {
+            verify(trezorTransport).disconnectDevice("/a")
+            verify(trezorService).connect(eq("device-b"), any())
+        }
+        verify(trezorTransport, never()).disconnectDevice("/b")
+    }
+
+    // A connect that asks for a disconnect itself (forceSession, the THP retry, the cleanup after a failure) waits
+    // for it and cannot be cancelled meanwhile. Without a limit `isConnecting` would stay set and every later connect
+    // would be refused.
+    @Test(timeout = 30_000)
+    fun `a forced reconnect ends although the disconnect before it hangs`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+        val hungDisconnect = launch { sut.disconnect() }
+        disconnecting.await()
+
+        val forced = async { sut.connectKnownDevice(otherDeviceId, forceSession = true) }
+        advanceTimeBy(10_001)
+        runCurrent()
+        val isEnded = forced.isCompleted
+        val isConnecting = sut.state.value.isConnecting
+
+        // Let the test end before it reports
+        disconnected.complete(Unit)
+        hungDisconnect.join()
+        assertEquals("Reconnect Hardware Device", forced.await().exceptionOrNull()?.message)
+        assertTrue(isEnded, "the connect still waits for its own disconnect after 10 s")
+        assertFalse(isConnecting)
+        // It did not go ahead while bitkit-core still disconnects, which could cancel it late
+        verify(trezorService, never()).connect(eq(otherDeviceId), any())
+    }
+
+    @Test(timeout = 30_000)
+    fun `disconnect should end with the device disconnected although the core disconnect hangs`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer { disconnected.await() }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
+
+        val disconnect = async { sut.disconnect() }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertTrue(disconnect.isCompleted)
+        assertEquals("Reconnect Hardware Device", disconnect.await().exceptionOrNull()?.message)
+        assertNull(sut.state.value.connected)
+        verify(trezorTransport).disconnectDevice("/other")
+
+        // The late end of the disconnect in bitkit-core leaves the new session alone
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
+        disconnected.complete(Unit)
+        runCurrent()
+        assertNotNull(sut.state.value.connected)
+        verify(trezorTransport, times(1)).disconnectDevice("/other")
+    }
+
+    @Test(timeout = 30_000)
+    fun `connect that waits for a disconnect should start after the transport is closed and the state reset`() = test {
+        val otherDeviceId = "device-other"
+        val knownOther = mockKnownDevice(id = otherDeviceId, path = "/other")
+        val otherDevice = mockDeviceInfo(id = otherDeviceId, path = "/other")
+        val features = mockFeatures()
+        val disconnecting = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownOther))
+        whenever(trezorService.scan()).thenReturn(listOf(otherDevice))
+        whenever(trezorService.connect(eq(otherDeviceId), any())).thenReturn(features)
+        whenever(trezorService.disconnect()).doSuspendableAnswer {
+            disconnecting.complete(Unit)
+            disconnected.await()
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(sut.connectKnownDevice(otherDeviceId).isSuccess)
+        val disconnect = launch { sut.disconnect() }
+        disconnecting.await()
+        val waiting = async { sut.connectKnownDevice(otherDeviceId) }
+        runCurrent()
+
+        disconnected.complete(Unit)
+        disconnect.join()
+
+        assertTrue(waiting.await().isSuccess)
+        inOrder(trezorService, trezorTransport) {
+            verify(trezorService).connect(eq(otherDeviceId), any())
+            verify(trezorTransport).disconnectDevice("/other")
+            verify(trezorService).connect(eq(otherDeviceId), any())
+        }
+        assertNotNull(sut.state.value.connected)
+    }
+
+    @Test(timeout = 30_000)
+    fun `autoReconnect should give up when the core disconnect before it hangs`() = test {
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(mockKnownDevice()))
+        whenever(trezorService.isConnected()).thenReturn(true)
+        whenever(trezorService.disconnect()).doSuspendableAnswer { awaitCancellation() }
+        sut = createSut()
+        sut.initialize()
+
+        val reconnect = async { sut.autoReconnect() }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertTrue(reconnect.isCompleted)
+        assertEquals("Reconnect Hardware Device", reconnect.await().exceptionOrNull()?.message)
+        assertFalse(sut.state.value.isAutoReconnecting)
+        verify(trezorService, never()).scan()
+        verify(trezorService, never()).connect(any(), any(), any())
+    }
+
+    @Test(timeout = 30_000)
+    fun `forgetDevice should remove the device although the core disconnect hangs`() = test {
+        val knownDevice = mockKnownDevice()
+        val features = mockFeatures()
+        val device = mockDeviceInfo()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownDevice))
+        whenever(trezorService.connect(eq(DEVICE_ID), any())).thenReturn(features)
+        whenever(trezorService.scan()).thenReturn(listOf(device))
+        sut = createSut()
+        sut.initialize()
+        sut.scan()
+        sut.connect(DEVICE_ID)
+        whenever(trezorService.disconnect()).doSuspendableAnswer { awaitCancellation() }
+
+        val forget = async { sut.forgetDevice(DEVICE_ID) }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertTrue(forget.isCompleted)
+        assertTrue(forget.await().isSuccess)
+        assertTrue(sut.state.value.knownDevices.isEmpty())
+        assertNull(sut.state.value.connectedDeviceId())
+        verify(trezorService).clearCredentials(DEVICE_ID)
+        verify(hwWalletStore).saveKnownDevices(emptyList(), null, HwWalletVendor.TREZOR)
     }
 
     @Test

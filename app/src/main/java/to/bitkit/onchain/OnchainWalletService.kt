@@ -1,0 +1,950 @@
+package to.bitkit.onchain
+
+import android.content.Context
+import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.OnchainAddressInfo
+import com.synonym.bitkitcore.OnchainAddressType
+import com.synonym.bitkitcore.OnchainCoinSelectionAlgorithm
+import com.synonym.bitkitcore.OnchainFeeRate
+import com.synonym.bitkitcore.OnchainKeychainKind
+import com.synonym.bitkitcore.OnchainOutPoint
+import com.synonym.bitkitcore.OnchainSyncKind
+import com.synonym.bitkitcore.OnchainWallet
+import com.synonym.bitkitcore.OnchainWalletAccountConfig
+import com.synonym.bitkitcore.OnchainWalletConfig
+import com.synonym.bitkitcore.OnchainWalletException
+import com.synonym.bitkitcore.OnchainWalletInterface
+import com.synonym.bitkitcore.OnchainWalletUtxo
+import com.synonym.bitkitcore.onchainGetAddressInfo
+import com.synonym.bitkitcore.onchainWalletDeleteStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchOnlyAccountStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.requireWalletRestoreComplete
+import to.bitkit.data.withRequiredNativeSegwitMonitoring
+import to.bitkit.di.IoDispatcher
+import to.bitkit.env.Env
+import to.bitkit.ext.ensureDir
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.DEFAULT_ADDRESS_TYPE
+import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
+import to.bitkit.models.WatchOnlyAccountRecord
+import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.models.safe
+import to.bitkit.models.toAddressType
+import to.bitkit.models.toCoreNetwork
+import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
+import to.bitkit.utils.ServiceError
+import java.io.File
+import java.security.MessageDigest
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** The calls of bitkit-core that take no wallet object, behind a class so that a test can stand in for them. */
+@Singleton
+class OnchainWalletCore @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    companion object {
+        /** The name bitkit-core gives the store file in its directory. */
+        private const val STORE_FILE_NAME = "onchain_wallet.sqlite"
+    }
+
+    /**
+     * The directory of the wallet store. Only one open wallet may use it at a time. It is under the no-backup
+     * directory because Android copies other app files to a new phone, where the store would be out of date.
+     */
+    fun storagePath(walletIndex: Int): String =
+        File(context.noBackupFilesDir, "onchain/${Env.network.name.lowercase()}/wallet$walletIndex").ensureDir().path
+
+    /** False for a missing or empty file. bitkit-core opens both as a new wallet, without an error. */
+    fun storeExists(storagePath: String): Boolean = File(storagePath, STORE_FILE_NAME).length() > 0
+
+    suspend fun open(
+        mnemonic: String,
+        passphrase: String?,
+        config: OnchainWalletConfig,
+        electrumUrl: String,
+        storagePath: String,
+    ): OnchainWalletInterface = OnchainWallet.open(
+        mnemonic = mnemonic,
+        passphrase = passphrase,
+        network = Env.network.toCoreNetwork(),
+        config = config,
+        electrumUrl = electrumUrl,
+        storagePath = storagePath,
+    )
+
+    suspend fun deleteStore(storagePath: String) = onchainWalletDeleteStore(storagePath)
+
+    suspend fun addressBalanceSats(address: String, electrumUrl: String): ULong =
+        onchainGetAddressInfo(address, electrumUrl, Env.network.toCoreNetwork()).balance
+}
+
+sealed class OnchainWalletOpenError(message: String, cause: Throwable) : AppError(message, cause) {
+    /** The store was written with another seed or for another network. It is left as it is. */
+    class StoreOfAnotherWallet(cause: Throwable) : OnchainWalletOpenError("Store belongs to another wallet", cause)
+
+    /** The store was written by a newer version of the app. It is left as it is. */
+    class AppUpdateRequired(cause: Throwable) : OnchainWalletOpenError("Store needs a newer app version", cause)
+
+    /** The store stayed in use after the wallets this service knows of were stopped. */
+    class StoreInUse(cause: Throwable) : OnchainWalletOpenError("Store is in use by another wallet", cause)
+}
+
+class OnchainWalletNotOpen : AppError("On-chain wallet is not open")
+
+/**
+ * The seed was used before this store existed, or a store of it was lost, and no full scan has covered the account
+ * since. Its next address could be one that was handed out, or paid, before. [OnchainWalletService.sync] runs the
+ * scan.
+ */
+class OnchainWalletScanOwed : AppError("On-chain wallet owes a full scan before it hands out an address")
+
+/** Sending arrives with the send journal's move to the core wallet. Until then this wallet sends nothing. */
+class OnchainWalletSendUnavailable : AppError("On-chain wallet cannot send yet")
+
+class OnchainRevealLimitError : AppError("Reveal index is out of reach")
+
+/** A watch-only account the wallet was opened without, by the id of its record. */
+data class OnchainAccountLoadFailure(val recordId: String, val error: Throwable)
+
+/**
+ * @property replacedCorruptStore The store could not be read and was replaced by a new one.
+ * @property owedScanStopGap Not null while a loaded account hands out no address, see [OnchainWalletScanOwed].
+ * @property failedAccounts The watch-only accounts that did not load. The wallet is open without them.
+ * @property accountStoreError Why the watch-only accounts could not be read. The wallet is open without any of them.
+ */
+data class OnchainWalletOpenResult(
+    val replacedCorruptStore: Boolean = false,
+    val owedScanStopGap: UInt? = null,
+    val failedAccounts: List<OnchainAccountLoadFailure> = emptyList(),
+    val accountStoreError: Throwable? = null,
+)
+
+data class OnchainSendAllQuote(
+    val feeSats: ULong,
+    val recipientAmountSats: ULong,
+    val leftOutInputs: UInt,
+    val leftOutSats: ULong,
+)
+
+/**
+ * The on-chain wallet of bitkit-core. It owns the one open wallet object and nothing else holds it.
+ *
+ * Wallet calls are not queued: bitkit-core runs them side by side and lets balance, address and quote calls through
+ * while a sync is on the network. The two places that do take turns say why.
+ *
+ * A store that was lost is replaced by a new one, revealed up to the floors of [OnchainRevealFloorStore]. The lost
+ * store may have known payments above a floor, because a sync reveals up to each payment it finds. So the new store
+ * hands out no address until a full scan has succeeded, and the mark that says so is kept outside the store.
+ */
+@Singleton
+@Suppress("TooManyFunctions")
+class OnchainWalletService @Inject constructor(
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val keychain: Keychain,
+    private val settingsStore: SettingsStore,
+    private val watchOnlyAccountStore: WatchOnlyAccountStore,
+    private val floorStore: OnchainRevealFloorStore,
+    private val core: OnchainWalletCore,
+) : OnchainBackend {
+    companion object {
+        private const val TAG = "OnchainWalletService"
+
+        /** One open, and one more after each of: a deleted corrupt store, a store in use, accounts left out. */
+        private const val MAX_OPEN_ATTEMPTS = 4
+
+        /** The stop gap of a full scan in bitkit-core when none is given. */
+        private const val DEFAULT_STOP_GAP = 20u
+
+        /** The smallest stop gap bitkit-core takes. */
+        private const val NARROWEST_STOP_GAP = 1u
+
+        /**
+         * The widest scan bitkit-core runs, required after every loss: of the store, which knew payments above the
+         * floors because a sync reveals in the store alone, or of the record with the floors.
+         */
+        private const val WIDEST_STOP_GAP = ONCHAIN_RECOVERY_STOP_GAP
+
+        private const val WALLET_TAG_BYTES = 16
+
+        /** The highest index [revealReceiveAddresses] takes. bitkit-core scans at most this many per account. */
+        private const val MAX_REVEAL_INDEX = 100_000u
+    }
+
+    // Opening, stopping, wiping, handing out an address and writing a floor take turns.
+    // A store may have one open wallet only, and an open beside a stop or another open could leave two, or delete a
+    // store that a wallet still writes to. An address is handed out together with its floor, and a store is replaced
+    // together with the mark that a scan is owed, so neither can fall between the two halves of the other.
+    // None of these calls waits for the network.
+    private val storeTurn = Mutex()
+
+    // A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
+    // leave the wallet on a server the settings do not name.
+    private val serverChange = Mutex()
+
+    @Volatile
+    private var opened: OpenedWallet? = null
+
+    // Two syncs that both find a scan owed run one scan: the second waits and finds it paid
+    private val owedScanTurn = Mutex()
+
+    // The owed scan runs here and not in the caller that finds it owed, so that it outlives that caller and the
+    // callers that wait for it do not start another. A stop ends it.
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    // Guarded by storeTurn
+    private val unstopped = mutableListOf<OnchainWalletInterface>()
+
+    /**
+     * Opens the wallet of [walletIndex] from its store, without a network call, after stopping the one that is open.
+     *
+     * A corrupt store is replaced. No other failure deletes a store. Watch-only accounts that do not load are left
+     * out and reported, so that they cannot keep the wallet closed. A store of another seed or network is an error
+     * and stays where it is.
+     *
+     * @param requiredGap Null for a wallet that is really new. Set for a seed that was used before this store
+     * existed, a restored one or one that comes from another wallet: no account hands out an address until a full
+     * scan with this stop gap has covered it. It is kept until the wallet is wiped. bitkit-core takes 1 to 1000, and
+     * anything else is brought into that range.
+     */
+    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult =
+        storeTurn.withLock {
+            openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP))
+        }
+
+    /** Stops the open wallet, if any. After it every wallet call fails until [open]. */
+    suspend fun stop() = withContext(NonCancellable) {
+        storeTurn.withLock { stopLocked() }.getOrThrow()
+    }
+
+    /** Stops the wallet of [walletIndex] if it is open, then deletes its store and its floors. */
+    suspend fun wipe(walletIndex: Int) = withContext(NonCancellable) {
+        storeTurn.withLock {
+            // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
+            floorStore.load(walletIndex)
+            if (opened?.walletIndex == walletIndex) stopLocked().getOrThrow()
+            // A wallet whose stop failed may still hold the store, which then could never be deleted
+            stopUnstopped()
+            core.deleteStore(core.storagePath(walletIndex))
+            floorStore.update(walletIndex) { null }
+        }
+        Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
+    }
+
+    /**
+     * Brings the store up to date with the Electrum server. A call made while a sync runs joins it. While a loaded
+     * account owes a scan this runs that full scan after the sync, so the app's usual syncs pay the debt. A full scan
+     * that fails is thrown and stays owed; the sync before it stands.
+     *
+     * It can return while an account still owes a scan: one that was loaded, or revealed by the caller, while the
+     * scan ran. The next call scans again.
+     */
+    suspend fun sync() {
+        val open = requireOpen()
+        // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
+        open.wallet.sync()
+        payOwedScan(open)
+    }
+
+    // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
+    // goes on when the caller that started it gives up.
+    private suspend fun payOwedScan(open: OpenedWallet) {
+        val stopGap = owedScanStopGap(open) ?: return
+        val shared = owedScanTurn.withLock {
+            // Not for a wallet that was stopped meanwhile: its stop has looked for a scan to end already
+            if (opened !== open) throw OnchainWalletNotOpen()
+            open.owedScan ?: scope.async {
+                try {
+                    runSuspendCatching { scan(open, stopGap) }
+                } finally {
+                    withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
+                }
+            }.also { open.owedScan = it }
+        }
+        val result = try {
+            shared.await()
+        } catch (_: CancellationException) {
+            // This caller gave up, or the wallet was stopped and the scan with it
+            currentCoroutineContext().ensureActive()
+            throw OnchainWalletNotOpen()
+        }
+        result.getOrThrow()
+    }
+
+    /**
+     * Scans every account again until [stopGap] unused addresses in a row: 20 when null, brought into the 1 to 1000
+     * bitkit-core takes, and never less than the gap the wallet requires.
+     */
+    suspend fun fullScan(stopGap: UInt? = null) {
+        val open = requireOpen()
+        val requested = (stopGap ?: DEFAULT_STOP_GAP).coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)
+        scan(open, maxOf(requested, record(open).requiredGap ?: 0u))
+    }
+
+    /**
+     * Moves the open wallet to another Electrum server and syncs with it. When that sync fails the wallet goes back to
+     * the server it had. The caller saves the setting after this returns, so that the next [open] names the server
+     * the wallet closed with.
+     */
+    suspend fun setElectrumServer(url: String) = serverChange.withLock {
+        val wallet = wallet()
+        val previousUrl = wallet.status().electrumUrl
+        var isSynced = false
+        try {
+            // bitkit-core finishes this call whatever happens to the caller, so the caller's cancellation is looked
+            // at after it, where the server can be set back
+            withContext(NonCancellable) { wallet.setElectrumServer(url) }
+            currentCoroutineContext().ensureActive()
+            wallet.sync()
+            isSynced = true
+        } finally {
+            if (!isSynced) {
+                withContext(NonCancellable) {
+                    runSuspendCatching { wallet.setElectrumServer(previousUrl) }
+                        .onFailure { Logger.error("Failed to restore Electrum server: ${redacted(it)}", context = TAG) }
+                }
+            }
+        }
+    }
+
+    override suspend fun balance(): OnchainBalance = wallet().balance().let {
+        OnchainBalance(totalSats = it.totalSats, spendableSats = it.spendableSats)
+    }
+
+    override suspend fun balance(account: OnchainAccount): OnchainBalance = wallet()
+        .getBalanceForOnchainWalletAccount(account.addressType.toOnchainAddressType(), account.accountIndex)
+        .let { OnchainBalance(totalSats = it.totalSats, spendableSats = it.spendableSats) }
+
+    override suspend fun addressBalanceSats(address: String): ULong =
+        core.addressBalanceSats(address, wallet().status().electrumUrl)
+
+    /**
+     * Fails with [OnchainWalletScanOwed] while the account owes a scan, and returns no address whose floor is not
+     * written.
+     */
+    override suspend fun newAddress(account: OnchainAccount?): OnchainAddress = storeTurn.withLock {
+        val open = requireOpen()
+        val target = account ?: open.wallet.primaryAccount()
+        // Never an address at or below the floor: an account whose reveal failed is tried again first
+        if (target in open.belowFloor) revealToFloor(open, target).getOrThrow()
+        // Once the store has revealed the address, its floor is written whatever happens to the caller
+        withContext(NonCancellable) {
+            if (record(open).isScanOwed(target)) throw OnchainWalletScanOwed()
+            val info = open.wallet.newAddressInfoForAccount(
+                target.addressType.toOnchainAddressType(),
+                target.accountIndex,
+            )
+            updateRecord(open) { it.raise(target, info.index) }
+            info.toOnchainAddress()
+        }
+    }
+
+    override suspend fun addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt): OnchainAddress =
+        wallet().addressInfoForAccountAtIndex(
+            addressType = account.addressType.toOnchainAddressType(),
+            accountIndex = account.accountIndex,
+            keychain = keychain.toKeychainKind(),
+            index = index,
+        ).toOnchainAddress()
+
+    override suspend fun addresses(
+        account: OnchainAccount,
+        keychain: OnchainKeychain,
+        start: UInt,
+        count: UInt,
+    ): List<OnchainAddress> = wallet().addressInfosForAccount(
+        addressType = account.addressType.toOnchainAddressType(),
+        accountIndex = account.accountIndex,
+        keychain = keychain.toKeychainKind(),
+        startIndex = start,
+        count = count,
+    ).map { it.toOnchainAddress() }
+
+    /**
+     * The addresses up to [toIndex] count as handed out. This works while a scan is owed, for the import of indexes
+     * another wallet handed out: it returns no address. On a wallet that requires a gap the account owes a scan
+     * afterwards, because the addresses it now has may have been paid.
+     */
+    override suspend fun revealReceiveAddresses(account: OnchainAccount, toIndex: UInt): Unit = storeTurn.withLock {
+        val open = requireOpen()
+        if (toIndex > MAX_REVEAL_INDEX) throw OnchainRevealLimitError()
+        val floor = record(open).floorOf(account)
+        if (floor != null && toIndex <= floor) {
+            // Nothing new counts as handed out, so nothing is owed. The store is at its floor, or is brought there.
+            if (account in open.belowFloor) revealToFloor(open, account).getOrThrow()
+            return@withLock
+        }
+        // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
+        // that runs now does not count for the account either, see scan.
+        open.changed(account)
+        updateRecord(open) { it.unscanned(account) }
+        // The wallet before the floor, so that an index it refuses becomes no floor
+        revealTo(open.wallet, account, toIndex)
+        // Once the store has revealed the addresses, their floor is written whatever happens to the caller
+        withContext(NonCancellable) { updateRecord(open) { it.raise(account, toIndex) } }
+    }
+
+    override suspend fun monitoredAddressTypes(): List<AddressType> =
+        wallet().listMonitoredAddressTypes().map { it.toBitkitAddressType() }
+
+    override suspend fun setPrimaryAddressType(type: AddressType) = loadAccount(OnchainAccount(type)) {
+        it.setPrimaryAddressType(type.toOnchainAddressType())
+    }
+
+    override suspend fun addMonitoredAddressType(type: AddressType) = loadAccount(OnchainAccount(type)) {
+        it.addAddressTypeToMonitor(type.toOnchainAddressType())
+    }
+
+    override suspend fun removeMonitoredAddressType(type: AddressType) =
+        wallet().removeAddressTypeFromMonitor(type.toOnchainAddressType())
+
+    override suspend fun accounts(): List<OnchainAccount> = wallet().listOnchainWalletAccounts().map {
+        OnchainAccount(it.addressType.toBitkitAddressType(), it.accountIndex)
+    }
+
+    /** Loads a watch-only account. bitkit-core refuses an [xpub] that this wallet's seed does not give. */
+    suspend fun addAccount(account: OnchainAccount, xpub: String) = loadAccount(account) {
+        it.addOnchainWalletAccount(account.addressType.toOnchainAddressType(), account.accountIndex, xpub)
+    }
+
+    suspend fun removeAccount(account: OnchainAccount) =
+        wallet().removeOnchainWalletAccount(account.addressType.toOnchainAddressType(), account.accountIndex)
+
+    override suspend fun spendableOutputs(): List<OnchainUtxo> =
+        wallet().listSpendableOutputs().map { it.toOnchainUtxo() }
+
+    override suspend fun selectUtxos(
+        targetSats: ULong,
+        satsPerVByte: ULong,
+        algorithm: OnchainCoinSelection,
+        from: List<OnchainOutpoint>?,
+    ): List<OnchainUtxo> = wallet().selectUtxosWithAlgorithm(
+        targetAmountSats = targetSats,
+        feeRate = satsPerVByte.toFeeRate(),
+        algorithm = algorithm.toCoreAlgorithm(),
+        utxos = from?.map { it.toCoreOutPoint() },
+    ).map { it.toOnchainUtxo() }
+
+    override suspend fun totalFee(
+        address: String,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+    ): ULong = wallet().calculateTotalFee(
+        address = address,
+        amountSats = amountSats,
+        feeRate = satsPerVByte.toFeeRate(),
+        utxosToSpend = utxos?.map { it.toCoreOutPoint() },
+    )
+
+    override suspend fun sendAllFee(address: String, satsPerVByte: ULong): ULong =
+        wallet().calculateSendAllFee(address, satsPerVByte.toFeeRate(), null)
+
+    /** What a send of everything, or of [utxos], would pay and deliver now, and what it would leave in the wallet. */
+    suspend fun quoteSendAll(address: String, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): OnchainSendAllQuote =
+        wallet().quoteSendAll(address, satsPerVByte.toFeeRate(), utxos?.map { it.toCoreOutPoint() }).let {
+            OnchainSendAllQuote(
+                feeSats = it.feeSats,
+                recipientAmountSats = it.recipientAmountSats,
+                leftOutInputs = it.leftOutInputs,
+                leftOutSats = it.leftOutSats,
+            )
+        }
+
+    override suspend fun cpfpFeeRate(parentTxid: String, urgent: Boolean): ULong =
+        wallet().calculateCpfpFeeRate(parentTxid, urgent, null).toSatsPerVByteCeil()
+
+    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): String = throw OnchainWalletSendUnavailable()
+
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong?, destination: String?): String =
+        throw OnchainWalletSendUnavailable()
+
+    private fun requireOpen(): OpenedWallet = opened ?: throw OnchainWalletNotOpen()
+
+    private fun wallet(): OnchainWalletInterface = requireOpen().wallet
+
+    private suspend fun openLocked(walletIndex: Int, requestedGap: UInt?): OnchainWalletOpenResult {
+        // Not cancellable, so that a wallet is never left half stopped. A failed stop is kept in `unstopped` and
+        // tried again when the store turns out to be in use.
+        withContext(NonCancellable) { stopLocked() }
+        currentCoroutineContext().ensureActive()
+        val request = withContext(ioDispatcher) { openRequest(walletIndex) }
+        var handle: OnchainWalletInterface? = null
+        var isHandedOver = false
+        var requestBefore: RequestBefore? = null
+        try {
+            requestBefore = RequestBefore(markLostStore(request, requestedGap))
+            val store = openStore(request) { handle = it }
+            val failedAccounts = request.unsupportedAccounts +
+                if (store.accountsLeftOut) addAccountsOneByOne(store.wallet, request.accounts) else emptyList()
+            failedAccounts.forEach {
+                Logger.error("Failed to load watch-only account '${it.recordId}': ${redacted(it.error)}", context = TAG)
+            }
+            val tag = adoptFloors(store.wallet, walletIndex)
+            val open = OpenedWallet(store.wallet, walletIndex, tag)
+            val accounts = store.wallet.loadedAccounts()
+            // An account whose reveal fails does not keep the wallet closed. It hands out nothing until one works.
+            accounts.forEach { revealToFloor(open, it) }
+            currentCoroutineContext().ensureActive()
+            val owedScanStopGap = owedScanStopGap(open)
+            opened = open
+            isHandedOver = true
+            Logger.info("Opened on-chain wallet '$walletIndex', owed stop gap '$owedScanStopGap'", context = TAG)
+            return OnchainWalletOpenResult(
+                replacedCorruptStore = store.replacedCorruptStore,
+                owedScanStopGap = owedScanStopGap,
+                failedAccounts = failedAccounts,
+                accountStoreError = request.accountStoreError,
+            )
+        } finally {
+            if (!isHandedOver) {
+                withContext(NonCancellable) {
+                    // Also when the caller was cancelled: a wallet that is not handed over must not keep the store
+                    handle?.let { stopHandle(it) }
+                    // What was asked for this open is not left for the next one, which may be of another seed. What
+                    // an earlier open that died left is still owed and is put back.
+                    requestBefore?.let { before ->
+                        runSuspendCatching { floorStore.update(walletIndex) { it?.copy(requestedGap = before.gap) } }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun openRequest(walletIndex: Int): OpenRequest {
+        keychain.requireWalletRestoreComplete()
+        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
+        val settings = settingsStore.data.first()
+        // Accounts that cannot be read must not keep the wallet with the user's own funds closed
+        val storedAccounts = runSuspendCatching { watchOnlyAccountStore.load() }
+            .onFailure { Logger.error("Failed to read watch-only accounts: ${redacted(it)}", context = TAG) }
+        val records = enabledWatchOnlyAccounts(storedAccounts.getOrDefault(emptyList()), walletIndex)
+        val (supported, unsupported) = records.partition {
+            it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0
+        }
+        return OpenRequest(
+            walletIndex = walletIndex,
+            mnemonic = mnemonic,
+            passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
+            config = onchainWalletConfig(settings),
+            accounts = supported.map {
+                it.id to OnchainWalletAccountConfig(OnchainAddressType.NATIVE_SEGWIT, it.accountIndex.toUInt(), it.xpub)
+            },
+            unsupportedAccounts = unsupported.map {
+                OnchainAccountLoadFailure(it.id, AppError("Unsupported watch-only account"))
+            },
+            accountStoreError = storedAccounts.exceptionOrNull(),
+            electrumUrl = settings.electrumServer,
+            storagePath = core.storagePath(walletIndex),
+        )
+    }
+
+    // Written before the store is opened: afterwards a new store looks like the one that was lost
+    // Returns the gap an earlier open asked for and did not get to apply.
+    private suspend fun markLostStore(request: OpenRequest, requestedGap: UInt?): UInt? {
+        val storeExists = core.storeExists(request.storagePath)
+        var requestBefore: UInt? = null
+        floorStore.update(request.walletIndex) { floors ->
+            requestBefore = floors?.requestedGap
+            val marked = when {
+                // The store is there and its record is not: the floors file was lost, and with it what was scanned.
+                // The floors start again from nothing.
+                storeExists && floors == null -> {
+                    Logger.error("Found on-chain store '${request.walletIndex}' without its floors", context = TAG)
+                    lostOnchainWalletFloors()
+                }
+
+                // A store left a trace in the record and is gone or empty, with or without floors: a sync reveals in
+                // the store alone. bitkit-core would open a new one without a word.
+                floors != null && floors.isStoreCreated && !storeExists -> {
+                    Logger.error("Lost on-chain store '${request.walletIndex}'", context = TAG)
+                    floors.withLostStore()
+                }
+
+                // A record before the first store: a store found with it later is new, not one whose floors were lost
+                else -> floors ?: OnchainWalletFloors()
+            }
+            // Kept apart until the record is known to be of this wallet, see adoptFloors
+            marked.requestGap(requestedGap)
+        }
+        return requestBefore
+    }
+
+    // The record gets the tag of the wallet that opened, which is returned. A record with another tag is of another
+    // seed or network: a wipe removed that wallet's store and not its record. Its floors, its scans and its gap say
+    // nothing about this wallet. A record without a tag was written before a wallet opened with it and has no floors
+    // of its own: floors in one cannot be told from another wallet's and are dropped with its scans. They can also
+    // be this wallet's, so the widest scan is owed. What the caller asked for is about this wallet and is kept.
+    private suspend fun adoptFloors(wallet: OnchainWalletInterface, walletIndex: Int): String {
+        val tag = wallet.tag()
+        floorStore.update(walletIndex) { floors ->
+            val own = when {
+                floors == null || floors.walletTag == tag -> floors
+                floors.walletTag != null -> null
+                floors.floors.isEmpty() -> floors
+                else -> OnchainWalletFloors(requiredGap = WIDEST_STOP_GAP)
+            }
+            if (floors != null && own !== floors) Logger.warn("Dropped floors of another wallet", context = TAG)
+            val required = (own ?: OnchainWalletFloors())
+                .copy(isStoreCreated = true, walletTag = tag, requestedGap = null)
+            floors?.requestedGap?.let { required.requireGap(it) } ?: required
+        }
+        return tag
+    }
+
+    private suspend fun owedScanStopGap(open: OpenedWallet): UInt? {
+        val floors = record(open)
+        return floors.requiredGap?.takeIf { open.wallet.loadedAccounts().any(floors::isScanOwed) }
+    }
+
+    // An open wallet has a record. One that is gone was lost with what was scanned, and it is not written back as if
+    // nothing had been in it. It gets back the floors this session knows.
+    private suspend fun record(open: OpenedWallet): OnchainWalletFloors =
+        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors())
+
+    private suspend fun updateRecord(open: OpenedWallet, transform: (OnchainWalletFloors) -> OnchainWalletFloors) {
+        floorStore.update(open.walletIndex) { open.known(transform(open.known(it ?: lostOnchainWalletFloors()))) }
+    }
+
+    private suspend fun openStore(request: OpenRequest, onHandle: (OnchainWalletInterface) -> Unit): OpenedStore {
+        var accounts = request.accounts.map { it.second }
+        var replacedCorruptStore = false
+        var stoppedLeftovers = false
+        repeat(MAX_OPEN_ATTEMPTS) {
+            val error = openOnce(request, accounts, onHandle).fold(
+                onSuccess = { return OpenedStore(it, replacedCorruptStore, accounts.size < request.accounts.size) },
+                onFailure = { it },
+            )
+            currentCoroutineContext().ensureActive()
+            when (error) {
+                is OnchainWalletException.StoreCorrupt if !replacedCorruptStore -> {
+                    deleteCorruptStore(request, error)
+                    replacedCorruptStore = true
+                }
+
+                is OnchainWalletException.StoreInUse if !stoppedLeftovers -> {
+                    stoppedLeftovers = true
+                    stopUnstopped()
+                }
+
+                is OnchainWalletException.StoreInUse -> throw OnchainWalletOpenError.StoreInUse(error)
+
+                is OnchainWalletException.SeedMismatch,
+                is OnchainWalletException.NetworkMismatch,
+                -> throw OnchainWalletOpenError.StoreOfAnotherWallet(error)
+
+                is OnchainWalletException.StoreUnsupportedVersion ->
+                    throw OnchainWalletOpenError.AppUpdateRequired(error)
+
+                else -> {
+                    if (accounts.isEmpty() || !error.mayComeFromAnAccount()) throw error
+                    // The error does not say which account it is about, so the wallet opens without the watch-only
+                    // ones and they are loaded one by one after it, which names the ones that fail
+                    Logger.warn(
+                        "Failed to open with watch-only accounts, opening without them: ${redacted(error)}",
+                        context = TAG,
+                    )
+                    accounts = emptyList()
+                }
+            }
+        }
+        error("Every open failure either ends the open or can happen once")
+    }
+
+    private suspend fun openOnce(
+        request: OpenRequest,
+        accounts: List<OnchainWalletAccountConfig>,
+        onHandle: (OnchainWalletInterface) -> Unit,
+    ): Result<OnchainWalletInterface> = withContext(NonCancellable) {
+        // Not cancellable: bitkit-core opens the store either way, and a wallet nobody holds could not be stopped
+        runSuspendCatching {
+            core.open(
+                mnemonic = request.mnemonic,
+                passphrase = request.passphrase,
+                config = request.config.copy(onchainWalletAccounts = accounts),
+                electrumUrl = request.electrumUrl,
+                storagePath = request.storagePath,
+            ).also(onHandle)
+        }
+    }
+
+    private suspend fun deleteCorruptStore(request: OpenRequest, error: OnchainWalletException.StoreCorrupt) {
+        // The loss is written before the store goes, so it is known however far the rest gets. A failure to write
+        // it leaves the store where it is.
+        floorStore.update(request.walletIndex) { (it ?: OnchainWalletFloors()).withLostStore() }
+        Logger.error(
+            "Deleting corrupt on-chain store '${request.walletIndex}': ${redacted(error.reason)}",
+            context = TAG,
+        )
+        core.deleteStore(request.storagePath)
+    }
+
+    private suspend fun addAccountsOneByOne(
+        wallet: OnchainWalletInterface,
+        accounts: List<Pair<String, OnchainWalletAccountConfig>>,
+    ): List<OnchainAccountLoadFailure> = accounts.mapNotNull { (recordId, account) ->
+        runSuspendCatching { wallet.addOnchainWalletAccount(account.addressType, account.accountIndex, account.xpub) }
+            .exceptionOrNull()
+            ?.let { OnchainAccountLoadFailure(recordId, it) }
+    }
+
+    private suspend fun loadAccount(
+        account: OnchainAccount,
+        load: suspend (OnchainWalletInterface) -> Unit,
+    ) = storeTurn.withLock {
+        val open = requireOpen()
+        // A scan that runs now may have planned the account as it was before, see scan
+        open.changed(account)
+        // Until the reveal below has worked, whatever happens to the caller in between
+        open.belowFloor += account
+        withContext(NonCancellable) { load(open.wallet) }
+        revealToFloor(open, account).getOrThrow()
+    }
+
+    private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
+        // bitkit-core plans a scan's accounts some time after this point, once earlier syncs are through. An account
+        // that is loaded or revealed by the caller from here on, or that is below its floor now, may be in that plan
+        // as it was before, so the scan does not count for it.
+        val (changesBefore, belowFloorBefore) = storeTurn.withLock {
+            // An account whose reveal failed is tried again first, so that this scan can count for it
+            open.belowFloor.toList().forEach { revealToFloor(open, it) }
+            open.changes.toMap() to open.belowFloor.toSet()
+        }
+        val result = open.wallet.fullScan(stopGap)
+        withContext(NonCancellable) {
+            storeTurn.withLock {
+                // Only for the wallet that was scanned: a store replaced meanwhile needs a scan of its own
+                if (opened !== open) return@withLock
+                val covered = result.syncedAccounts
+                    .filter { it.kind == OnchainSyncKind.FULL_SCAN }
+                    .map { OnchainAccount(it.account.addressType.toBitkitAddressType(), it.account.accountIndex) }
+                    .filter { open.changes[it] == changesBefore[it] && it !in belowFloorBefore }
+                updateRecord(open) { it.scanned(stopGap, covered) }
+                Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
+            }
+        }
+    }
+
+    // Reveals at every open and load, with no record of what was revealed before: bitkit-core ignores an index at or
+    // below the one its store has, and a record could say "revealed" about a store that was replaced since.
+    // Guarded by storeTurn.
+    private suspend fun revealToFloor(open: OpenedWallet, account: OnchainAccount): Result<Unit> {
+        val floor = record(open).floorOf(account)
+        if (floor == null) {
+            open.belowFloor -= account
+            return Result.success(Unit)
+        }
+        open.belowFloor += account
+        return runSuspendCatching {
+            revealTo(open.wallet, account, floor)
+            open.belowFloor -= account
+        }.onFailure {
+            Logger.error("Failed to reveal an on-chain account to its floor: ${redacted(it)}", context = TAG)
+        }
+    }
+
+    private suspend fun revealTo(wallet: OnchainWalletInterface, account: OnchainAccount, index: UInt) {
+        val addressType = account.addressType.toOnchainAddressType()
+        var reachedIndex: UInt? = null
+        while (true) {
+            val error = runSuspendCatching {
+                wallet.revealReceiveAddressesToAccount(addressType, account.accountIndex, index)
+            }.exceptionOrNull() ?: return
+            // One call goes a limited way ahead and names how far. Go there and ask again, while that gets further.
+            // A caller that gave up is not kept waiting for a high index.
+            currentCoroutineContext().ensureActive()
+            val stepIndex = (error as? OnchainWalletException.RevealLimitExceeded)?.maxIndex ?: throw error
+            if (reachedIndex != null && stepIndex <= reachedIndex) throw error
+            wallet.revealReceiveAddressesToAccount(addressType, account.accountIndex, stepIndex)
+            reachedIndex = stepIndex
+        }
+    }
+
+    private suspend fun stopLocked(): Result<Unit> {
+        val current = opened ?: return Result.success(Unit)
+        opened = null
+        // In the turn in which an owed scan starts, so that none starts unseen. No holder of that turn waits for the
+        // store turn, which this call holds.
+        owedScanTurn.withLock { current.owedScan?.cancel() }
+        return stopHandle(current.wallet)
+    }
+
+    private suspend fun stopHandle(wallet: OnchainWalletInterface): Result<Unit> =
+        runSuspendCatching { wallet.stop() }.onFailure {
+            unstopped += wallet
+            Logger.error("Failed to stop on-chain wallet: ${redacted(it)}", context = TAG)
+        }
+
+    private suspend fun stopUnstopped() {
+        val wallets = unstopped.toList()
+        unstopped.clear()
+        wallets.forEach { stopHandle(it) }
+    }
+
+    // Tells the wallets of two seeds or networks apart without storing anything of either: part of a hash of an
+    // account public key. The key itself is never stored or logged.
+    private suspend fun OnchainWalletInterface.tag(): String = MessageDigest.getInstance("SHA-256")
+        .digest(exportOnchainWalletAccountXpub(OnchainAddressType.NATIVE_SEGWIT, 0u).encodeToByteArray())
+        .take(WALLET_TAG_BYTES)
+        .joinToString("") { "%02x".format(it) }
+
+    private suspend fun OnchainWalletInterface.primaryAccount(): OnchainAccount =
+        OnchainAccount(listMonitoredAddressTypes().first().toBitkitAddressType())
+
+    private suspend fun OnchainWalletInterface.loadedAccounts(): List<OnchainAccount> =
+        listMonitoredAddressTypes().map { OnchainAccount(it.toBitkitAddressType()) } +
+            listOnchainWalletAccounts().map { OnchainAccount(it.addressType.toBitkitAddressType(), it.accountIndex) }
+}
+
+private val KEY_SHAPED = Regex("[A-Za-z]p(ub|rv)[1-9A-HJ-NP-Za-km-z]{20,}")
+
+/**
+ * An error as it goes to the log. bitkit-core's errors carry no key today, but their text comes from the libraries
+ * below it, so anything shaped like an extended key is cut out.
+ */
+internal fun redacted(error: Throwable): String = redacted(error.toString())
+
+internal fun redacted(text: String): String = text.replace(KEY_SHAPED, "<key>")
+
+private class OpenedWallet(val wallet: OnchainWalletInterface, val walletIndex: Int, private val tag: String) {
+    /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
+    val changes = mutableMapOf<OnchainAccount, Int>()
+
+    /** The owed scan that runs now, with its result for the callers that wait. Guarded by the owed scan turn. */
+    @Volatile
+    var owedScan: Deferred<Result<Unit>>? = null
+
+    fun changed(account: OnchainAccount) {
+        changes[account] = (changes[account] ?: 0) + 1
+    }
+
+    /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
+    val belowFloor = mutableSetOf<OnchainAccount>()
+
+    private var floors = emptyMap<String, UInt>()
+
+    /**
+     * [record] with the floors this session saw, which it then remembers, and with the tag of this wallet: a record
+     * that was lost during the session and is written again must not look like one that any seed may take over.
+     * Floors only rise.
+     */
+    @Synchronized
+    fun known(record: OnchainWalletFloors): OnchainWalletFloors =
+        record.withFloors(floors).copy(walletTag = tag).also { floors = it.floors }
+}
+
+private class RequestBefore(val gap: UInt?)
+
+private class OpenedStore(
+    val wallet: OnchainWalletInterface,
+    val replacedCorruptStore: Boolean,
+    val accountsLeftOut: Boolean,
+)
+
+/** Not a data class: it holds the mnemonic and the xpubs, which must not reach a log through `toString`. */
+private class OpenRequest(
+    val walletIndex: Int,
+    val mnemonic: String,
+    val passphrase: String?,
+    val config: OnchainWalletConfig,
+    val accounts: List<Pair<String, OnchainWalletAccountConfig>>,
+    val unsupportedAccounts: List<OnchainAccountLoadFailure>,
+    val accountStoreError: Throwable?,
+    val electrumUrl: String,
+    val storagePath: String,
+)
+
+/** The account 0 part of the config. Unconfirmed payments of others count as spendable, as in ldk-node. */
+internal fun onchainWalletConfig(settings: SettingsData): OnchainWalletConfig {
+    val primary = settings.selectedAddressType.toAddressType() ?: DEFAULT_ADDRESS_TYPE
+    val monitored = settings.withRequiredNativeSegwitMonitoring().addressTypesToMonitor
+        .mapNotNull { it.toAddressType() }
+        .filter { it != primary }
+        .distinct()
+    return OnchainWalletConfig(
+        addressType = primary.toOnchainAddressType(),
+        addressTypesToMonitor = monitored.map { it.toOnchainAddressType() },
+        onchainWalletAccounts = emptyList(),
+        includeUntrustedPendingInSpendable = true,
+    )
+}
+
+internal fun enabledWatchOnlyAccounts(
+    records: List<WatchOnlyAccountRecord>,
+    walletIndex: Int,
+): List<WatchOnlyAccountRecord> = records
+    .filter { it.walletIndex == walletIndex && it.isTrackingEnabled }
+    .filter {
+        it.setupState == WatchOnlyAccountSetupState.Active || it.setupState == WatchOnlyAccountSetupState.Authorizing
+    }
+
+internal fun AddressType.toOnchainAddressType(): OnchainAddressType = when (this) {
+    AddressType.P2PKH -> OnchainAddressType.LEGACY
+    AddressType.P2SH -> OnchainAddressType.NESTED_SEGWIT
+    AddressType.P2WPKH -> OnchainAddressType.NATIVE_SEGWIT
+    AddressType.P2TR -> OnchainAddressType.TAPROOT
+    else -> throw AppError("Unsupported address type '$this'")
+}
+
+internal fun OnchainAddressType.toBitkitAddressType(): AddressType = when (this) {
+    OnchainAddressType.LEGACY -> AddressType.P2PKH
+    OnchainAddressType.NESTED_SEGWIT -> AddressType.P2SH
+    OnchainAddressType.NATIVE_SEGWIT -> AddressType.P2WPKH
+    OnchainAddressType.TAPROOT -> AddressType.P2TR
+}
+
+private fun Throwable.mayComeFromAnAccount(): Boolean = this is OnchainWalletException &&
+    this !is OnchainWalletException.StoreCorrupt &&
+    this !is OnchainWalletException.InvalidMnemonic &&
+    this !is OnchainWalletException.InvalidServerUrl
+
+private fun OnchainKeychain.toKeychainKind(): OnchainKeychainKind = when (this) {
+    OnchainKeychain.RECEIVE -> OnchainKeychainKind.EXTERNAL
+    OnchainKeychain.CHANGE -> OnchainKeychainKind.INTERNAL
+}
+
+private fun OnchainAddressInfo.toOnchainAddress() = OnchainAddress(
+    address = address,
+    index = index,
+    keychain = when (keychain) {
+        OnchainKeychainKind.EXTERNAL -> OnchainKeychain.RECEIVE
+        OnchainKeychainKind.INTERNAL -> OnchainKeychain.CHANGE
+    },
+)
+
+private fun OnchainWalletUtxo.toOnchainUtxo() = OnchainUtxo(OnchainOutpoint(txid, vout), valueSats)
+
+private fun OnchainOutpoint.toCoreOutPoint() = OnchainOutPoint(txid, vout)
+
+private fun OnchainCoinSelection.toCoreAlgorithm(): OnchainCoinSelectionAlgorithm = when (this) {
+    OnchainCoinSelection.BRANCH_AND_BOUND -> OnchainCoinSelectionAlgorithm.BRANCH_AND_BOUND
+    OnchainCoinSelection.LARGEST_FIRST -> OnchainCoinSelectionAlgorithm.LARGEST_FIRST
+    OnchainCoinSelection.OLDEST_FIRST -> OnchainCoinSelectionAlgorithm.OLDEST_FIRST
+    OnchainCoinSelection.SINGLE_RANDOM_DRAW -> OnchainCoinSelectionAlgorithm.SINGLE_RANDOM_DRAW
+}
+
+/** bitkit-core takes sat per 1000 weight units. A rate too high for a ULong saturates, and bitkit-core refuses it. */
+internal fun ULong.toFeeRate() = OnchainFeeRate(safe() * SAT_PER_KWU_PER_SAT_PER_VBYTE.safe())
+
+internal fun OnchainFeeRate.toSatsPerVByteCeil(): ULong =
+    (satPerKwu.safe() + (SAT_PER_KWU_PER_SAT_PER_VBYTE - 1uL).safe()) / SAT_PER_KWU_PER_SAT_PER_VBYTE
+
+private const val SAT_PER_KWU_PER_SAT_PER_VBYTE = 250uL

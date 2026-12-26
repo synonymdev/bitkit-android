@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -122,6 +123,7 @@ class TrezorRepo @Inject constructor(
         private const val DEFAULT_ACCOUNT_PATH = "m/84'/0'/0'"
         private const val WALLET_MODE_RECONNECT_DELAY_MS = 1_000L
         private const val TRANSPORT_RESTORED_MAX_ATTEMPTS = 4
+        private const val DISCONNECT_MAX_WAIT_MS = 10_000L
         private val TRANSPORT_RESTORED_RECONNECT_DELAY = 2.seconds
         private val CONNECT_ATTEMPT_POLL_INTERVAL = 250.milliseconds
         private val CONNECT_ATTEMPT_MAX_WAIT = 28.seconds
@@ -146,6 +148,7 @@ class TrezorRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
+    private val disconnectsInFlight = MutableStateFlow(0)
 
     @Volatile
     private var transportReconnectJob: Job? = null
@@ -718,10 +721,18 @@ class TrezorRepo @Inject constructor(
     suspend fun disconnect(): Result<Unit> = withContext(ioDispatcher) {
         val deviceId = _state.value.connectedDeviceId()
         TrezorDebugLog.log("DISCONNECT", "disconnect() called, connectedDeviceId=$deviceId")
+        // Counted until the transport is closed and the state is reset, so that no connect starts in between
+        countingDisconnect { disconnectSession(deviceId) }
+    }
+
+    private suspend fun disconnectSession(deviceId: String?): Result<Unit> {
         val result = runCatching {
-            trezorService.disconnect()
-            deviceId?.let { disconnectTransportDevice(it) }
-            Unit
+            try {
+                disconnectCore()
+            } finally {
+                // Also when bitkit-core's disconnect hangs: the device is disconnected for the app
+                deviceId?.let { disconnectTransportDevice(it) }
+            }
         }
         // Mirror the core: trezorService.disconnect() resets the session
         // passphrase to the standard wallet, so reset the UI handler's wallet
@@ -734,7 +745,7 @@ class TrezorRepo @Inject constructor(
         _state.update {
             it.copy(connected = null, lastAddress = null, lastPublicKey = null)
         }
-        result.onSuccess {
+        return result.onSuccess {
             TrezorDebugLog.log("DISCONNECT", "disconnect() complete (credentials NOT cleared)")
         }.onFailure { e ->
             TrezorDebugLog.log("DISCONNECT", "FAILED: ${e.message}")
@@ -818,7 +829,7 @@ class TrezorRepo @Inject constructor(
                     if (trezorService.isConnected()) {
                         // The transport dropped underneath the session (e.g. bluetooth was
                         // toggled), so reset it before a fresh scan and connect.
-                        runCatching { trezorService.disconnect() }
+                        countingDisconnect { runCatching { disconnectCore() } }.throwIfDisconnectHangs()
                     }
                     val scannedDevices = scan().getOrThrow().filter { it.canAutoReconnect() }
                     val knownIds = knownDevices.map { it.id }.toSet()
@@ -874,7 +885,7 @@ class TrezorRepo @Inject constructor(
                 Logger.debug("Completed setup for reconnect", context = TAG)
                 if (forceSession) {
                     Logger.debug("Closing stale session before reconnect for '$deviceId'", context = TAG)
-                    disconnectStaleSession(deviceId)
+                    disconnectStaleSession(deviceId).throwIfDisconnectHangs()
                 }
                 Logger.debug("Scanning for reconnect devices", context = TAG)
                 val knownDevices = (_state.value.knownDevices + loadKnownDevices()).distinctBy { it.id }
@@ -899,7 +910,8 @@ class TrezorRepo @Inject constructor(
             }.onFailure { e ->
                 Logger.error("Connect known device failed", e, context = TAG)
                 _state.update { it.copy(error = trezorErrorMessage(e)) }
-                if (!forceSession) {
+                // Not after giving up on a disconnect that hangs: one more would hang this connect too
+                if (!forceSession && e !is DisconnectHangs) {
                     disconnectStaleSession(deviceId)
                 }
             }
@@ -1079,17 +1091,23 @@ class TrezorRepo @Inject constructor(
                 connectedWalletId == null ||
                 forgotten.any { it.walletId == connectedWalletId }
             val disconnectResult = if (_state.value.connectedDeviceId() == deviceId && sessionIsForgotten) {
-                try {
-                    runSuspendCatching {
-                        trezorService.disconnect()
-                        disconnectTransportDevice(deviceId)
+                // Counted until the transport is closed and the state is reset, so that no connect starts in between
+                countingDisconnect {
+                    try {
+                        runSuspendCatching {
+                            try {
+                                disconnectCore()
+                            } finally {
+                                disconnectTransportDevice(deviceId)
+                            }
+                        }
+                    } finally {
+                        // Clear any cached host passphrase so it can't be reused against a different
+                        // device on a later connect. In a finally so a cancelled disconnect, which now
+                        // propagates instead of being swallowed, still clears it.
+                        trezorUiHandler.setWalletMode(TrezorWalletMode.STANDARD)
+                        _state.update { it.copy(connected = null) }
                     }
-                } finally {
-                    // Clear any cached host passphrase so it can't be reused against a different
-                    // device on a later connect. In a finally so a cancelled disconnect, which now
-                    // propagates instead of being swallowed, still clears it.
-                    trezorUiHandler.setWalletMode(TrezorWalletMode.STANDARD)
-                    _state.update { it.copy(connected = null) }
                 }
             } else {
                 Result.success(Unit)
@@ -1502,12 +1520,12 @@ class TrezorRepo @Inject constructor(
             }
             TrezorDebugLog.log("THPRetry", "Error is retryable, resetting the session before reconnecting...")
             Logger.warn("Failed to connect to '$deviceId', retrying", e, context = TAG)
-            disconnectStaleSession(deviceId)
+            disconnectStaleSession(deviceId).throwIfDisconnectHangs()
             logCredentialFileState(deviceId, "BEFORE 2nd attempt")
             val result = runSuspendCatching {
                 connectDevice(deviceId, selection, requestUsbPermission)
             }.onFailure {
-                disconnectStaleSession(deviceId)
+                if (it !is DisconnectHangs) disconnectStaleSession(deviceId)
             }.getOrThrow()
             logCredentialFileState(deviceId, "AFTER 2nd attempt (success)")
             TrezorDebugLog.log("THPRetry", "Second attempt succeeded")
@@ -1521,36 +1539,76 @@ class TrezorRepo @Inject constructor(
             if (connectedId != null && connectedId != deviceId) {
                 return@withContext Result.success(Unit)
             }
-            val result = runSuspendCatching {
-                try {
-                    trezorService.disconnect()
-                } finally {
-                    disconnectTransportDevice(deviceId)
+            // Counted until the state is reset, so that a connect that waited is not wiped by it
+            countingDisconnect {
+                val result = runSuspendCatching {
+                    try {
+                        disconnectCore()
+                    } finally {
+                        disconnectTransportDevice(deviceId)
+                    }
                 }
+                    .onFailure {
+                        Logger.warn("Failed to disconnect stale Trezor session for '$deviceId'", it, context = TAG)
+                    }
+                _state.update { it.copy(connected = null) }
+                result
             }
-                .onFailure {
-                    Logger.warn("Failed to disconnect stale Trezor session for '$deviceId'", it, context = TAG)
-                }
-            _state.update { it.copy(connected = null) }
-            result
         }
     }
 
-    private suspend fun disconnectTransportDevice(deviceId: String) {
+    // bitkit-core's disconnect cancels every connect in flight, whoever asked for it. So a disconnect is counted, with
+    // the transport close and the state reset that follow it, and a connect starts when none is counted, see
+    // connectDevice. Each counted part has a limit, so the count always goes back and a connect needs no limit of
+    // its own.
+    private suspend fun <T> countingDisconnect(disconnect: suspend () -> T): T {
+        disconnectsInFlight.update { it + 1 }
+        try {
+            return disconnect()
+        } finally {
+            disconnectsInFlight.update { it - 1 }
+        }
+    }
+
+    // bitkit-core's disconnect can hang behind the device's running operation, and a transport close can hang too.
+    // Some callers cannot be cancelled meanwhile, so the caller waits for a limited time only. What hangs goes on in
+    // the repo's scope. A disconnect that ends in bitkit-core after the limit can still cancel a connect that
+    // started since, which the app cannot prevent.
+    private suspend fun <T> limited(call: suspend () -> T): T {
+        val running = scope.async { runCatching { call() } }
+        val result = withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) { running.await() } ?: throw DisconnectHangs()
+        return result.getOrThrow()
+    }
+
+    private suspend fun disconnectCore() = limited { trezorService.disconnect() }
+
+    // A connect whose own disconnect hangs does not go ahead while bitkit-core still disconnects
+    private fun Result<Unit>.throwIfDisconnectHangs() {
+        exceptionOrNull()?.let { if (it is DisconnectHangs) throw it }
+    }
+
+    private suspend fun disconnectTransportDevice(deviceId: String) = limited {
         val knownDevice = (_state.value.knownDevices + loadKnownDevices())
             .distinctBy { it.id }
             .find { it.matches(deviceId) }
         trezorTransport.disconnectDevice(knownDevice?.path ?: deviceId)
+        Unit
     }
 
     private suspend fun connectDevice(
         deviceId: String,
         selection: WalletSelection,
         requestUsbPermission: Boolean,
-    ) = if (requestUsbPermission) {
-        trezorService.connect(deviceId, selection)
-    } else {
-        trezorService.connect(deviceId, selection, requestUsbPermission = false)
+    ): TrezorFeatures {
+        // A disconnect asked for before this connect can still be waiting in bitkit-core behind the old device's
+        // operation, and would then cancel this connect as if the user had. So this connect starts when no
+        // disconnect is counted.
+        disconnectsInFlight.first { it == 0 }
+        return if (requestUsbPermission) {
+            trezorService.connect(deviceId, selection)
+        } else {
+            trezorService.connect(deviceId, selection, requestUsbPermission = false)
+        }
     }
 
     private fun logCredentialFileState(deviceId: String, label: String) {
@@ -1595,6 +1653,7 @@ class TrezorRepo @Inject constructor(
 
     private fun isRetryableError(e: Throwable): Boolean {
         if (e.isTrezorDeviceBusy()) return false
+        if (e is DisconnectHangs) return false
         val msg = e.message?.lowercase().orEmpty()
         // A rejected session (wrong passphrase, or the user cancelling on-device
         // passphrase entry) is a definitive failure, not a transient THP/transport
@@ -1612,6 +1671,8 @@ class TrezorRepo @Inject constructor(
         if (hasRetryableTyped) return true
         return "thp" in msg || "session" in msg || "timeout" in msg || "disconnect" in msg
     }
+
+    private class DisconnectHangs : AppError("Reconnect Hardware Device")
 
     private data class AccountXpubFetchResult(
         val xpubs: Map<String, String>,
