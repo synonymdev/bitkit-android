@@ -224,6 +224,7 @@ interface OnchainBackend : OnchainSendWallet {
     ): List<OnchainUtxo>
 
     suspend fun totalFee(address: String, amountSats: ULong, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): ULong
+
     /** What a send of everything, of [utxos] when given, would pay and cost now. */
     suspend fun quoteSendAll(address: String, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): OnchainSendAllQuote
 

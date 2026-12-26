@@ -1080,8 +1080,8 @@ class ActivityService(
     suspend fun markReceivedBoostedBy(links: List<Pair<String, String>>, walletId: String = defaultWalletId) =
         ServiceQueue.CORE.background {
             for ((parentTxid, childTxid) in links) {
-                val parent = getActivityByTxId(walletId = walletId, txId = parentTxid) ?: continue
-                if (parent.txType != PaymentType.RECEIVED || childTxid in parent.boostTxIds) continue
+                val parent = getActivityByTxId(walletId = walletId, txId = parentTxid)
+                    ?.takeIf { it.txType == PaymentType.RECEIVED && childTxid !in it.boostTxIds } ?: continue
                 val boosted = parent.copy(isBoosted = true, boostTxIds = parent.boostTxIds + childTxid)
                 updateActivity(activityId = parent.id, activity = Activity.Onchain(boosted))
             }

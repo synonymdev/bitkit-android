@@ -581,32 +581,37 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
     /** Every state the store can hold for an attempt of [kind] in [state], with what led to it. */
     private suspend fun storedStates(kind: Kind, state: State): List<Pair<String, Fixture>> = buildList {
-        add("as it is" to Fixture(kind, state))
+        suspend fun state(name: String, lead: suspend (Fixture) -> Unit) {
+            val f = Fixture(kind, state)
+            lead(f)
+            add(name to f)
+        }
+        state("as it is") {}
         if (state == State.U) {
-            add("settled by its own transaction" to Fixture(kind, state).also {
+            state("settled by its own transaction") {
                 it.core.rows = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED))
                 assertTrue(requireNotNull(it.coordinator.settle()).hasPositiveEvidence)
-            })
+            }
         }
-        add("retried" to Fixture(kind, state).also { f ->
+        state("retried") { f ->
             f.core.bump = { _, _ -> corePrepared(SECOND, listOf(COIN), feeSats = 235uL) }
             f.core.send = { _, _, _ -> corePrepared(SECOND, listOf(COIN), feeSats = 235uL) }
             f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {}.getOrThrow()
             assertEquals(listOf(FIRST, SECOND), f.store.current()?.candidateTxids)
-        })
-        add("settled by a fee bump the journal did not record" to Fixture(kind, state).also {
+        }
+        state("settled by a fee bump the journal did not record") {
             it.core.rows = listOf(
                 coreRow(FIRST, OnchainBroadcastState.DROPPED),
                 coreRow(FOREIGN, OnchainBroadcastState.ACCEPTED, replaces = FIRST, feeSats = 300uL),
             )
             it.core.listed = it.core.listed + coreTx(FOREIGN, height = 95u, feeSats = 300uL)
             assertEquals(FOREIGN, it.coordinator.settle()?.txid)
-        })
+        }
         for (paid in listOf(400uL, 1_000uL, 1_500uL)) {
-            add("found paid $paid by another transaction" to Fixture(kind, state).also {
+            state("found paid $paid by another transaction") {
                 it.spentByForeign(paid)
                 assertEquals(FOREIGN, it.coordinator.settle()?.txid)
-            })
+            }
         }
     }
 
