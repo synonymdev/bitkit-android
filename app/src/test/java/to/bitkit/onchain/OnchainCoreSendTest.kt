@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Test
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -374,9 +375,41 @@ class OnchainCoreSendTest : BaseUnitTest() {
             throw OnchainWalletException.ReplacementFeeTooLow(1_300uL)
         }
 
-        assertFailsWith<OnchainWalletException.ReplacementFeeTooLow> { sut.prepareCancel(open, attempt()) { OWN } }
+        // It ends with the error of the coins: a higher rate was already refused for them.
+        assertFailsWith<OnchainWalletException.UneconomicalOutputs> { sut.prepareCancel(open, attempt()) { OWN } }
 
         assertEquals(listOf("all $OWN 1250 1", "all $OWN 751 1"), wallet.built)
+    }
+
+    @Test
+    fun `after a named rate the cancel never asks below it again`() = test {
+        wallet.sendAll = { _, kwu, _ ->
+            if (kwu < 2_000uL) throw OnchainWalletException.ReplacementFeeTooLow(2_000uL)
+            throw OnchainWalletException.UneconomicalOutputs()
+        }
+
+        assertFailsWith<OnchainWalletException.UneconomicalOutputs> { sut.prepareCancel(open, attempt()) { OWN } }
+
+        // Not back to 751, which the wallet already called too low.
+        assertEquals(listOf("all $OWN 1250 1", "all $OWN 2000 1"), wallet.built)
+    }
+
+    @Test
+    fun `a cancel that is built again waits until the wallet freed the coins of the build it dropped`() = test {
+        // Nothing launched on this scope runs during the test: only a free the cancel waits for frees the coins.
+        val lazy = OnchainCoreSend(CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)), clock) {
+            storedDetails[it.lowercase()]
+        }
+        wallet.holdsCoins = true
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
+        val attempt = attempt(fees = mapOf(FIRST to 900uL))
+
+        val cancel = lazy.prepareCancel(open, attempt) { OWN }
+
+        assertEquals(listOf("all $OWN 1250 1", "all $OWN 2048 1"), wallet.built)
+        assertTrue(requireNotNull(cancel.receipt.miningFeeSats) > 900uL)
+        // The cancel that is returned still holds the coins.
+        assertEquals(setOf(OnchainOutPoint(COIN.txid, COIN.vout)), wallet.held)
     }
 
     @Test
@@ -604,12 +637,23 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a coin whose own block is not known, or a transaction that cannot be read, names nothing`() = test {
-        wallet.listed = listOf(coreTx(COIN.txid), coreTx(FOREIGN, height = 95u))
-        stored(FOREIGN, COIN, ADDRESS to 1_000uL)
-        assertNull(sut.confirmedSpender(wallet, listOf(COIN), emptyList()))
-        assertTrue(storedReads.isEmpty())
+    fun `a coin whose own block is not known is searched without a bound`() = test {
+        val old = "aa".repeat(32)
+        // The coin's own transaction is not listed at all, or listed without a height.
+        for (parent in listOf(emptyList(), listOf(coreTx(COIN.txid)))) {
+            storedReads.clear()
+            wallet.listed = parent + listOf(coreTx(old, height = 1u), coreTx(FOREIGN, height = 95u))
+            stored(old, OTHER_COIN, ADDRESS to 1_000uL)
+            stored(FOREIGN, COIN, ADDRESS to 1_000uL)
+            assertEquals(FOREIGN, sut.confirmedSpender(wallet, listOf(COIN), emptyList())?.txid)
+            assertEquals(listOf(FOREIGN), storedReads)
+            wallet.listed = parent + listOf(coreTx(old, height = 1u))
+            assertEquals(old, sut.confirmedSpender(wallet, listOf(OTHER_COIN), emptyList())?.txid)
+        }
+    }
 
+    @Test
+    fun `a transaction that cannot be read names nothing and is read again later`() = test {
         wallet.listed = listOf(coreTx(COIN.txid, height = 90u), coreTx(FOREIGN, height = 95u))
         storedDetails.clear()
         assertNull(sut.confirmedSpender(wallet, listOf(COIN), emptyList()))
@@ -651,18 +695,22 @@ class OnchainCoreSendTest : BaseUnitTest() {
     fun `a child transaction's record links the received payments it pays for`() = test {
         val child = "c1".repeat(32)
         val unreadable = "c2".repeat(32)
+        val mixed = "c3".repeat(32)
         wallet.rows = listOf(
             coreRow(child.uppercase(), OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
             coreRow(unreadable, OnchainBroadcastState.UNKNOWN, kind = OnchainBroadcastKind.CPFP),
+            coreRow(mixed, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
             coreRow(SECOND, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.SEND),
         )
         storedDetails[child] = OnchainStoredTransaction(
-            inputs = listOf(COIN, OnchainOutpoint(COIN.txid, 1u), OTHER_COIN),
+            inputs = listOf(COIN, OnchainOutpoint(COIN.txid, 1u)),
             outputs = emptyList(),
         )
+        // bitkit-core builds a child from one parent's outputs: one with inputs of several is linked to none.
+        storedDetails[mixed] = OnchainStoredTransaction(inputs = listOf(COIN, OTHER_COIN), outputs = emptyList())
         stored(SECOND, COIN)
 
-        assertEquals(listOf(COIN.txid to child, OTHER_COIN.txid to child), sut.cpfpLinks(wallet))
+        assertEquals(listOf(COIN.txid to child), sut.cpfpLinks(wallet))
     }
 
     // endregion

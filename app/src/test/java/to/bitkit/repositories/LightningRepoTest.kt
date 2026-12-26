@@ -4216,6 +4216,74 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transaction of the open send is boosted by neither call, and any other is`() = test {
+        startNodeForTesting()
+        val open = "ab".repeat(32)
+        val attempt = pendingSendAttempt().copy(
+            evidence = OnchainSendEvidence.Unknown,
+            txid = open,
+            candidateTxids = listOf(open),
+        )
+        whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+        whenever(lightningService.bumpFeeByRbf(any(), any())).thenReturn("replacement")
+        whenever(lightningService.accelerateByCpfp(any(), any(), any())).thenReturn("child")
+
+        assertIs<OnchainSendBlockedError>(sut.bumpFeeByRbf(open.uppercase(), 5uL).exceptionOrNull())
+        assertIs<OnchainSendBlockedError>(sut.accelerateByCpfp(open, 5uL, "address").exceptionOrNull())
+        verify(lightningService, never()).bumpFeeByRbf(any(), any())
+        verify(lightningService, never()).accelerateByCpfp(any(), any(), any())
+
+        assertEquals(OnchainSendOutcome.Accepted("replacement"), sut.bumpFeeByRbf("other", 5uL).getOrThrow())
+        // Once the send is accepted its transaction is boosted like any other.
+        whenever(onchainSendAttemptStore.current())
+            .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted))
+        assertEquals(OnchainSendOutcome.Accepted("child"), sut.accelerateByCpfp(open, 5uL, "address").getOrThrow())
+    }
+
+    @Test
+    fun `a request's payment found paid short is finished as an ordinary send with the paid amount`() = test {
+        startNodeForTesting()
+        val winner = "99".repeat(32)
+        val first = "ab".repeat(32)
+        val attempt = pendingSendAttempt().copy(
+            requestId = PaykitPaymentRequestId("request", "payer", "receiver"),
+            payerIdentity = "payer",
+            evidence = OnchainSendEvidence.Observed,
+            txid = winner,
+            originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
+            candidateTxids = listOf(first, winner),
+            candidateMiningFees = mapOf(first to 141uL, winner to 300uL),
+            paidAmountSats = 400uL,
+        )
+        val activityService = mock<ActivityService>()
+        whenever(coreService.activity).thenReturn(activityService)
+        whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        whenever(activityService.getOnchainActivityByTxId(winner, attempt.walletId)).thenReturn(mock())
+
+        assertEquals(attempt, sut.settleOnchainSend())
+
+        // The amount that was really paid, the fee the wallet told, and no rate.
+        verify(activityService).createSentOnchainActivityFromSendResult(
+            winner,
+            attempt.address,
+            400uL,
+            300uL,
+            0uL,
+            false,
+            null,
+            attempt.walletId,
+        )
+        verify(onchainSendAttemptStore).markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+
+        // Paid in full, the request waits for its proof and is not finished here.
+        clearInvocations(onchainSendAttemptStore)
+        whenever(onchainSendAttemptStore.current()).thenReturn(attempt.copy(paidAmountSats = null))
+        sut.settleOnchainSend()
+        verify(onchainSendAttemptStore, never()).markLocalFollowupComplete(any(), any())
+    }
+
+    @Test
     fun `restore beginning after release preparation prevents broadcast`() = test {
         val attempt = pendingSendAttempt()
         var broadcasts = 0
@@ -5407,6 +5475,35 @@ class LightningRepoTest : BaseUnitTest() {
         sendError = LdkError(NodeException.PersistenceFailed("workflow storage failure"))
         assertTrue(repo.sendOnChain("address", 1_000uL).exceptionOrNull() is OnchainSendNotDispatchedError)
         verify(onchainSendAttemptStore, times(2)).releaseBeforeDispatch(any(), any())
+    }
+
+    @Test
+    fun `a kept transaction whose broadcast is never entered frees its coins`() = test {
+        val attempt = pendingSendAttempt()
+        val repo = prepareGuardedSend(attempt)
+        var discards = 0
+        val prepared = PreparedOnchainSend(
+            OnchainPreparedReceipt("ab".repeat(32), listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", 1_000uL),
+            discard = { discards++ },
+        ) { error("Must not broadcast") }
+        whenever(
+            lightningService.prepareOnchainSend(
+                any(),
+                any(),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+                paymentDeadlineAt = anyOrNull(),
+            )
+        ).thenReturn(prepared)
+        whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
+            .doSuspendableAnswer { throw OnchainSendBlockedError(attempt) }
+        whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+
+        assertTrue(repo.sendOnChain("address", 1_000uL).isFailure)
+
+        assertEquals(1, discards)
     }
 
     @Test

@@ -1,10 +1,14 @@
 package to.bitkit.repositories
 
 import com.synonym.bitkitcore.OnchainBroadcastState
+import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
@@ -13,6 +17,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ActiveOnchainAttemptBackup
+import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeCoreWallet
 import to.bitkit.onchain.FakeOnchainSendWallet
@@ -52,6 +57,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val CANCEL = "77".repeat(32)
         val FOREIGN = "99".repeat(32)
         const val ADDRESS = "bcrt1qrecipient"
+        const val ATTEMPT_ID = "0a1b2c3d-0000-4000-8000-00000000a771"
+        const val PAYER = "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
         const val STORED_RATE = 3uL
         const val RETRY_RATE = 5uL
     }
@@ -157,6 +164,20 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
             }
         }
 
+        /** The journal as a new process reads it from its stored bytes. Throws when they cannot be read. */
+        suspend fun reread(): OnchainSendAttempt? =
+            OnchainSendAttemptStore(testDispatcher, keychain, service, Clock.System).current()
+
+        /** A confirmed transaction that is none of the attempt's spends its coin and pays its address [paid]. */
+        fun spentByForeign(paid: ULong) {
+            core.spendable = emptyList()
+            core.listed = core.listed + coreTx(FOREIGN, height = 95u, feeSats = 300uL)
+            details[FOREIGN] = OnchainStoredTransaction(
+                inputs = listOf(COIN),
+                outputs = listOf(OnchainSpender.Output(ADDRESS.uppercase(), paid)),
+            )
+        }
+
         /** What the screen and the proof code decide before a retry is sent. */
         fun authorizeRetry() {
             val isRefused = kind in setOf(
@@ -175,8 +196,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val isRequest = kind in setOf(Kind.REQUEST, Kind.REQUEST_WITH_PROOF, Kind.REQUEST_ENDED)
         return OnchainSendAttempt(
             walletId = WalletScope.default,
-            attemptId = "attempt-1",
-            requestId = PaykitPaymentRequestId("request", "payer", "receiver").takeIf { isRequest },
+            attemptId = ATTEMPT_ID,
+            requestId = PaykitPaymentRequestId("request", PAYER, "receiver").takeIf { isRequest },
             orderId = "order-1".takeIf { kind == Kind.BLOCKTANK },
             address = ADDRESS,
             amountSats = 1_000uL,
@@ -189,7 +210,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
             txid = FIRST,
             refusalReason = "refused".takeIf { state == State.R },
             transferContext = OnchainTransferContext(1_141uL, 2_000uL, 0uL, 1_000uL).takeIf { kind == Kind.BLOCKTANK },
-            payerIdentity = "payer".takeIf { isRequest },
+            payerIdentity = PAYER.takeIf { isRequest },
+            backupFollowup = ActiveOnchainAttemptBackup.Followup("0", emptyList(), createdAtMillis = "0"),
             originalInputs = listOf(COIN),
             candidateTxids = listOf(FIRST),
             candidateFeeRates = mapOf(FIRST to STORED_RATE),
@@ -201,12 +223,13 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val f = Fixture(kind, state)
         // As the attempt stands, settling ends nothing and removes nothing.
         assertEquals(f.attempt, f.coordinator.settle())
-        assertEquals(f.attempt, f.store.current())
+        assertEquals(f.attempt, f.reread())
         if (state != State.U) return false
         // A row without an outcome gets one at the wallet's next sync.
         f.core.rows = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED))
         val after = requireNotNull(f.coordinator.settle())
         assertEquals(FIRST, after.txid)
+        assertEquals(after, f.reread())
         return after.hasPositiveEvidence
     }
 
@@ -215,7 +238,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val result = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {
             f.authorizeRetry()
         }
-        val current = requireNotNull(f.store.current())
+        val current = requireNotNull(f.reread())
+        assertEquals(current, f.store.current())
         if (result.getOrNull() == OnchainSendOutcome.Accepted(SECOND)) {
             assertTrue(current.hasPositiveEvidence)
             assertEquals(listOf(FIRST, SECOND), current.candidateTxids)
@@ -236,6 +260,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val prepared = runCatching { f.wallet.prepareCancel(f.attempt) }.getOrElse { return false }
         assertEquals(listOf(COIN), prepared.receipt.inputs)
         assertTrue(releaseOutbids(prepared.receipt, f.attempt))
+        assertEquals(f.attempt, f.reread())
         return prepared.broadcast() == OnchainSendOutcome.Accepted(CANCEL, feeSats = prepared.receipt.miningFeeSats)
     }
 
@@ -316,12 +341,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
             for (state in State.entries) {
                 for (paid in listOf(400uL, 1_000uL, 1_500uL)) {
                     val f = Fixture(kind, state)
-                    f.core.spendable = emptyList()
-                    f.core.listed = f.core.listed + coreTx(FOREIGN, height = 95u, feeSats = 300uL)
-                    f.details[FOREIGN] = OnchainStoredTransaction(
-                        inputs = listOf(COIN),
-                        outputs = listOf(OnchainSpender.Output(ADDRESS.uppercase(), paid)),
-                    )
+                    f.spentByForeign(paid)
 
                     val settled = requireNotNull(f.coordinator.settle())
 
@@ -335,7 +355,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                     // The fee the wallet tells is kept. No rate is known for a transaction the journal did not build.
                     assertEquals(300uL, settled.candidateMiningFees[FOREIGN])
                     assertNull(settled.knownWinningFeeRate)
-                    assertEquals(settled, f.store.current())
+                    assertTrue(settled.hasForeignWinner)
+                    assertEquals(settled, f.reread())
                 }
             }
         }
@@ -354,7 +375,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                     assertEquals(f.attempt, f.coordinator.settle(), "$kind in $state")
 
                     // Settling never removes an attempt: the close is the user's, on Payment Pending.
-                    assertEquals(f.attempt, f.store.current())
+                    assertEquals(f.attempt, f.reread())
                     val spender = f.coordinator.confirmedSpender(f.attempt)
                     assertEquals(outputs != null, spender != null)
                     assertNull(spender?.paidSats(ADDRESS))
@@ -371,7 +392,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                 // A proof that cannot be removed keeps the attempt, and so does an attempt that changed meanwhile.
                 assertFalse(f.store.closeSpentElsewhere(f.attempt) { false }, "$kind in $state")
                 assertFalse(f.store.closeSpentElsewhere(f.attempt.copy(txid = SECOND)) { true })
-                assertEquals(f.attempt, f.store.current())
+                assertEquals(f.attempt, f.reread())
 
                 var removedFor: OnchainSendAttempt? = null
                 assertTrue(
@@ -383,7 +404,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                     "$kind in $state",
                 )
                 assertEquals(f.attempt, removedFor)
-                assertNull(f.store.current())
+                assertNull(f.reread())
             }
         }
         // An accepted payment is never closed this way.
@@ -415,7 +436,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val pending = f.attempt.copy(evidence = OnchainSendEvidence.Pending)
         f.saved = Json.encodeToString(pending)
         assertEquals(OnchainSendEvidence.Unknown, f.coordinator.settle()?.evidence)
-        assertEquals(OnchainSendEvidence.Unknown, f.store.current()?.evidence)
+        assertEquals(OnchainSendEvidence.Unknown, f.reread()?.evidence)
 
         // A send that never entered its broadcast is not touched.
         val unsent = pending.copy(initialDispatchAttempted = false)
@@ -445,6 +466,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         assertEquals(500uL, settled.candidateMiningFees[boost])
         assertEquals(1_000uL, settled.amountSats)
         assertNull(settled.paidAmountSats)
+        assertTrue(settled.hasForeignWinner)
+        assertEquals(settled, f.reread())
         assertEquals(listOf(listOf(FIRST)), fake.statusReads)
         // An accepted attempt is not read again.
         coordinator.settle()
@@ -474,6 +497,10 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         assertEquals(OnchainSendEvidence.Observed, settled.evidence)
         assertEquals(FIRST, settled.txid)
         assertEquals(STORED_RATE, settled.knownWinningFeeRate)
+        // It still holds no list, which is what the journal's reader asks of an attempt without coins.
+        assertEquals(emptyList<String>(), settled.candidateTxids)
+        assertEquals(settled, f.reread())
+        assertFalse(settled.hasForeignWinner)
     }
 
     @Test
@@ -487,7 +514,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         // The broadcast failed and the wallet holds no trace of it: nothing was sent.
         assertTrue(result.exceptionOrNull() is OnchainSendNotDispatchedError)
-        assertEquals(f.attempt, f.store.current())
+        assertEquals(f.attempt, f.reread())
 
         // With a trace the outcome is not known: the transaction stays a candidate.
         f.core.send = { _, _, _ ->
@@ -498,18 +525,46 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         }
         val unknown = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {}
         assertTrue(unknown.exceptionOrNull() is OnchainSendPendingError)
-        assertEquals(listOf(FIRST, SECOND), f.store.current()?.candidateTxids)
-        assertTrue(f.store.current()?.isUnresolved == true)
+        assertEquals(listOf(FIRST, SECOND), f.reread()?.candidateTxids)
+        assertTrue(f.reread()?.isUnresolved == true)
     }
 
     @Test
-    fun `a journal written by a released version is read, and the paid amount survives a backup`() = test {
+    fun `a payment the wallet holds once the retry is approved is not paid again`() = test {
+        val f = Fixture(Kind.ORDINARY, State.U)
+        var broadcasts = 0
+        f.core.bump = { _, _ ->
+            corePrepared(SECOND, listOf(COIN), feeSats = 235uL) {
+                broadcasts++
+                OnchainSendResult.Accepted(SECOND, 235uL)
+            }
+        }
+
+        val result = f.coordinator.retryOriginal(
+            f.attempt.attemptId,
+            f.attempt.walletId,
+            RETRY_RATE,
+            // While the approval is open the first transaction is accepted.
+            approvePrepared = { f.core.rows = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED)) },
+        ) {}
+
+        assertEquals(OnchainSendOutcome.Accepted(FIRST), result.getOrThrow())
+        assertEquals(0, broadcasts)
+        val stored = requireNotNull(f.reread())
+        assertEquals(FIRST, stored.txid)
+        assertEquals(listOf(FIRST), stored.candidateTxids)
+        assertTrue(stored.hasPositiveEvidence)
+    }
+
+    @Test
+    fun `a journal written by a released version is read`() = test {
         val released = """
-            {"walletId":"${WalletScope.default}","attemptId":"attempt-1","requestId":null,"orderId":null,
+            {"walletId":"${WalletScope.default}","attemptId":"$ATTEMPT_ID","requestId":null,"orderId":null,
             "address":"$ADDRESS","amountSats":1000,"isMaxAmount":false,"feeRateSatsPerVByte":3,
             "isTransfer":false,"channelId":null,"tags":[],"evidence":"Rejected","txid":"$FIRST",
             "refusalReason":"refused","originalInputs":[{"txid":"${COIN.txid}","vout":0}],
-            "candidateTxids":["$FIRST"],"candidateFeeRates":{"$FIRST":3},"candidateMiningFees":{"$FIRST":141}}
+            "candidateTxids":["$FIRST"],"candidateFeeRates":{"$FIRST":3},"candidateMiningFees":{"$FIRST":141},
+            "backupFollowup":{"feeSats":"0","tags":[],"createdAtMillis":"0"}}
         """.trimIndent()
         val f = Fixture(Kind.ORDINARY, State.R)
         f.saved = released
@@ -517,23 +572,130 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         assertEquals(f.attempt, read)
         assertNull(read.paidAmountSats)
         assertEquals(1_000uL, read.paidSats)
+    }
 
-        val paidMore = read.copy(
-            evidence = OnchainSendEvidence.Unknown,
-            refusalReason = null,
-            paidAmountSats = 1_500uL,
-            backupFollowup = ActiveOnchainAttemptBackup.Followup("0", emptyList(), createdAtMillis = "0"),
+    /** Every state the store can hold for an attempt of [kind] in [state], with what led to it. */
+    private suspend fun storedStates(kind: Kind, state: State): List<Pair<String, Fixture>> = buildList {
+        add("as it is" to Fixture(kind, state))
+        if (state == State.U) {
+            add("settled by its own transaction" to Fixture(kind, state).also {
+                it.core.rows = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED))
+                assertTrue(requireNotNull(it.coordinator.settle()).hasPositiveEvidence)
+            })
+        }
+        add("retried" to Fixture(kind, state).also { f ->
+            f.core.bump = { _, _ -> corePrepared(SECOND, listOf(COIN), feeSats = 235uL) }
+            f.core.send = { _, _, _ -> corePrepared(SECOND, listOf(COIN), feeSats = 235uL) }
+            f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {}.getOrThrow()
+            assertEquals(listOf(FIRST, SECOND), f.store.current()?.candidateTxids)
+        })
+        add("settled by a fee bump the journal did not record" to Fixture(kind, state).also {
+            it.core.rows = listOf(
+                coreRow(FIRST, OnchainBroadcastState.DROPPED),
+                coreRow(FOREIGN, OnchainBroadcastState.ACCEPTED, replaces = FIRST, feeSats = 300uL),
+            )
+            it.core.listed = it.core.listed + coreTx(FOREIGN, height = 95u, feeSats = 300uL)
+            assertEquals(FOREIGN, it.coordinator.settle()?.txid)
+        })
+        for (paid in listOf(400uL, 1_000uL, 1_500uL)) {
+            add("found paid $paid by another transaction" to Fixture(kind, state).also {
+                it.spentByForeign(paid)
+                assertEquals(FOREIGN, it.coordinator.settle()?.txid)
+            })
+        }
+    }
+
+    @Test
+    fun `every state the store can hold goes into a backup every version reads, and settles again`() = test {
+        // The keys a released version writes and reads; it knows no other.
+        val releasedKeys = setOf(
+            "version", "wallet", "attemptId", "requestId", "orderId", "payerIdentity", "address", "amountSats",
+            "isMaxAmount", "status", "txid", "rejectionReason", "originalInputs", "candidateTxids",
+            "feeRateSatsPerVByte", "candidateFeeRates", "candidateMiningFees", "followup", "transfer", "sparkFunding",
         )
-        val wire = ActiveOnchainAttemptBackup.from(paidMore, "regtest", "11".repeat(32))
-        // The amount a released version compares a started proof with is unchanged.
-        assertEquals("1000", wire.amountSats)
-        assertEquals("1500", wire.paidAmountSats)
-        val restored = Json.decodeFromString<ActiveOnchainAttemptBackup>(Json.encodeToString(wire))
-            .restored("regtest", wire.wallet.binding, WalletScope.default, 0)
-        assertEquals(1_000uL, restored.amountSats)
-        assertEquals(1_500uL, restored.paidSats)
-        // A backup without the key reads as before.
-        val old = wire.copy(paidAmountSats = null).restored("regtest", wire.wallet.binding, WalletScope.default, 0)
-        assertNull(old.paidAmountSats)
+        val binding = "11".repeat(32)
+        for (kind in Kind.entries) {
+            for (state in State.entries) {
+                for ((how, f) in storedStates(kind, state)) {
+                    val name = "$kind in $state, $how"
+                    val stored = requireNotNull(f.reread())
+
+                    val wire = runCatching { ActiveOnchainAttemptBackup.from(stored, "regtest", binding) }
+                        .getOrElse { throw AssertionError("$name: the snapshot threw", it) }
+
+                    val json = Json.encodeToJsonElement(wire).jsonObject
+                    assertTrue(releasedKeys.containsAll(json.keys), "$name: ${json.keys - releasedKeys}")
+                    val restored = Json.decodeFromJsonElement<ActiveOnchainAttemptBackup>(json)
+                        .restored("regtest", binding, WalletScope.default, 0)
+                    // A released reader refuses a later transaction without a rate, and an amount its proof does
+                    // not match: the record holds only transactions the journal built, and the asked amount.
+                    assertEquals(1_000uL, restored.amountSats, name)
+                    assertNull(restored.paidAmountSats, name)
+                    assertTrue(restored.candidateTxids.drop(1).all { it in restored.candidateFeeRates }, name)
+                    assertTrue(restored.candidateMiningFees.keys.all { it in restored.candidateTxids }, name)
+                    if (stored.hasForeignWinner) {
+                        assertFalse(FOREIGN in restored.candidateTxids, name)
+                        assertEquals(OnchainSendEvidence.Unknown, restored.evidence, name)
+                        assertEquals(restored.candidateTxids.last(), restored.txid, name)
+                        // The app that restores it settles it again from its wallet.
+                        f.saved = Json.encodeToString(restored)
+                        val again = requireNotNull(f.coordinator.settle())
+                        assertEquals(FOREIGN, again.txid, name)
+                        assertEquals(stored.paidSats, again.paidSats, name)
+                        assertEquals(again, f.reread(), name)
+                    } else {
+                        assertEquals(stored.txid, restored.txid, name)
+                        assertEquals(stored.candidateTxids, restored.candidateTxids, name)
+                        assertEquals(stored.hasPositiveEvidence, restored.hasPositiveEvidence, name)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a request whose proof already names the found transaction is proven without its attempt`() = test {
+        val f = Fixture(Kind.REQUEST, State.N)
+        f.spentByForeign(1_000uL)
+        val settled = requireNotNull(f.coordinator.settle())
+        fun proof(txid: String?) = mock<PaykitPaymentStateBackup.Proof>().also {
+            whenever(it.requestId).thenReturn(requireNotNull(settled.requestId))
+            whenever(it.identity).thenReturn(PAYER)
+            whenever(it.paymentIdentifier).thenReturn(txid)
+        }
+
+        assertTrue(settled.isProvenByForeignWinner(listOf(proof(FOREIGN.uppercase()))))
+        // A started proof still names the journal's own transaction: the attempt goes into the backup with it.
+        assertFalse(settled.isProvenByForeignWinner(listOf(proof(FIRST))))
+        assertFalse(settled.isProvenByForeignWinner(listOf(proof(null))))
+        assertFalse(settled.isProvenByForeignWinner(emptyList()))
+        assertFalse(f.attempt.isProvenByForeignWinner(listOf(proof(FIRST))))
+    }
+
+    @Test
+    fun `a request found paid short is finished as an ordinary send and later sends are admitted`() = test {
+        for (paid in listOf(400uL, 1_000uL, 1_500uL)) {
+            val f = Fixture(Kind.REQUEST, State.N)
+            f.spentByForeign(paid)
+            val settled = requireNotNull(f.coordinator.settle())
+
+            // Only a payment below the asked amount is finished without its proof.
+            assertEquals(paid < 1_000uL, settled.isPaidShort, "$paid")
+            assertEquals(paid < 1_000uL, settled.finishesAsOrdinarySend, "$paid")
+            assertTrue(settled.blocksNextSend)
+            assertFalse(settled.canBeAbandoned)
+
+            f.store.markLocalFollowupComplete(settled.attemptId, settled.walletIndex)
+            assertFalse(requireNotNull(f.reread()).blocksNextSend)
+            val next = f.store.admit(
+                walletId = WalletScope.default, requestId = null, orderId = null, address = "bcrt1qnext",
+                amountSats = 700uL, isMaxAmount = false, feeRateSatsPerVByte = 2uL, isTransfer = false,
+                channelId = null, tags = emptyList(), beforeSendAttempt = {},
+            )
+            assertEquals("bcrt1qnext", next.address)
+        }
+        // An ordinary send and a transfer were always finished without a proof.
+        assertTrue(Fixture(Kind.ORDINARY, State.N).attempt.finishesAsOrdinarySend)
+        assertFalse(Fixture(Kind.REQUEST, State.N).attempt.finishesAsOrdinarySend)
     }
 }

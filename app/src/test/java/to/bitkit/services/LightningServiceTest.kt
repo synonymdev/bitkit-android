@@ -63,6 +63,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.mockingDetails
 import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
 import org.mockito.kotlin.times
@@ -1865,6 +1866,44 @@ class LightningServiceTest : BaseUnitTest() {
         assertEquals(700uL, spender.paidSats("BCRT1QPAYEE"))
         verify(node, times(1)).getTransactionDetails(unrelated)
         assertNull(sut.confirmedOnchainSpender(emptyList(), emptyList()))
+
+        // A coin whose own transaction is no confirmed payment of the node is searched without a bound.
+        val other = listOf(OnchainOutpoint("33".repeat(32), 0u))
+        whenever(node.listPayments()).thenReturn(listOf(confirmedAt(below, 89u)))
+        whenever(node.getTransactionDetails(below))
+            .thenReturn(nodeTx(OutPoint("33".repeat(32), 0u), "bcrt1qpayee" to 900L))
+        assertEquals(below, sut.confirmedOnchainSpender(other, emptyList())?.txid)
+    }
+
+    @Test
+    fun `a release that does not pay more is freed before the next one is built`() = test {
+        val original = releaseCoin("11", 90_000uL)
+        val natives = mutableListOf<NativePreparedOnchainSend>()
+        var freedBeforeNext = true
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        whenever(onchainPayment.listSpendableOutputs()).thenReturn(listOf(original))
+        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qrelease")
+        whenever(node.listPayments()).thenReturn(listOf(onchainPaymentDetails(original, confirmed = true)))
+        whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer {
+            natives.lastOrNull()?.let { last ->
+                freedBeforeNext = mockingDetails(last).invocations.any { it.method.name == "destroy" }
+            }
+            mock<NativePreparedOnchainSend>().also {
+                whenever(it.txid()).thenReturn("66".repeat(32))
+                whenever(it.inputs()).thenReturn(listOf(original.outpoint))
+                whenever(it.recipientAmountSats()).thenReturn(1_000uL)
+                // The first build pays no more than the payment did.
+                whenever(it.miningFeeSats()).thenReturn(RELEASE_CANDIDATE_FEE + natives.size.toULong())
+                natives += it
+            }
+        }
+
+        val prepared = sut.prepareRelease(releaseAttempt(original))
+
+        assertEquals(2, natives.size)
+        assertTrue(freedBeforeNext)
+        assertEquals(RELEASE_CANDIDATE_FEE + 1uL, prepared.receipt.miningFeeSats)
+        verify(natives.last(), never()).destroy()
     }
 
     private fun releaseCoin(byte: String, valueSats: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), valueSats)

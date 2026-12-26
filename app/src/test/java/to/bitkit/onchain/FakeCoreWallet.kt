@@ -6,9 +6,11 @@ import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
 import com.synonym.bitkitcore.OnchainSendResult
+import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletTransaction
 import com.synonym.bitkitcore.OnchainWalletUtxo
+import kotlinx.coroutines.yield
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -28,6 +30,23 @@ internal class FakeCoreWallet(
     var send: (ULong, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send") }
     var sendAll: (String, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send all") }
     var bump: (String, ULong) -> CorePrepared = { _, _ -> error("no bump") }
+
+    /** As bitkit-core: a prepared send holds its coins until it is cancelled, and no other is built from them. */
+    var holdsCoins = false
+    val held = mutableSetOf<OnchainOutPoint>()
+
+    private fun holding(utxos: List<OnchainOutPoint>?, build: () -> CorePrepared): CorePrepared {
+        if (!holdsCoins) return build()
+        if (utxos.orEmpty().any { it in held }) throw OnchainWalletException.UtxoNotSpendable()
+        val prepared = build()
+        val coins = prepared.inputs().toSet()
+        held += coins
+        whenever { prepared.cancel() }.doSuspendableAnswer {
+            yield()
+            held -= coins
+        }
+        return prepared
+    }
 
     override suspend fun listPendingBroadcasts(): List<OnchainPendingBroadcast> {
         rowsError?.let { throw it }
@@ -54,7 +73,7 @@ internal class FakeCoreWallet(
         utxosToSpend: List<OnchainOutPoint>?,
     ): CorePrepared {
         built += "send $address $amountSats ${feeRate.satPerKwu} ${utxosToSpend?.size}"
-        return send(amountSats, feeRate.satPerKwu, utxosToSpend)
+        return holding(utxosToSpend) { send(amountSats, feeRate.satPerKwu, utxosToSpend) }
     }
 
     override suspend fun prepareSendAllToAddress(
@@ -63,7 +82,7 @@ internal class FakeCoreWallet(
         utxosToSpend: List<OnchainOutPoint>?,
     ): CorePrepared {
         built += "all $address ${feeRate.satPerKwu} ${utxosToSpend?.size}"
-        return sendAll(address, feeRate.satPerKwu, utxosToSpend)
+        return holding(utxosToSpend) { sendAll(address, feeRate.satPerKwu, utxosToSpend) }
     }
 
     override suspend fun prepareBumpFeeByRbf(txid: String, feeRate: OnchainFeeRate): CorePrepared {

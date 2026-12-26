@@ -37,6 +37,8 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -330,6 +332,48 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
         verify(activityRepo, never()).publishRbfBoost(any(), any())
         assertFalse(sut.uiState.value.boosting)
+    }
+
+    @Test
+    fun `confirming an RBF with an unknown outcome again asks the wallet and publishes only an accepted one`() =
+        runTest {
+            prepareRbf()
+            val wallet = FakeOnchainSendWallet()
+            whenever(lightningRepo.onchainSendWallet).thenReturn(wallet)
+            whenever(activityRepo.publishRbfBoost(mockTxId, newTxId)).thenReturn(Result.success(Unit))
+            whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+                .thenReturn(Result.success(OnchainSendOutcome.Unknown(newTxId)))
+            sut.boostTransactionEffect.map { it.effect }.test {
+                sut.onConfirmBoost()
+                assertEquals(BoostTransactionEffects.OnBoostPending, awaitItem())
+
+                // The wallet knows no more: still pending, nothing published, nothing sent again.
+                sut.onConfirmBoost()
+                assertEquals(BoostTransactionEffects.OnBoostPending, awaitItem())
+                assertEquals(listOf(listOf(newTxId)), wallet.statusReads)
+                verify(activityRepo, never()).publishRbfBoost(any(), any())
+
+                wallet.status = { OnchainBroadcastStatus.Accepted(newTxId, null) }
+                sut.onConfirmBoost()
+                assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
+            }
+            verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+            verify(activityRepo).publishRbfBoost(mockTxId, newTxId)
+        }
+
+    @Test
+    fun `a wallet whose events link a replacement gets no record of it from the app`() = runTest {
+        prepareRbf()
+        whenever(lightningRepo.onchainEventsLinkReplacements).thenReturn(true)
+        whenever(activityRepo.publishRbfBoost(mockTxId, newTxId)).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+            .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
+        sut.boostTransactionEffect.map { it.effect }.test {
+            sut.onConfirmBoost()
+            assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
+        }
+        verify(activityRepo, never()).recordRbfBoost(any(), any(), any())
+        verify(activityRepo).publishRbfBoost(mockTxId, newTxId)
     }
 
     @Test
