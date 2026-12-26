@@ -2289,6 +2289,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(60.seconds, service.askedToWait)
         assertTrue(service.mayOpenLater.value)
 
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
+            .thenReturn(Result.failure(AppError("offline")))
+        assertNull(service.tryStart(DISPATCH_ORIGIN))
+        assertEquals(60.seconds, service.askedToWait, "A failure that names no wait ends none")
+
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
         service.tryStart("https://other.example")
         verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(SECRET_KEY) }
     }
@@ -2308,6 +2314,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 assertNull(service.tryStart(DISPATCH_ORIGIN))
                 assertEquals(wait, service.askedToWait, "$round")
                 service.signOut()
+                assertEquals(Duration.ZERO, service.askedToWait, "It was for the identity before: $round")
             }
         }
         for (key in waits.keys) verifyBlocking(pubkyService) { publicKeyFromSecret(key) }
@@ -2371,6 +2378,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         assertTrue(isRefused)
         cancelled.cancelAndJoin()
+        assertEquals(60.seconds, service.askedToWait, "Known at once, so what comes next can end it")
 
         hasRingAnswer = true
         isRefused = false

@@ -566,9 +566,11 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var mayStartAt: TimeMark? = null
 
+    private fun TimeMark?.remaining(): Duration =
+        this?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
+
     /** How long the server still asks to wait since the last start: until then none reaches it again. */
-    val askedToWait: Duration
-        get() = mayStartAt?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
+    val askedToWait: Duration get() = mayStartAt.remaining()
 
     /** Waits out what [askedToWait] is now, and nothing a server asks for meanwhile. */
     suspend fun awaitMayStart() = delay(askedToWait)
@@ -938,8 +940,6 @@ class PaykitWalletService @Inject constructor(
             }.also { signer ->
                 if (isOvertaken) return@also
                 val isUnreached = failure?.let { couldNotReach(it) } == true
-                mayStartAt = (failure as? PaykitStartTooEarly)?.until
-                    ?: failure?.retryAfter()?.let { timeSource.markNow() + it }
                 isOpenRefused = signer != null || failure != null && !isUnreached
                 // One that only took the answer of another start leaves what that one found.
                 if (signer == null || failure != null) isSignedElsewhere = failure is WalletException.NotSigner
@@ -1011,6 +1011,8 @@ class PaykitWalletService @Inject constructor(
             }
             if (isRingManagedSince(earlierAnswer, key)) return@withLock OtherSigner.RING
             val serverWait = serverWaits.find { it.holds(key, dispatchOrigin) }
+            // Under the lock, so what ends the waits after this start ends this one too.
+            mayStartAt = serverWait?.until
             if (serverWait != null) {
                 onEnd(PaykitStartTooEarly(serverWait.until), true)
                 return@withLock null
@@ -1020,6 +1022,7 @@ class PaykitWalletService @Inject constructor(
                 it.retryAfter()?.let { wait ->
                     val serverWait = ServerWait(key.digest, dispatchOrigin, timeSource.markNow() + wait)
                     serverWaits = serverWaits.filter { it.until.hasNotPassedNow() } + serverWait
+                    mayStartAt = serverWait.until
                 }
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
@@ -1941,14 +1944,14 @@ class PaykitWalletService @Inject constructor(
         removeStore { store.wipe() }
         // Under the lock a start notes one with, so this ends also what came during the wipe.
         serverWaits = emptyList()
-        mayStartAt = null
     }
 
     private fun forgetWallet() {
         accountLoss.reset()
-        // What a start found is of the identity it was for.
+        // What a start or a read found is of the identity it was for.
         isOpenRefused = false
         isSignedElsewhere = false
+        mayStartAt = null
         _isPaused.update { false }
         _mayOpenLater.update { false }
         allowances.get().reset()
