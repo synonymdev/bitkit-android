@@ -1867,7 +1867,8 @@ class PaykitWalletAllowancesTest {
             clearInvocations(wallet)
             whenever(wallet.endAllowance(any())).thenAnswer { throw error }
 
-            assertTrue(sut.end(RECORD.toHex()).isFailure, "$error")
+            // What is made again anyway needs nothing of the user.
+            assertEquals(isMadeAgain, sut.end(RECORD.toHex()).isSuccess, "$error")
 
             val status = if (isMadeAgain) AllowanceStatus.ENDED else AllowanceStatus.ACCEPTED
             assertEquals(status, sut.entries.value?.single()?.lifecycle, "$error")

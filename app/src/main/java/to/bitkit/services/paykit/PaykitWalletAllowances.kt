@@ -621,26 +621,31 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * Ends the Allowance, or withdraws it before the contact answered. It pays nothing from now on, whenever that goes
-     * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. After a call that
-     * failed for good the Allowance stands, but starts anew.
+     * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. So a call without
+     * an answer, or that was cut off, is no failure. After one that failed for good the Allowance stands, but starts
+     * anew.
      */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.canEnd }
-        keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
+        val isKept = keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
         onEnding(id)
         runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
-            if (mayGoOut(error)) return@onFailure
-            keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
+            if (!mayGoOut(error)) {
+                keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
+            } else if (isKept) {
+                Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
+                return@act
+            }
         }.getOrThrow()
         // Paykit can have kept it, and sends it with the next read of the feed.
         onMessageLeft(true)
     }
 
-    private fun keepEnding(wallet: NativeWallet, change: (PaykitAllowanceState) -> PaykitAllowanceState) {
+    /** Whether it is kept. */
+    private fun keepEnding(wallet: NativeWallet, change: (PaykitAllowanceState) -> PaykitAllowanceState): Boolean =
         runCatching { journal.update({ this.wallet() === wallet }, change) }.onFailure {
             Logger.warn("Failed to keep which allowances the user ended", it, context = TAG)
-        }
-    }
+        }.isSuccess
 
     /**
      * Ends the Allowances again that the user ended and [views] still list as open, as after a call that never went
