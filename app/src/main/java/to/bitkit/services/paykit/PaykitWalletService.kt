@@ -2547,7 +2547,7 @@ class PaykitWalletService @Inject constructor(
         readFeed(wallet, passes) {
             handedRead = it.number
             // Before what follows the read, which else takes it for the next one.
-            if (it.isAtEnd) wholeReads.update { count -> count + 1 }
+            if (it.isAtEnd && !it.isDeferred) wholeReads.update { count -> count + 1 }
             reads.value = it
         }
         beside.cancel()
@@ -2954,6 +2954,8 @@ class PaykitWalletService @Inject constructor(
         /** Nothing more can be read now, also when the feed stopped at an event. */
         val isRead: Boolean,
         val isAtEnd: Boolean,
+        /** A message in it still waits, also when [end] names something else that does. */
+        val isDeferred: Boolean,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
         /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
@@ -3009,7 +3011,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         val isRead = isListed && (report.stopped || !report.more)
-        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.generation, gone))
+        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.hasDeferred(), report.generation, gone))
         passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {

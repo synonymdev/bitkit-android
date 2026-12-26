@@ -74,7 +74,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
      * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, null when it
      * couldn't ask. It gets those named last, for when it can't look up the ones from before. [wallet] names the
      * wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that fails.
-     * [wholeReads] counts the reads that got to the end of its feed.
+     * [wholeReads] counts the reads that got to the end of its feed with no message left waiting.
      */
     suspend fun run(
         wallet: Any,
