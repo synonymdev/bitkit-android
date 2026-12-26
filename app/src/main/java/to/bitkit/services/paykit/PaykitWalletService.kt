@@ -2210,9 +2210,11 @@ class PaykitWalletService @Inject constructor(
             journal = requests.get().journal,
             scope = scope,
             isUsdtEnabled = requests.get().isUsdtEnabled,
-            onUsdtReceived = { attemptId, payer, received ->
+            onUsdtReceived = { attemptId, proof, received ->
                 attemptId?.let { requests.get().onUsdtReceived(it, received) }
-                PubkyPublicKeyFormat.fromBytes(payer)?.let { usdtContacts.get().set(received.transfer, it) }
+                PubkyPublicKeyFormat.fromBytes(proof.payer)?.let {
+                    usdtContacts.get().set(received.transfer, it, PubkyPublicKeyFormat.fromBytes(proof.payee))
+                }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
             isWalletOpen = { closes.get() == closesBefore },

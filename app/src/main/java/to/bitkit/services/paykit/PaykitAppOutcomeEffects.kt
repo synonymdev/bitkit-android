@@ -347,9 +347,12 @@ class PaykitUsdtContacts internal constructor(
     /** Reads the file again once the store it lives in was deleted, so no other wallet's contacts stay on screen. */
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
 
-    /** Throws without an enrollment, as nothing says then whose transfer it is. */
-    fun set(transferId: String, publicKey: String) {
-        val key = identity()?.let(::hex) ?: throw PaykitWalletClosedError()
+    /**
+     * Keeps [publicKey] for a transfer of [owner], by default the identity signed in. Throws without one, as nothing
+     * says then whose transfer it is.
+     */
+    fun set(transferId: String, publicKey: String, owner: String? = identity()) {
+        val key = owner?.let(::hex) ?: throw PaykitWalletClosedError()
         change { it + (key to (it[key].orEmpty() + (transferId to publicKey))) }
     }
 

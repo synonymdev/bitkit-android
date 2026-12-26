@@ -25,6 +25,7 @@ import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
+import com.synonym.paykit.MethodProof
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -1127,6 +1128,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(MethodOutcome.Failed, sut.paymentMethod().pay(payment("third")))
         assertEquals(1, sends)
     }
+
+    @Test
+    fun `the contact of a received usdt payment is kept for the payee, also once another profile is signed in`() =
+        test {
+            whenever(requests.journal).thenReturn(mock())
+            whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
+            val usdt = mock<PaykitUsdtLiveRail>()
+            whenever(usdt.ownAddress()).thenReturn("0xown")
+            whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
+            val file = PaykitJsonFile(File(folder.root, "contacts.json"), PaykitUsdtContacts.serializer) { emptyMap() }
+            val contacts = PaykitUsdtContacts(file, identity = { CAROL })
+            val service = createSut(testDispatcher, usdtRail = usdt, usdtContacts = contacts)
+            val proof = MethodProof(
+                BOB_BYTES,
+                ALICE_BYTES,
+                PaykitUsdtProfile.IDENTIFIER,
+                null,
+                PaykitUsdtProfile.amount(1uL),
+                PaidFor.UNREQUESTED,
+                "attempt",
+                PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
+            )
+
+            assertEquals(9_000uL, service.paymentMethod().verify(proof))
+
+            assertEquals(mapOf(ALICE_BYTES.toHex() to mapOf("0xab:17" to BOB)), contacts.backup())
+        }
 
     /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
     private suspend fun stubInvoice(): PaykitMethodJournal {
@@ -9477,6 +9505,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private fun createSut(
         ioDispatcher: CoroutineDispatcher,
         contactLists: PaykitContactLists = this.contactLists,
+        usdtRail: PaykitUsdtLiveRail = mock(),
+        usdtContacts: PaykitUsdtContacts = this.usdtContacts,
     ) = PaykitWalletService(
         store = store,
         pubkyService = pubkyService,
@@ -9486,7 +9516,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         lightningRepo = Lazy { lightningRepo },
         requests = Lazy { requests },
         rails = Lazy { rails },
-        usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
+        usdtRail = Lazy { usdtRail },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
