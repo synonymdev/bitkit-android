@@ -136,7 +136,8 @@ class UsdtRepo @Inject constructor(
                         _state.update { it.copy(transfers = transfers) }
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
-                    if (history && !isSendPresented) {
+                    // Also not in the refresh that finds the payment confirmed, so that its proof comes first.
+                    if (history && !isSendPresented && !(saved + _state.value.transfers).hasJustSent()) {
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
@@ -165,6 +166,15 @@ class UsdtRepo @Inject constructor(
         restoreReceiptsSince = null
         announcedReceiptIds.clear()
         seedAnnouncedReceipts = true
+    }
+
+    /**
+     * Whether a payment made in the last minute is still pending. The history sync can take longer than 20 seconds,
+     * and until it ends the payment can't be looked up and gets no proof.
+     */
+    private fun List<UsdtTransfer>.hasJustSent() = any {
+        !it.isIncoming && it.status == UsdtTransferStatus.PENDING &&
+            clock.now().epochSeconds < it.timestamp.toLong() + 60
     }
 
     private fun List<UsdtTransfer>.receiptIds() =
