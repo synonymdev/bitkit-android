@@ -1,11 +1,13 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.ActivityException
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
 import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.TransactionDetails
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -37,6 +39,7 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         const val TXID = "00112233"
         const val TXID_BYTES_REVERSED = "33221100"
         const val OTHER_TXID = "44556677"
+        const val GONE_TXID = "8899aabb"
         const val HARDWARE_WALLET = "hardware"
     }
 
@@ -49,6 +52,10 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
     private val applied = mutableListOf<List<OnchainWalletEvent>>()
     private val deleted = mutableListOf<String>()
     private val seen = mutableListOf<String>()
+
+    /** The transaction-details rows in the database, and the lists written to it. */
+    private val details = mutableListOf<TransactionDetails>()
+    private val detailWrites = mutableListOf<List<TransactionDetails>>()
 
     private fun coreTest(
         cached: AppCacheData = AppCacheData(),
@@ -92,7 +99,19 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
             Unit
         }
         native.`when`<Any?> { markSeen.invoke(null, anyString(), anyString(), anyLong()) }.thenAnswer {
-            seen += it.getArgument<String>(1)
+            val id = it.getArgument<String>(1)
+            // As bitkit-core: an id that is not there is an error
+            if (id !in saved) throw ActivityException.DataException("No activity found with given ID")
+            seen += id
+            Unit
+        }
+        val getDetails = binding.getMethod("getTransactionDetails", String::class.java, String::class.java)
+        val upsertDetails = binding.getMethod("upsertTransactionDetails", List::class.java)
+        native.`when`<Any?> { getDetails.invoke(null, anyString(), anyString()) }.thenAnswer { call ->
+            details.firstOrNull { it.walletId == call.getArgument(0) && it.txId == call.getArgument(1) }
+        }
+        native.`when`<Any?> { upsertDetails.invoke(null, any<List<TransactionDetails>>()) }.thenAnswer {
+            detailWrites += it.getArgument<List<TransactionDetails>>(0)
             Unit
         }
     }
@@ -236,4 +255,37 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
 
         assertEquals(listOf(TXID_BYTES_REVERSED, OTHER_TXID), seen)
     }
+
+    @Test
+    fun `an activity that is gone is left out and the others are marked as seen`() = coreTest {
+        val activities = listOf(activity(TXID), activity(GONE_TXID), activity(OTHER_TXID))
+        saved.remove(GONE_TXID)
+
+        val marked = sut.markOnchainActivitiesSeen(activities)
+
+        assertEquals(setOf(TXID, OTHER_TXID), marked)
+        assertEquals(listOf(TXID, OTHER_TXID), seen)
+    }
+
+    @Test
+    fun `the details of an event's transaction are written again as they are stored`() = coreTest {
+        val stored = TransactionDetails(WalletScope.default, TXID, 5_000, emptyList(), emptyList())
+        details += stored
+        details += stored.copy(walletId = HARDWARE_WALLET, amountSats = 1)
+
+        assertTrue(sut.rewriteOnchainEventDetails(received(TXID)))
+        assertTrue(sut.rewriteOnchainEventDetails(evicted(TXID)))
+
+        assertEquals(listOf(listOf(stored), listOf(stored)), detailWrites)
+    }
+
+    @Test
+    fun `details that are not stored are written from an event that lists its transaction, and else not`() =
+        coreTest {
+            assertTrue(sut.rewriteOnchainEventDetails(received(TXID)))
+            assertFalse(sut.rewriteOnchainEventDetails(evicted(OTHER_TXID)))
+
+            val written = TransactionDetails(WalletScope.default, TXID, 1_000, emptyList(), emptyList())
+            assertEquals(listOf(listOf(written)), detailWrites)
+        }
 }

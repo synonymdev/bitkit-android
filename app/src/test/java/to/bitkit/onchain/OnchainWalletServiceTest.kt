@@ -19,6 +19,7 @@ import com.synonym.bitkitcore.OnchainWalletStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -181,6 +182,31 @@ class OnchainWalletServiceTest : BaseUnitTest() {
      * The record without its wallet tag, without what was imported and without the mark of the look for unlisted
      * activities, which have tests of their own.
      */
+    private var eventReads = 0
+
+    /**
+     * A drain that makes [count] reads of events as the pump does, each in the turn the service gives it. [inRead]
+     * runs inside that turn and [afterRead] outside, with the number of the read. [eventReads] counts the reads made.
+     */
+    private suspend fun stubReads(
+        count: Int,
+        inRead: suspend (Int) -> Unit = {},
+        afterRead: suspend (Int) -> Unit = {},
+    ) {
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            val inTurn = call.getArgument<OnchainEventTurn>(2)
+            repeat(count) { read ->
+                inTurn.take {
+                    eventReads++
+                    inRead(read)
+                    true
+                }
+                afterRead(read)
+            }
+            OnchainEventDrainResult(applied = count)
+        }
+    }
+
     private suspend fun floors(walletIndex: Int = 0): OnchainWalletFloors? =
         floorStore.load(walletIndex)
             ?.copy(walletTag = null, importOwed = false, imported = emptySet(), unlistedHidden = false)
@@ -2332,9 +2358,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         sut.open(0, null)
 
-        verify(pump).drain(wallet, 0)
+        verify(pump).drain(eq(wallet), eq(0), any())
 
-        whenever { pump.drain(any(), any()) }.thenAnswer { throw IOException("database") }
+        whenever { pump.drain(any(), any(), any()) }.thenAnswer { throw IOException("database") }
         sut = service()
 
         assertEquals(OnchainWalletOpenResult(), sut.open(0, null))
@@ -2352,9 +2378,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         inOrder(wallet, pump) {
             verify(wallet).sync()
-            verify(pump).drain(wallet, 0)
+            verify(pump).drain(eq(wallet), eq(0), any())
             verify(wallet).fullScan(200u)
-            verify(pump).drain(wallet, 0)
+            verify(pump).drain(eq(wallet), eq(0), any())
         }
     }
 
@@ -2368,7 +2394,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
 
-        verify(pump).drain(wallet, 0)
+        verify(pump).drain(eq(wallet), eq(0), any())
     }
 
     @Test
@@ -2381,7 +2407,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<OnchainWalletException.Timeout> { sut.fullScan() }
 
-        verify(pump).drain(wallet, 0)
+        verify(pump).drain(eq(wallet), eq(0), any())
         verify(pump, never()).hideUnlisted(any())
         assertEquals(200u, owedGap())
     }
@@ -2397,7 +2423,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         inOrder(wallet, pump) {
             verify(wallet).sync()
-            verify(pump).drain(wallet, 0)
+            verify(pump).drain(eq(wallet), eq(0), any())
         }
     }
 
@@ -2407,7 +2433,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported(200u)
         val error = IllegalStateException("event")
-        whenever { pump.drain(any(), any()) }.thenAnswer { throw error }
+        whenever { pump.drain(any(), any(), any()) }.thenAnswer { throw error }
 
         sut.sync()
         sut.fullScan()
@@ -2424,7 +2450,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         sut.open(0, null)
         val applied = OnchainEventDrainResult(applied = 2, skippedTxids = listOf("skipped"))
-        whenever { pump.drain(any(), any()) }.thenReturn(applied)
+        whenever { pump.drain(any(), any(), any()) }.thenReturn(applied)
 
         assertEquals(applied, sut.drainEvents())
 
@@ -2433,7 +2459,121 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<OnchainWalletNotOpen> { sut.drainEvents() }
         assertFailsWith<OnchainWalletNotOpen> { sut.sync() }
-        verify(pump, never()).drain(any(), any())
+        verify(pump, never()).drain(any(), any(), any())
+    }
+
+    @Test
+    fun `an open that is cancelled while it applies events returns its open wallet`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val hold = Hold()
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer {
+            hold.pass()
+            OnchainEventDrainResult()
+        }
+        var result: OnchainWalletOpenResult? = null
+        val opening = launch { result = sut.open(0, null) }
+        hold.reached.await()
+
+        opening.cancelAndJoin()
+
+        assertEquals(OnchainWalletOpenResult(), result)
+        assertEquals("bcrt1q0", sut.newAddress().address)
+    }
+
+    @Test
+    fun `a scan is on record while its events are still applied`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(200u)
+        val hold = Hold()
+        var drains = 0
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer {
+            // The first is the one of the sync before the scan
+            if (++drains == 2) hold.pass()
+            OnchainEventDrainResult()
+        }
+        val syncing = async { sut.sync() }
+        hold.reached.await()
+
+        verify(wallet).fullScan(200u)
+        assertNull(owedGap())
+        assertEquals("bcrt1q0", sut.newAddress().address)
+        verify(pump, never()).hideUnlisted(any())
+
+        hold.release()
+        syncing.await()
+
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
+    fun `a new address and a stop wait for one read of a drain and not for the drain`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        val inRead = Hold()
+        val afterRead = Hold()
+        stubReads(count = 5, inRead = { if (it == 0) inRead.pass() }, afterRead = { if (it == 0) afterRead.pass() })
+        val draining = async { runCatching { sut.drainEvents() } }
+        inRead.reached.await()
+
+        val address = async { sut.newAddress() }
+        assertFalse(address.isCompleted)
+        inRead.release()
+
+        assertEquals("bcrt1q0", address.await().address)
+
+        afterRead.reached.await()
+        sut.stop()
+        afterRead.release()
+
+        assertTrue(draining.await().exceptionOrNull() is OnchainWalletNotOpen)
+        assertEquals(1, eventReads)
+    }
+
+    @Test
+    fun `a wipe waits for one read of a drain, and the drain ends there`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(200u)
+        val inRead = Hold()
+        stubReads(count = 5, inRead = { if (it == 0) inRead.pass() })
+        val draining = async { runCatching { sut.drainEvents() } }
+        inRead.reached.await()
+
+        val wiping = async { sut.wipe(0) }
+        assertFalse(wiping.isCompleted)
+        inRead.release()
+        wiping.await()
+
+        assertTrue(draining.await().exceptionOrNull() is OnchainWalletNotOpen)
+        assertEquals(1, eventReads)
+        assertNull(floors())
+        verify(pump).forgetFailures(0)
+    }
+
+    @Test
+    fun `a drain of a wallet that was opened again goes on with no other wallet`() = test {
+        val first = wallet()
+        val second = wallet()
+        stubOpen(first, second)
+        sut.open(0, null)
+        val afterRead = Hold()
+        var isReopened = false
+        stubReads(count = 5, afterRead = { if (it == 0 && !isReopened) afterRead.pass() })
+        val draining = async { runCatching { sut.drainEvents() } }
+        afterRead.reached.await()
+
+        isReopened = true
+        sut.stop()
+        sut.open(0, null)
+        afterRead.release()
+
+        assertTrue(draining.await().exceptionOrNull() is OnchainWalletNotOpen)
+        // One of the first wallet, and the five of the second one's open
+        assertEquals(6, eventReads)
+        verify(pump, times(1)).drain(eq(second), eq(0), any())
     }
 
     @Test
@@ -2458,7 +2598,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         clearInvocations(pump)
         sut.open(0, null)
 
-        verify(pump).drain(wallet, 0)
+        verify(pump).drain(eq(wallet), eq(0), any())
     }
 
     @Test
@@ -2472,7 +2612,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         inOrder(core, pump) {
             verify(core).deleteStore(STORE_PATH)
             verify(pump).forgetFailures(0)
-            verify(pump).drain(wallet, 0)
+            verify(pump).drain(eq(wallet), eq(0), any())
         }
     }
 

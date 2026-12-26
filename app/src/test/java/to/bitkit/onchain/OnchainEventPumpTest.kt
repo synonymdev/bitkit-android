@@ -530,6 +530,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(5, activities.calls.count { it == "apply" })
         assertEquals(5, activities.calls.count { it == "byTxid" })
         assertEquals(5, activities.calls.count { it == "markSeen" })
+        // One write per confirmed payment that had no record: bitkit-core has no call that marks several at once
+        assertEquals(2_500, activities.seenWrites)
         assertEquals(5, activities.calls.count { it == "sparkWithdrawalTxids" })
         assertEquals(emptyList(), notices)
         assertEquals(2_500, activities.byId.values.count { it.seenAt != null })
@@ -629,6 +631,43 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `death while events are applied one by one repeats them and never announces twice`() = pumpTest {
+        val deaths = listOf(
+            // The first call is the read as a whole, which fails
+            FakeDeath("apply", before = true, nth = 2),
+            FakeDeath("apply", before = false, nth = 2),
+            FakeDeath("markSeen", before = true),
+            FakeDeath("markSeen", before = false, losesReceived = true),
+            FakeDeath("acknowledge", before = true),
+            FakeDeath("acknowledge", before = false),
+            FakeDeath("acknowledge", before = true, nth = 2),
+            FakeDeath("acknowledge", before = false, nth = 2, losesRemoved = true),
+        )
+        deaths.forEach { death ->
+            val case = Case()
+            case.activities.put(activity(THIRD_TX))
+            case.store.pending += listOf(case.received(TX), case.evicted(THIRD_TX))
+            val failing = case.received(OTHER_TX)
+            case.store.pending += failing
+            case.activities.failingEvents = setOf(failing.id)
+            case.die(death)
+
+            assertFailsWith<Died>("$death") { case.pump().drain(case.store, 0) }
+            case.revive()
+            assertFailsWith<IllegalStateException>("$death") { case.pump().drain(case.store, 0) }
+
+            assertEquals(listOf(failing), case.store.pending, "$death")
+            val announced = case.notices.filterIsInstance<OnchainEventNotice.Received>().map { it.txid }
+            assertEquals(if (death.losesReceived) emptyList() else listOf(TX), announced, "$death")
+            val removed = case.notices.count { it is OnchainEventNotice.Removed }
+            assertEquals(if (death.losesRemoved) 0 else 1, removed, "$death")
+            assertNotNull(case.activities.of(TX)?.seenAt, "$death")
+            assertFalse(case.activities.of(THIRD_TX)?.doesExist ?: true, "$death")
+            assertNull(case.activities.of(OTHER_TX), "$death")
+        }
+    }
+
+    @Test
     fun `a caller that is cancelled does not cut a read in two`() = pumpTest {
         val hold = Hold()
         activities.before["markSeen"] = { hold.pass() }
@@ -653,6 +692,26 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
         assertEquals(emptyList(), notices)
         assertNull(stored().seenAt)
+        assertEquals(emptyList(), store.pending)
+    }
+
+    @Test
+    fun `an activity that is gone is not announced and does not keep the others from their record`() = pumpTest {
+        activities.before["markSeen"] = { activities.byId.remove("gone") }
+
+        drain(
+            confirmed("old", history = true),
+            confirmed("gone", history = true),
+            confirmed("older", history = true),
+        )
+
+        assertNotNull(stored("old").seenAt)
+        assertNotNull(stored("older").seenAt)
+        assertEquals(3, activities.seenWrites)
+
+        drain(received("gone"))
+
+        assertEquals(emptyList(), notices)
         assertEquals(emptyList(), store.pending)
     }
 
@@ -683,6 +742,56 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(listOf(2, 0), results.map { it.applied }.sortedDescending())
         assertEquals(1, activities.calls.count { it == "apply" })
         assertEquals(2, notices.size)
+    }
+
+    @Test
+    fun `whatever waits for the pump waits for one read of a drain and not for the drain`() = pumpTest {
+        val read = OnchainEventPump.BATCH_SIZE.toInt()
+        store.pending += (1..3 * read).map { evicted("tx$it", own = true) }
+        val hold = Hold()
+        val order = mutableListOf<String>()
+        activities.before["apply"] = {
+            order += "apply"
+            if (order.size == 1) hold.pass()
+        }
+        val pump = pump()
+        val draining = async { pump.drain(store, 0) }
+        hold.reached.await()
+
+        val forgetting = launch {
+            pump.forgetFailures(0)
+            order += "forgot"
+        }
+        val looking = launch {
+            pump.hideUnlisted(store)
+            order += "looked"
+        }
+        val other = async { pump.drain(store, 0) }
+        hold.release()
+        forgetting.join()
+        looking.join()
+
+        assertEquals(3 * read, draining.await().applied + other.await().applied)
+        assertEquals(listOf("apply", "forgot", "looked", "apply", "apply"), order)
+        assertEquals(emptyList(), store.pending)
+    }
+
+    @Test
+    fun `a drain ends before its next read when its turn is refused, and keeps what it applied`() = pumpTest {
+        val read = OnchainEventPump.BATCH_SIZE.toInt()
+        store.pending += (1..2 * read).map { received("tx$it", history = true) }
+        var turns = 0
+
+        assertFailsWith<OnchainWalletNotOpen> {
+            pump().drain(store, 0) { next ->
+                if (++turns == 2) throw OnchainWalletNotOpen()
+                next()
+            }
+        }
+
+        assertEquals(read, store.pending.size)
+        assertEquals(1, activities.calls.count { it == "apply" })
+        assertEquals(1, incomingApplied)
     }
 
     @Test
@@ -735,17 +844,60 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a database that takes no write counts no attempt`() = pumpTest {
-        activities.isDatabaseDown = true
-        store.pending += received()
+    fun `a full disk gives up no event`() = pumpTest {
+        activities.isDiskFull = true
+        // What a full disk still takes proves nothing
+        activities.apply(emptyList())
+        store.pending += listOf(received(), evicted(OTHER_TX))
         repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IOException> { drain() } }
 
         assertEquals(OnchainEventFailures(), failureStore().load(0))
         assertFalse(failureFile().exists())
-        assertEquals(1, store.pending.size)
+        assertEquals(2, store.pending.size)
 
-        activities.isDatabaseDown = false
-        assertEquals(OnchainEventDrainResult(applied = 1), drain())
+        activities.isDiskFull = false
+        assertEquals(OnchainEventDrainResult(applied = 2), drain())
+    }
+
+    @Test
+    fun `an event with no row to write is counted only in a drain that applied another event`() = pumpTest {
+        nextEventId = 10uL
+        val failing = evicted()
+        activities.failingEvents = setOf(failing.id)
+        store.pending += failing
+        repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IllegalStateException> { drain() } }
+
+        assertEquals(OnchainEventFailures(), failureStore().load(0))
+
+        nextEventId = 5uL
+        store.pending.add(0, received(OTHER_TX))
+        assertFailsWith<IllegalStateException> { drain() }
+
+        assertEquals(OnchainEventFailures.Failing(failing.id, TX, 1), failureStore().load(0).failing)
+        assertEquals(listOf(failing), store.pending)
+
+        // Alone again, with a row of its transaction to write
+        assertFailsWith<IllegalStateException> { drain() }
+        assertEquals(1, failureStore().load(0).failing?.attempts)
+        activities.details += TX
+        assertFailsWith<IllegalStateException> { drain() }
+        assertEquals(2, failureStore().load(0).failing?.attempts)
+    }
+
+    @Test
+    fun `an attempt that cannot be written down is not counted and gives nothing up`() = pumpTest {
+        // A file where the folder of the failure record belongs
+        val folderOfRecord = assertNotNull(failureFile().parentFile)
+        folderOfRecord.parentFile?.mkdirs()
+        folderOfRecord.writeText("")
+        val failing = received()
+        activities.failingEvents = setOf(failing.id)
+        store.pending += failing
+
+        repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IllegalStateException> { drain() } }
+
+        assertEquals(listOf(failing), store.pending)
+        assertTrue("writeDetails" in activities.calls)
     }
 
     @Test
@@ -801,7 +953,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         }
         failureStore().save(0, OnchainEventFailures(skipped = skipped))
         nextEventId = 1_000uL
-        val failing = evicted()
+        val failing = received()
         activities.failingEvents = setOf(failing.id)
         store.pending += failing
 
@@ -992,10 +1144,11 @@ class OnchainEventPumpTest : BaseUnitTest() {
         val activities = FakeEventActivities()
         val notices = mutableListOf<OnchainEventNotice>()
         private var nextId = 1uL
+        private val files = folder.newFolder()
 
         fun pump() = OnchainEventPump(
             activities,
-            OnchainEventFailureStore(testDispatcher) { File(folder.root, "case/failures.json") },
+            OnchainEventFailureStore(testDispatcher) { File(files, "failures.json") },
             clock,
         ).also { it.setEffects(OnchainEventEffects(notice = { notice -> notices += notice })) }
 
@@ -1005,7 +1158,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
         fun evicted(txid: String) = OnchainWalletEvent(nextId++, txid, false, false, OnchainWalletEventKind.Evicted)
 
         fun die(death: FakeDeath) {
-            val dying: suspend () -> Unit = { throw Died() }
+            var times = 0
+            val dying: suspend () -> Unit = { if (++times == death.nth) throw Died() }
             when {
                 death.call == "acknowledge" && death.before -> store.beforeAcknowledge = dying
                 death.call == "acknowledge" -> store.afterAcknowledge = dying
@@ -1071,14 +1225,15 @@ private fun activity(
 private class Died : CancellationException("died")
 
 /**
- * Where a process dies: before or after the named call of the activities, or the acknowledgement, and which notice
- * is lost with it.
+ * Where a process dies: before or after the [nth] time of the named call of the activities, or of the
+ * acknowledgement, and which notice is lost with it.
  */
 private data class FakeDeath(
     val call: String,
     val before: Boolean,
     val losesReceived: Boolean = false,
     val losesRemoved: Boolean = false,
+    val nth: Int = 1,
 )
 
 @OptIn(ExperimentalTime::class)
@@ -1140,7 +1295,15 @@ private class FakeEventActivities : OnchainEventActivities {
     val before = mutableMapOf<String, suspend () -> Unit>()
     val after = mutableMapOf<String, suspend () -> Unit>()
     var failingEvents = emptySet<ULong>()
-    var isDatabaseDown = false
+
+    /** As bitkit-core's database on a full disk: every write fails, and an apply of no events succeeds. */
+    var isDiskFull = false
+
+    /** The txids with a transaction-details row. */
+    val details = mutableSetOf<String>()
+
+    /** Writes of `seenAt`: bitkit-core takes one call, and one commit, per activity. */
+    var seenWrites = 0
     var deleted = emptySet<String>()
     var spark = emptySet<String>()
     var deposits = emptySet<String>()
@@ -1159,15 +1322,26 @@ private class FakeEventActivities : OnchainEventActivities {
     }
 
     override suspend fun apply(events: List<OnchainWalletEvent>) = call("apply") {
-        if (isDatabaseDown) throw IOException("database is down")
+        if (isDiskFull && events.isNotEmpty()) throw IOException("disk full")
         events.firstOrNull { it.id in failingEvents }?.let { error("event ${it.id} cannot be applied") }
         events.forEach(::applyOne)
         // The app's own part of the call: an activity the user deleted is deleted again
         deleted.forEach { byId.remove(it) }
     }
 
+    override suspend fun writeDetails(event: OnchainWalletEvent): Boolean = call("writeDetails") {
+        val isListed = event.kind is OnchainWalletEventKind.Received || event.kind is OnchainWalletEventKind.Confirmed
+        if (event.txid !in details && !isListed) return@call false
+        if (isDiskFull) throw IOException("disk full")
+        details += event.txid
+        true
+    }
+
     private fun applyOne(event: OnchainWalletEvent) {
         val stored = of(event.txid)
+        if (event.kind is OnchainWalletEventKind.Received || event.kind is OnchainWalletEventKind.Confirmed) {
+            details += event.txid
+        }
         when (val kind = event.kind) {
             is OnchainWalletEventKind.Received -> found(event, kind.transaction, stored, blockTime = null)
             is OnchainWalletEventKind.Confirmed -> found(event, kind.transaction, stored, kind.blockTime)
@@ -1213,8 +1387,15 @@ private class FakeEventActivities : OnchainEventActivities {
         txids.mapNotNull { txid -> of(txid)?.let { txid to it } }.toMap()
     }
 
-    override suspend fun markSeen(activities: List<OnchainActivity>) = call("markSeen") {
-        activities.forEach { activity -> byId[activity.id]?.let { put(it.copy(seenAt = FAKE_NOW)) } }
+    // bitkit-core fails for an id that is gone and for a disk that is full: neither is marked, the others are
+    override suspend fun markSeen(activities: List<OnchainActivity>): Set<String> = call("markSeen") {
+        activities.mapNotNullTo(mutableSetOf()) { activity ->
+            seenWrites++
+            byId[activity.id]?.takeIf { !isDiskFull }?.let {
+                put(it.copy(seenAt = FAKE_NOW))
+                it.id
+            }
+        }
     }
 
     override suspend fun markTransfers(channelIdByTxid: Map<String, String?>) = call("markTransfers") {
@@ -1230,8 +1411,9 @@ private class FakeEventActivities : OnchainEventActivities {
 
     override suspend fun sparkDepositTxids() = call("sparkDepositTxids") { deposits }
 
-    // More than was asked for, so that the tests see what the pump itself leaves alone
-    override suspend fun unconfirmed() = call("unconfirmed") { byId.values.toList() }
+    override suspend fun unconfirmed() = call("unconfirmed") {
+        byId.values.filter { it.walletId == walletId && !it.confirmed && it.doesExist }
+    }
 
     override suspend fun markRemoved(activities: List<OnchainActivity>) = call("markRemoved") {
         activities.mapNotNull { activity ->
