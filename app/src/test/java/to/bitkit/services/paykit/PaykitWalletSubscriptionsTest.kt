@@ -1232,6 +1232,40 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period in doubt only since the loss is held again if its payment is never made`() = runTest {
+        withDays {
+            nowMs = 1_001
+            stubDoubtSinceLoss()
+            val unclear = beingPaid(day(0)).copy(beingPaidHere = false)
+            val subscription = subscription().copy(periods = listOf(unclear))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription))
+            assertEquals(PaykitIncomingRequest.Status.HELD, sut.duePayments().single().status)
+
+            whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+            val paying = launch { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
+            runCurrent()
+            assertEquals(setOf(duePeriod().key), sut.paying.value)
+            val lists = mapOf(
+                subscription to PaykitIncomingRequest.Status.HELD,
+                // Paykit was told to pay this one.
+                subscription.copy(periods = listOf(unclear.copy(beingPaidHere = true))) to null,
+                // Nobody pays this one any more.
+                subscription.copy(periodDeadlineS = 1uL) to null,
+            )
+            for ((listed, before) in lists) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(listed))
+                sut.notifyChanged()
+
+                val payment = sut.duePayments().single()
+
+                assertEquals(PaykitIncomingRequest.Status.BEING_PAID, payment.status)
+                assertEquals(before, payment.statusBeforePayment)
+            }
+            paying.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `subscribing to one from before the loss approves no payment that may be made already`() = runTest {
         withDays {
             nowMs = 2 * DAY + 1

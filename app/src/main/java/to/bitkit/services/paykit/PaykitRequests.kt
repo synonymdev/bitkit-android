@@ -93,7 +93,7 @@ data class PaykitIncomingRequest(
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] this wallet is paying now. */
     val attemptedPeriods: Set<BillingPeriod> = emptySet(),
-    /** Those of [attemptedPeriods] that Paykit still lists as open. */
+    /** Those of [attemptedPeriods] that Paykit still lists as open, or that are among [periodsBeforeLoss]. */
     val openAttemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** Those of [unclearPeriods] in doubt only since the server lost the account, which the user can pay. */
     val periodsBeforeLoss: Set<BillingPeriod> = emptySet(),
@@ -437,7 +437,14 @@ data class PaykitIncomingRequest(
                 it in unclearPeriods -> Status.MAY_BE_PAID
                 else -> open
             },
-        ).copy(isSubscribed = true, statusBeforePayment = if (it in openAttemptedPeriods) open else null)
+        ).copy(
+            isSubscribed = true,
+            statusBeforePayment = when {
+                it !in openAttemptedPeriods -> null
+                it in periodsBeforeLoss -> Status.HELD
+                else -> open
+            },
+        )
     }
 
     /** One payment per period paid already, also of a subscription that was canceled since. */
