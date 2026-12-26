@@ -299,8 +299,13 @@ class OnchainWalletService @Inject constructor(
      *
      * While the import of ldk-node's indexes is pending it is tried between the two, so that the scan covers what it
      * reveals. The scan waits [LDK_IMPORT_GRACE] for it and no longer: a restored wallet shows its balance without the
-     * VSS server. An import that ends later leaves its accounts owing a scan, which the next sync runs. A failed
-     * import does not fail the sync, and a failed sync does not keep the import from being tried.
+     * VSS server. An import that ends during the scan leaves its accounts owing a scan, which this sync runs after
+     * it; one that ends later leaves them to the next sync. A failed import does not fail the sync, and a failed sync
+     * does not keep the import from being tried.
+     *
+     * One call runs one owed scan of its own. It looks again only after a scan that may have begun before the import
+     * revealed: one that another call had started, each time, and once after its own when the import was still
+     * running as that began.
      */
     suspend fun sync() {
         val open = requireOpen()
@@ -308,15 +313,25 @@ class OnchainWalletService @Inject constructor(
         val synced = runSuspendCatching { open.wallet.sync() }
         val importing = importDuringSync(open)
         synced.getOrThrow()
-        payOwedScan(open)
-        // For what an import revealed that ended during the scan
-        if (importing != null) payOwedScan(open)
+        // An import that has ended is covered by the scan that starts now. One that goes on may reveal during it.
+        var importMayReveal = importing?.isActive == true
+        do {
+            val paid = payOwedScan(open)
+            // A scan of another caller may have begun before this sync's import revealed, and then does not count
+            // for what it revealed: look again after each. Its own scan that began after the import is the last one:
+            // an account that still owes a scan then, which bitkit-core did not cover, would cost a second scan in
+            // every sync. One more look after its own scan that the import may have revealed during, and no further.
+            val lookAgain = paid == OwedScan.JOINED || (paid == OwedScan.STARTED && importMayReveal)
+            if (paid == OwedScan.STARTED) importMayReveal = false
+        } while (lookAgain)
     }
 
     // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
-    // goes on when the caller that started it gives up.
-    private suspend fun payOwedScan(open: OpenedWallet) {
-        val stopGap = owedScanStopGap(open) ?: return
+    // goes on when the caller that started it gives up. A scan that has ended is never joined: it is taken off the
+    // wallet before its result is there.
+    private suspend fun payOwedScan(open: OpenedWallet): OwedScan {
+        val stopGap = owedScanStopGap(open) ?: return OwedScan.NONE
+        var paid = OwedScan.JOINED
         val shared = owedScanTurn.withLock {
             // Not for a wallet that was stopped meanwhile: its stop has looked for a scan to end already
             if (opened !== open) throw OnchainWalletNotOpen()
@@ -326,7 +341,10 @@ class OnchainWalletService @Inject constructor(
                 } finally {
                     withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
                 }
-            }.also { open.owedScan = it }
+            }.also {
+                open.owedScan = it
+                paid = OwedScan.STARTED
+            }
         }
         val result = try {
             shared.await()
@@ -336,6 +354,7 @@ class OnchainWalletService @Inject constructor(
             throw OnchainWalletNotOpen()
         }
         result.getOrThrow()
+        return paid
     }
 
     /**
@@ -758,12 +777,14 @@ class OnchainWalletService @Inject constructor(
         withContext(NonCancellable) { updateRecord(open) { then(it.raise(account, index)) } }
     }
 
-    // Starts the import for a wallet that owes it and waits a short time for it. Null for a wallet that owes none: it
-    // starts nothing, and so waits for no other wallet's read. The import and its read of VSS run in the service
-    // scope, tied to no caller: the read may not end when it is cancelled, and the import goes on after the sync that
-    // started it has stopped waiting. A cancelled caller stops waiting at once. Both end at the import's deadline.
+    // Starts the import for a wallet with an account that owes it and waits a short time for it. Null for a wallet
+    // without one: it starts nothing, and so waits for no other wallet's read. The import and its read of VSS run in
+    // the service scope, tied to no caller: the read may not end when it is cancelled, and the import goes on after
+    // the sync that started it has stopped waiting. A cancelled caller stops waiting at once. Both end at the
+    // import's deadline.
     private suspend fun importDuringSync(open: OpenedWallet): Job? {
-        if (!runSuspendCatching { record(open).importOwed }.getOrDefault(false)) return null
+        val pending = runSuspendCatching { accountsToImport(open, reread = false) }.getOrDefault(emptyList())
+        if (pending.isEmpty()) return null
         val importing = scope.launch {
             runSuspendCatching {
                 open.importTurn.withLock {
@@ -1152,6 +1173,9 @@ private class OpenedWallet(
     fun known(record: OnchainWalletFloors): OnchainWalletFloors =
         record.withFloors(floors).copy(walletTag = tag).also { floors = it.floors }
 }
+
+/** What a sync did about an owed scan: found none owed, started one, or waited for one another call had started. */
+private enum class OwedScan { NONE, STARTED, JOINED }
 
 private class RequestBefore(val gap: UInt?)
 

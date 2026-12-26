@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -864,6 +865,44 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sync after the import scans once although an account stays uncovered`() = importTest {
+        ldkIndexes = listOf(index("native_segwit", 6u))
+        val wallet = openUsedSeed()
+        // bitkit-core returns the account as synced only, at every scan
+        wallet.scanKind = OnchainSyncKind.INCREMENTAL
+        sut.sync()
+        assertEquals(1, wallet.scans().size)
+        assertEquals(MAIN_KEYS, record().imported)
+        assertScanOwed()
+        val reads = ldkReads.size
+
+        sut.sync()
+        assertEquals(2, wallet.scans().size)
+        sut.sync()
+        assertEquals(3, wallet.scans().size)
+
+        // Nothing is left to import, so no read was started either
+        assertEquals(reads, ldkReads.size)
+        assertScanOwed()
+    }
+
+    @Test
+    fun `an import that ends within the wait of the sync gives one scan`() = importTest {
+        ldkIndexes = listOf(index("native_segwit", 6u))
+        val wallet = openUsedSeed()
+        wallet.scanKind = OnchainSyncKind.INCREMENTAL
+        val start = currentTime
+
+        sut.sync()
+
+        assertEquals(0L, currentTime - start)
+        assertEquals(1, ldkReads.size)
+        assertEquals(mapOf(SEGWIT.floorKey() to 6u), record().floors)
+        // The scan began after the import, so it is the one that counts, also when it covers nothing
+        assertEquals(listOf("fullScan(20)"), wallet.scans())
+    }
+
+    @Test
     fun `an import that ends during the scan is covered by the same sync`() = importTest {
         val readHold = Hold()
         val scanHold = Hold()
@@ -885,7 +924,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         scanHold.release()
         sync.await()
 
-        assertEquals(2, wallet.scans().size)
+        assertEquals(listOf("fullScan(20)", "fullScan(20)"), wallet.scans())
         assertEquals(7u, sut.newAddress().index)
     }
 
@@ -1368,8 +1407,75 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         first.await()
         second.await()
 
-        // The second sync returned with nothing owed
-        assertEquals(2, wallet.scans().size)
+        // The second sync joined the scan from before its import and then ran one of its own: nothing is owed
+        assertEquals(listOf("fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(keys(SEGWIT), record().scanned)
+        assertEquals(13u, sut.newAddress().index)
+    }
+
+    @Test
+    fun `a sync that joined two scans from before the import runs its own after them`() = importTest {
+        val readHold = Hold()
+        ldkReadHold = readHold
+        ldkIndexes = listOf(index("native_segwit", 12u))
+        val wallet = openUsedSeed()
+        // The scans of the other sync cover nothing, so that it scans again
+        wallet.scanKind = OnchainSyncKind.INCREMENTAL
+        val firstScan = Hold()
+        wallet.scanHold = firstScan
+        // Another sync waits for the import, gives up and is in its scan
+        val other = async { sut.sync() }
+        firstScan.reached.await()
+
+        // This sync waits for the import too, gives up and joins that scan
+        val sync = async { sut.sync() }
+        advanceTimeBy(OnchainWalletService.LDK_IMPORT_GRACE)
+        runCurrent()
+        // The scan ends, the other sync starts its second one, and this sync joins that as well
+        val secondScan = Hold()
+        wallet.scanHold = secondScan
+        firstScan.release()
+        secondScan.reached.await()
+
+        // Now the import reveals, during the second scan
+        readHold.release()
+        repeat(100) { if (record().floors.isEmpty()) yield() }
+        assertEquals(mapOf(SEGWIT.floorKey() to 12u), record().floors)
+        wallet.scanKind = OnchainSyncKind.FULL_SCAN
+        wallet.scanHold = null
+        secondScan.release()
+        other.await()
+        sync.await()
+
+        // Neither scan it joined counts for what the import revealed, so it ran one of its own, and one only
+        assertEquals(listOf("fullScan(20)", "fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(1, ldkReads.size)
+        assertEquals(keys(SEGWIT), record().scanned)
+        assertEquals(13u, sut.newAddress().index)
+    }
+
+    @Test
+    fun `two syncs without an import share one scan`() = importTest {
+        ldkIndexes = listOf(index("native_segwit", 12u))
+        val wallet = openUsedSeed()
+        sut.importLdkIndexes()
+        assertScanOwed()
+        val reads = ldkReads.size
+        val scanHold = Hold()
+        wallet.scanHold = scanHold
+
+        val first = async { sut.sync() }
+        scanHold.reached.await()
+        val second = async { sut.sync() }
+        runCurrent()
+        wallet.scanHold = null
+        scanHold.release()
+        first.await()
+        second.await()
+
+        // The scan the second sync joined covered everything, so it runs none of its own
+        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(reads, ldkReads.size)
         assertEquals(13u, sut.newAddress().index)
     }
 
@@ -1839,6 +1945,9 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     val addAccountErrors = mutableMapOf<UInt, Throwable>()
     var syncError: Throwable? = null
     var scanHold: Hold? = null
+
+    /** What a full scan returns for each account. Anything but a full scan leaves the account owing one. */
+    var scanKind = OnchainSyncKind.FULL_SCAN
     var revealHold: Hold? = null
 
     /** How far one reveal goes ahead of what is revealed, as bitkit-core limits it. Null for no limit. */
@@ -1881,7 +1990,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
         whenever(mock.fullScan(anyOrNull())).doSuspendableAnswer {
             calls += "fullScan(${it.getArgument<Any>(0)})"
             // What the scan covers is planned when it starts
-            val result = result(OnchainSyncKind.FULL_SCAN)
+            val result = result(scanKind)
             scanHold?.pass()
             result
         }
