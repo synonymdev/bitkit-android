@@ -153,6 +153,7 @@ import to.bitkit.services.PubkySessionIdentityError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.subscriptions.WalletUnreachedViewModel
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
@@ -172,6 +173,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletServiceTest : BaseUnitTest() {
@@ -2134,36 +2136,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
-    @Test
-    fun `an open the server asked to wait with is not tried again by itself before that`() = test {
-        val service = createSut(StandardTestDispatcher(testScheduler))
-        val limited = mock<WalletFailure> {
-            on { code() } doReturn "dispatch_rate_limited"
-            on { retryAfterMs() } doReturn 60_000uL
-        }
+    // The real service, opened as with payments on, whose server refuses each open and asks to wait as [onOpen] says.
+    private suspend fun TestScope.refusedService(onOpen: () -> ULong?): PaykitWalletService {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
         whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(PubkySignIn("pubky-key", 1)))
-        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw WalletException.RetryLater(limited) }
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer {
+            val wait = onOpen()
+            val limited = mock<WalletFailure> {
+                on { code() } doReturn "dispatch_rate_limited"
+                on { retryAfterMs() } doReturn wait
+            }
+            throw WalletException.RetryLater(limited)
+        }
+        val opened = mock<PaykitWalletService>(defaultAnswer = AdditionalAnswers.delegatesTo<Any>(service))
+        doSuspendableAnswer { service.start(DISPATCH_ORIGIN) }.whenever(opened).start()
+        doAnswer { backgroundScope.launch { service.start(DISPATCH_ORIGIN) } }.whenever(opened).launchStart()
+        return opened
+    }
+
+    private fun starter(service: PaykitWalletService): PaykitWalletStarter {
         whenever(lightningRepo.isRecoveryMode).thenReturn(MutableStateFlow(false))
         whenever(lightningRepo.monitoredTypesVersion).thenReturn(MutableStateFlow(0L))
         whenever(backedUpRecords.signerIdMerges).thenReturn(MutableStateFlow(0))
-        // The real service, opened as with payments on.
-        var opens = 0
-        val opened = mock<PaykitWalletService>(defaultAnswer = AdditionalAnswers.delegatesTo<Any>(service))
-        doSuspendableAnswer {
-            opens++
-            service.start(DISPATCH_ORIGIN)
-        }.whenever(opened).start()
         val connectivity = mock<ConnectivityRepo> {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
         }
         val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn MutableStateFlow(WipeState.Idle) }
-        val starter = PaykitWalletStarter(
+        return PaykitWalletStarter(
             { lightningRepo },
             { pubkyRepo },
             { connectivity },
-            { opened },
+            { service },
             { mock<PrivatePaykitAddressReservationRepo>() },
             { mock<RingSignInRepo>() },
             { mock<PaykitAppsRepo>() },
@@ -2172,19 +2177,61 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { backedUpRecords },
             { mock<BackupRepo>() },
             { walletBackup },
-            StandardTestDispatcher(testScheduler),
-        )
+            StandardTestDispatcher(testDispatcher.scheduler),
+        ).apply { onForeground() }
+    }
 
-        starter.onForeground()
-        starter.start(backgroundScope)
+    @Test
+    fun `an open the server asked to wait with is not tried again before that, by itself or by the user`() = test {
+        val opens = mutableListOf<Long>()
+        val service = refusedService {
+            opens += testScheduler.currentTime
+            60_000uL
+        }
+        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        starter(service).start(backgroundScope)
         runCurrent()
-        assertEquals(1, opens)
+        assertEquals(listOf(0L), opens)
         assertTrue(service.mayOpenLater.value)
 
-        advanceTimeBy(59.seconds)
-        assertEquals(1, opens, "Opens within the 60 seconds the server asked to wait")
+        advanceTimeBy(5.seconds)
+        screen.onClickTryAgain()
+        service.launchStart()
+        advanceTimeBy(54.seconds)
+        assertEquals(listOf(0L), opens, "Opens within the 60 seconds the server asked to wait")
+        assertTrue(screen.isWorking.value)
+        assertTrue(service.mayOpenLater.value)
+
+        // Both go on then, and the one that comes second keeps to the answer of the first.
         advanceTimeBy(2.seconds)
-        assertEquals(2, opens)
+        assertEquals(listOf(0L, 60_000L), opens)
+        assertFalse(screen.isWorking.value)
+        assertTrue(screen.isUnreached.value)
+    }
+
+    @Test
+    fun `a wait the server asks for while the next try is already planned moves that one`() = test {
+        val opens = mutableListOf<Long>()
+        var wait: ULong? = null
+        val service = refusedService {
+            opens += testScheduler.currentTime
+            wait
+        }
+        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        starter(service).start(backgroundScope)
+        // By itself after 1, 2, 4 and 8 seconds, and next after 16.
+        advanceTimeBy(16.seconds)
+        assertEquals(listOf(0L, 1_000L, 3_000L, 7_000L, 15_000L), opens)
+        opens.clear()
+
+        wait = 60_000uL
+        advanceTimeBy(4.seconds)
+        screen.onClickTryAgain()
+        advanceTimeBy(59.seconds)
+        assertEquals(listOf(20_000L), opens, "Opens within the 60 seconds the server asked to wait")
+
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(20_000L, 80_000L), opens)
     }
 
     @Test
@@ -9841,6 +9888,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ioDispatcher: CoroutineDispatcher,
         contactLists: PaykitContactLists = this.contactLists,
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
+        timeSource: TimeSource = TimeSource.Monotonic,
     ) = PaykitWalletService(
         store = store,
         pubkyService = pubkyService,
@@ -9870,6 +9918,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         storeBackupStore = storeBackupStore,
         settingsStore = settingsStore,
         accountLoss = accountLoss,
+        timeSource = timeSource,
         ioDispatcher = ioDispatcher,
     ).apply {
         isInUse = true

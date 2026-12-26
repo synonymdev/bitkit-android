@@ -49,12 +49,16 @@ class WalletUnreachedViewModel @Inject constructor(
     fun onClickTryAgain() {
         if (!_isWorking.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            when {
+            if (pubkyRepo.awaitsSession.value) {
                 // The sign-in goes on with the wallet, which can't open before it.
-                pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
-                // One that is under way already does what the user asks for.
-                walletService.startsInProgress.value > 0 -> walletService.startsInProgress.first { it == 0 }
-                else -> walletService.launchStart().join()
+                pubkyRepo.awaitIdentityReady()
+            } else {
+                walletService.awaitMayStart()
+                when (walletService.startsInProgress.value) {
+                    0 -> walletService.launchStart().join()
+                    // One that is under way already does what the user asks for.
+                    else -> walletService.startsInProgress.first { it == 0 }
+                }
             }
             _isWorking.update { false }
         }
