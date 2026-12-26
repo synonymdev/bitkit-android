@@ -240,6 +240,68 @@ class PaykitWalletAllowancesTest {
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
     }
 
+    @Test
+    fun `an allowance found again keeps the dollars picked for it, also when the rate changed since`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        readsWhole = true
+        onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(proposed)) }
+
+        // Looked for at once after a failure that leaves it open.
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val unknown = WalletException.OutcomeUnknown(mock())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw unknown }
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
+        assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+
+        // Looked for by the next try after no answer.
+        walletBackup.update { PaykitWalletBackup() }
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val noAnswer = noAnswer()
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        val nextTerms = PaykitWalletAllowances.terms(perPaymentSats = 5_010uL, monthlySats = 50_100uL)
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, nextTerms, LIMITS).exceptionOrNull())
+        assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `an allowance found again with other limits than those picked shows its own`() = runTest {
+        val other = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        val unknown = WalletException.OutcomeUnknown(mock())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw unknown }
+        readsWhole = true
+        onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(other)) }
+
+        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS))
+        assertNull(sut.entries.value?.single()?.limits)
+
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        assertNull(sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `a try after one that may have gone out finds that one, however the key of the contact is written`() = runTest {
+        val withoutPrefix = CONTACT.removePrefix("pubky")
+        val noAnswer = noAnswer()
+        val listed = listOf(RECORD.toHex())
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        readsWhole = true
+        onReceive = {
+            val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+            whenever(wallet.allowances()).thenReturn(allowanceList(proposed))
+        }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+
+        assertEquals(ALREADY_SET, sut.propose(withoutPrefix, TERMS, LIMITS, listed).exceptionOrNull())
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+        sut.onEarlierShown(withoutPrefix)
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS, listed).exceptionOrNull(), "The user wants another")
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+    }
+
     // The first one came with a regular read. The list has it by the next try, but nothing says that the user looked
     // at it.
     @Test

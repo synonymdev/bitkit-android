@@ -440,6 +440,54 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `history waits for a minute after a payment also when its block is dated ahead of the phone`() = test {
+        val sent = outgoing(timestamp = 1_800_000_000uL)
+        val confirmed = sent.copy(status = UsdtTransferStatus.CONFIRMED, timestamp = 1_800_000_015uL)
+        val quote = quote()
+        val deadline = Instant.fromEpochSeconds(1_800_000_060)
+        stubHistorySync()
+        whenever(service.send(quote, null)).thenReturn(sent)
+        whenever(service.send("quote-id", deadline)).thenReturn(sent)
+        whenever(wallet.history()).thenReturn(listOf(confirmed))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed))
+        val sends = listOf<suspend (UsdtRepo) -> Result<UsdtTransfer>>(
+            { it.send(quote) },
+            { it.sendQuoted("quote-id", deadline) },
+        )
+        for ((index, send) in sends.withIndex()) {
+            var now = Instant.fromEpochSeconds(1_800_000_000)
+            val clock = object : Clock { override fun now() = now }
+            val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+            assertEquals(sent, send(repo).getOrThrow())
+
+            now += 10.seconds
+            repo.refresh(true, force = true).getOrThrow()
+            verify(wallet, times(index)).syncHistory()
+
+            now += 65.seconds
+            repo.refresh(true, force = true).getOrThrow()
+            verify(wallet, times(index + 1)).syncHistory()
+        }
+    }
+
+    @Test
+    fun `history of a wallet set up after a wipe waits for no payment of the one before`() = test {
+        val clock = object : Clock { override fun now() = Instant.fromEpochSeconds(1_800_000_000) }
+        val quote = quote()
+        stubHistorySync()
+        whenever(service.send(quote, null)).thenReturn(outgoing(timestamp = 1_800_000_000uL))
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        repo.send(quote).getOrThrow()
+
+        repo.wipe().getOrThrow()
+        repo.refresh(true, force = true).getOrThrow()
+
+        verify(wallet).syncHistory()
+    }
+
+    @Test
     fun `receipt stored before the history has to wait celebrates once`() = test {
         var now = Instant.fromEpochSeconds(1_800_000_000)
         val clock = object : Clock { override fun now() = now }

@@ -101,6 +101,20 @@ class PaykitAccountLossTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a stopped signer that can't be started again here leaves an account that wasn't lost as it is`() {
+        sut.signerFound(State.Lost(null), sut.version)
+
+        assertTrue(sut.ended(assertNotNull(sut.begin()), State.InRing(null)))
+
+        assertEquals(State.None, sut.state.value)
+        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertNull(sut.begin())
+
+        sut.signerFound(State.None, sut.version)
+        assertEquals(State.None, sut.offered.value)
+    }
+
+    @Test
     fun `a lost account is offered before a signer that stopped, which goes with the sign-in too`() {
         sut.signerFound(State.InRing(null), sut.version)
         assertEquals<State>(State.InRing(null), sut.offered.value)

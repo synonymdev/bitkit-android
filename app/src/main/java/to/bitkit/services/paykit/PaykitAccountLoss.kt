@@ -102,14 +102,19 @@ class PaykitAccountLoss @Inject constructor(
     }
 
     /**
-     * The start [begun] ended, and leaves [state]. A signer that stopped signs again then, unless the start
-     * [hasFailed]. False where the sign-in ended first, as it counts no more then.
+     * The start [begun] ended, and leaves [state], for the signer alone where the account itself wasn't lost. A signer
+     * that stopped signs again then, unless the start [hasFailed]. False where the sign-in ended first, as it counts no
+     * more then.
      */
     fun ended(begun: State.Running, state: State, hasFailed: Boolean = false): Boolean = synchronized(lock) {
         val isCurrent = _state.value === begun
         if (isCurrent) {
             version++
-            set(state, signerState = if (hasFailed) signerState else State.None)
+            when {
+                hasFailed -> set(state)
+                begun.before == State.None -> set(State.None, signerState = state)
+                else -> set(state, signerState = State.None)
+            }
         }
         isCurrent
     }

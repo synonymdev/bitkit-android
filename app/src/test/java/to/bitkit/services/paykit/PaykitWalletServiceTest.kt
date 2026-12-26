@@ -8700,6 +8700,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the wallet goes on as before when its stopped signer turns out to be managed elsewhere`() = feedTest {
+        val host = mock<WalletHost>()
+        val stopped = refusal("stopped")
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw stopped }
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            throw WalletException.NotSigner()
+        }
+        val (service, wallet) = losingWallet(host) { report() }
+        whenever(wallet.accountLoss()).thenReturn(null)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        runCurrent()
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
+        assertTrue(service.isReconciled(wallet))
+
+        enrolling { assertFailsWith<WalletException.NotSigner> { service.startAccountAgain() } }
+
+        // The feed isn't read again before this.
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(null), accountLoss.offered.value)
+        assertTrue(service.isReconciled(wallet))
+    }
+
+    @Test
     fun `a start of the account that the app was closed in is offered again and finished by one tap`() = feedTest {
         val host = mock<WalletHost>()
         val refused = WalletException.ApprovalRefused()
