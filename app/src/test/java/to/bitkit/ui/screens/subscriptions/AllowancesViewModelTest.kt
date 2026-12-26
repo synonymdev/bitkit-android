@@ -564,6 +564,45 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a resume that fails once its identity signed out tells the next one nothing`() = test {
+        val answered = CompletableDeferred<Result<Unit>>()
+        whenever(walletAllowances.resumeAutomaticPayments(any())).doSuspendableAnswer { answered.await() }
+        sut.resumeAutomaticPayments(pauseOf(PaykitAllowancePause.RESTORED, mock()))
+
+        ToastEventBus.events.test {
+            actions.reset()
+            answered.complete(Result.failure(PaykitAllowanceError.Unavailable))
+            runCurrent()
+
+            expectNoEvents()
+        }
+        assertFalse(loadedState().isResuming)
+    }
+
+    @Test
+    fun `a resume goes on without its screen, and one opened meanwhile asks for no second`() = test {
+        val answered = CompletableDeferred<Result<Unit>>()
+        whenever(walletAllowances.resumeAutomaticPayments(any())).doSuspendableAnswer { answered.await() }
+        val shown = pauseOf(PaykitAllowancePause.RESTORED, mock())
+        pause.value = shown
+        sut.resumeAutomaticPayments(shown)
+        sut.viewModelScope.cancel()
+
+        sut = createSut()
+        assertTrue(loadedState().isResuming)
+        sut.resumeAutomaticPayments(shown)
+        verify(walletAllowances).resumeAutomaticPayments(any())
+
+        ToastEventBus.events.test {
+            answered.complete(Result.failure(PaykitAllowanceError.ContactNotLinked))
+            runCurrent()
+
+            assertEquals("This contact is not connected yet.", awaitItem().description)
+        }
+        assertFalse(loadedState().isResuming)
+    }
+
+    @Test
     fun `a yes given after another identity signed in does nothing`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)

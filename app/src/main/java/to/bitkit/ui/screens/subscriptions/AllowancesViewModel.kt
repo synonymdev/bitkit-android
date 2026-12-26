@@ -15,7 +15,7 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,14 +23,15 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
@@ -51,7 +52,6 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
-import to.bitkit.services.paykit.PaykitPausedAllowance
 import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
@@ -92,8 +92,6 @@ class AllowancesViewModel @Inject constructor(
         private const val STOP_TIMEOUT_MS = 5_000L
     }
 
-    private val isResuming = MutableStateFlow(false)
-    private val isResumingLong = MutableStateFlow(false)
     private val failures = MutableStateFlow(0)
     private val authorization = MutableStateFlow<AllowanceAuthorization?>(null)
     private var authorizedAction: (() -> Unit)? = null
@@ -103,6 +101,18 @@ class AllowancesViewModel @Inject constructor(
 
     /** Tells of the Allowance a contact had already: the sheet for a new one shows it instead. */
     val foundEarlier: SharedFlow<Earlier> = actions.foundEarlier
+
+    // Also for a resume that a screen closed since began.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val isResumingLong: StateFlow<Boolean> = actions.actions.map { Subject.PausedAllowances in it }
+        .distinctUntilChanged()
+        .transformLatest { isResuming ->
+            emit(false)
+            if (!isResuming) return@transformLatest
+            delay(ANSWER_WAIT)
+            emit(true)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val now: Flow<Instant> = flow {
         while (true) {
@@ -134,7 +144,7 @@ class AllowancesViewModel @Inject constructor(
     val uiState: StateFlow<AllowancesUiState> = combine(
         allowances,
         contactChoices,
-        combine(actions.actions, isResuming, isResumingLong, failures, ::Progress),
+        combine(actions.actions, isResumingLong, failures, ::Progress),
         authorization,
         combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
@@ -147,7 +157,7 @@ class AllowancesViewModel @Inject constructor(
             allowances = listed,
             contacts = contacts,
             underWay = progress.underWay,
-            isResuming = progress.isResuming,
+            isResuming = Subject.PausedAllowances in progress.underWay,
             isResumingLong = progress.isResumingLong,
             authorization = authorization,
             automaticPaymentPause = pause?.among(listed),
@@ -218,7 +228,11 @@ class AllowancesViewModel @Inject constructor(
 
     /** The user's yes for the Allowances of [pause] as the screen shows it, whatever is read before they confirm it. */
     fun resumeAutomaticPayments(pause: PaykitPausedAllowances) =
-        authorizeThen(isGated = true, isBusy = { isResuming.value }) { resume(pause.allowances) }
+        authorizeThen(isGated = true, isBusy = { isUnderWay(Subject.PausedAllowances) }) {
+            runAction(Action.RESUME, Subject.PausedAllowances, isListed = { true }) {
+                walletAllowances.resumeAutomaticPayments(pause.allowances)
+            }
+        }
 
     fun onAuthorized() {
         val action = authorizedAction ?: return
@@ -280,23 +294,6 @@ class AllowancesViewModel @Inject constructor(
             actions.onFoundEarlier(Earlier(subject, error.id))
         } else {
             toastFailure(error)
-        }
-    }
-
-    private fun resume(paused: List<PaykitPausedAllowance>) {
-        if (isResuming.value) return
-        isResuming.update { true }
-        viewModelScope.launch {
-            val limit = launch {
-                delay(ANSWER_WAIT)
-                isResumingLong.update { true }
-            }
-            withContext(NonCancellable) {
-                walletAllowances.resumeAutomaticPayments(paused).onFailure { toastFailure(it) }
-            }
-            limit.cancel()
-            isResumingLong.update { false }
-            isResuming.update { false }
         }
     }
 
@@ -447,7 +444,6 @@ class AllowancesViewModel @Inject constructor(
 
     private class Progress(
         val underWay: ImmutableMap<Subject, Action>,
-        val isResuming: Boolean,
         val isResumingLong: Boolean,
         val failures: Int,
     )

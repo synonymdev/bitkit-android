@@ -510,13 +510,14 @@ class PaykitEnrollmentFlow<W>(
      * one. Without any, Paykit would take signing over from another installation, so this starts nothing and fails with
      * [WalletException.SignerRestoreRequired]. Where that signer can't go on, the start by [loss] does nothing, and the
      * account starts by the loss Paykit finds then. That one isn't kept: Paykit finishes a start that had begun without
-     * it too.
+     * it too. [mayStart] is asked right before each of the two, as finding the loss takes a while.
      */
     suspend fun startAccountAgain(
         identity: String,
         identitySecret: ByteArray,
         dispatchOrigin: String,
         loss: AccountLoss?,
+        mayStart: () -> Boolean,
     ) {
         val restored = stateStore.load()?.takeIf { it.isFor(identity) && it.missingSignerId != null }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
@@ -524,6 +525,7 @@ class PaykitEnrollmentFlow<W>(
             ?: walletBackup.load().signerId(publicKey)
             ?: throw WalletException.SignerRestoreRequired()
         val start: suspend (AccountLoss?) -> LocalSigner = {
+            if (!mayStart()) throw PaykitWalletClosedError()
             steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, it)
         }
         val signer = runSuspendCatching { start(loss) }.getOrElse {
