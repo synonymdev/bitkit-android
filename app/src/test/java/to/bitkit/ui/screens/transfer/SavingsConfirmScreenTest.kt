@@ -3,8 +3,6 @@ package to.bitkit.ui.screens.transfer
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -101,15 +99,31 @@ class SavingsConfirmScreenTest {
     fun `a quote that lands after the swipe changes nothing on the screen`() {
         val uiState = mutableStateOf(state(isPricing = true))
         val swipes = mutableListOf<Pair<ULong, ULong?>>()
-        setContent(uiState, onSwipeConfirm = { sats, fee -> swipes.add(sats to fee) })
+        setContent(uiState) { sats, fee ->
+            swipes.add(sats to fee)
+            swipes.size > 1
+        }
         composeRule.onNodeWithText("ready to move yet", substring = true).assertExists()
 
+        // The first commit is refused, and shows how long a swipe takes from its release to its commit.
         composeRule.mainClock.autoAdvance = false
         drag(steps = 15)
         release()
-        var frames = 0
-        while (!isSwipeSpinning() && frames++ < 200) composeRule.mainClock.advanceTimeByFrame()
-        assertEquals(emptyList(), swipes, "committed before the quote landed")
+        var framesToCommit = 0
+        while (swipes.isEmpty() && framesToCommit < 200) {
+            composeRule.mainClock.advanceTimeByFrame()
+            framesToCommit++
+        }
+        assertEquals(1, swipes.size)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        // The quote lands after the second swipe was accepted, within the 300 ms before its commit.
+        composeRule.mainClock.autoAdvance = false
+        drag(steps = 15)
+        release()
+        repeat(framesToCommit - 8) { composeRule.mainClock.advanceTimeByFrame() }
+        assertEquals(1, swipes.size, "committed before the quote landed")
         uiState.value = state(sparkFeeSats = SPARK_FEE)
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.mainClock.advanceTimeByFrame()
@@ -119,7 +133,7 @@ class SavingsConfirmScreenTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
 
-        assertEquals(listOf<Pair<ULong, ULong?>>(0uL to null), swipes)
+        assertEquals(listOf<Pair<ULong, ULong?>>(0uL to null, 0uL to null), swipes)
         composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
     }
 
@@ -142,9 +156,6 @@ class SavingsConfirmScreenTest {
         composeRule.waitForIdle()
         assertEquals(listOf<Pair<ULong, ULong?>>(SPARK_SATS to SPARK_FEE), swipes)
     }
-
-    private fun isSwipeSpinning() = composeRule.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate))
-        .fetchSemanticsNodes().isNotEmpty()
 
     private fun drag(steps: Int) = composeRule.onNodeWithTag("GRAB").performTouchInput {
         down(center)

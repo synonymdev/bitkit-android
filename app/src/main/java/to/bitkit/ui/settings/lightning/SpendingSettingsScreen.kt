@@ -357,10 +357,12 @@ private fun PreviewConnecting() {
 @Composable
 private fun PreviewUnreachable() {
     AppThemeSurface {
-        Content(uiState = SpendingSettingsUiState(
+        Content(
+            uiState = SpendingSettingsUiState(
                 status = SpendingStatus.UNREACHABLE,
                 isSparkUnreachable = true,
                 spendingSats = 50_000uL,
-            ))
+            )
+        )
     }
 }
