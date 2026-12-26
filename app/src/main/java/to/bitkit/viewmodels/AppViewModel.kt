@@ -567,7 +567,8 @@ class AppViewModel @Inject constructor(
 
     fun setSendEvent(event: SendEvent) {
         if ((currentSheet.value as? Sheet.Send)?.preparingRequest != null) return
-        if (preparedFeeReview != null && event.changesReviewedSend()) return
+        // A released swipe approved the send as shown, so nothing changes it before the swipe is handled.
+        if ((preparedFeeReview != null || isSendApprovalPending.value) && event.changesReviewedSend()) return
         when (event) {
             SendEvent.AmountContinue -> {
                 if (amountContinuePending) return
@@ -5183,7 +5184,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
         val current = _sendUiState.value
-        if (current.isRetainedHardwarePayment) return
+        if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
         val nextSource = nextFundingSource(current, requested) ?: return
         val canReviewInPlace = canRebindBitcoinRequestTerms(current, nextSource)
         val wasReviewed = paykitReviewedAmount != null
@@ -9681,7 +9682,7 @@ class AppViewModel @Inject constructor(
     fun onSendSwipeRelease(shown: SendUiState): Boolean {
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
-        if (state.hasOtherOnchainCostThan(shown)) return false
+        if (state.hasOtherCostThan(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -9869,8 +9870,9 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
-        (amount != shown.amount || onchainFeeUi.sats != shown.onchainFeeUi.sats)
+    private fun SendUiState.hasOtherCostThan(shown: SendUiState) = amount != shown.amount ||
+        selectedFundingSource() != shown.selectedFundingSource() ||
+        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
         payMethod != snapshot.payMethod ||

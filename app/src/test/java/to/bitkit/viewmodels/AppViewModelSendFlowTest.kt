@@ -26986,6 +26986,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a released swipe pays from the balance and the amount it was made on`() = test {
+        val invoice = lightningInvoice("lnbcrt1otheramount", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        val reviewed = SendUiState(
+            address = REGTEST_ADDRESS,
+            amount = 1_000u,
+            fixedOnchainAmount = 1_000u,
+            decodedInvoice = invoice,
+            isUnified = true,
+            isAmountInputValid = true,
+            payMethod = SendMethod.ONCHAIN,
+            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        )
+        setSendState(reviewed)
+        val shown = sut.sendUiState.value
+
+        assertTrue(sut.onSendSwipeRelease(shown))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertEquals(1_000uL to SendMethod.ONCHAIN, sut.sendUiState.value.run { amount to payMethod })
+
+        sut.onSendApprovalChange(false)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertEquals(2_000uL to SendMethod.LIGHTNING, sut.sendUiState.value.run { amount to payMethod })
+        assertFalse(sut.onSendSwipeRelease(shown), "The review still showed the other way")
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+    }
+
+    @Test
     fun `a swipe released while the fee is estimated again is refused`() = test {
         setSendState(
             SendUiState(
