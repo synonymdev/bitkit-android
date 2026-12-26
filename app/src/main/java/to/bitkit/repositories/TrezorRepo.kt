@@ -48,7 +48,6 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,6 +94,7 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.TrezorErrorPresenter
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -148,7 +148,8 @@ class TrezorRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
-    private val disconnectsInFlight = MutableStateFlow(DisconnectsInFlight())
+    private val disconnectsInFlight = MutableStateFlow(emptySet<Long>())
+    private val disconnectIds = AtomicLong()
 
     @Volatile
     private var transportReconnectJob: Job? = null
@@ -1529,7 +1530,12 @@ class TrezorRepo @Inject constructor(
             countingDisconnect {
                 val result = runSuspendCatching {
                     try {
-                        trezorService.disconnect()
+                        // The connect that asks for this waits for it and cannot be cancelled meanwhile, so it must
+                        // not wait for a disconnect that hangs in bitkit-core
+                        withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) {
+                            trezorService.disconnect()
+                            true
+                        } ?: throw DisconnectHangs()
                     } finally {
                         disconnectTransportDevice(deviceId)
                     }
@@ -1546,22 +1552,23 @@ class TrezorRepo @Inject constructor(
     // bitkit-core's disconnect cancels every connect in flight, whoever asked for it, so each one is counted and a
     // connect waits for them, see connectDevice.
     private suspend fun <T> countingDisconnect(disconnect: suspend () -> T): T {
-        val round = disconnectsInFlight.updateAndGet { it.copy(count = it.count + 1) }.round
+        val id = disconnectIds.incrementAndGet()
+        disconnectsInFlight.update { it + id }
         try {
             return disconnect()
         } finally {
-            // One that a connect stopped waiting for is no longer counted
-            disconnectsInFlight.update { if (it.round == round) it.copy(count = it.count - 1) else it }
+            disconnectsInFlight.update { it - id }
         }
     }
 
     // A disconnect that hangs must not block every later connect. After the limit this connect fails, which is
-    // better than starting one that the disconnect then cancels, and the disconnects it waited for are forgotten,
-    // so the next connect goes ahead.
+    // better than starting one that the disconnect then cancels. The disconnects that were in flight for the whole
+    // wait are forgotten, so the next connect goes ahead. One that started during the wait is still counted.
     private suspend fun awaitDisconnects() {
-        val through = withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) { disconnectsInFlight.first { it.count == 0 } }
+        val waitedFor = disconnectsInFlight.value
+        val through = withTimeoutOrNull(DISCONNECT_MAX_WAIT_MS) { disconnectsInFlight.first { it.isEmpty() } }
         if (through != null) return
-        disconnectsInFlight.update { DisconnectsInFlight(round = it.round + 1) }
+        disconnectsInFlight.update { it - waitedFor }
         Logger.warn("Gave up waiting for a Trezor disconnect before a connect", context = TAG)
         throw DisconnectHangs()
     }
@@ -1649,8 +1656,6 @@ class TrezorRepo @Inject constructor(
         if (hasRetryableTyped) return true
         return "thp" in msg || "session" in msg || "timeout" in msg || "disconnect" in msg
     }
-
-    private data class DisconnectsInFlight(val round: Int = 0, val count: Int = 0)
 
     private class DisconnectHangs : AppError("Reconnect Hardware Device")
 
