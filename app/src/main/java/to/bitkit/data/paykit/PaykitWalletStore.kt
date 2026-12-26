@@ -11,6 +11,9 @@ import com.synonym.paykit.StoreEntry
 import com.synonym.paykit.StoreWrite
 import com.synonym.paykit.WalletStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import to.bitkit.data.keychain.AndroidKeyStore
 import to.bitkit.env.Env
 import java.io.File
@@ -113,6 +116,11 @@ class PaykitWalletStore internal constructor(
     /** The store's own key is in memory only while its database is open. */
     private class OpenStore(val database: SQLiteDatabase, val cipher: PaykitDataCipher)
 
+    private val _writes = MutableStateFlow(0L)
+
+    /** How often Paykit wrote here since the app started, as it does with each message it read. */
+    val writes = _writes.asStateFlow()
+
     private val writers = mutableMapOf<String, Writer>()
     private var openStore: OpenStore? = null
 
@@ -211,6 +219,7 @@ class PaykitWalletStore internal constructor(
             throw StorageException.Unavailable()
         }
         runCatching { db.endTransaction() }.onFailure { throw StorageException.Unknown() }
+        _writes.update { it + 1 }
         return true
     }
 

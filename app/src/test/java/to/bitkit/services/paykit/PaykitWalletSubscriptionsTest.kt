@@ -48,6 +48,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -1685,6 +1686,23 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(listOf(false), confirmed, code)
         }
         verify(wallet, never()).payPeriod(any(), any(), any())
+    }
+
+    @Test
+    fun `a period's payment and its review end soon while Paykit's server gives no answer`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+
+        val paid = withTimeout(10.seconds) { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
+        val review = assertFailsWith<PaykitRequestsError> {
+            withTimeout(10.seconds) { sut.destinationsOf(duePeriod()) }
+        }
+
+        assertEquals(PaykitPayResult.Refused("transport_no_answer"), paid.result)
+        assertNull(paid.attempt)
+        assertEquals("transport_no_answer", sut.refusalCode(review))
+        verify(wallet, never()).payPeriod(any(), any(), any())
+        verify(wallet, never()).periodDestinationPreview(any(), any(), any())
     }
 
     @Test
