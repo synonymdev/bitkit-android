@@ -80,16 +80,18 @@ class PaykitAccountLoss @Inject constructor(
     /** What a read of the feed that began at [version] found. It never ends a start that runs. True for news. */
     fun found(state: State, version: Int): Boolean = synchronized(lock) {
         val current = _state.value
-        // Paykit already refused to start this one again here.
-        val isRefused = current is State.InRing && state == State.Lost(current.loss)
-        if (version == this.version && current !is State.Running && !isRefused) set(state)
+        if (version == this.version && current !is State.Running && !isRefused(current, state)) set(state)
         _state.value != current
     }
 
     /** What a call of this device's signer that began at [version] found: [State.None] once it signs again. */
     fun signerFound(state: State, version: Int) = synchronized(lock) {
-        if (version == this.version) set(signerState = state)
+        if (version == this.version && !isRefused(signerState, state)) set(signerState = state)
     }
+
+    // Whether Paykit already refused to start again here what [found] would offer.
+    private fun isRefused(current: State, found: State): Boolean =
+        current is State.InRing && found == State.Lost(current.loss)
 
     /**
      * Begins the one start that runs at a time. Null without one to begin, as while nothing is lost or Pubky Ring

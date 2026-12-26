@@ -110,8 +110,15 @@ class PaykitAccountLossTest : BaseUnitTest() {
         assertEquals<State>(State.InRing(null), sut.offered.value)
         assertNull(sut.begin())
 
+        // It still doesn't sign, and Paykit already refused to start it again here.
+        sut.signerFound(State.Lost(null), sut.version)
+        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertNull(sut.begin())
+
         sut.signerFound(State.None, sut.version)
         assertEquals(State.None, sut.offered.value)
+        sut.signerFound(State.Lost(null), sut.version)
+        assertEquals<State>(State.Lost(null), sut.offered.value, "It signed in between")
     }
 
     @Test
