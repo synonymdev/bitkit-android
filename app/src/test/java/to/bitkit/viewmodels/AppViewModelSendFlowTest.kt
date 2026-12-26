@@ -246,6 +246,7 @@ import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -15094,6 +15095,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(other, sut.currentSheet.value)
         }
+    }
+
+    @Test
+    fun `a request whose review gets no answer closes at once, without waiting for what the wallet lists`() = test {
+        whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { awaitCancellation() }
+        stubDestinations { throw PaykitRequestsError.NoAnswer() }
+        sut.setIsAuthenticated(true)
+
+        sut.openPaymentRequest(incomingRequest())
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestRefusedToast", it.testTag) })
     }
 
     @Test

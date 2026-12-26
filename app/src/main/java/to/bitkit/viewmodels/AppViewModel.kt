@@ -3075,6 +3075,7 @@ class AppViewModel @Inject constructor(
         var attempt = 0
         var logged: String? = null
         while (currentSheet.value === sheet) {
+            var isAnswered = true
             val refusal = runSuspendCatching { paykitRequests.destinationsOf(request) }.fold(
                 onSuccess = { return it },
                 onFailure = {
@@ -3084,12 +3085,15 @@ class AppViewModel @Inject constructor(
                         Logger.warn("Failed to read where a payment request is paid: '$description'", it, context = TAG)
                         logged = description
                     }
+                    isAnswered = it !is PaykitRequestsError.NoAnswer
                     PaykitRefusal.of(paykitRequests.refusalCode(it))
                 },
             )
             val isWaiting = refusal == PaykitRefusal.WAITING
             if (!isWaiting || attempt >= PAYMENT_DETAILS_QUICK_RETRIES) {
-                val current = runSuspendCatching { paykitRequests.current(request) }.getOrNull()
+                // The wallet, which still waits for its server, would tell it only after that.
+                val current = request.takeIf { isAnswered }
+                    ?.let { runSuspendCatching { paykitRequests.current(it) }.getOrNull() }
                 if (currentSheet.value === sheet) {
                     hideSheet()
                     if (!toastPaidRequest(current)) {
