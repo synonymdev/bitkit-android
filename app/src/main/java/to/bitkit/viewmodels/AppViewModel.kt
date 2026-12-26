@@ -533,8 +533,8 @@ class AppViewModel @Inject constructor(
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
     private val isSendApprovalPending = MutableStateFlow(false)
 
-    /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
-    private var swipedOnchainFee: Pair<Long, Long?>? = null
+    /** What the last swipe approved, until it is paid; see [differsFromSwiped]. */
+    private var swipedSend: SwipedSend? = null
 
     /** Whether the last swipe hasn't passed its checks, or was cancelled at its warning or PIN: it confirms nothing. */
     private var isSwipeUnchecked = false
@@ -567,7 +567,8 @@ class AppViewModel @Inject constructor(
 
     fun setSendEvent(event: SendEvent) {
         if ((currentSheet.value as? Sheet.Send)?.preparingRequest != null) return
-        if (preparedFeeReview != null && event.changesReviewedSend()) return
+        // A released swipe approved the send as shown, so nothing changes it before the swipe is handled.
+        if ((preparedFeeReview != null || isSendApprovalPending.value) && event.changesReviewedSend()) return
         when (event) {
             SendEvent.AmountContinue -> {
                 if (amountContinuePending) return
@@ -5183,7 +5184,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
         val current = _sendUiState.value
-        if (current.isRetainedHardwarePayment) return
+        if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
         val nextSource = nextFundingSource(current, requested) ?: return
         val canReviewInPlace = canRebindBitcoinRequestTerms(current, nextSource)
         val wasReviewed = paykitReviewedAmount != null
@@ -7582,12 +7583,14 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onSwipeToPay(session: Long = sendSession) {
+    private fun onSwipeToPay(session: Long = sendSession, approved: SwipedSend? = null) {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         // A payment link can open another send at any time, and a swipe pays only the one it was made on.
         if (session != sendSession) return
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
-        swipedOnchainFee = session to _sendUiState.value.onchainFeeUi.sats
+        swipedSend = approved ?: _sendUiState.value.let {
+            SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi.sats)
+        }
         isSwipeUnchecked = true
         viewModelScope.launch {
             whileSendSwipeRuns(session) {
@@ -7608,7 +7611,11 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun isSwipeOfEarlierSend() = swipedOnchainFee?.let { it.first != sendSession } == true
+    private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
+
+    /** Whether the amount or the balance is another one than the swipe of this send approved. */
+    private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
+        ?.let { amount != it.amount || selectedFundingSource() != it.source } == true
 
     private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
         synchronized(sendSwipeRuns) { sendSwipeRuns[session] = (sendSwipeRuns[session] ?: 0) + 1 }
@@ -7757,10 +7764,10 @@ class AppViewModel @Inject constructor(
     private suspend fun proceedWithPayment(contactPaymentContext: ContactPaymentContext?) {
         // Not the fee on screen now, which a refresh can replace while the PIN is entered. A swipe made without a fee
         // approved none, so the fee is reviewed.
-        val swiped = swipedOnchainFee?.takeIf { it.first == sendSession }
-        val reviewedFee = if (swiped != null) swiped.second else _sendUiState.value.onchainFeeUi.sats
+        val swiped = swipedSend?.takeIf { it.session == sendSession }
+        val reviewedFee = if (swiped != null) swiped.onchainFeeSats else _sendUiState.value.onchainFeeUi.sats
         val reviewedOnchainFeeSats = reviewedFee?.toULong() ?: 0uL
-        val session = swipedOnchainFee?.first ?: sendSession
+        val session = swipedSend?.session ?: sendSession
         val generation = sendStateGeneration
         delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
         if (session != sendSession) return
@@ -7819,6 +7826,8 @@ class AppViewModel @Inject constructor(
             return
         }
 
+        if (stopsChangedSend(_sendUiState.value, listConsumer = null, preparedPaymentProofRequest)) return
+
         claimIncomingPaymentRequestIfNeeded(contactPaymentContext).onFailure {
             cancelPaymentProofPreparation(preparedPaymentProofRequest)
             handlePaymentPreparationFailure(it, contactPaymentContext, isSendCurrent = session == sendSession)
@@ -7841,6 +7850,7 @@ class AppViewModel @Inject constructor(
         var send = _sendUiState.value
         val paymentTerms = paykitPaymentTerms
         if (stopsLeftSend(session, contactPaymentContext, preparedPaymentProofRequest)) return
+        if (stopsChangedSend(send, listConsumer = contactPaymentContext, preparedPaymentProofRequest)) return
 
         val amount = send.amount
         val lnurl = send.lnurl
@@ -7971,6 +7981,26 @@ class AppViewModel @Inject constructor(
         if (session == sendSession) return false
         releasePrivatePaymentListIfNeeded(contactPaymentContext)
         cancelPaymentProofPreparation(preparedPaymentProofRequest)
+        return true
+    }
+
+    /**
+     * Whether the amount or the balance of [send] is another one than its swipe approved. It is then reviewed again and
+     * gives back what it was prepared with, also the private payment list once [listConsumer] has consumed it.
+     */
+    private suspend fun stopsChangedSend(
+        send: SendUiState,
+        listConsumer: ContactPaymentContext?,
+        preparedPaymentProofRequest: PaykitPaymentRequest?,
+    ): Boolean {
+        if (!send.differsFromSwiped()) return false
+        Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        listConsumer?.privatePaymentContext?.let {
+            privatePaykitRepo.releasePrivatePaymentList(listConsumer.publicKey, it)
+        }
+        cancelPaymentProofPreparation(preparedPaymentProofRequest)
+        confirmedSendSession = null
+        setSendEffect(SendEffect.ReviewAgain)
         return true
     }
 
@@ -9675,13 +9705,14 @@ class AppViewModel @Inject constructor(
 
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
-     * not change the amount or fee on screen. Refuses it if one is already changing them, or has changed them from what
-     * [shown] had when the payer swiped.
+     * not change the amount or fee on screen. Refuses it if one, or a switch of the balance, is already changing them,
+     * or has changed them from what [shown] had when the payer swiped.
      */
     fun onSendSwipeRelease(shown: SendUiState): Boolean {
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
-        if (state.hasOtherOnchainCostThan(shown)) return false
+        // A switched balance has no fee until its switch is done.
+        if (fundingSourceSwitchPending || state.hasOtherCostThan(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -9869,8 +9900,11 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
-        (amount != shown.amount || onchainFeeUi.sats != shown.onchainFeeUi.sats)
+    private fun SendUiState.hasOtherCostThan(shown: SendUiState) = amount != shown.amount ||
+        selectedFundingSource() != shown.selectedFundingSource() ||
+        routedPaykitRoute?.serviceLeg != shown.routedPaykitRoute?.serviceLeg ||
+        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats ||
+        payMethod == SendMethod.LIGHTNING && lightningFeeSats != shown.lightningFeeSats
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
         payMethod != snapshot.payMethod ||
@@ -10644,7 +10678,7 @@ class AppViewModel @Inject constructor(
 
     private fun onConfirmAmountWarning(warning: SanityWarning) {
         if (!_isAuthenticated.value || isSwipeOfEarlierSend()) return
-        val session = swipedOnchainFee?.first ?: sendSession
+        val session = swipedSend?.session ?: sendSession
         viewModelScope.launch {
             _sendUiState.update {
                 if (it.session != session) return@update it
@@ -10654,7 +10688,8 @@ class AppViewModel @Inject constructor(
                 )
             }
         }
-        onSwipeToPay(session)
+        // The warning asked about the send that was swiped, so that one stays approved.
+        onSwipeToPay(session, approved = swipedSend)
     }
 
     private fun onDismissAmountWarning() {
@@ -10665,9 +10700,9 @@ class AppViewModel @Inject constructor(
 
     private fun onConfirmPay() {
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
-        val session = swipedOnchainFee?.first ?: sendSession
+        val session = swipedSend?.session ?: sendSession
         // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
-        if (isSwipeUnchecked || isSwipeOfEarlierSend()) {
+        if (isSwipeUnchecked || isSwipeOfEarlierSend() || _sendUiState.value.differsFromSwiped()) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
             setSendEffect(SendEffect.ReviewAgain)
             return
@@ -12360,6 +12395,14 @@ private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
 
     else -> false
 }
+
+/** What the payer approved by a swipe. The payment may cost [onchainFeeSats] at most, or less. */
+private data class SwipedSend(
+    val session: Long,
+    val amount: ULong,
+    val source: SendFundingSource,
+    val onchainFeeSats: Long?,
+)
 
 private class PreparedFeeReview(val feeSats: ULong) {
     val answer = CompletableDeferred<Boolean>()
